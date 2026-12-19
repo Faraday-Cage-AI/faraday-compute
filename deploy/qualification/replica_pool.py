@@ -28,7 +28,7 @@ from botocore.exceptions import (
 )
 
 from deploy.aws.cloud import controller, live
-from deploy.qualification import traffic, verify
+from deploy.qualification import continuation, interrupted, outage, traffic, verify
 
 HERE = Path(__file__).parent
 
@@ -49,9 +49,9 @@ def pull(proc, timeout):
     while time.monotonic() < end:
         if not select.select([proc.stdout], [], [], max(0, end - time.monotonic()))[0]:
             break
-        line = proc.stdout.readline(16384)
+        line = proc.stdout.readline(continuation.LIMIT)
         if not line:
-            raise RuntimeError("Modal process ended")
+            raise live.Unavailable("Modal process ended")
         if line.startswith(b"FC "):
             return json.loads(line[3:])
     raise TimeoutError("Modal request deadline")
@@ -100,7 +100,7 @@ def prepare_modal(folder, creds):
 
 
 @contextmanager
-def modal(folder, setup, summary):
+def modal(folder, setup, summary, cuts=None):
     exe, env = setup
     summary["modal_start"] = time.time()
     with subprocess.Popen(
@@ -109,15 +109,25 @@ def modal(folder, setup, summary):
         env=env,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        bufsize=0,
+        bufsize=-1,
     ) as proc:
         try:
             first = pull(proc, 360)
             summary.update(modal_app=first["app_id"], modal_ready=first["ready"])
 
+            if cuts is not None:
+
+                def remove():
+                    return stop_app(folder, env, summary)
+
+                cuts["modal"] = remove
+
             def send(query, timeout):
-                emit(proc, query)
-                return pull(proc, timeout)
+                try:
+                    emit(proc, query)
+                    return pull(proc, timeout)
+                except (BrokenPipeError, ConnectionResetError) as exc:
+                    raise live.Unavailable("Modal disconnected") from exc
 
             yield send
         finally:
@@ -132,7 +142,18 @@ def modal(folder, setup, summary):
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait(10)
-            summary.update(modal_end=time.time(), modal_closed=proc.returncode == 0)
+            # A client exit alone does not establish that the provider released the GPU.
+            if not summary.get("modal_closed"):
+                if "modal_app" in summary:
+                    stop_app(folder, env, summary)
+                else:
+                    summary["modal_closed"] = False
+
+
+def stop_app(folder, env, summary):
+    controller.release_modal(folder, env, summary["modal_app"], "faraday-inference-drill")
+    summary.update(modal_closed=True, modal_end=time.time())
+    return True
 
 
 def bootstrap(store, bucket, base, folder, expires):
@@ -143,7 +164,7 @@ def bootstrap(store, bucket, base, folder, expires):
             Fields={"x-amz-server-side-encryption": "AES256"},
             Conditions=[
                 {"x-amz-server-side-encryption": "AES256"},
-                ["content-length-range", 1, 8192],
+                ["content-length-range", 1, continuation.LIMIT if name == "out" else 8192],
             ],
             ExpiresIn=1500,
         )
@@ -158,7 +179,7 @@ def bootstrap(store, bucket, base, folder, expires):
     bits = package(
         {
             n: (folder / n).read_bytes()
-            for n in ("gpu.py", "replica.py", verify.CONFIG, verify.WEIGHTS)
+            for n in ("gpu.py", "continuation.py", "replica.py", verify.CONFIG, verify.WEIGHTS)
         }
     )
     store.put_object(
@@ -199,7 +220,7 @@ base64 -d <<'PACKAGE' | tar xzf -
 
 
 @contextmanager
-def shade(key, name, folder, bucket, base, summary, progress):
+def shade(key, name, folder, bucket, base, summary, progress, cuts=None):
     import boto3
 
     s3 = boto3.client(
@@ -234,7 +255,7 @@ def shade(key, name, folder, bucket, base, summary, progress):
     def read(filename):
         try:
             with s3.get_object(Bucket=bucket, Key=base + filename)["Body"] as f:
-                return json.loads(f.read(8193))
+                return json.loads(f.read(continuation.LIMIT if filename == "out" else 8193))
         except ClientError as exc:
             if exc.response["ResponseMetadata"]["HTTPStatusCode"] in (403, 404):
                 return {}
@@ -278,6 +299,29 @@ def shade(key, name, folder, bucket, base, summary, progress):
         iid = str(uuid.UUID(matches[0]["id"]))
     path = "/" + iid
     summary["shade_id"] = iid
+
+    def remove():
+        if summary.get("shade_deleted"):
+            return True
+        current = listed()
+        if any(x["id"] != iid for x in current):
+            raise RuntimeError("Unexpected Shadeform identity")
+        if current:
+            try:
+                summary["shade_estimate"] = api(path + "/info").get("cost_estimate")
+            finally:
+                if not summary.get("shade_requested"):
+                    api(path + "/delete", {})
+                    summary["shade_requested"] = True
+        for _ in range(45):
+            if not listed():
+                summary.update(shade_deleted=True, shade_end=time.time())
+                return True
+            time.sleep(2)
+        raise RuntimeError("Shadeform termination unconfirmed")
+
+    if cuts is not None:
+        cuts["shadeform"] = remove
     try:
         while time.time() < stop - 550:
             row = api(path + "/info")
@@ -307,16 +351,7 @@ def shade(key, name, folder, bucket, base, summary, progress):
             time.sleep(6)
         raise TimeoutError("Shadeform missed readiness deadline")
     finally:
-        try:
-            summary["shade_estimate"] = api(path + "/info").get("cost_estimate")
-        finally:
-            if any(x["id"] == iid for x in listed()):
-                api(path + "/delete", {})
-            for _ in range(45):
-                if not listed():
-                    summary.update(shade_deleted=True, shade_end=time.time())
-                    break
-                time.sleep(3)
+        remove()
 
 
 def transport_call(executor, send, query, timeout):
@@ -351,7 +386,7 @@ def check_runtime(variants, name):
 
 
 @contextmanager
-def endpoint(name, watchdog, summary, progress):
+def endpoint(name, watchdog, summary, progress, cuts=None):
     import boto3
 
     config = Config(connect_timeout=3, read_timeout=6, retries={"total_max_attempts": 1})
@@ -359,6 +394,10 @@ def endpoint(name, watchdog, summary, progress):
     runtime = boto3.client(
         "sagemaker-runtime",
         config=Config(connect_timeout=0.8, read_timeout=2.0, retries={"total_max_attempts": 1}),
+    )
+    train_runtime = boto3.client(
+        "sagemaker-runtime",
+        config=Config(connect_timeout=2, read_timeout=46, retries={"total_max_attempts": 1}),
     )
     sf = boto3.client("stepfunctions", config=config)
     if not re.fullmatch(r"fc-load-[0-9]{6}-v[1-9]", name) or not watchdog.endswith(":" + name):
@@ -386,7 +425,12 @@ def endpoint(name, watchdog, summary, progress):
     def send(query, timeout):
         try:
             started = time.monotonic()
-            with runtime.invoke_endpoint(
+            channel = (
+                train_runtime
+                if query.get("drill") in (continuation.RECIPE, continuation.EPOCH)
+                else runtime
+            )
+            with channel.invoke_endpoint(
                 EndpointName=name, Body=json.dumps(query).encode(), ContentType="application/json"
             )["Body"] as response:
                 remaining = timeout - (time.monotonic() - started)
@@ -395,6 +439,12 @@ def endpoint(name, watchdog, summary, progress):
                 # The enclosing transport_call bounds the whole operation, including connect.
                 return json.load(response)
         except ClientError as exc:
+            if (
+                exc.response["Error"]["Code"] in ("ValidationError", "ValidationException")
+                and (summary.get("aws_deleted") or summary.get("aws_requested"))
+                and (not (row := detail()) or row["EndpointStatus"] == "Deleting")
+            ):
+                raise live.Unavailable("Endpoint removed") from exc
             if exc.response.get("OriginalStatusCode") == 503 or exc.response["Error"]["Code"] in {
                 "ServiceUnavailable",
                 "ModelNotReadyException",
@@ -417,9 +467,17 @@ def endpoint(name, watchdog, summary, progress):
                 time.sleep(8)
             raise TimeoutError("Startup limit")
 
+        def remove():
+            summary["aws_requested"] = True
+            retire_endpoint(detail, lambda: sm.delete_endpoint(EndpointName=name), summary)
+            return summary["aws_deleted"]
+
+        if cuts is not None:
+            cuts["aws"] = remove
         yield ready
     finally:
-        retire_endpoint(detail, lambda: sm.delete_endpoint(EndpointName=name), summary)
+        if not summary.get("aws_deleted"):
+            retire_endpoint(detail, lambda: sm.delete_endpoint(EndpointName=name), summary)
 
 
 def retire_endpoint(detail, delete, summary):
@@ -454,15 +512,16 @@ def exercise(folder, plan, secret, progress, write):
         progress("dependencies")
         setup = prepare_modal(folder, secret("modal-datta-deploy"))
         key = secret("shadeform")["key"]
+        cuts = {} if plan.get("exercise") in ("allocation-loss", "training-loss") else None
         with ExitStack() as stack:
             progress("armed")
-            ready = stack.enter_context(endpoint(name, plan["guard"], summary, progress))
+            ready = stack.enter_context(endpoint(name, plan["guard"], summary, progress, cuts))
             shade_send = stack.enter_context(
-                shade(key, name, folder, plan["bucket"], plan["prefix"], summary, progress)
+                shade(key, name, folder, plan["bucket"], plan["prefix"], summary, progress, cuts)
             )
             aws_send = ready()
             progress("modal")
-            modal_send = stack.enter_context(modal(folder, setup, summary))
+            modal_send = stack.enter_context(modal(folder, setup, summary, cuts))
             transports = dict(aws=aws_send, modal=modal_send, shadeform=shade_send)
             io_pool = stack.enter_context(ThreadPoolExecutor(max_workers=len(transports)))
 
@@ -472,7 +531,19 @@ def exercise(folder, plan, secret, progress, write):
                     or time.time() - summary["shade_start"] > 1210
                 ):
                     raise TimeoutError("Shutdown margin reached")
-                reply = transport_call(io_pool, transports[provider], query, timeout)
+                flag = {
+                    "aws": "aws_deleted",
+                    "modal": "modal_closed",
+                    "shadeform": "shade_deleted",
+                }[provider]
+                reply = live.checked_exchange(
+                    lambda: summary.get(flag) is True,
+                    transport_call,
+                    io_pool,
+                    transports[provider],
+                    query,
+                    timeout,
+                )
                 if reply.get("unavailable") is True:
                     raise live.Unavailable(provider)
                 return reply
@@ -483,11 +554,41 @@ def exercise(folder, plan, secret, progress, write):
             def kill(provider):
                 return call(provider, {"drill": "terminate"}, 20)
 
-            prices = dict(aws=2.03, shadeform=0.98, modal=1.122048)
-            record = traffic.run(send, kill, prices, progress)
-            write("traffic.json", record)
-            summary["result"] = traffic.verify(record)
-            summary.update(ranking=record["ranking"], faults=record["faults"])
+            if cuts is None:
+                record = traffic.run(send, kill, outage.RATES, progress)
+                write("traffic.json", record)
+                summary["result"] = traffic.verify(record)
+                summary.update(ranking=record["ranking"], faults=record["faults"])
+            else:
+                import boto3
+
+                store = boto3.client("s3", config=Config(retries={"total_max_attempts": 1}))
+                args = store, plan["bucket"], plan["prefix"]
+
+                def persist(step, obj):
+                    return outage.commit(*args, step, obj)
+
+                def reload(step, digest):
+                    return outage.restore(*args, step, digest)
+
+                def destroy(provider):
+                    return cuts[provider]()
+
+                def train(provider, query):
+                    return call(provider, query, 50)
+
+                if plan.get("exercise") == "training-loss":
+                    record = interrupted.run(
+                        train, destroy, persist, reload, plan["prices"], progress, write
+                    )
+                    write("training.json", record)
+                    summary.update(ranking=record["ranking"], faults=record["interruptions"])
+                    summary["result"] = interrupted.verify(record, reload)
+                else:
+                    record = outage.run(send, train, destroy, persist, reload, progress)
+                    write("traffic.json", record)
+                    summary.update(ranking=record["ranking"], faults=record["failures"])
+                    summary["result"] = outage.verify(record, reload)
             progress("shutting_down", ranking=record["ranking"])
     finally:
         write("shutdown.json", summary)

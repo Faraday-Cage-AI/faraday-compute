@@ -19,6 +19,7 @@ image = (
         "shutil.rmtree('model/.cache',ignore_errors=True); "
         "gpu.base_identity(Path('model'))\" && rm -rf /root/.cache/huggingface"
     )
+    .add_local_file("continuation.py", "/opt/qual/continuation.py", copy=True)
     .add_local_file("replica.py", "/opt/qual/replica.py", copy=True)
     .add_local_dir("adapter", "/opt/qual/adapter", copy=True)
 )

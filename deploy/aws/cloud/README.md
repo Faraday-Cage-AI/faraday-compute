@@ -283,3 +283,13 @@ CodeBuild project named `fc-route-<provider>-<job_id>`, the private dispatch
 status and the provider account. For SageMaker check `fc-batch-<job_id>`.
 Do not restart an ambiguous job. Confirm termination and reconcile provider
 billing first. Every release preserves the claim and receipt history.
+
+### Release verification for a Modal training job
+
+The controller records the unique app ID when the ephemeral job opens. It
+checks that exact app in the configured workspace on success, cancellation
+and errors. A release requires a stopped app with zero tasks. If the ID is
+missing, the description differs, or the provider cannot confirm shutdown,
+the job remains unconfirmed. Preserve its budget reservation and reconcile
+the provider history before another launch. Never use an app name to stop
+a job or mark it released based on local process exit alone.

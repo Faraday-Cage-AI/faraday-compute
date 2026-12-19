@@ -117,6 +117,82 @@ class Dispatch:
         return json.loads(item["Value"])
 
 
+def release_modal(folder, env, app, expected):
+    """Stop only the exact ephemeral app we launched. Observe removal independently."""
+    if not re.fullmatch(r"ap-[a-zA-Z0-9]+", app):
+        raise ValueError("Invalid app identity")
+
+    def run(*args):
+        return subprocess.run(
+            [str(folder / "env/bin/modal"), "app", *args],
+            env=env,
+            timeout=18,
+            check=True,
+            capture_output=True,
+        ).stdout
+
+    requested = False
+    until = time.monotonic() + 75
+    while time.monotonic() < until:
+        try:
+            apps = json.loads(run("list", "--json"))
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
+            time.sleep(2)
+            continue
+        for item in apps:
+            row = {k.lower().replace(" ", "_"): v for k, v in item.items()}
+            if row.get("app_id") != app:
+                continue
+            if row.get("description") != expected:
+                raise RuntimeError("App identity changed")
+            if row["state"] == "stopped" and int(row["tasks"]) == 0:
+                return
+            if not requested and row["state"] not in ("stopped", "stopping"):
+                requested = True
+                try:
+                    run("stop", "--yes", app)
+                except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
+                    # The server may already have accepted the request. Only poll from here.
+                    pass
+        time.sleep(2)
+    raise RuntimeError("Modal termination unconfirmed")
+
+
+def supervise_modal(dispatch, folder, env, py, started):
+    """If launch acknowledgement is lost, keep the hold and forbid a second rental."""
+    cancelled = False
+    try:
+        with subprocess.Popen(
+            [py, "invoke.py"],
+            cwd=folder,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ) as proc:
+            try:
+                while proc.poll() is None:
+                    if dispatch.cancelled() or time.monotonic() - started > 1280:
+                        cancelled = True
+                        break
+                    time.sleep(4)
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(12)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(8)
+    finally:
+        # Also run on corrupt downloads, lost replies, cancellation or ledger outage.
+        app = (folder / "app-id").read_text()
+        release_modal(folder, env, app, "faraday-qualification")
+    if cancelled:
+        raise Cancelled
+    if proc.returncode:
+        raise WorkerFailed
+
+
 def modal_run(dispatch):
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
@@ -170,31 +246,16 @@ def modal_run(dispatch):
         (d / "invoke.py").write_text(
             "import pathlib,modal\nfrom deploy.qualification.modal_job import run_once\n"
             "if __name__=='__main__':\n with modal.enable_output():\n"
-            "  data,_=run_once('balance')\n pathlib.Path('model.tar.gz').write_bytes(data)\n"
+            "  save=lambda app_id:pathlib.Path('app-id').write_text(app_id)\n"
+            "  data,_=run_once('balance',on_start=save)\n"
+            " pathlib.Path('model.tar.gz').write_bytes(data)\n"
         )
         dispatch.check_window(dispatch.route["runtime_s"])
         dispatch.status("Training and reloading on Modal")
         started = time.monotonic()
         # Do not retry a lost remote call. The ephemeral app owns its GPU timeout.
         dispatch.sent = True
-        with subprocess.Popen(
-            [py, "invoke.py"],
-            cwd=tmp,
-            env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        ) as proc:
-            while proc.poll() is None:
-                if dispatch.cancelled() or time.monotonic() - started > 1280:
-                    proc.terminate()
-                    try:
-                        proc.wait(12)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                    raise RuntimeError("Reconcile Modal shutdown")
-                time.sleep(4)
-            if proc.returncode:
-                raise RuntimeError("Unconfirmed Modal run")
+        supervise_modal(dispatch, d, env, py, started)
         data = (d / "model.tar.gz").read_bytes()
         cost = (time.monotonic() - started) * dispatch.route["hourly_usd"] / 3600
         dispatch.put("model.tar.gz", data, IfNoneMatch="*")
