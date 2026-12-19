@@ -233,3 +233,35 @@ def test_external_training_always_confirms_release(monkeypatch, tmp_path, cause)
             check()
     expected = ["terminate"] if cause in ("ledger", "cancel") else []
     assert events == expected + [("ap-ABC", "faraday-qualification")]
+
+
+def test_receipt_needs_release_and_failed_closed_after_last_gpu():
+    sample = dict(
+        at=10,
+        closed=True,
+        sha="9" * 64,
+        order=["modal", "shadeform", "aws"],
+        steps=[4, 8, 12],
+        clients=4,
+        retry_ms=[801, 2133],
+        batches=200,
+        correct=3100,
+        unsafe=90,
+        denied=4,
+    )
+    report = live.loss_receipt(sample, 20)
+    assert report["removal_order"] == sample["order"] and "launch_enabled" not in report
+    for change in [
+        dict(steps=[4, 8, 8]),
+        dict(closed=False),
+        dict(denied=0),
+        dict(denied=True),
+        dict(retry_ms=[1, 10001]),
+        dict(order=["aws"] * 3),
+        dict(sha="fake"),
+        dict(correct=30000),
+        dict(unsafe=101),
+        dict(at=21),
+        dict(clients=1),
+    ]:
+        assert live.loss_receipt(dict(sample, **change), 20) is None

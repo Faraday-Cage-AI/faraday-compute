@@ -36,7 +36,6 @@ image = (
     cpu=4,
     memory=24576,
     timeout=1100,
-    retries=0,
     min_containers=0,
     max_containers=1,
     scaledown_window=2,

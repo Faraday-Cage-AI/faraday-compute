@@ -239,7 +239,7 @@ def comparison(record, *, now=None):
         )
         for r in ranked
     ]
-    return dict(
+    report = dict(
         workload=record["id"],
         measured_at=record["at"],
         evidence_sha256=record["evidence"],
@@ -251,6 +251,55 @@ def comparison(record, *, now=None):
         options=options,
         recovery_seconds=record["gaps"],
     )
+    if "loss" in record:
+        test = loss_receipt(record["loss"], now)
+        if test:
+            report["allocation_loss"] = test
+    return report
+
+
+def loss_receipt(data, now):
+    """Expose only operator-pinned evidence from a closed, independently replayed drill."""
+    try:
+        if (
+            data["closed"] is not True
+            or type(data["at"]) is not int
+            or not 0 <= now - data["at"] <= 7 * 86400
+            or not re.fullmatch("[a-f0-9]{64}", data["sha"])
+            or sorted(data["order"]) != ["aws", "modal", "shadeform"]
+            or type(data["batches"]) is not int
+            or not 1 <= data["batches"] <= 100000
+            or type(data["denied"]) is not int
+            or not 1 <= data["denied"] <= 4
+            or len(data["retry_ms"]) != 2
+            or not all(positive(x) and x < 10000 for x in data["retry_ms"])
+            or data["steps"] != [4, 8, 12]
+            or type(data["clients"]) is not int
+            or data["clients"] != 4
+            or type(data["correct"]) is not int
+            or type(data["unsafe"]) is not int
+            or not 0 <= data["unsafe"] <= data["batches"] * 16 - data["correct"]
+            or data["correct"] < 0
+        ):
+            return None
+        return dict(
+            measured_at=data["at"],
+            evidence_sha256=data["sha"],
+            all_released=True,
+            synthetic_only=True,
+            clients=4,
+            batch_size=16,
+            complete_batches=data["batches"],
+            correct=data["correct"],
+            false_releases=data["unsafe"],
+            rejected_after_last_removal=data["denied"],
+            removal_order=data["order"],
+            interrupted_request_ms=data["retry_ms"],
+            checkpoint_steps=data["steps"],
+            training_scope="Qwen3 4B, final attention value projection, rank 8 LoRA",
+        )
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return None
 
 
 class ConcurrentPool(WarmPool):
