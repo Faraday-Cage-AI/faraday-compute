@@ -2,6 +2,7 @@
 
 import base64
 import io
+import math
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -17,13 +18,13 @@ with pytest.MonkeyPatch.context() as paths:
     from deploy.qualification import outage, replica, replica_pool
 
 
-def make_pool(limit):
+def make_pool(limit, *, clock=time.monotonic):
     policy = live.Requirements("a", "b", 1, 96, 90, 3, 500)
     rows = [
         live.Measurement(p, "gpu", "a", "b", 1, 96, 94, 1, 80, 1, k, 5, True)
         for k, p in enumerate(("aws", "modal", "shadeform"), 1)
     ]
-    return live.ConcurrentPool(policy, rows, wall=lambda: 6, limit=limit)
+    return live.ConcurrentPool(policy, rows, wall=lambda: 6, limit=limit, clock=clock)
 
 
 def request(pool, key, send, ttl=4):
@@ -31,7 +32,7 @@ def request(pool, key, send, ttl=4):
         key,
         [1],
         send,
-        deadline=time.monotonic() + ttl,
+        deadline=pool.clock() + ttl,
         verify=lambda row, answer, k, indices: answer == k,
     )
 
@@ -478,17 +479,21 @@ def test_shadeform_disconnected_cleanup_and_lost_ack(monkeypatch):
 
 
 @pytest.mark.parametrize("during_send", [True, False])
-def test_expiry_without_monitor_scheduling(during_send):
+@pytest.mark.parametrize("start", [55.0, math.nextafter(55.0, 0.0)])
+def test_expiry_without_monitor_scheduling(during_send, start):
     from deploy.aws.cloud import leases
 
-    p = make_pool(1)
-    now = [p.clock()]
-    p.clock = lambda: now[0]
+    # Adding 10 to the float just below 55 rounds up to 65. Subtracting
+    # that start again used to give the transport more than 10 seconds.
+    now = [start]
+    p = make_pool(1, clock=lambda: now[0])
     sent = []
 
     def send(name, key, _, timeout):
         sent.append(name)
-        assert timeout <= 10
+        assert 0 < timeout <= 10
+        if start == 55.0:
+            assert timeout == 10
         now[0] += 10
         return key
 
