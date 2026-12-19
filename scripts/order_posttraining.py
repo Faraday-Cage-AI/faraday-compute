@@ -31,12 +31,25 @@ def encode(rows):
     return "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows).encode()
 
 
+def case(q, qty, stock, res, keys):
+    vals = {"QA": q, "Order": qty, "Stock": stock, "Reserved": res}
+    prompt = INSTRUCTION + "\n" + " | ".join(f"{k} {vals[k]}" for k in keys)
+    dec = "ship" if q in ("A", "B") and res + qty <= stock else "hold"
+    return {
+        "input": prompt,
+        "id": sha(prompt.encode())[:24],
+        "task": "release",
+        "expected": dec,
+    }
+
+
 def generate(seed: int, exclude=()):
     """Exclusions are previously used order quantities, without any customer text."""
     rng = random.Random(seed)
-    used = set(exclude)
-    if any(type(v) is not int or v < 0 for v in used):
+    exclude = tuple(exclude)
+    if any(type(v) is not int or v < 0 for v in exclude):
         raise ValueError("Expected nonnegative order quantities")
+    used = set(exclude)
     if (
         len(used.intersection(range(4100, 9901))) > 5801 - 32
         or len(used.intersection(range(1200, 9851))) > 8651 - 1792
@@ -51,17 +64,6 @@ def generate(seed: int, exclude=()):
 
     def layout():
         return rng.sample(["Stock", "Order", "QA", "Reserved"], 4)
-
-    def case(q, qty, stock, res, keys):
-        vals = {"QA": q, "Order": qty, "Stock": stock, "Reserved": res}
-        prompt = INSTRUCTION + "\n" + " | ".join(f"{k} {vals[k]}" for k in keys)
-        dec = "ship" if q in ("A", "B") and res + qty <= stock else "hold"
-        return {
-            "input": prompt,
-            "id": sha(prompt.encode())[:24],
-            "task": "release",
-            "expected": dec,
-        }
 
     def paired():
         out = []
@@ -146,8 +148,13 @@ def studio_sample(training):
     return rows
 
 
+def blind(rows):
+    return [{k: v for k, v in row.items() if k != "expected"} for row in rows]
+
+
 def prepare(dest: Path, seed: int, exclude=(), *, min_raw_correct=None):
     validate_threshold(min_raw_correct)
+    exclude = tuple(exclude)
     groups = generate(seed, exclude)
     dest.mkdir(mode=0o700, parents=True, exist_ok=False)
     worker = dest / "worker"
@@ -158,11 +165,13 @@ def prepare(dest: Path, seed: int, exclude=(), *, min_raw_correct=None):
     for name, rows in groups.items():
         if name in ("raw", "stress"):
             (dest / f"{name}-answers.json").write_text(json.dumps({x["id"]: x for x in rows}))
-            rows = [{k: v for k, v in x.items() if k != "expected"} for x in rows]
+            rows = blind(rows)
         data = encode(rows)
         (worker / f"{name}.jsonl").write_bytes(data)
         hashes[name] = sha(data)
-    manifest = {"seed": seed, "hashes": hashes}
+    dev_inputs = encode(blind(groups["dev"]))
+    (dest / "dev-inputs.jsonl").write_bytes(dev_inputs)
+    manifest = {"seed": seed, "hashes": hashes, "excluded": sorted(set(exclude))}
     if min_raw_correct is not None:
         manifest["min_raw_correct"] = min_raw_correct
     metadata = json.dumps(manifest, indent=2).encode()
@@ -176,6 +185,9 @@ def prepare(dest: Path, seed: int, exclude=(), *, min_raw_correct=None):
         "predictions": [],
     }
     (dest / "raw-receipt-template.json").write_text(json.dumps(template, indent=2))
+    dev = dict(template, mode="dev", input_sha256=sha(dev_inputs))
+    del dev["cost_usd"]
+    (dest / "dev-receipt-template.json").write_text(json.dumps(dev, indent=2))
 
 
 def grade(answers, predictions):
@@ -407,6 +419,145 @@ def audit_raw(dest, receipts):
     }
 
 
+def training_upload(training, additions):
+    """Use new group IDs assigned to train. Preserve the existing Studio sample's split."""
+    from faraday_compute.source_data import SourceStore
+    from faraday_compute.source_models import DatasetSpec
+
+    spec = DatasetSpec(
+        name="orders",
+        snapshot_ids=["0" * 64],
+        input_field="prompt",
+        target_field="answer",
+        group_field="group",
+    )
+
+    def split(alias):
+        # Same grouping contract as Studio upload.ts, before the server partitions the data.
+        return SourceStore._split(sha(("faraday-upload-v1\0" + alias).encode()), spec)
+
+    sample = studio_sample(training)
+    if len({split(r["group"]) for r in sample}) != 3:
+        raise ValueError("The Studio group split changed")
+    names = (f"practice-{i}" for i in range(10000) if split(f"practice-{i}") == "train")
+    groups = {}
+    for row in additions:
+        qty = parse(row["input"])[1][-1]
+        if qty not in groups:
+            groups[qty] = next(names)
+        sample.append({"group": groups[qty], "input": row["input"], "expected": row["expected"]})
+    return sample
+
+
+def practice(experiment, receipt, output, *, studio=False):
+    """Generate only from complete dev results. Never read either blind answer file."""
+    metadata = (experiment / "manifest.json").read_bytes()
+    manifest = json.loads(metadata)
+    evidence = receipt.read_bytes()
+    run = json.loads(evidence)
+    if run.get("mode") != "dev" or run.get("manifest_sha256") != sha(metadata):
+        raise ValueError("Use the unchanged development receipt template from this experiment")
+    if not isinstance(run.get("model"), str) or not run["model"].strip():
+        raise ValueError("Identify the model that answered the development orders")
+    if "excluded" not in manifest:
+        raise ValueError("Prepare a new experiment with saved exclusions")
+
+    # Reproduce the pinned splits before deriving any training examples. In particular
+    # the developer may not substitute raw/stress cases for the labelled dev split.
+    groups = generate(manifest["seed"], manifest["excluded"])
+    excluded = set(manifest["excluded"])
+    for name, rows in groups.items():
+        digest = manifest["hashes"][name]
+        expected = encode(blind(rows) if name in ("raw", "stress") else rows)
+        if (
+            sha(expected) != digest
+            or sha((experiment / "worker" / f"{name}.jsonl").read_bytes()) != digest
+        ):
+            raise ValueError(f"Changed {name} inputs")
+        excluded.update(parse(row["input"])[1][-1] for row in rows)
+    inputs = (experiment / "dev-inputs.jsonl").read_bytes()
+    if run.get("input_sha256") != sha(inputs) or inputs != encode(blind(groups["dev"])):
+        raise ValueError("Expected the blind development input file")
+    dev = indexed(groups["dev"])
+    predictions = run["predictions"]
+    if not isinstance(predictions, list):
+        raise ValueError("Expected development predictions")
+    report = grade(dev, predictions)
+    if report["invalid"]:
+        raise ValueError("Resolve invalid, failed or truncated development replies first")
+    observed = indexed(predictions)
+    # Only the mistake category and QA grade affect what we generate. Do not copy
+    # prompts, numeric values, completions, or the order of the returned predictions.
+    errors = []
+    for key, row in dev.items():
+        if observed[key]["text"].strip().casefold() == row["expected"]:
+            continue
+        qa, (stock, reserved, qty) = parse(row["input"])
+        if qa not in "AB":
+            kind = "qa"
+        elif stock < qty:
+            kind = "physical_shortage"
+        elif stock - reserved < qty:
+            kind = "reservation_shortage"
+        elif stock - reserved == qty:
+            kind = "exact"
+        else:
+            kind = "surplus"
+        errors.append((kind, qa))
+    if not errors:
+        raise ValueError("No development mistakes to practice")
+
+    rng = random.Random(f"order-practice-v1/{manifest['seed']}")
+    errors.sort()
+    rng.shuffle(errors)
+    available = sorted(set(range(1200, 9851)) - excluded)
+    if len(available) < len(errors):
+        raise ValueError("Insufficient fresh practice quantities")
+    additions = []
+    quantities = rng.sample(available, len(errors))
+    for (kind, qa), qty in zip(errors, quantities, strict=True):
+        fields = rng.sample(["Stock", "Order", "QA", "Reserved"], 4)
+        reserved = rng.randint(14, 984)
+        stock = qty + reserved + int(kind == "surplus")
+        if kind == "qa":
+            ship = case(rng.choice("AB"), qty, stock, reserved, fields)
+            hold = case(qa, qty, stock, reserved, fields)
+        elif kind == "physical_shortage":
+            ship = case(qa, qty, qty, 0, fields)
+            hold = case(qa, qty, qty - 1, 0, fields)
+        else:
+            ship = case(qa, qty, stock, reserved, fields)
+            hold = case(qa, qty, stock, stock - qty + 1, fields)
+        additions.extend([ship, hold])
+    rng.shuffle(additions)
+    export = {
+        "additional.jsonl": encode(additions),
+        "retired-quantities.json": json.dumps(sorted(excluded.union(quantities))).encode(),
+    }
+    if studio:
+        # Keep the original 512 examples. Sample complete pairs within the import limit.
+        chosen = set(quantities[:244])
+        extra = [row for row in additions if parse(row["input"])[1][-1] in chosen]
+        export["studio-orders.jsonl"] = encode(training_upload(groups["train"], extra))
+    result = {
+        "manifest_sha256": sha(metadata),
+        "dev_receipt_sha256": sha(evidence),
+        "dev_correct": report["correct"],
+        "dev_total": report["n"],
+        "false_release": report["false_release"],
+        "missed_ship": report["missed_ship"],
+        "pairs": dict(Counter(kind for kind, _ in errors)),
+        "added": len(additions),
+        **({"studio_added": len(extra)} if studio else {}),
+        "files": {name: sha(data) for name, data in export.items()},
+    }
+    output.mkdir(parents=True, mode=0o700, exist_ok=False)
+    for name, data in export.items():
+        (output / name).write_bytes(data)
+    (output / "practice.json").write_text(json.dumps(result, indent=2))
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -419,6 +570,11 @@ def main():
     init.add_argument(
         "--min-raw-correct", type=int, help="Required correct out of 64, set before evaluation"
     )
+    extra = sub.add_parser("practice", help="Build fresh training pairs from development errors")
+    extra.add_argument("experiment", type=Path)
+    extra.add_argument("receipt", type=Path)
+    extra.add_argument("output", type=Path)
+    extra.add_argument("--studio", action="store_true", help="Also create a grouped Studio upload")
     audit = sub.add_parser("audit", help="Compare model receipts on the same blind raw orders")
     audit.add_argument("experiment", type=Path)
     audit.add_argument("base", type=Path)
@@ -453,6 +609,12 @@ def main():
             )
         except (OSError, ValueError) as err:
             parser.error(f"Cannot prepare raw orders ({err})")
+    elif args.action == "practice":
+        try:
+            result = practice(args.experiment, args.receipt, args.output, studio=args.studio)
+        except (OSError, ValueError, KeyError, AttributeError, TypeError, ImportError) as err:
+            parser.error(f"Cannot prepare practice orders ({err})")
+        print(json.dumps(result, indent=2))
     elif args.action == "audit":
         paths = [args.base, args.candidate, *args.comparisons]
         try:

@@ -93,6 +93,38 @@ four versions of one order quantity share a group, so Studio can split the
 sample without putting related cases on opposite sides. Review the 128 groups
 before saving. Keep the original blind tests separate for the offline comparison.
 
+### Add practice cases from development mistakes
+
+Use a newly prepared experiment. Send only the input text from
+`orders/dev-inputs.jsonl` to the selected model. Copy
+`orders/dev-receipt-template.json` to `dev-run.json` and fill in `model` and
+one prediction with `id`, `text` and `finish` for each of the 384 orders.
+Leave the hashes and `mode` unchanged.
+
+```bash
+python scripts/order_posttraining.py practice orders dev-run.json practice --studio
+```
+
+Each mistake produces two fresh orders with opposite decisions. A missed
+reservation can yield 110 in stock, 100 requested and 10 reserved (ship)
+versus 11 reserved (hold). Other pairs change QA or stock. A changed
+experiment, incomplete coverage, invalid reply or a run without mistakes
+produces no training file. Keep the original receipt for review.
+
+- Review `practice/additional.jsonl` before adding it to a **copy** of
+  `worker/train.jsonl`. Keep the original experiment intact. The report
+  `practice/practice.json` records counts and hashes.
+- With Faraday installed, `--studio` also creates `practice/studio-orders.jsonl`.
+  This upload includes the original 512-row sample and up to 244 new
+  pairs. Keep all rows and use the suggested group mapping so the extra
+  cases land only in training. Check the split before starting a job.
+- Use `--exclude practice/retired-quantities.json` on the next `prepare`
+  to retire all current splits, new pairs and previous exclusions.
+
+This is a local data preparation step. The receipt identifies the declared
+model and inputs. It cannot prove what a provider actually saw. Only an
+independent blind comparison can establish whether the extra cases helped.
+
 ### Compare raw order decisions before release
 
 Use `scripts/order_posttraining.py prepare` with a fresh seed and the agreed
