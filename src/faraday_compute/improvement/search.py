@@ -31,14 +31,31 @@ class Measurement:
         )
 
 
-def compare(reference, candidate, limit):
+def gained(base: Score, candidate: Score, reduction: int | None):
+    """A tie can win only on both clocks with the same paired successes."""
+    if base.total != candidate.total:
+        raise ValueError("Inconsistent comparison")
+    if candidate.correct != base.correct:
+        return candidate.correct > base.correct
+    if not reduction or not base.correct:
+        return False
+    return all(
+        before > 0 and after > 0 and after * 100 <= before * (100 - reduction)
+        for before, after in (
+            (base.p95_ms, candidate.p95_ms),
+            (base.elapsed_ms, candidate.elapsed_ms),
+        )
+    )
+
+
+def compare(reference, candidate, limit, reduction=None):
     regressions = sum(
         before and not after
         for before, after in zip(reference.passed, candidate.passed, strict=True)
     )
     if regressions:
         return "regression", regressions
-    if candidate.score.correct <= reference.score.correct:
+    if not gained(reference.score, candidate.score, reduction):
         return "no_gain", 0
     if limit is not None and candidate.score.p95_ms > limit:
         return "too_slow", 0
@@ -84,7 +101,7 @@ def optimize(run: Run, runner, save):
         save(run)
 
     for number in range(first, plan.trials + 1):
-        if best and all(best.passed):
+        if best and all(best.passed) and plan.min_latency_reduction_pct is None:
             run.stop = "perfect"
             break
         if stalled >= plan.patience:
@@ -93,6 +110,15 @@ def optimize(run: Run, runner, save):
         info, settings = {}, None
         if number:
             options = [plan.start] if number == 1 else neighbors(plan, center)
+            if number > 1 and best and all(best.passed) and plan.min_latency_reduction_pct:
+                # With perfect accuracy try less adapter work before larger ranks.
+                options = sorted(
+                    options,
+                    key=lambda option: (
+                        option.lora_rank >= center.lora_rank,
+                        abs(option.lora_rank - center.lora_rank),
+                    ),
+                )
             settings = next((item for item in options if item.model_dump_json() not in tried), None)
             if settings is None:
                 run.stop = "exhausted"
@@ -119,7 +145,11 @@ def optimize(run: Run, runner, save):
         result = runner.measure(number, confirmation=False)
         if result.required or result.score.total != plan.search_count:
             raise ValueError("Incomplete search")
-        verdict, losses = compare(best, result, plan.max_p95_ms) if best else ("baseline", 0)
+        verdict, losses = (
+            compare(best, result, plan.max_p95_ms, plan.min_latency_reduction_pct)
+            if best
+            else ("baseline", 0)
+        )
         run.history.append(
             Trial(
                 number=number,
@@ -157,7 +187,7 @@ def optimize(run: Run, runner, save):
             raise ValueError("Incomplete required checks")
         if original.score.total != plan.confirmation_count:
             raise ValueError("Incomplete confirmation")
-        verdict, losses = compare(original, winner, plan.max_p95_ms)
+        verdict, losses = compare(original, winner, plan.max_p95_ms, plan.min_latency_reduction_pct)
         if (
             verdict == "improved"
             and 100 * winner.score.correct < plan.min_accuracy_pct * winner.score.total

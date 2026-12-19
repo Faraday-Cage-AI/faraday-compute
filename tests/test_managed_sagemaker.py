@@ -3280,3 +3280,73 @@ def test_late_upload_rejects_changed_authority(aws_managed, monkeypatch, change)
         recover_upload(runs, ident, **options)
     assert runs.journal.get(ident)["phase"] == "failed"
     assert not any(n == "create_endpoint" for n, _ in cloud.calls)
+
+
+def test_aws_staging_and_recovery_refuse_other_tenants_before_io(aws_managed):
+    runs, backend, cloud, _ = aws_managed
+    run = staged(aws_managed)
+    foreign = {**run, "tenant": runs.profile.tenant + "-east"}
+    old_calls = list(cloud.calls)
+    with pytest.raises(Conflict, match="workspace"):
+        backend.contracts(foreign, "training", run["result"]["training_deadline"], None)
+    with pytest.raises(Conflict, match="workspace"):
+        backend.candidate_url(foreign)
+    contract = backend.storage.inputs(run)
+    contract["files"][-1]["key"] = f"{backend.aws.prefix}/{foreign['tenant']}/models/foreign"
+    with pytest.raises(Conflict, match="workspace"):
+        backend.storage.ensure_inputs(contract)
+    assert cloud.calls == old_calls
+
+    receipt = runs.controller.dispatch(run, "training", run["result"]["training_deadline"])
+    old_calls = list(cloud.calls)
+    for fn in (backend.observe, backend.remove):
+        with pytest.raises(Conflict, match="outside this run"):
+            fn(uuid4().hex, "training", receipt)
+        with pytest.raises(Conflict, match="outside this run"):
+            fn(run["id"], "candidate", receipt)
+        altered = copy.deepcopy(receipt)
+        altered["request"]["Tags"][1]["Value"] = foreign["tenant"]
+        with pytest.raises(Conflict, match="contract"):
+            fn(run["id"], "training", altered)
+    with pytest.raises(Conflict, match="contract"):
+        backend.ensure(contract, allow_create=True)
+    # The same provider, role and receipt cannot be polled through another tenant's journal.
+    journal = backend.runs.journal
+    other = type(journal)(runs.store, foreign["tenant"])
+    replacement = copy.copy(runs)
+    replacement.journal = other
+    isolated = SageMakerBackend(replacement, Session(cloud))
+    with pytest.raises(Conflict, match="workspace"):
+        isolated.observe(run["id"], "training", receipt)
+    assert cloud.calls == old_calls
+
+
+def test_aws_role_documents_scope_listing_and_resource_use(aws_managed):
+    from faraday_compute.managed_sagemaker_policy import policies
+
+    runs, backend, _, _ = aws_managed
+    policy = policies(runs.profile)
+    for role in ("workload", "execution"):
+        (statement,) = [s for s in policy[role]["Statement"] if "s3:ListBucket" in s["Action"]]
+        assert statement["Condition"] == {
+            "StringLike": {"s3:prefix": f"{backend.aws.prefix}/{runs.profile.tenant}/*"},
+            "StringEquals": {"s3:ResourceAccount": backend.aws.account_id},
+        }
+    for role in ("workload", "cleanup"):
+        for rule in policy[role]["Statement"]:
+            for action in rule["Action"]:
+                if action.startswith(("sagemaker:Delete", "sagemaker:Invoke", "sagemaker:Stop")):
+                    assert rule["Condition"]["StringEquals"] == {
+                        "aws:ResourceTag/faraday.compute/tenant": runs.profile.tenant
+                    }
+                if action == "sagemaker:AddTags":
+                    assert set(rule["Condition"]["StringEquals"]["sagemaker:TaggingAction"]) == {
+                        "CreateModel",
+                        "CreateTrainingJob",
+                        "CreateEndpoint",
+                        "CreateEndpointConfig",
+                    }
+    with pytest.raises(ValueError, match="distinct workload"):
+        type(backend.aws).model_validate(
+            {**backend.aws.model_dump(), "execution_role_arn": backend.aws.cleanup_role_arn}
+        )

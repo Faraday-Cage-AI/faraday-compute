@@ -23,7 +23,11 @@ def test_real_lora_search_and_rl_on_grouped_drafts(tmp_path, monkeypatch, offlin
     assert set(items) == {"sft", "dpo", "grpo", "reward", "sft_env", "grpo_env"}
     for method, draft in items.items():
         request = Request(
-            draft_id=draft["id"], draft_digest=draft["digest"], trials=2, min_accuracy_pct=80
+            draft_id=draft["id"],
+            draft_digest=draft["digest"],
+            trials=2,
+            min_accuracy_pct=80,
+            min_latency_reduction_pct=20 if method == "sft" else None,
         )
         inputs = resolve(drafts, request)
         workflow = method.endswith("_env")
@@ -51,6 +55,8 @@ def test_real_lora_search_and_rl_on_grouped_drafts(tmp_path, monkeypatch, offlin
                 assert t.score.total == inputs.plan.search_count and t.score.p95_ms > 0
         if method == "sft":
             assert run.plan.required_count == 2
+            assert run.plan.min_latency_reduction_pct == 20
+            assert len(run.history) == 3
             assert "priority" not in run.model_dump_json()
             if run.confirmation:
                 assert run.confirmation.required.total == 2

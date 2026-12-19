@@ -143,6 +143,9 @@ class SageMakerCompute(StrictModel):
             for value in (self.workload_role_arn, self.execution_role_arn, self.cleanup_role_arn)
         ):
             raise ValueError("AWS roles must belong to the configured account")
+        roles = (self.workload_role_arn, self.execution_role_arn, self.cleanup_role_arn)
+        if len({role.rsplit("/", 1)[-1].casefold() for role in roles}) != len(roles):
+            raise ValueError("Use distinct workload, execution and cleanup roles")
         if len(set(self.instance_types)) != len(self.instance_types):
             raise ValueError("GPU instance preferences must be distinct")
         if not self.serving_image.startswith(

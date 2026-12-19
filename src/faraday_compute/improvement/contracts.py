@@ -23,6 +23,9 @@ class Request(StrictModel):
     trials: int = Field(default=3, strict=True, ge=2, le=12)
     patience: int = Field(default=3, strict=True, ge=1, le=12)
     min_accuracy_pct: int = Field(default=0, strict=True, ge=0, le=100)
+    min_latency_reduction_pct: int | None = Field(
+        default=None, strict=True, ge=1, le=99, exclude_if=lambda v: v is None
+    )
     max_p95_ms: int | None = Field(default=None, strict=True, ge=1, le=3600000)
 
 

@@ -20,7 +20,7 @@ from faraday_compute.improvement.contracts import (
     Run,
     Start,
 )
-from faraday_compute.improvement.inputs import resolve
+from faraday_compute.improvement.inputs import plan_digest, resolve
 from faraday_compute.improvement.report import report
 from faraday_compute.improvement.search import optimize
 from faraday_compute.improvement.worker import write
@@ -278,11 +278,14 @@ def test_history_is_read_only_and_scoped_to_the_saved_revision(
     service = Improvements(drafts)
     p = resolve(drafts, req).plan
 
+    ids = {}
+
     def seed(number, **changes):
-        run_id = f"{number:064x}"
+        modified = p.model_copy(update=dict(min_accuracy_pct=number, **changes))
+        run_id = ids[number] = plan_digest(modified)
         directory = service.root / run_id
         directory.mkdir(parents=True)
-        write(directory, Run(plan=p.model_copy(update=dict(run_id=run_id, **changes))))
+        write(directory, Run(plan=modified.model_copy(update={"run_id": run_id})))
         (directory / "approval.json").write_text(
             json.dumps({"at": f"2026-10-21T00:00:{number:02d}+00:00", "actor": "canary"})
         )
@@ -309,6 +312,6 @@ def test_history_is_read_only_and_scoped_to_the_saved_revision(
 
     data = asyncio.run(query())
     assert data["has_older_runs"] and len(data["runs"]) == 30
-    assert data["latest_run_id"] == f"{30:064x}"
-    assert [r["run_id"] for r in data["runs"]] == [f"{i:064x}" for i in range(30, 0, -1)]
+    assert data["latest_run_id"] == ids[30]
+    assert [r["run_id"] for r in data["runs"]] == [ids[i] for i in range(30, 0, -1)]
     assert "canary" not in json.dumps(data)
