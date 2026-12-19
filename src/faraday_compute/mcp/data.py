@@ -1,31 +1,24 @@
 """Project pasted rows locally and keep the exact reviewed projection until save."""
 
-import csv
-import io
-from typing import Literal
 from uuid import UUID
 
 from pydantic import Field, StrictBool, TypeAdapter
 
 from .. import cpu_trial
 from ..compute_policy import cloud_only
-from ..connectors import strict_json
 from ..learning_models import Actor, Contract, Digest, Name
-from ..models import StrictModel
 from ..record_practice import practice_examples
 from ..reviewed_uploads import (
-    CONTACT,
-    CONTROL,
-    MARKER,
     MAX_UPLOAD,
     Example,
     ReviewedUpload,
     check_examples,
     partition,
+    structured,
 )
-from ..source_data import encode, normalize, sha
+from ..source_data import encode, sha
 from ..synthetic_examples import synthetic_examples
-from ..trace_redaction import redact
+from .intake import project
 from .operator import Page, Problem, fields
 
 SUMMARY = "id kind name project counts group_counts evidence_kind metric dataset_id"
@@ -36,21 +29,6 @@ class WorkspacePage(Page):
         default=None,
         description="Pass the first inventory with next_offset to detect changes to saved data.",
     )
-
-
-class Paste(StrictModel):
-    content: str = Field(min_length=1, max_length=1048576)
-    format: Literal["csv", "tsv", "json", "jsonl"]
-    evidence_kind: Literal["synthetic", "customer"]
-    clean: StrictBool = Field(
-        default=False,
-        description="Skip incomplete and duplicate records, exclude every conflicting group. "
-        "Review one-based excluded record numbers (header omitted) before saving.",
-    )
-    group_column: str = "id"
-    prompt_column: str = "prompt"
-    answer_column: str = "answer"
-    rejected_column: str | None = None
 
 
 class Review(Page):
@@ -84,86 +62,6 @@ class Retain(Dataset):
     approve_retained_copy: StrictBool
 
 
-def records(args):
-    text = args.content.removeprefix("\ufeff")
-    if len(text.encode()) > 1048576:
-        raise Problem("Paste at most 1 MiB.")
-    if args.format == "json":
-        rows = strict_json(text)
-        if not isinstance(rows, list):
-            raise Problem("Use a JSON array of objects.")
-        yield from rows
-    elif args.format == "jsonl":
-        for line in io.StringIO(text):
-            if line.strip():
-                yield strict_json(line)
-    else:
-        delimiter = "," if args.format == "csv" else "\t"
-        reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
-        names = [key.strip() for key in next(reader, [])]
-        if not all(names) or len(set(names)) != len(names):
-            raise Problem("Use distinct, nonempty column names.")
-        for row in reader:
-            if row:
-                yield dict(zip(names, row, strict=True))
-
-
-def project(args):
-    columns = {
-        "group": args.group_column,
-        "prompt": args.prompt_column,
-        "answer": args.answer_column,
-    }
-    if args.rejected_column is not None:
-        columns["rejected"] = args.rejected_column
-    if not all(columns.values()) or len(set(columns.values())) != len(columns):
-        raise Problem("Map distinct, nonempty columns.")
-    buckets = {}
-    excluded = {"incomplete": [], "duplicate": [], "conflicting": []}
-    for index, record in enumerate(records(args), 1):
-        if index > 1000 or not isinstance(record, dict):
-            raise Problem("Paste at most 1,000 records, each an object or table row.")
-        row = {}
-        for field, key in columns.items():
-            value = record.get(key)
-            if args.clean and (value is None or (isinstance(value, str) and not value.strip())):
-                continue
-            if not isinstance(value, str | int | float) or isinstance(value, bool):
-                raise Problem(f"Check the {field} mapping on record {index}.")
-            text = str(value).strip()
-            if (
-                not text
-                or CONTROL.search(text)
-                or CONTACT.search(text)
-                or MARKER in text
-                or redact(text)[1]
-            ):
-                raise Problem(f"Check record {index} for missing, private or unsupported content.")
-            row[field] = text
-        if len(row) != len(columns):
-            excluded["incomplete"].append(index)
-            continue
-        # Match Studio's projectRows. Never keep the original group or unmapped columns.
-        row["group"] = sha(("faraday-upload-v1\0" + row["group"]).encode())
-        buckets.setdefault(normalize(row["prompt"]), []).append(Example(row=index, **row))
-    rows = []
-    for batch in buckets.values():
-        first = batch[0]
-        if len(batch) > 1 and not args.clean:
-            raise Problem("Provide distinct prompts and at least three independent groups.")
-        if any(
-            (r.group, r.answer, r.rejected) != (first.group, first.answer, first.rejected)
-            for r in batch[1:]
-        ):
-            excluded["conflicting"].extend(r.row for r in batch)
-            continue
-        rows.append(first)
-        excluded["duplicate"].extend(r.row for r in batch[1:])
-    if len({r.group for r in rows}) < 3:
-        raise Problem("Provide distinct prompts and at least three independent groups.")
-    return rows, {k: sorted(v) for k, v in excluded.items()}
-
-
 def page(op, args):
     preview = op.review("data", args.preview_id)
     rows = preview["rows"]
@@ -176,21 +74,36 @@ def page(op, args):
     return {
         **fields(
             preview,
-            "recipe version evidence_kind edge_cases labels metric model_requests excluded_records",
+            "recipe version evidence_kind edge_cases labels metric model_requests "
+            "excluded_records mapping",
         ),
         "preview_id": str(args.preview_id),
         "count": len(rows),
         "groups": len({r.group for r in rows}),
         "pairs": rows[0].rejected is not None,
+        "recommendation": {
+            "method": "dpo" if rows[0].rejected is not None else "sft",
+            "reason": "preference_pairs" if rows[0].rejected is not None else "approved_answers",
+            "adapter": "lora",
+        },
         "rows": [r.model_dump(exclude_none=True) for r in selection["items"]],
         "next_offset": selection["next_offset"],
     }
 
 
 async def preview_paste(op, args):
-    """Map sanitized pasted data locally. Only mapped fields are previewed. Never paste secrets."""
-    rows, excluded = project(args)
-    preview = {"rows": rows, "evidence_kind": args.evidence_kind}
+    """Preview sanitized rows locally. With clean=true infer columns, chat targets and method.
+    Supply extra_columns for structured inputs. Never paste secrets. Only use approved text.
+    Data recommendations describe the rows. Check training_catalog before quoting method auto.
+    """
+    rows, excluded, mapping = project(args)
+    preview = {
+        "rows": rows,
+        "evidence_kind": args.evidence_kind,
+        "mapping": mapping,
+        "metric": "json_match" if all(structured(r.answer) for r in rows) else "exact_match",
+        "model_requests": 0,
+    }
     if args.clean:
         preview["excluded_records"] = excluded
     identifier = op.remember("data", preview)
@@ -208,8 +121,8 @@ async def preview_synthetic(op, args):
     if args.input_format == "worksheet":
         body.pop("input_format")  # Default, also supported by earlier operators.
     preview = await op.request("data/synthetic-examples", body)
-    if args.input_format == "json" and encode(preview) != encode(synthetic_examples(args)):
-        raise Problem("The JSON practice cases did not match the approved recipe.")
+    if encode(preview) != encode(synthetic_examples(args)):
+        raise Problem("The practice cases did not match the approved recipe.")
     rows = TypeAdapter(list[Example]).validate_python(preview["rows"])
     if len(rows) != args.count or preview["evidence_kind"] != "synthetic":
         raise Problem("Unexpected generator response.")

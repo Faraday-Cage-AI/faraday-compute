@@ -382,3 +382,88 @@ def test_order_quantities_never_become_ids_and_reservations_are_rechecked(
         assert updated
         assert not {v["prompt"] for v in updated} & {v["prompt"] for v in choices[:3]}
         assert c.post(path(changed), json=approval).status_code == 409
+
+
+def test_auto_selects_only_from_training_and_saves_the_reviewed_recipe(
+    settings,
+    aws_managed,  # noqa: F811
+):
+    runs, _, cloud, _ = aws_managed
+    configure(runs, company=False)
+    with client_for(settings) as c:
+        c.app.state.managed_runs = runs
+        body = stock()
+
+        def preview():
+            parent = c.post(URL, json=body).json()["dataset"]
+            url = path(parent)
+            result = c.post(url + "/preview", json={"recipe": "auto", "limit": 5})
+            assert result.status_code == 200, result.text
+            return parent, result.json()
+
+        parent, first = preview()
+        assert first["recipe"] == "boundary-v1"
+        assert first["evidence_kind"] == "synthetic"
+        assert len(first["variants"]) == 5
+        assert (
+            first
+            == c.post(path(parent) + "/preview", json={"recipe": "boundary-v1", "limit": 5}).json()
+        )
+        assert c.post(path(parent), json=approve(first["variants"], "auto")).status_code == 422
+        saved = c.post(path(parent), json=approve(first["variants"], first["recipe"])).json()[
+            "dataset"
+        ]
+        assert saved["training_variants"]["recipe"] == first["recipe"]
+        for split, digest in first["holdout_sha256"].items():
+            name = f"{split}.eval.jsonl"
+            assert digest == saved["files"][name] == parent["files"][name]
+
+        root = settings.data_dir / settings.tenant / "sources" / "datasets" / parent["id"]
+        withheld = {
+            r["input"] for split in ("dev", "test") for r in read(root, f"{split}.eval.jsonl")
+        }
+        for row in body["rows"]:
+            if row["prompt"] in withheld:
+                row["answer"] = "unavailable-for-learning"
+        _, repeat = preview()
+        assert repeat["recipe"] == first["recipe"]
+        assert repeat["rule"] == first["rule"]
+        assert "unavailable-for-learning" not in str(repeat)
+        assert sorted((r["prompt"], r["answer"]) for r in repeat["variants"]) == sorted(
+            (r["prompt"], r["answer"]) for r in first["variants"]
+        )
+        # An actual exception in training prevents invented labels. Only formatting can change.
+        example = first["variants"][0]
+        next(row for row in body["rows"] if row["prompt"] == example["original"])["answer"] = (
+            example["answer"]
+        )
+        _, changed = preview()
+        assert changed["recipe"] == "format-v1" and "rule" not in changed
+        assert len(changed["variants"]) == 5
+        assert all(row["answer"] == row["original_answer"] for row in changed["variants"])
+        assert not any(method.startswith("create_") for method, _ in cloud.calls)
+
+
+def test_numeric_json_variants_preserve_field_types_and_refuse_lossy_inputs():
+    from faraday_compute.decision_boundaries import find_boundary, flat_record
+    from faraday_compute.training_variants import _input_key
+
+    assert _input_key('{"units":10,"stock":"200"}') == _input_key('{"stock":200,"units":"10"}')
+    assert _input_key('{"units":10}') != _input_key('{"units":"010"}')
+    prompt = '{"units":42,"part_id":9007199254740993,"lot":"001"}'
+    assert alternate_format(prompt) == 'lot = "001"\npart_id = 9007199254740993\nunits = 42'
+    for scalar in ("-0", "0.1", "1e5", "true", "null"):
+        assert flat_record('{"units":' + scalar + "}") is None
+    records = [
+        {"units": x, "requested": y, "part_id": 9007199254740993}
+        for x, y in [(1, 2), (1, 5), (2, 5), (2, 2), (5, 2), (5, 1)]
+    ]
+    groups = list("abcdef")
+    labels = ["hold"] * 3 + ["ship"] * 3
+    rule = find_boundary(records, labels, groups)
+    assert rule
+    changed, answer = rule.cross(records[0], "hold")
+    assert answer == "ship"
+    assert json.loads(changed) == {"units": 1, "requested": 1, "part_id": 9007199254740993}
+    records[0]["requested"] = "2"
+    assert find_boundary(records, labels, groups) is None

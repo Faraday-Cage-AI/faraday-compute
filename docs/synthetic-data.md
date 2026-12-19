@@ -94,6 +94,22 @@ The API can return up to 10,000 distinct rows for one recipe across multiple req
 
 Preview is stateless. The generator calculates labels and checks uniqueness without dispatching inference. Edits and exclusions can reduce the final count. Use real, independently reviewed cases to measure production quality. Scores on these rule-based synthetic tasks alone do not measure business performance.
 
+### Start from an export
+
+Open the upload preview to inspect field choices, duplicates, missing values
+and conflicting labels. For an unfamiliar export, **Suggest columns with a model**
+is available with a configured, funded endpoint. Check the column names and
+reservation before authorizing one request. It sends headers and counts only.
+Review the proposed fields before applying them. Local cleanup and the training
+variant preview require zero model requests.
+
+Auto uses training rows to look for a consistent numeric decision rule or a
+supported reservation rule. Check every proposed label, especially near a
+threshold. Without a supported rule, it varies input formatting and preserves the
+answer. It cannot supply ground truth for unlabeled data. Preference pairs stay
+separate. An [MCP client](workspace-mcp.md#prepare-an-export-with-an-agent)
+can run the same review with an approved export.
+
 To augment an existing eligible SFT dataset, open it in **Data → Datasets** and choose **Max new examples** before **Preview examples**. Send the same optional `limit` (1–1,000) to `POST /v1/data/datasets/{id}/training-variants/preview` and `POST /v1/data/datasets/{id}/training-variants` along with the recipe and selected IDs for the second call. This is a ceiling. The available training rows, duplicate checks and total capacity can leave fewer candidates. The original development and test sets stay fixed.
 
 ## Reproduce it through the API
