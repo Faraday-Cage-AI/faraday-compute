@@ -5,7 +5,7 @@ from math import ceil
 from statistics import median
 
 from ..workflow_training import NoRewardSignalError
-from .contracts import Confirmation, Knobs, Run, Score, Trial
+from .contracts import MAX_LOSSES, Confirmation, Knobs, LostCase, Run, Score, Trial
 
 
 @dataclass(frozen=True)
@@ -13,6 +13,7 @@ class Measurement:
     passed: tuple[bool, ...]
     score: Score
     required: Score | None = None
+    failures: tuple[LostCase, ...] = ()
 
     @classmethod
     def collect(cls, passed, times):
@@ -42,6 +43,19 @@ def compare(reference, candidate, limit):
     if limit is not None and candidate.score.p95_ms > limit:
         return "too_slow", 0
     return "improved", 0
+
+
+def lost_cases(plan, reference, candidate, regressions):
+    if not regressions or plan.evidence_kind != "synthetic":
+        return None
+    failures = {f.position: f for f in candidate.failures}
+    sample = []
+    for i, (before, after) in enumerate(zip(reference.passed, candidate.passed, strict=True), 1):
+        if before and not after:
+            sample.append(failures.get(i) or LostCase(position=i, reason="lost_pass"))
+            if len(sample) == MAX_LOSSES:
+                break
+    return sample
 
 
 def neighbors(plan, center):
@@ -114,6 +128,7 @@ def optimize(run: Run, runner, save):
                 score=result.score,
                 decision=verdict,
                 regressions=losses,
+                losses=lost_cases(plan, best, result, losses),
                 **info,
             )
         )
@@ -160,6 +175,7 @@ def optimize(run: Run, runner, save):
             baseline=original.score,
             candidate=winner.score,
             regressions=losses,
+            losses=lost_cases(plan, original, winner, losses),
             decision=verdict,
         )
         if verdict == "improved":

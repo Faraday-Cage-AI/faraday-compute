@@ -778,6 +778,13 @@ test. The Mac dataset-only connection does not expose the training tools.
 
 ## Test a recommended checkpoint
 
+For an earlier experiment, call `improvement_drafts` with `draft_id` to get
+the 30 most recent runs of that revision. Open the selected `run_id` with
+`improvement_status`. Report any `diagnosis` with its proposed change,
+estimate basis and stop condition. Match `case_refs` by both stage and position.
+If `status_issue` is `aws_unconfirmed` or `aws_access_required`, the worker
+may still be running. Recheck the same ID and never repeat the start call.
+
 On a configured [Auto improve](auto-improve.md) operator, use the same
 `compute_target` throughout. Use the full operator connection for these tools.
 The private Mac dataset connection has a smaller tool list.

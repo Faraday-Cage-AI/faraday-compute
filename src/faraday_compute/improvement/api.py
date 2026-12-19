@@ -1,16 +1,19 @@
 """Run an exact reviewed draft on the local worker or a pinned AWS dispatcher."""
 
 import fcntl
+import json
 import os
 import signal
 import subprocess
 import sys
+from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from threading import Thread
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 from fastapi import Request as HTTPRequest
 
 from ..compute_policy import require_local_compute
@@ -18,13 +21,27 @@ from ..learning_models import Digest
 from ..source_data import encode
 from ..store import Conflict, now
 from . import dispatch
-from .contracts import Request, ReviewPlan, Run, RunStatus, Start
+from .contracts import CaseReference, Request, ReviewPlan, Run, RunStatus, Start
 from .final import FinalTests, TestApproval
 from .inputs import profiles, resolve
 from .options import SourceQuery, options, selected_profile
 from .predict import CheckpointApproval, CheckpointPredictions, PredictionRequest
 from .report import report
 from .worker import fail, write
+
+
+class StartRejected(Conflict):
+    """Preflight refused this request before it could create a job."""
+
+
+@contextmanager
+def preflight():
+    # Scope this narrowly. A conflict while reconciling an existing job or
+    # after recording the intent must never make a paid start retryable.
+    try:
+        yield
+    except Conflict as exc:
+        raise StartRejected(str(exc)) from exc
 
 
 def environment():
@@ -132,18 +149,34 @@ class Improvements:
     def describe(self, run, synthetic_only, *, explain, coverage):
         # Never re-dispatch, re-read training data on every poll, or derive evidence
         # from a newer draft. Old runs must remain readable after the source expires.
+        lost = {("search", item.position) for row in run.history for item in row.losses or []}
+        if run.confirmation:
+            lost.update(("confirmation", x.position) for x in run.confirmation.losses or [])
         if (
             (coverage or explain)
-            and run.plan.order_balance
+            and (run.plan.order_balance or lost)
             and run.state in {"kept", "recommended"}
         ):
             request = Request.model_validate(run.plan.model_dump(include=set(Request.model_fields)))
             try:
                 inputs = self.inputs(request, synthetic_only)
-            except (KeyError, OSError, ValueError):
-                inputs = None
-            if inputs and inputs.plan == run.plan and inputs.order_coverage:
-                run = RunStatus(**run.model_dump(), order_coverage=inputs.order_coverage)
+                if inputs.plan == run.plan:
+                    refs = [
+                        CaseReference(
+                            stage=stage,
+                            position=position,
+                            case_id=getattr(inputs, stage)[position - 1]["id"],
+                        )
+                        for stage, position in sorted(lost)
+                    ]
+                    run = RunStatus(
+                        **run.model_dump(),
+                        order_coverage=inputs.order_coverage,
+                        case_refs=refs or None,
+                    )
+            except (KeyError, IndexError, OSError, ValueError):
+                # History stays readable. Never display unverified case IDs.
+                pass
         return report(run) if explain else run
 
     def plan(self, request, synthetic_only, *, coverage=False):
@@ -155,23 +188,26 @@ class Improvements:
         return inputs.plan
 
     def start(self, body, synthetic_only, actor, *, persist_intent=None):
-        inputs = self.inputs(body.request, synthetic_only)
-        plan = inputs.plan
-        if not plan.aws:
-            require_local_compute()
-        if body.approved_run_id != plan.run_id or body.approved_hold_cents != (
-            plan.aws.hold_cents if plan.aws else None
-        ):
-            raise Conflict("Review the updated improvement plan")
+        with preflight():
+            inputs = self.inputs(body.request, synthetic_only)
+            plan = inputs.plan
+            if not plan.aws:
+                require_local_compute()
+            if body.approved_run_id != plan.run_id or body.approved_hold_cents != (
+                plan.aws.hold_cents if plan.aws else None
+            ):
+                raise Conflict("Review the updated improvement plan")
         directory = self.root / plan.run_id
         if directory.exists():
             return self.status(plan.run_id)
-        lock = self.lock(aws=plan.aws is not None)
+        with preflight():
+            lock = self.lock(aws=plan.aws is not None)
         try:
             if directory.exists():
                 return read(directory)
-            if self.plan(body.request, synthetic_only) != plan:
-                raise Conflict("The improvement plan changed")
+            with preflight():
+                if self.plan(body.request, synthetic_only) != plan:
+                    raise Conflict("The improvement plan changed")
             directory.mkdir(mode=0o700)
             run = Run(plan=plan)
             if plan.aws:
@@ -220,7 +256,40 @@ class Improvements:
             if lock:
                 lock.close()
 
-    def catalog(self, synthetic_only, draft_id=None):
+    def history(self, draft):
+        """Index only this exact revision. Reading the list never contacts a worker."""
+        records = []
+        if self.root.exists():
+            for directory in self.root.iterdir():
+                if len(directory.name) != 64 or directory.is_symlink() or not directory.is_dir():
+                    continue
+                try:
+                    run = read(directory)
+                    plan = run.plan
+                    if (
+                        str(plan.draft_id) != str(draft["id"])
+                        or plan.draft_digest != draft["digest"]
+                        or plan.source_id != draft["source"]["id"]
+                    ):
+                        continue
+                    at = datetime.fromisoformat(
+                        json.loads((directory / "approval.json").read_bytes())["at"]
+                    )
+                except (OSError, KeyError, TypeError, ValueError):
+                    continue
+                records.append(
+                    dict(
+                        run_id=plan.run_id,
+                        at=at.isoformat(),
+                        state=run.state,
+                        trials=plan.trials,
+                        min_accuracy_pct=plan.min_accuracy_pct,
+                    )
+                )
+        records.sort(key=lambda r: r["at"], reverse=True)
+        return {"runs": records[:30], "has_older_runs": len(records) > 30}
+
+    def catalog(self, synthetic_only, draft_id=None, *, history=False):
         choices = profiles(self.settings.tenant)
         if not choices:
             return {"items": [], "truncated": False}
@@ -237,6 +306,12 @@ class Improvements:
             spec, source = draft["spec"], draft["source"]
             route = profile.aws
             path = self.root / f"{draft['id']}.latest"
+            details = self.history(draft) if history and draft_id is not None else {}
+            if details:
+                # The latest pointer can still belong to the previous draft revision.
+                latest = details["runs"][0]["run_id"] if details["runs"] else None
+            else:
+                latest = path.read_text() if path.exists() else None
             items.append(
                 dict(
                     draft_id=draft["id"],
@@ -248,7 +323,8 @@ class Improvements:
                     base_model_sha256=profile.base_model_sha256,
                     step_limit=profile.step_limit,
                     trial_limit=profile.trial_limit,
-                    latest_run_id=path.read_text() if path.exists() else None,
+                    latest_run_id=latest,
+                    **details,
                     **({"aws_preset": route.preset.model_dump(mode="json")} if route else {}),
                 )
             )
@@ -260,8 +336,8 @@ def improvement_router(drafts):
     router = APIRouter(prefix="/v1/improvements", tags=["Improvement"])
 
     @router.get("")
-    def catalog(request: HTTPRequest, draft_id: UUID | None = None):
-        return service.catalog(request.app.state.synthetic_only, draft_id)
+    def catalog(request: HTTPRequest, draft_id: UUID | None = None, history: bool = False):
+        return service.catalog(request.app.state.synthetic_only, draft_id, history=history)
 
     @router.get("/draft-options")
     def draft_options(query: Annotated[SourceQuery, Query()], request: HTTPRequest):
@@ -273,12 +349,17 @@ def improvement_router(drafts):
 
     @router.post("", status_code=202)
     def start(body: Start, request: HTTPRequest, explain: bool = False, coverage: bool = False):
-        run = service.start(
-            body,
-            request.app.state.synthetic_only,
-            request.state.principal.get("email") or "operator-token",
-            persist_intent=getattr(request.app.state, "persist_aws_intent", None),
-        )
+        try:
+            run = service.start(
+                body,
+                request.app.state.synthetic_only,
+                request.state.principal.get("email") or "operator-token",
+                persist_intent=getattr(request.app.state, "persist_aws_intent", None),
+            )
+        except StartRejected as exc:
+            raise HTTPException(
+                409, str(exc), headers={"X-Faraday-Request-Accepted": "false"}
+            ) from exc
         return service.describe(
             run, request.app.state.synthetic_only, explain=explain, coverage=coverage
         )

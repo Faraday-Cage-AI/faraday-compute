@@ -1,7 +1,6 @@
 """IAM Invoke only. The API sends a run ID and approval, never credentials or rows."""
 
 import os
-from datetime import UTC, datetime
 
 import botocore.session
 from botocore.config import Config
@@ -130,10 +129,9 @@ def refresh(directory, run):
         return _last_known(run)
     state = reply.get("state")
     if state == "unconfirmed":
-        at = strict_json((directory / "approval.json").read_text())["at"]
-        if (datetime.now(UTC) - datetime.fromisoformat(at)).total_seconds() > 180:
-            fail(directory, run, "worker_error")
-        return run
+        # A delayed job lookup cannot establish that a paid job stopped. Keep the
+        # durable approval and last verified phase for the next read-only poll.
+        return RunStatus(**run.model_dump(), status_issue="aws_unconfirmed")
     if state in ("queued", "training"):
         phase = reply.get("phase", state)
         if (state == "training" and phase != "training") or (

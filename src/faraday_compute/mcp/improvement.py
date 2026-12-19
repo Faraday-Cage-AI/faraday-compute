@@ -12,7 +12,19 @@ from ..improvement.predict import REVIEW_SECONDS, PredictionPlan, PredictionRequ
 from ..improvement.report import report
 from ..learning_models import Contract, Digest
 from ..models import Slug, TrainingMethod
-from .operator import Problem
+from .operator import Page, Problem
+
+
+class DraftQuery(Page):
+    draft_id: UUID | None = None
+
+
+class Entry(Contract):
+    run_id: Digest
+    at: str = Field(pattern=r"^[0-9T:.+\-]{10,40}$")
+    state: Literal["running", "kept", "recommended", "failed", "timed_out"]
+    trials: int = Field(ge=2, le=12)
+    min_accuracy_pct: int = Field(ge=0, le=100)
 
 
 class Draft(Contract):
@@ -27,6 +39,8 @@ class Draft(Contract):
     trial_limit: int = Field(ge=2, le=12)
     latest_run_id: Digest | None
     aws_preset: Request | None = None
+    runs: list[Entry] | None = Field(default=None, max_length=30, exclude_if=lambda v: v is None)
+    has_older_runs: bool | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Catalog(Contract):
@@ -46,8 +60,13 @@ class Status(Contract):
 
 
 async def improvement_drafts(op, args):
-    """List saved drafts matching operator improvement profiles, with revisions and limits."""
-    catalog = Catalog.model_validate(await op.request("improvements"))
+    """List drafts. Pass draft_id for 30 recent runs. Read one with improvement_status."""
+    path = "improvements"
+    if args.draft_id:
+        path += f"?draft_id={args.draft_id}&history=true"
+    catalog = Catalog.model_validate(await op.request(path))
+    if args.draft_id and any(item.draft_id != args.draft_id for item in catalog.items):
+        raise Problem("Unexpected draft in improvement history.")
     items = catalog.model_dump(mode="json")["items"]
     if cloud_only():
         items = [item for item in items if item.get("aws_preset")]
@@ -106,6 +125,9 @@ async def start_improvement(op, args):
 
 async def improvement_status(op, args):
     """Read scores, RL evidence, regressions, confirmation, required checks and accuracy gaps.
+    Show diagnosis, suggested_change, same-runtime estimate and stop rule when present.
+    Use case_refs only on this response. No proposal authorizes spending.
+    For aws_unconfirmed, check this run again. A job can still incur charges.
     Show order_coverage on finished order runs. Missing coverage means it could not be verified.
     With status_issue="aws_access_required", the displayed phase is the last known phase.
     Restore AWS access on the operator host and recheck this run. Never start another job.
