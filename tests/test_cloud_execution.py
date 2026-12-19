@@ -991,3 +991,58 @@ def test_approved_cheap_worker_still_needs_matching_evidence(env, monkeypatch):
     assert all(isinstance(row["profile"], str) for row in denied["excluded"])
     assert checked == ["aws"]
     assert not json.loads(env.store.raw)["jobs"]
+
+
+@pytest.mark.parametrize("provider", ["aws", "modal", "shadeform"])
+@pytest.mark.parametrize("reason", ["cancel", "deadline"])
+def test_unreachable_provider_keeps_stop_until_observed(env, monkeypatch, provider, reason):
+    ready(env, monkeypatch)
+    env.policy["providers"] = [provider]
+    calls = []
+
+    def inspect(job, stop=False):
+        calls.append(stop)
+        assert env.e.ledger.load()[0][job["job_id"]]["cancel"] is True
+        if len(calls) <= 2:
+            raise TimeoutError
+        return "stopped"
+
+    monkeypatch.setattr(env.p, "start", lambda j: "worker")
+    monkeypatch.setattr(env.p, "inspect", inspect)
+    preview = env.call("preview_job", workload="mixed")
+    job = env.call("submit_job", workload="mixed", quote=preview["quote"])["job"]
+    if reason == "deadline":
+        monkeypatch.setattr(env.e.time, "time", lambda: job["stop_at"] + 1)
+        env.call("sweep")
+    else:
+        result = env.call("stop_job", job_id=job["job_id"])["job"]
+        assert result["state"] == "unconfirmed" and result["cancel"]
+    assert env.call("list_jobs")["held_cents"] == 40
+    env.call("sweep")
+    assert env.call("list_jobs")["jobs"][0]["state"] == "unconfirmed"
+    env.call("sweep")
+    assert env.call("list_jobs")["jobs"][0]["state"] == "stopped"
+    assert calls == [True] * 3
+    assert env.call("list_jobs")["held_cents"] == 40
+
+
+def test_cancel_cannot_lose_late_create_handle(env, monkeypatch):
+    ready(env, monkeypatch)
+
+    def launch(j):
+        env.call("stop_job", job_id=j["job_id"])
+        return "original"
+
+    preview = env.call("preview_job", workload="mixed")
+    monkeypatch.setattr(env.p, "start", launch)
+    job = env.call("submit_job", workload="mixed", quote=preview["quote"])["job"]
+    assert job["state"] == "stopping" and job["cancel"]
+    seen = []
+
+    def inspect(j, stop=False):
+        seen.append((j["handle"], stop))
+        return "stopped"
+
+    monkeypatch.setattr(env.p, "inspect", inspect)
+    env.call("sweep")
+    assert seen == [("original", True)]
