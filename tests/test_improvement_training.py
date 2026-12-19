@@ -289,3 +289,90 @@ def test_lora_sft_recovers_mid_epoch_in_fresh_process(tmp_path, offline_model_ke
         assert resumed.keys() == expected.keys()
         for key in expected:
             torch.testing.assert_close(resumed[key], expected[key], rtol=0, atol=0)
+
+
+def test_fresh_sft_loads_merged_weights_and_resets_optimizer(
+    tmp_path, offline_model_kernels, monkeypatch
+):
+    from uuid import uuid4
+
+    pytest.importorskip("trl")
+    import torch
+    from safetensors.torch import load_file
+    from trl import SFTTrainer
+
+    from faraday_compute.improvement.demo import tiny_model
+    from faraday_compute.source_data import jsonl, sha
+    from faraday_compute.training import train
+    from faraday_compute.training_artifact import binding_for, verify
+
+    root = tmp_path.resolve()
+    data = root / "data.jsonl"
+    data.write_bytes(
+        jsonl(
+            [
+                {"prompt": prompt + " ", "completion": answer + " <eos>"}
+                for prompt, answer in [
+                    ("full full", "ship"),
+                    ("full low", "hold"),
+                    ("low low", "hold"),
+                    ("low full", "ship"),
+                ]
+            ]
+        )
+    )
+
+    def run(model, digest, target, steps):
+        spec = dict(
+            tenant="test",
+            method="sft",
+            base_model_path=str(model),
+            base_model_sha256=digest,
+            dataset_path=str(data),
+            dataset_sha256=sha(data.read_bytes()),
+            max_steps=steps,
+            max_length=32,
+            batch_size=1,
+            gradient_accumulation_steps=1,
+            learning_rate=0.001,
+            lora_rank=2,
+            enable_thinking=False,
+        )
+        binding = binding_for(uuid4().hex, spec)
+        report = train(
+            {
+                **spec,
+                "artifact_binding": binding.model_dump(mode="json"),
+                "output_path": str(target),
+            }
+        )
+        assert report["steps"] == steps
+        verify(target, binding, report["artifact_sha256"])
+        return report, binding
+
+    base, first, second = root / "base", root / "first", root / "second"
+    parent, binding = run(base, tiny_model(base), first, 3)
+    weights = first / "merged"
+    key = "transformer.h.0.attn.c_attn.weight"
+    expected = load_file(weights / "model.safetensors")[key]
+    assert not torch.equal(expected, load_file(base / "model.safetensors")[key])
+    observed = []
+    original = SFTTrainer.training_step
+
+    def observe(trainer, model, *args, **kwargs):
+        if not observed:
+            assert not trainer.optimizer.state
+            bank = trainer.accelerator.unwrap_model(model).get_base_model()
+            actual = bank.transformer.h[0].attn.c_attn.weight
+            torch.testing.assert_close(actual.detach().cpu(), expected, rtol=0, atol=0)
+        observed.append(trainer.state.global_step)
+        return original(trainer, model, *args, **kwargs)
+
+    monkeypatch.setattr(SFTTrainer, "training_step", observe)
+    child, new_binding = run(weights, parent["model_sha256"], second, 2)
+    assert observed == [0, 1]
+    assert binding.run_id != new_binding.run_id
+    assert child["base_model_sha256"] == parent["model_sha256"]
+    assert not torch.equal(expected, load_file(second / "merged/model.safetensors")[key])
+    assert not list(second.rglob("*.pt")) and not list(second.rglob("checkpoint-*"))
+    verify(first, binding, parent["artifact_sha256"])

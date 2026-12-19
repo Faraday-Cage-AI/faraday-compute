@@ -58,6 +58,7 @@ export interface TrainedModel {
     phase?: string;
     base_model?: string;
     base_sha256?: string;
+    weights_from?: import("#lib/features/training/types.ts").StartingWeights;
     method?: string;
     kind?: "causal-lm" | "reward-model";
     artifact_sha256?: string;
@@ -85,6 +86,9 @@ export type ModelFilters = Partial<
 >;
 
 export interface ModelInventory {
+    /** New runs from this workspace whose results have yet to reach the list. */
+    awaiting: string[];
+    trainingError: boolean;
     filters: ModelFilters;
     items: TrainedModel[];
     errors: unknown[];

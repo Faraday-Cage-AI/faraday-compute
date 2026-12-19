@@ -42,6 +42,14 @@ or pending invitation never routes to home.
 > If the quote is blocked, show the available allowance from training_catalog.
 > For an existing job use training_status and training_metrics with the same ID.
 
+To train again on a passing SFT model, use `model_status` to get its saved run
+and dataset IDs. Pass the run ID as `start_from` to `quote_training` with a
+new `name`, the original `dataset`, `method="sft"`, `max_steps` and
+`serving_requests=0`. The run starts at step zero from the verified merged
+weights and keeps the evaluation fixed. Show the checkpoint and combined
+hold, then use `start_training` only with the exact approved quote. See
+[Train again from a saved model](model-inventory.md#train-again-from-a-saved-model).
+
 The host can opt into workflow writes with `FARADAY_MCP_READ_ONLY=0`.
 Starts that require a hold also require `FARADAY_MCP_MAX_HOLD_USD`, a ceiling
 per action. Existing Studio budget and approval checks still apply. A host

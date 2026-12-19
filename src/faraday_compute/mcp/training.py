@@ -219,8 +219,32 @@ async def prepare(op, options):
         raise Problem("Operator returned a different run or allowance. Request a new quote.")
     total = money(preview["compute_hold_usd"]) + money(preview["inference_hold_usd"])
     reviewed = workflow_fields(preview, compare_to)
+    snapshot = selected["sha256"]
+    start = run.weights_from
+    if options.get("start_from"):
+        expected = UUID(options["start_from"]).hex
+        saved = await op.request(f"trained-models/{expected}")
+        if (
+            not start
+            or not reviewed
+            or start.run_id != expected
+            or start.catalog_sha256 != snapshot
+            or saved.get("id") != expected
+            or saved.get("model_sha256") != start.model_sha256
+            or saved.get("artifact_sha256") != start.artifact_sha256
+            or saved.get("source", {}).get("id") != run.source.id
+            or saved.get("access", {}).get("allowed") is not True
+            or saved.get("evaluation", {}).get("dataset_sha256") != start.test_sha256
+            or saved["evaluation"].get("gate_passed") is not True
+            or reviewed["workflow"]["test_file_sha256"] != start.test_sha256
+            or run.serving_requests != 0
+        ):
+            raise Problem("The preview does not match the selected checkpoint.")
+        snapshot = start.model_sha256
+    elif start:
+        raise Problem("Unexpected checkpoint in the training preview.")
     if reviewed and (
-        reviewed["workflow"]["model_sha256"] != selected["sha256"]
+        reviewed["workflow"]["model_sha256"] != snapshot
         or reviewed["workflow"]["profile_sha256"] != preview.get("profile_sha256")
         or money(reviewed["workflow"]["limits_usd"]["combined"]) != total
     ):
@@ -250,6 +274,8 @@ async def prepare(op, options):
 
 async def quote_training(op, args):
     """Preview a managed LoRA job and holds. Use dataset ID, or environment ID for *_env.
+    For a new SFT optimizer on the same dataset, set start_from to the saved run ID.
+    This uses its merged weights and held-out cases with zero serving requests.
     No reservation. Review the request, stages and limits. Use compare_to for changes
     against a saved run. For saved_model, use model_status with its run_id or
     quote_serving with its run_id, serving_seconds and serving_requests for action
@@ -305,7 +331,7 @@ async def quote_training(op, args):
 def summary(run):
     return {
         **fields(run, "id phase created_at updated_at stop_requested serving_from evaluation_only"),
-        **fields(run["request"], "name model source instance_type"),
+        **fields(run["request"], "name model source instance_type weights_from"),
         "method": run["request"]["recipe"]["method"],
     }
 

@@ -205,8 +205,8 @@ def verify_recommendation(directory: Path, expected_sha256: str) -> dict:
     return verify(directory, binding, expected_sha256)
 
 
-def verify_adapter(directory: Path, binding: TrainingBinding, expected_sha256: str) -> dict:
-    """Verify the bound receipt and LoRA files. Merged weights are outside this check."""
+def verify_receipt(directory: Path, binding: TrainingBinding, expected_sha256: str) -> dict:
+    """Validate only the bounded receipt. Consumers must still verify files before use."""
     manifest = _receipt(directory, expected_sha256)
     training = TrainingEvidence.model_validate(manifest["training"])
     _matches(binding, training.model_dump(mode="json"))
@@ -218,6 +218,12 @@ def verify_adapter(directory: Path, binding: TrainingBinding, expected_sha256: s
         or manifest["kind"] != ("reward-model" if training.method == "reward" else "causal-lm")
     ):
         raise ValueError("Training artifact does not match the authorized run")
+    return manifest
+
+
+def verify_adapter(directory: Path, binding: TrainingBinding, expected_sha256: str) -> dict:
+    """Verify the bound receipt and LoRA files. Merged weights are outside this check."""
+    manifest = verify_receipt(directory, binding, expected_sha256)
     if _adapter_snapshot(directory / "adapter") != manifest["adapter"]:
         raise ValueError("Exported adapter files changed")
     return manifest

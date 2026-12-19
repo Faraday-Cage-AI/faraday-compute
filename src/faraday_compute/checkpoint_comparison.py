@@ -200,7 +200,9 @@ def _worker(runs, db, run, backend):
                     source["S3DataType"] != "S3Prefix"
                     or source["CompressionType"] != "None"
                     or not source["S3Uri"].endswith(
-                        f"/{run['tenant']}/models/{run['model']['sha256']}/"
+                        f"/{run['tenant']}/runs/{run['id']}/data/weights/{run['model']['sha256']}/"
+                        if run["request"].get("weights_from")
+                        else f"/{run['tenant']}/models/{run['model']['sha256']}/"
                     )
                 ):
                     return None

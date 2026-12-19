@@ -889,6 +889,16 @@ export function trainingProfile(
     return pin;
 }
 
+function confirmSubmission(studio: Studio, run: ManagedRun) {
+    upsertManagedRun(studio.managed, run);
+    studio.managed.pending = null;
+    if (run.request?.weights_from && !run.serving_from) {
+        const inventory = studio.modelInventory;
+        if (!inventory.awaiting.includes(run.id))
+            inventory.awaiting.push(run.id);
+    }
+}
+
 async function send(
     studio: Studio,
     retry: boolean,
@@ -940,8 +950,7 @@ async function send(
         if (epoch !== studio.epoch || !studio.connected) return null;
         if (run?.id !== runIdentity(pending.id))
             throw new Error("Run identity was not confirmed.");
-        upsertManagedRun(studio.managed, run);
-        studio.managed.pending = null;
+        confirmSubmission(studio, run);
         return run;
     } catch (error) {
         if (epoch !== studio.epoch) return null;
@@ -1025,8 +1034,7 @@ export async function recoverManagedRun(
         return null;
     if (run?.id !== runIdentity(pending.id))
         throw new Error("Run identity was not confirmed.");
-    upsertManagedRun(studio.managed, run);
-    studio.managed.pending = null;
+    confirmSubmission(studio, run);
     studio.openDetail(managedRunDetail(run));
     return run;
 }

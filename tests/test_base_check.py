@@ -67,8 +67,13 @@ def finish(runs, cloud, child, *, passes=True):
         source = c["ModelDataSource"]["S3DataSource"]
         assert source["CompressionType"] == "None"
         assert source["S3DataType"] == "S3Prefix"
-        assert source["S3Uri"].endswith("/models/" + digest + "/")
-        assert all("/models/" + digest + "/" in f["key"] for f in ops["Inputs"]["files"])
+        prefix = (
+            f"/runs/{child}/data/weights/{digest}/"
+            if record["request"].get("weights_from")
+            else f"/models/{digest}/"
+        )
+        assert source["S3Uri"].endswith(prefix)
+        assert all(prefix in f["key"] for f in ops["Inputs"]["files"])
         assert "Archive" not in ops
     else:
         assert "FARADAY_EVALUATION_BASE_SHA256" not in c["Environment"]

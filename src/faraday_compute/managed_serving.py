@@ -7,10 +7,10 @@ from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
 
 from .managed_models import EvaluateSavedModel, ManagedRunCreate, ServeSavedModel
-from .managed_orders import shipment_check
 from .managed_sagemaker_models import L4_TYPES
 from .managed_sagemaker_storage import training_output_key
 from .managed_store import TERMINAL
+from .managed_weights import approved_export
 from .managed_workflow import harness
 from .model_snapshot import plain_path
 from .source_data import encode, sha
@@ -89,32 +89,8 @@ class SavedServing:
         ):
             raise Conflict("Connect a managed SageMaker worker before starting inference")
         result, request = parent["result"], parent["request"]
-        if (
-            "serving_from" in parent
-            or parent["phase"] != "stopped"
-            or not result.get("cleanup_complete")
-            or result.get("artifact", {}).get("kind") != "causal-lm"
-            or result.get("evaluation", {}).get("gate_passed") is not True
-        ):
-            raise Conflict("Choose a stopped training run with a passing evaluation")
-        original = runs.artifact_access(parent, db=db)
-        if check := shipment_check(runs, parent["source"], request):
-            check.require_policy()
-            if not check.passes(result["evaluation"]):
-                raise Conflict("The saved model needs a passing raw order safety check")
-        aws, previous = profile.compute.aws, original.compute.aws
-        if (
-            not previous
-            or profile.project != original.project
-            or profile.compute.shared_root != original.compute.shared_root
-            or any(
-                getattr(aws, k) != getattr(previous, k)
-                for k in ("account_id", "region", "bucket", "prefix", "enable_thinking")
-            )
-            or parent["model"] not in [m.model_dump(mode="json") for m in profile.models]
-        ):
-            raise Conflict("The current workspace cannot serve these saved weights")
-        runs.require_source_policy(parent["source"], request["recipe"]["method"])
+        previous, check = approved_export(runs, parent, db)
+        aws = profile.compute.aws
         if (
             aws.customer_preferences
             and parent["source"]["evidence_kind"] == "customer"

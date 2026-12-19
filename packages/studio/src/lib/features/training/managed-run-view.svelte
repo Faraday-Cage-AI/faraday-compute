@@ -21,7 +21,10 @@
     import { Skeleton } from "#lib/components/ui/skeleton/index.js";
     import * as Table from "#lib/components/ui/table/index.js";
     import { openModelComparison } from "#lib/features/models/comparison.ts";
-    import { tryOwnedModel } from "#lib/features/models/open.ts";
+    import {
+        openTrainedModel,
+        tryOwnedModel,
+    } from "#lib/features/models/open.ts";
     import { labelStatus, timestamp } from "#lib/format/index.ts";
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
     import { useStudio } from "#lib/state/context.ts";
@@ -287,6 +290,19 @@
                     </li>
                 {/each}
             </ol>
+            {#if run.request?.weights_from && !run.serving_from}
+                {@const parent = run.request.weights_from.run_id}
+                <div class="flex flex-wrap items-center gap-x-2 text-sm">
+                    <span>Fresh optimizer · Started from</span>
+                    <Button
+                        variant="link"
+                        size="sm"
+                        onclick={() => openTrainedModel(studio, { id: parent })}
+                    >
+                        Checkpoint {parent.slice(0, 8)}
+                    </Button>
+                </div>
+            {/if}
             {#if run.workflow}
                 {#key run.id}<RunPlan
                         plan={run.workflow}

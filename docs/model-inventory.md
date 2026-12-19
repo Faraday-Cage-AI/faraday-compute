@@ -15,6 +15,41 @@ readable. Saved compute configuration is checked against the original record;
 it is never activated to read a model. Storage can continue to incur charges
 after compute stops.
 
+## Train again from a saved model
+
+In **Models**, open a stopped SFT run that passed its evaluation, choose
+**Start from weights**, and set the number of new steps. Review the dataset,
+held-out cases, GPU and maximum hold. **Start new run** creates an independent
+LoRA run with a fresh optimizer at step zero. The previous export stays intact.
+The run evaluates and stops. Open **Models** to compare results or review a
+separate serving session. A training interruption requires a complete training
+checkpoint to resume its step and optimizer.
+
+For the operator API, send this shape to `POST /v1/managed-runs/prepare`.
+Substitute the saved run ID and its original dataset ID.
+
+```json
+{
+  "name": "second-pass",
+  "dataset": "<original dataset ID>",
+  "method": "sft",
+  "start_from": "<saved training run ID>",
+  "max_steps": 32,
+  "serving_requests": 0
+}
+```
+
+Inspect `request.weights_from` and `workflow.limits_usd`. Preparation reserves
+nothing. After approval, post the returned `request` unchanged to
+`/v1/managed-runs` with `X-Faraday-Profile-SHA256` from `profile_sha256` and
+`X-Faraday-Workflow-SHA256` from `workflow.version_sha256`. Retry the same
+request ID if submission is uncertain. Changing inputs requires a new review.
+
+This path requires managed SageMaker, the approved catalog model, the original
+source and evaluation, current permission and the retained merged export.
+Faraday verifies the merged files before starting compute. It never substitutes
+the catalog weights, trains on the test split or loads private optimizer files.
+
 ## API and operator CLI
 
 Use operator access, not an application inference or trace-capture credential.

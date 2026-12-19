@@ -59,7 +59,7 @@ def model_info(info):
             info,
             "id name created_at updated_at phase base_model base_sha256 method kind "
             "artifact_sha256 model_sha256 original_startup_ms serving_session "
-            "serving_from files_verified_now",
+            "serving_from weights_from files_verified_now",
         ),
         "access": fields(info["access"], "allowed state"),
         "source": fields(info["source"], "id kind name evidence_kind"),

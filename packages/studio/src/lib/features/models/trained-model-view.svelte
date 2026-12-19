@@ -31,12 +31,15 @@
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { cn } from "#lib/utils.js";
+    import { canReuseExport } from "./status.ts";
     import { validateInventoryModel } from "./inventory.ts";
     import { openModelComparison } from "./comparison.ts";
+    import FromWeights from "./from-weights.svelte";
     import ModelBadge from "./model-badge.svelte";
     import ModelFiles from "./model-files.svelte";
     import {
         canServeTrainedModel,
+        openTrainedModel,
         trainedModelLease,
         trainedModelReady,
         tryOwnedModel,
@@ -51,6 +54,7 @@
 
     let model = $state<TrainedModel | null>(null);
     let failure = $state("");
+    let newRun = $state(false);
     let files = $state<ManagedFiles | null>(null);
 
     const id = $derived(detail.params?.id ?? "");
@@ -106,6 +110,15 @@
     {@const status = modelSessionStatus(m, catalog)}
     {@const session = m.serving_session || m.serving.session_id}
     {@const canServe = canServeTrainedModel(m, catalog)}
+    {@const canTrain =
+        canReuseExport(m, catalog) &&
+        catalog?.start_from_weights &&
+        m.method === "sft" &&
+        m.source.kind === "datasets" &&
+        m.source.id &&
+        m.evaluation?.dataset_sha256 &&
+        m.artifact_sha256 &&
+        m.model_sha256}
     <div class="flex flex-col gap-4">
         <div class="flex flex-wrap items-center gap-2">
             {#if evaluation.tone !== null}
@@ -160,6 +173,16 @@
                     Compare
                 </Button>
             {/if}
+            {#if canTrain}
+                <Button
+                    variant="outline"
+                    aria-expanded={newRun}
+                    disabled={!!studio.managed.pending}
+                    onclick={() => (newRun = !newRun)}
+                >
+                    Start from weights
+                </Button>
+            {/if}
             <Button
                 variant="outline"
                 onclick={() => openManagedRun(studio, { id: m.id })}
@@ -167,6 +190,19 @@
                 View training run
             </Button>
         </div>
+        {#if newRun && canTrain}
+            <FromWeights model={m} close={() => (newRun = false)} />
+        {/if}
+        {#if m.weights_from && m.access.allowed}
+            {@const parent = m.weights_from.run_id}
+            <Button
+                variant="link"
+                class="self-start justify-self-start px-0"
+                onclick={() => openTrainedModel(studio, { id: parent })}
+            >
+                Started from checkpoint {parent.slice(0, 8)}
+            </Button>
+        {/if}
         {#if !m.access.allowed}
             <Alert.Root variant="destructive">
                 <TriangleAlertIcon />
