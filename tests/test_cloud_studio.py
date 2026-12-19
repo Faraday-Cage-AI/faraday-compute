@@ -647,3 +647,21 @@ def test_rank_only_comparable_gpu_measurements(cloud):
     assert chosen["total_usd"] == pytest.approx(210 * 2 / 3600)
     assert chosen["warm_usd_per_1k_correct"] == pytest.approx((60 * 2 / 3600) * 1000 / 98)
     assert chosen["cold_usd_per_1k_correct"] == pytest.approx((210 * 2 / 3600) * 1000 / 196)
+
+
+def test_media_assets_are_scoped_and_bounded(cloud, tmp_path, monkeypatch):
+    monkeypatch.setattr(cloud, "STATIC", tmp_path)
+    media = tmp_path / "media/v1"
+    media.mkdir(parents=True)
+    for name, mime in cloud.MEDIA.items():
+        asset = media / name
+        asset.parent.mkdir(parents=True, exist_ok=True)
+        asset.write_bytes(b"reader")
+        out = cloud.dispatch(event("/studio/media/v1/" + name))
+        assert out["statusCode"] == 200 and out["headers"]["content-type"] == mime
+        worker = name in {"speech-worker.js", "ocr-worker.js"}
+        assert ("'wasm-unsafe-eval'" in out["headers"]["content-security-policy"]) == worker
+    (media / "extra.js").write_bytes(b"private")
+    assert cloud.static("/studio/media/v1/extra.js")["statusCode"] == 404
+    (media / "speech-0.bin").write_bytes(bytes(4 * 1024 * 1024 + 1))
+    assert cloud.static("/studio/media/v1/speech-0.bin")["statusCode"] == 404

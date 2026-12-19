@@ -77,6 +77,7 @@ artifacts = ["src/faraday_compute/studio/**"]
 # Hatch does not apply the nested Studio .gitignore when building the source archive.
 exclude = [
     "/packages/studio/.svelte-kit/",
+    "/packages/studio/static/media/",
     "/packages/studio/.vitest-attachments/",
     "/packages/studio/**/__screenshots__/",
     "/packages/studio/test-results/",

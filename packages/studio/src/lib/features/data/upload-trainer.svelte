@@ -1044,6 +1044,12 @@
                 Reading ERP-Bench tasks in this browser…
             </p>{/if}
         <UploadStart
+            canUseMediaPairs={!catalog?.customer_sft_only &&
+                !!(
+                    standalone ||
+                    compatible("dpo").length ||
+                    compatible("reward").length
+                )}
             {readFile}
             initialPaste={pasting}
             {generate}

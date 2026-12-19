@@ -169,7 +169,7 @@
     }
 </script>
 
-{#if catalog?.available && choices.length && environment.policy.project === catalog.project && (!(catalog.synthetic_only || catalog.customer_sft_only) || environment.evidence_kind === "synthetic")}
+{#if catalog?.available && choices.length && environment.policy.project === catalog.project && (!(catalog.synthetic_only || catalog.customer_sft_only || catalog.customer_preferences) || environment.evidence_kind === "synthetic")}
     {#if comparison && !quote}
         <section
             aria-label="Compare saved runs"

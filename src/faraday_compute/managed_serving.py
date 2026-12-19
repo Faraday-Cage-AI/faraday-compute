@@ -83,16 +83,17 @@ class SavedServing:
                 for k in ("account_id", "region", "bucket", "prefix", "enable_thinking")
             )
             or parent["model"] not in [m.model_dump(mode="json") for m in profile.models]
-            or (aws.synthetic_only and parent["source"]["evidence_kind"] != "synthetic")
-            or (
-                aws.customer_sft_only
-                and parent["source"]["evidence_kind"] != "synthetic"
-                and (
-                    request["recipe"]["method"] != "sft" or request["source"]["kind"] != "datasets"
-                )
-            )
         ):
             raise Conflict("The current workspace cannot serve these saved weights")
+        runs.require_source_policy(parent["source"], request["recipe"]["method"])
+        if (
+            aws.customer_preferences
+            and parent["source"]["evidence_kind"] == "customer"
+            and request["recipe"]["method"] == "grpo"
+        ):
+            training = ManagedRunCreate.model_validate(request)
+            model = next(m for m in profile.models if m.name == training.model)
+            runs.reward_binding(db, training, parent["source"], model)
         if (
             seconds > aws.max_serving_seconds
             or requests + request["evaluation"]["max_samples"] > 10000

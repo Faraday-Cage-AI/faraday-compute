@@ -4,6 +4,37 @@ The first platform task is local ingestion and dataset preparation. It runs with
 provider account, network access or customer-system writes. Live ERP/GitHub synchronization,
 permission-aware serving and automatic training remain separate implementation tasks.
 
+## Bring documents or recordings into Studio
+
+In **Data → Upload and train**, choose the files together. For automatic label
+matching include a UTF-8 CSV with a row for each filename. You can also fill the
+fields in the browser.
+
+```csv
+file,group,answer
+invoice.pdf,case-1,review
+ticket.png,case-2,support
+call.wav,case-3,repair
+```
+
+Studio reads TXT, PDFs including scanned pages, PNG/JPEG/WebP and English speech
+in browser-decodable WAV, MP3, M4A, OGG, MP4 and WebM files. AIFF support covers
+16-bit big-endian PCM. For video, review the soundtrack transcript. This produces
+text examples. The model does not learn from pixels, motion or speaker identity.
+
+Select up to 50 files, 32 MiB per file, 24 PDF pages, 24 megapixels per image,
+and six minutes per recording. A failed read, missing answer or conflict needs
+correction or explicit exclusion. Review near-matches before combining files.
+Use the same group for the same case and supply at least three independent groups.
+Only the text you choose to submit goes to the workspace. Studio downloads
+readers from its own origin on demand. The first speech import loads about 32 MiB.
+The [local MCP tool](media-mcp.md) uses an explicitly configured host directory.
+
+The Studio build downloads a checksum-pinned English Whisper Tiny model. For
+offline builds set `FARADAY_WHISPER_MODEL` to the local `ggml-tiny.en-q5_1.bin`
+file with the SHA-256 in `packages/studio/scripts/prepare-media.mjs`. A damaged
+file fails the build. Regenerate readers with `npm run build` in `packages/studio`.
+
 ## Run the complete local example
 
 From the repository root:
@@ -155,7 +186,17 @@ Synthetic-only AWS profiles reject company uploads. To allow supervised training
 dedicated workspace that also runs synthetic Harbor workflows, provision a new reviewed
 profile with `compute.aws.synthetic_only` false and `compute.aws.customer_sft_only` true.
 This restricts company training to dataset SFT. Harbor, preference and reward runs
-remain synthetic. No profile setting replaces tenant isolation or data authorization.
+remain synthetic under this policy.
+
+For a separately authorized mixed workspace, set `compute.aws.synthetic_only`
+and `compute.aws.customer_sft_only` to false and `compute.aws.customer_preferences`
+to true on a new reviewed profile. Preserve the tenant, project, spending controls
+and dataset review. For DPO, add a `rejected` column to each chosen answer.
+Reward training requires human review with evidence. GRPO requires the completed
+human reward run for that same dataset. Company Harbor tasks, raw traces and
+unreviewed uploads are excluded. Existing SFT-only profiles retain their scope.
+Use `training_catalog` to check the active policy and compatible models before
+requesting a quote. No profile setting replaces data authorization.
 
 ## Import ERP-Bench in Studio
 
