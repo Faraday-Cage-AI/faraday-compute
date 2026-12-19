@@ -1,5 +1,7 @@
 <script lang="ts">
+    // Mirror the cascade loaded by the workspace route.
     import "../../routes/layout.css";
+    import "../../routes/(app)/studio.css";
     import * as Tabs from "#lib/components/ui/tabs/index.js";
 </script>
 
