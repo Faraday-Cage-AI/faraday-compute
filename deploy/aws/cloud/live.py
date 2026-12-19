@@ -6,6 +6,7 @@ ledger for this pool. A replacement needs fresh calibration before admission.
 """
 
 import math
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -151,3 +152,95 @@ class WarmPool:
             raise NoCapacity("No eligible worker before deadline")
         finally:
             self.lock.release()
+
+
+def comparison(record, *, now=None):
+    """Rank an operator-pinned, independently checked run for reporting only."""
+    now = time.time() if now is None else now
+    devices = {"aws": "NVIDIA A10G", "modal": "NVIDIA L4", "shadeform": "NVIDIA L40S"}
+    if (
+        record["id"] != "qwen3-4b-balance-b16"
+        or record["operation"] != "warm_comparison"
+        or record["synthetic"] is not True
+        or not all(
+            re.fullmatch("[a-f0-9]{64}", record[k]) for k in ("adapter", "fixture", "evidence")
+        )
+        or set(record["results"]) != devices.keys()
+        or len(record["gaps"]) != 2
+        or not all(positive(v) and v < 8 for v in record["gaps"])
+    ):
+        return None
+    # This report has a seven-day display life. It cannot enroll a live worker.
+    policy = Requirements(
+        record["adapter"],
+        record["fixture"],
+        16,
+        96,
+        90,
+        3,
+        1000,
+        synthetic=True,
+        max_age_s=7 * 86400,
+    )
+    rows = []
+    for name, item in record["results"].items():
+        seconds = item["seconds"]
+        orders = item["orders"]
+        if (
+            not positive(seconds)
+            or seconds < 59.9
+            or type(orders) is not int
+            or orders <= 0
+            or orders % policy.samples
+            or not positive(item["p50"])
+            or item["p50"] > item["p95"]
+        ):
+            return None
+        duration = seconds * policy.samples / orders
+        rows.append(
+            Measurement(
+                name,
+                devices[name],
+                policy.model,
+                policy.fixture,
+                16,
+                96,
+                item["correct"],
+                item["unsafe"],
+                item["p95"],
+                duration,
+                item["hourly"],
+                record["at"],
+                name != "shadeform",
+                duration * 0.30 / 3600,
+            )
+        )
+    ranked = WarmPool(policy, rows, wall=lambda: now).rank()
+    if len(ranked) != len(devices):
+        return None
+    options = [
+        dict(
+            provider=r.provider,
+            gpu=r.device,
+            correct=r.correct,
+            unsafe=r.unsafe,
+            samples=r.samples,
+            p50_ms=record["results"][r.provider]["p50"],
+            p95_ms=r.p95_ms,
+            orders=record["results"][r.provider]["orders"],
+            usd_per_1000_correct=round(float(r.per_correct()) * 1000, 8),
+        )
+        for r in ranked
+    ]
+    return dict(
+        workload=record["id"],
+        measured_at=record["at"],
+        evidence_sha256=record["evidence"],
+        batch_size=16,
+        synthetic_only=True,
+        launch_enabled=False,
+        basis="Warm inference and controller. Excludes startup, standby, storage and transfer.",
+        lowest_measured=options[0]["provider"],
+        options=options,
+        recovery_seconds=record["gaps"],
+    )

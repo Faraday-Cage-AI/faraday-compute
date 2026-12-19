@@ -277,3 +277,40 @@ def test_drain_during_startup(monkeypatch):
     summary = {}
     replica_pool.retire_endpoint(lambda: {"EndpointStatus": "Creating"}, delete, summary)
     assert summary == {"aws_deleted": False}
+
+
+def test_warm_report_cannot_be_previewed_or_extend_worker_lifetime(monkeypatch):
+    with pytest.MonkeyPatch.context() as paths:
+        paths.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+        from deploy.aws.cloud import routing, views
+
+    def data(n):
+        return dict(seconds=60, orders=n * 96, p50=77, p95=90, correct=93, unsafe=2, hourly=2)
+
+    sample = dict(
+        id="qwen3-4b-balance-b16",
+        operation="warm_comparison",
+        synthetic=True,
+        at=100,
+        evidence="5" * 64,
+        adapter=replica.ADAPTER,
+        fixture=replica.FIXTURE,
+        gaps=[0.5, 0.6],
+        results=dict(aws=data(10), modal=data(20), shadeform=data(15)),
+    )
+    monkeypatch.setattr(routing, "catalog", lambda: [sample])
+    assert routing.study() == []
+    assert routing.warm_comparison() is None
+    assert live.comparison(sample, now=99) is None
+    assert live.comparison(sample, now=100 + 7 * 86400 + 1) is None
+    report = live.comparison(sample, now=100)
+    assert report["lowest_measured"] == "modal"
+    assert not report["launch_enabled"] and report["synthetic_only"]
+    assert [r["provider"] for r in report["options"]] == ["modal", "shadeform", "aws"]
+    assert "NVIDIA L4" in views.warm_table(report)
+    assert views.warm_table(None) == ""
+    for change in [dict(synthetic=False), dict(gaps=[1, 9]), dict(evidence="invalid")]:
+        assert live.comparison(dict(sample, **change), now=100) is None
+    for change in [dict(orders=97), dict(seconds=3), dict(p95=1200), dict(unsafe=6)]:
+        bad = dict(sample, results=dict(sample["results"], aws=dict(data(10), **change)))
+        assert live.comparison(bad, now=100) is None
