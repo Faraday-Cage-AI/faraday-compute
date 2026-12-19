@@ -224,8 +224,11 @@ async def prepare(op, options):
         or money(reviewed["workflow"]["limits_usd"]["combined"]) != total
     ):
         raise Problem("Unexpected model or budget. Review the workflow again.")
+    # An existing session may change while the user reviews training. It
+    # can only be started under a separate serving approval.
+    suggestion = {}
     if "saved_model" in preview:
-        reviewed["saved_model"] = reviewed_match(preview["saved_model"], run)
+        suggestion["saved_model"] = reviewed_match(preview.pop("saved_model"), run)
     contract = {
         "workspace": op.workspace,
         "compute_target": op.target,
@@ -237,6 +240,7 @@ async def prepare(op, options):
     }
     return {
         **contract,
+        **suggestion,
         "run_id": options["id"],
         "approval_digest": sha(encode(contract)),
         "total_hold_usd": dollars(total),

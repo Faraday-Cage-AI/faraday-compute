@@ -3,7 +3,7 @@
 import asyncio
 import json
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from test_managed_orders import orders
@@ -320,10 +320,10 @@ def test_review_finds_active_model_instead_of_requesting_another_gpu(aws_managed
     assert not cloud.calls
 
 
-def test_mcp_handoff_reuses_matching_weights_under_separate_approval(
-    aws_managed, settings, tmp_path, monkeypatch
-):
+@pytest.fixture
+def saved_training_offer(aws_managed, settings, tmp_path, monkeypatch, request):
     runs, backend, cloud, template = aws_managed
+    runs.profile.max_active_runs = request.param
     options = dict(
         dataset=template.source.id,
         model="tiny",
@@ -332,9 +332,15 @@ def test_mcp_handoff_reuses_matching_weights_under_separate_approval(
         max_steps=2,
         serving_requests=4,
     )
-    request = runs._expand(ManagedRunOptions(**options))
-    runs, cloud, parent = stopped_model.__wrapped__((runs, backend, cloud, request), monkeypatch)
+    expanded = runs._expand(ManagedRunOptions(**options))
+    runs, cloud, parent = stopped_model.__wrapped__((runs, backend, cloud, expanded), monkeypatch)
     settings = managed_operator_settings(settings, aws_managed, tmp_path, monkeypatch)
+    return runs, cloud, options, parent, settings
+
+
+@pytest.mark.parametrize("saved_training_offer", [1], indirect=True)
+def test_mcp_handoff_reuses_matching_weights_under_separate_approval(saved_training_offer):
+    runs, cloud, options, parent, settings = saved_training_offer
 
     async def exercise(api):
         review = api.post(BASE + "/prepare", json=options).raise_for_status().json()
@@ -415,3 +421,26 @@ def test_match_survives_pagination_but_not_source_or_runtime_changes(
     *_, changed = orders(settings, aws_managed)
     assert "saved_model" not in runs.prepare(changed.model_copy(update={"id": uuid4()}))
     assert not cloud.calls
+
+
+@pytest.mark.parametrize("saved_training_offer", [2], indirect=True)
+def test_session_traffic_does_not_change_an_explicit_training_approval(saved_training_offer):
+    runs, cloud, options, parent, settings = saved_training_offer
+
+    async def exercise(api):
+        async with stdio(api, settings, max_hold="10") as client:
+            quote = await tool(client, "quote_training", **options)
+            assert quote["saved_model"]["action"] == "start"
+            session = SavedServing(runs).submit(parent, review_session(runs, parent), "other")
+            updated = await tool(client, "quote_training", **options, inspect_only=True)
+            assert updated["saved_model"]["action"] == "wait"
+            assert updated["saved_model"]["session_id"] == session["id"]
+            assert updated["total_hold_usd"] == quote["total_hold_usd"]
+            run = await tool(client, "start_training", **approval(quote))
+            assert run["id"] == UUID(quote["run_id"]).hex
+            assert run.get("serving_from") is None
+            await refused(client, "start_training", **approval(quote))
+            assert len(runs.list()["items"]) == 3 and not cloud.calls
+
+    with operator(settings) as api:
+        asyncio.run(exercise(api))

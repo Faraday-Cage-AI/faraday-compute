@@ -657,7 +657,8 @@ additions persist in the new version. Use its ID with `check_dataset` and
    `quote_serving` with the suggested `run_id`, `serving_seconds` and
    `serving_requests`. Check the artifact digest and show the current quote.
    Starting a session needs its own approval. A training approval always
-   launches a separate training run.
+   launches a separate training run. A change in the suggested session alone
+   does not invalidate training approval. Capacity and cost are checked again.
 2. Follow the start procedure below. Use `training_status` with the run ID to
    check the phase, evaluation gate and compute holds. A benchmark requires a
    serving endpoint. If a job passes and serves, use its `endpoint.model`
