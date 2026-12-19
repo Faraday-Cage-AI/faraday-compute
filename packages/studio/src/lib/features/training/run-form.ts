@@ -40,6 +40,7 @@ export interface ManagedRunFormOptions {
 
 /** What the run form's summary and request preview need besides the live values. */
 export interface RunFormContext {
+    workflow?: string;
     /** The run ID the client chose. Every check and submission of this opening uses it. */
     id: string;
     epoch: number;
@@ -772,6 +773,7 @@ export function openManagedRunForm(
                 managedRunRequest(submitted, id, draft),
                 path,
                 profile,
+                contexts.get(request)?.workflow,
             );
             if (epoch !== studio.epoch || !studio.connected) return;
             if (run) openManagedRun(studio, run);

@@ -15,10 +15,10 @@ from .managed_models import (
     ManagedRunCreate,
     ManagedRunOptions,
 )
-from .managed_orders import shipment_check
 from .managed_sagemaker_models import reviewed_rates, serving_digest
 from .managed_serving import idle_deadline, idle_limit, warm_options
-from .managed_store import TERMINAL, ManagedStore
+from .managed_store import TERMINAL, CapacityBlocked, ManagedStore
+from .managed_workflow import check_version, compare, next_action, review_split, workflow
 from .source_data import encode, sha
 from .store import Conflict, Store
 from .training_draft_models import TrainingDraftSpec
@@ -260,6 +260,11 @@ class ManagedRuns:
                     "compute",
                 )
             }
+            | (
+                {"workflow": run["workflow"], "next_action": next_action(run)}
+                if "workflow" in run
+                else {}
+            )
             | ({"serving_digest": run["serving_digest"]} if "serving_digest" in run else {})
             | (
                 {"gpu_rates": run["gpu_rates"], "compute_estimates": compute_estimates(run)}
@@ -309,7 +314,9 @@ class ManagedRuns:
         ):
             raise Conflict("Compute settings changed. Refresh Studio and review the run again.")
 
-    def submit(self, request: ManagedRunCreate, actor, reviewed_profile=None):
+    def submit(
+        self, request: ManagedRunCreate, actor, reviewed_profile=None, reviewed_workflow=None
+    ):
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             existing = self.journal.existing(
@@ -317,8 +324,9 @@ class ManagedRuns:
             )
             self.check_profile(reviewed_profile, existing)
             if existing:
+                check_version(reviewed_workflow, existing.get("workflow"))
                 return self.public(existing)
-            run = self._admit(db, request, actor)
+            run = self._admit(db, request, actor, reviewed_workflow=reviewed_workflow)
         self.controller.wake()
         return self.public(run)
 
@@ -474,7 +482,19 @@ class ManagedRuns:
         resolved = ManagedRunOptions.model_validate(fields)
         return resolved, {"method": method, "reason": reason, "adapter": "lora"}
 
-    def prepare(self, options):
+    def _check_requests(self, request, budget):
+        if self.profile.compute.aws and request.recipe.method != "reward":
+            unit = Decimal(budget["config"]["reserve_per_request_usd"])
+            required = unit * request.serving_requests
+            if required > Decimal(budget["available_usd"]):
+                raise CapacityBlocked(
+                    "The inference budget cannot cover this request count",
+                    "requests",
+                    budget["available_usd"],
+                    required,
+                )
+
+    def prepare(self, options, compare_to=None, include_blocked=False):
         if self.placement_blocked():
             raise Conflict(CLOUD_REQUIRED)
         if self.profile is None:
@@ -486,9 +506,9 @@ class ManagedRuns:
         body = request.model_dump(mode="json")
         with self.store.connection() as db:
             db.execute("BEGIN")
-            _, source, budget, _ = self._validate(db, request)
+            model, source, budget, reward = self._validate(db, request)
             short = isinstance(options, ManagedRunOptions)
-            check = shipment_check(self, source, body, expand=short)
+            test_sha, check = review_split(self, source, body, expand=short)
             if short and check and check.total > request.evaluation.max_samples:
                 # Studio and MCP supply no sample limit. Pin the full costed split
                 # in their preview, without widening a caller's explicit request.
@@ -499,9 +519,16 @@ class ManagedRuns:
             if self.journal.existing(db, request.id.hex, sha(encode(body))):
                 raise Conflict("Run already submitted. Check the existing run ID")
             amount = request.max_training_usd + request.max_serving_usd
-            self.journal.check_capacity(db, self.profile, amount)
+            blocked = {}
+            try:
+                self._check_requests(request, budget)
+                self.journal.check_capacity(db, self.profile, amount)
+            except CapacityBlocked as exc:
+                if not include_blocked:
+                    raise
+                blocked = {"launch_blocked": exc.detail, "next_action": "recheck_capacity"}
             count = 0 if request.recipe.method == "reward" else request.serving_requests
-            unit = Decimal(budget["config"]["reserve_per_request_usd"])
+            plan = workflow(self, request, model, source, budget, reward, check, test_sha)
             aws = self.profile.compute.aws
             idle = aws.session_idle(request.serving_seconds) if aws and count else 0
             return {
@@ -516,7 +543,13 @@ class ManagedRuns:
                 "counts": source["counts"],
                 "data_origin": source["evidence_kind"],
                 "compute_hold_usd": format(amount, ".6f"),
-                "inference_hold_usd": format(unit * count, ".6f"),
+                "inference_hold_usd": plan["limits_usd"]["requests"],
+                "workflow": plan,
+                "next_action": "review_policy"
+                if check and check.minimum is None
+                else ("approve_training_and_serving" if count else "approve_training"),
+                **blocked,
+                **self._comparison(db, plan, compare_to),
                 "reserved": False,
                 **({"gpu_rates": self.rates} if self.rates else {}),
             }
@@ -625,10 +658,6 @@ class ManagedRuns:
         if not budget["enabled"] or budget["config"]["project"] != self.profile.project:
             raise Conflict("The managed inference budget is paused or belongs to another project")
         aws = self.profile.compute.aws
-        if aws and request.recipe.method != "reward":
-            per_request = Decimal(budget["config"]["reserve_per_request_usd"])
-            if per_request * request.serving_requests > Decimal(budget["available_usd"]):
-                raise Conflict("The inference budget cannot cover this request count")
         if aws and (
             (not serving_from and request.training_timeout_seconds > aws.max_training_seconds)
             or request.serving_seconds > aws.max_serving_seconds
@@ -644,10 +673,35 @@ class ManagedRuns:
                 raise Conflict(f"The {stage} deadline exceeds its declared full compute allowance")
         return model, source, budget, reward
 
-    def _admit(self, db, request, actor, *, draft=None, link=None, serving_from=None):
-        model, source, _, reward = self._validate(db, request, serving_from)
-        if check := shipment_check(self, source, request.model_dump(mode="json")):
+    def _admit(
+        self,
+        db,
+        request,
+        actor,
+        *,
+        draft=None,
+        link=None,
+        serving_from=None,
+        reviewed_workflow=None,
+    ):
+        model, source, budget, reward = self._validate(db, request, serving_from)
+        self._check_requests(request, budget)
+        test_sha, check = review_split(self, source, request.model_dump(mode="json"))
+        if check:
             check.require_policy()
+        plan = workflow(
+            self,
+            request,
+            model,
+            source,
+            budget,
+            reward,
+            check,
+            test_sha,
+            parent=self.journal.get(serving_from["run_id"], db) if serving_from else None,
+            link=serving_from,
+        )
+        check_version(reviewed_workflow, plan)
         if draft is not None and source != draft["source"]:
             raise Conflict(
                 "Source permissions or the approved data version changed; review the draft"
@@ -659,6 +713,7 @@ class ManagedRuns:
             source,
             model,
             actor,
+            workflow=plan,
             gpu_rates=self.rates,
             serving_digest=self.serving_digest,
             reward_binding=reward,
@@ -783,10 +838,16 @@ class ManagedRuns:
         self.controller.wake()
         return self.public(run)
 
-    def get(self, identifier):
+    def _comparison(self, db, plan, compare_to):
+        if compare_to is None:
+            return {}
+        return {"workflow_changes": compare(plan, self.journal.get(compare_to, db))}
+
+    def get(self, identifier, compare_to=None):
         with self.store.connection() as db:
             db.execute("BEGIN")
             run = self.public(self.journal.get(identifier, db))
+            run.update(self._comparison(db, run.get("workflow"), compare_to))
             if costs := inference_economics(db, run):
                 run["inference_cost"] = costs
             return run

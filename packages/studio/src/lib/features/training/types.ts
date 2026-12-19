@@ -226,7 +226,44 @@ interface InferenceWindow {
     effective_usd_per_million: string;
 }
 
+export type CapacityBlock =
+    | { reason: "active_runs" }
+    | {
+          reason: "compute" | "requests";
+          available_usd: string;
+          required_usd: string;
+      };
+
+export interface ManagedWorkflow {
+    version_sha256: string;
+    profile_sha256: string;
+    training_file_sha256: string;
+    model_sha256: string;
+    test_file_sha256: string | null;
+    harness_sha256: string | null;
+    engine: "text" | "harbor" | "reward";
+    raw_order_check: boolean;
+    metric: string | null;
+    minimum: number | null;
+    serving_requests: number;
+    stages: {
+        data: string;
+        training: string;
+        evaluation?: string;
+        deployment?: string;
+        budget: string;
+    };
+    limits_usd: {
+        training: string;
+        evaluation_and_serving: string;
+        requests: string;
+        combined: string;
+    };
+}
+
 export interface ManagedRun extends WarmSchedule {
+    workflow?: ManagedWorkflow;
+    next_action?: string;
     inference_cost?: {
         startup_estimated_usd?: string;
         graded?: {
@@ -276,6 +313,7 @@ export type CheckedManagedRun = ManagedRun &
 
 /** A submission whose response was interrupted. */
 export interface ManagedPending {
+    workflow?: string;
     /** Retry against the reviewed model and compute settings, even after a refresh. */
     profile?: string;
     /** The run ID the client chose, as submitted. */

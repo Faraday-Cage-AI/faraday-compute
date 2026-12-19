@@ -70,11 +70,11 @@ class ShipmentCheck:
         )
 
 
-def shipment_check(runs, source, request, *, expand=False):
+def shipment_check(runs, source, request, *, expand=False, held_out=None):
     """Check the whole pinned test file, including safety cases beyond a requested prefix."""
     if request["recipe"]["method"] in ("sft_env", "grpo_env", "reward"):
         return None
-    path, digest = runs.files.held_out({"source": source, "request": request})
+    path, digest = held_out or runs.files.held_out({"source": source, "request": request})
     cases = load_cases(path, digest, 10000, "exact_match")
     decisions = {}
     for case in cases:

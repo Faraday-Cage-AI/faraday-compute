@@ -246,7 +246,7 @@ READS = {
     "final_test_status": (improvement.Status, improvement.final_test_status),
     "training_catalog": (Contract, training.training_catalog),
     "quote_training": (training.Training, training.quote_training),
-    "training_status": (training.Run, training.training_status),
+    "training_status": (training.RunStatus, training.training_status),
     "list_endpoints": (Page, benchmarks.list_endpoints),
     "preview_regrade": (regrade.Preview, regrade.preview),
     "plan_benchmark": (benchmarks.Benchmark, benchmarks.plan_benchmark),

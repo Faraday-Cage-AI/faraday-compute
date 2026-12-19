@@ -442,7 +442,7 @@ it("reviews Harbor LoRA without spending and submits only the reviewed ID", asyn
     const h = show(env, activity(), (url, init) => {
         if (init.method !== "POST") return;
         const body = JSON.parse(String(init.body));
-        if (url === "/v1/managed-runs/prepare") {
+        if (url === "/v1/managed-runs/prepare?include_blocked=true") {
             expect(body.method).toBe("grpo_env");
             expect(body.dataset).toBe("orders");
             return response(200, {

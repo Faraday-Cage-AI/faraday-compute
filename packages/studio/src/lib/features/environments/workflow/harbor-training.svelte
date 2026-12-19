@@ -4,15 +4,24 @@
     import {
         managedMoney,
         submitManagedRun,
+        capacityNotice,
         trainingProfile,
     } from "#lib/features/training/managed.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
     import AfterEvaluation from "#lib/features/training/after-evaluation.svelte";
-    import type { ManagedSubmission } from "#lib/features/training/types.ts";
+    import RunPlan from "#lib/features/training/run-plan.svelte";
+    import type {
+        ManagedSubmission,
+        ManagedWorkflow,
+        CapacityBlock,
+    } from "#lib/features/training/types.ts";
     import type { WorkflowEnvironment } from "./types.ts";
     import { workflowChoice } from "./workflow-choice.ts";
 
     interface Quote {
+        launch_blocked?: CapacityBlock;
+        workflow?: ManagedWorkflow;
+        next_action?: string;
         profile_sha256?: string;
         request: ManagedSubmission & {
             source: { id: string };
@@ -83,7 +92,7 @@
         const id = crypto.randomUUID();
         try {
             const proposal = await studio.post<Quote>(
-                "/v1/managed-runs/prepare",
+                "/v1/managed-runs/prepare?include_blocked=true",
                 {
                     id,
                     name:
@@ -126,7 +135,13 @@
         }
     }
     async function start() {
-        if (disabled || !quote || epoch !== studio.epoch) return;
+        if (
+            disabled ||
+            !quote ||
+            quote.launch_blocked ||
+            epoch !== studio.epoch
+        )
+            return;
         busy = true;
         issue = "";
         try {
@@ -135,6 +150,7 @@
                 quote.request,
                 undefined,
                 quote.profile_sha256,
+                quote.workflow?.version_sha256,
             );
             quote = null;
             if (run && epoch === studio.epoch) openManagedRun(studio, run);
@@ -245,6 +261,13 @@
                     quote.inference_hold_usd,
                 )} inference
             </div>
+            {#if quote.workflow}
+                <RunPlan
+                    plan={quote.workflow}
+                    action={quote.next_action}
+                    onreview={(run) => openManagedRun(studio, run)}
+                />
+            {/if}
             <details>
                 <summary class="cursor-pointer text-xs text-muted-foreground">
                     POST /v1/managed-runs
@@ -256,10 +279,24 @@
                         2,
                     )}</pre>
             </details>
+            {#if quote.launch_blocked}
+                <p role="status">{capacityNotice(quote.launch_blocked)}</p>
+            {/if}
             <div class="flex gap-2">
-                <Button size="sm" onclick={start} {disabled}>
-                    {busy ? "Starting…" : "Start training"}
-                </Button>
+                {#if quote.launch_blocked}
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        onclick={review}
+                        {disabled}
+                    >
+                        Recheck availability
+                    </Button>
+                {:else}
+                    <Button size="sm" onclick={start} {disabled}>
+                        {busy ? "Starting…" : "Start training"}
+                    </Button>
+                {/if}
                 <Button
                     size="sm"
                     variant="outline"

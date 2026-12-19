@@ -677,6 +677,7 @@ def exported(fixture):
     from faraday_compute.training_artifact import TrainingBinding, finalize
 
     runs, backend, cloud, _ = fixture
+    previous = set(cloud.objects)
     run = staged(fixture)
     runs.controller.tick(run["id"])
     run = runs.journal.get(run["id"])
@@ -722,7 +723,7 @@ def exported(fixture):
     job = next(
         value
         for key, value in cloud.objects.items()
-        if isinstance(key, tuple) and key[0] == "training_job"
+        if isinstance(key, tuple) and key[0] == "training_job" and key not in previous
     )
     job["TrainingJobStatus"] = "Completed"
     job["ResourceConfig"].update(SelectedInstanceType="ml.g5.xlarge", SelectedInstanceCount=1)
@@ -764,13 +765,18 @@ def evaluating(aws_managed, monkeypatch, pass_gate=True, *, prepared=None):
 
     runs, backend, cloud, _ = aws_managed
     run, job = prepared or exported(aws_managed)
+    previous = set(cloud.objects)
     for _ in range(5):
         runs.controller.tick(run["id"])
         if runs.get(run["id"])["phase"] == "candidate":
             break
     assert runs.get(run["id"])["phase"] == "candidate"
     runs.controller.tick(run["id"])
-    endpoint_key = next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "endpoint")
+    endpoint_key = next(
+        k
+        for k in cloud.objects
+        if isinstance(k, tuple) and k[0] == "endpoint" and k not in previous
+    )
     cloud.objects[endpoint_key]["EndpointStatus"] = "InService"
     cloud.objects[endpoint_key]["ProductionVariants"] = [
         {"InstancePools": [{"InstanceType": "ml.g6.xlarge", "CurrentInstanceCount": 1}]}

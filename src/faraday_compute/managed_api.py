@@ -48,12 +48,20 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
         return result
 
     @router.post("/prepare")
-    def prepare(body: ManagedRunOptions | ManagedRunCreate, request: Request):
+    def prepare(
+        body: ManagedRunOptions | ManagedRunCreate,
+        request: Request,
+        compare_to: UUID | None = None,
+        include_blocked: bool = False,
+    ):
         """Check a compact LoRA recipe or a complete run. No reservation or GPU allocation."""
         runs.check_profile(profile_header(request, launching=False))
         # The serialized request contains a model name, not its underlying snapshot.
         # Carry the host's exact model and placement revision alongside the quote.
-        return {**call(runs.prepare, body), "profile_sha256": runs.profile_sha256()}
+        return {
+            **call(runs.prepare, body, compare_to.hex if compare_to else None, include_blocked),
+            "profile_sha256": runs.profile_sha256(),
+        }
 
     @router.get("")
     def listing():
@@ -74,7 +82,16 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
 
     @router.post("", status_code=202)
     def create(body: ManagedRunCreate, request: Request):
-        return call(runs.submit, body, actor(request), profile_header(request))
+        versions = request.headers.getlist("X-Faraday-Workflow-SHA256")
+        if versions and (len(versions) != 1 or not re.fullmatch(r"[0-9a-f]{64}", versions[0])):
+            raise HTTPException(409, "Check the workflow version and review the run again.")
+        return call(
+            runs.submit,
+            body,
+            actor(request),
+            profile_header(request),
+            versions[0] if versions else None,
+        )
 
     @router.get("/drafts/{identifier}")
     def draft(identifier: UUID):
@@ -87,8 +104,8 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
         )
 
     @router.get("/{identifier}")
-    def detail(identifier: UUID):
-        return call(runs.get, identifier.hex)
+    def detail(identifier: UUID, compare_to: UUID | None = None):
+        return call(runs.get, identifier.hex, compare_to.hex if compare_to else None)
 
     @router.post("/{identifier}/stop")
     def stop(identifier: UUID, request: Request):

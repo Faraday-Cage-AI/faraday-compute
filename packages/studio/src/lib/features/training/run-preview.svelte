@@ -6,6 +6,8 @@
     dropped. "Copy JSON" copies only a preview that still matches the form.
 -->
 <script lang="ts">
+    import RunPlan from "#lib/features/training/run-plan.svelte";
+    import type { ManagedWorkflow } from "./types.ts";
     import { untrack } from "svelte";
     import CodeBlock from "#lib/components/studio/code-block.svelte";
     import { Button } from "#lib/components/ui/button/index.js";
@@ -33,12 +35,17 @@
 
     let section = $state<HTMLElement>();
     let preview = $state("");
+    let plan = $state<ManagedWorkflow>();
+    let action = $state<string>();
     let status = $state(idle);
     let checking = $state(false);
     let revision = 0;
 
     function clear() {
         revision++;
+        plan = undefined;
+        action = undefined;
+        context.workflow = undefined;
         preview = "";
         status = idle;
         checking = false;
@@ -84,6 +91,8 @@
                 reserved?: boolean;
                 raw_order_review?: { min_score: number | null };
                 profile_sha256?: string;
+                workflow?: ManagedWorkflow;
+                next_action?: string;
                 request?: { id?: string; instance_type?: string };
                 training_file?: string;
                 compute_hold_usd?: string;
@@ -97,6 +106,9 @@
             )
                 throw new Error("Check the run again.");
             trainingProfile(context.catalog, result);
+            plan = result.workflow;
+            action = result.next_action;
+            context.workflow = plan?.version_sha256;
             if (result.raw_order_review?.min_score === null) {
                 status =
                     "Training is blocked until the workspace operator sets a minimum score for raw orders. Nothing reserved.";
@@ -155,6 +167,7 @@
             <Button variant="ghost" size="sm" onclick={copy}>Copy JSON</Button>
         {/if}
     </div>
+    {#if plan}<RunPlan {plan} {action} />{/if}
     <small role="status" class="text-xs text-muted-foreground">{status}</small>
     {#if preview}
         <div class="flex flex-col gap-1">

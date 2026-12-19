@@ -20,6 +20,7 @@ from .managed_orders import shipment_check
 from .managed_serving import SavedServing, ScheduledStartBlocked, idle_deadline, idle_limit
 from .managed_store import TERMINAL
 from .managed_wait import PlacementMismatch, ProviderWait, ShutdownGuardLost
+from .managed_workflow import harness
 from .source_data import encode, sha
 from .store import Conflict
 from .trained_serving import ServingLimits, validate_token
@@ -287,6 +288,14 @@ class ManagedController:
                 )
                 return
             phase = run["phase"]
+            plan = run.get("workflow")
+            if plan and phase != "serving":
+                _, current = harness(
+                    self.runs.settings, run["request"]["recipe"]["method"], plan["raw_order_check"]
+                )
+                if current != plan["harness_sha256"]:
+                    self.stopping(identifier, "The evaluation code changed. Review a new run.")
+                    return
             if phase == "queued":
                 self.save(identifier, phase="staging")
                 if "serving_from" in run:
@@ -648,7 +657,12 @@ class ManagedController:
             self.backend.verify_serving_guard(run)
         identifier = run["id"]
         dataset, digest = self.runs.files.held_out(run)
-        orders = shipment_check(self.runs, run["source"], run["request"])
+        if "workflow" in run and run["workflow"]["test_file_sha256"] != digest:
+            self.stopping(identifier, "The reviewed test data changed")
+            return
+        orders = shipment_check(
+            self.runs, run["source"], run["request"], held_out=(dataset, digest)
+        )
         if orders:
             orders.require_policy()
         name = "evaluation"
