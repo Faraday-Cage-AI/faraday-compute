@@ -4,11 +4,68 @@ import json
 import re
 from itertools import islice
 
-from .store import now
-from .traces import TraceService
+from .managed_impact import download_authorizations, managed_uses
+from .store import Conflict, now
+from .traces import MAX_EXPORTS, TraceService
 
 
-def trace_impact(eligibility, identifier, limit=200):
+def _export_history(db, identifier, result, limit):
+    # Only expose actor and time, never the capture, correction or reason.
+    events = db.execute(
+        "SELECT at,action,actor,detail FROM trace_events WHERE trace_id=? AND "
+        "action IN ('captured','approve','reject','revoked','expired','exported') ORDER BY seq",
+        (identifier,),
+    )
+    creators = {}
+    for event in events:
+        if event["action"] != "exported":
+            result["decisions"].append({k: event[k] for k in ("at", "action", "actor")})
+            continue
+        try:
+            creators[json.loads(event["detail"])["export_id"]] = event["actor"]
+        except (ValueError, TypeError, KeyError):
+            result["errors"].append("An export event could not be inspected.")
+
+    # Exports have a hard workspace cap. Filter before applying the view
+    # limit so newer, unrelated receipts cannot displace this trace.
+    exports = db.execute(
+        "SELECT id,created_at,trace_ids FROM trace_exports ORDER BY rowid DESC LIMIT ?",
+        (MAX_EXPORTS + 1,),
+    )
+    linked_exports = set()
+    for index, export in enumerate(exports):
+        if index == MAX_EXPORTS:
+            result["truncated"] = True
+            break
+        try:
+            identifiers = json.loads(export["trace_ids"])
+            if not isinstance(identifiers, list):
+                raise ValueError()
+            if identifier not in identifiers:
+                continue
+            linked_exports.add(export["id"])
+            if len(result["exports"]) >= limit:
+                result["truncated"] = True
+                continue
+            result["export_ids"].append(export["id"])
+            result["exports"].append(
+                {
+                    "id": export["id"],
+                    "created_at": export["created_at"],
+                    "created_by": creators.get(export["id"]),
+                }
+            )
+        except (ValueError, TypeError):
+            result["errors"].append("An export receipt could not be inspected.")
+
+    return linked_exports
+
+
+def trace_impact(eligibility, identifier, limit=200, *, journal=None):
+    if journal is not None and (
+        eligibility.tenant != journal.tenant or eligibility.store.path != journal.store.path
+    ):
+        raise Conflict("Managed runs belong to another workspace")
     identifier = str(identifier)
     result = {
         "trace_id": identifier,
@@ -17,12 +74,14 @@ def trace_impact(eligibility, identifier, limit=200):
         "learning_drafts": [],
         "job_plans": [],
         "export_ids": [],
+        "exports": [],
+        "managed_runs": [],
+        "decisions": [],
         "errors": [],
         "truncated": False,
         "boundary": (
-            "Withdrawal or expiry blocks new managed use. Files remain on disk. "
-            "Already-authorized requests, running jobs, downloads, models and backups "
-            "need separate review; this inventory does not cancel or erase them."
+            "Check active jobs until they stop. Review saved checkpoints, backups and "
+            "external copies separately. File authorizations cannot confirm delivery or deletion."
         ),
     }
 
@@ -38,23 +97,17 @@ def trace_impact(eligibility, identifier, limit=200):
         result["trace_status"] = row["status"]
         result["expires_at"] = row["expires_at"]
         result["source_usable"] = row["status"] == "approved" and row["expires_at"] > now()
-        exports = db.execute(
-            "SELECT id,trace_ids FROM trace_exports ORDER BY rowid DESC LIMIT ?", (limit + 1,)
-        ).fetchall()
-        result["truncated"] = len(exports) > limit
-        for export in exports[:limit]:
-            try:
-                identifiers = json.loads(export["trace_ids"])
-                if not isinstance(identifiers, list):
-                    raise ValueError()
-                if identifier in identifiers:
-                    result["export_ids"].append(export["id"])
-            except (ValueError, TypeError):
-                result["errors"].append("An export receipt could not be inspected.")
+        linked_exports = _export_history(db, identifier, result, limit)
 
         # Scan actual packages too: a crash may publish files before its build audit commits.
         directory = eligibility.artifacts.directory / "environments"
-        entries = list(islice(directory.iterdir(), limit + 1)) if directory.exists() else []
+        try:
+            entries = list(islice(directory.iterdir(), limit + 1))
+        except FileNotFoundError:
+            entries = []
+        except OSError:
+            entries = []
+            result["errors"].append("Some environments could not be inspected.")
         result["truncated"] |= len(entries) > limit
         built = db.execute(
             "SELECT detail FROM trace_events WHERE trace_id=? AND action='environment_built' "
@@ -141,5 +194,25 @@ def trace_impact(eligibility, identifier, limit=200):
                     )
             except (ValueError, KeyError, TypeError, AttributeError):
                 result["errors"].append("A job plan could not be inspected.")
+
+        # Audited builds remain relevant even when an environment is missing.
+        if journal is not None:
+            errors = set()
+            result["managed_runs"] = managed_uses(db, journal, {"environments": known}, errors)
+            result["errors"].extend(sorted(errors))
+        files = {
+            "trace_exports": linked_exports,
+            "environments": known,
+            "models": [run["id"] for run in result["managed_runs"]],
+        }
+        approvals = download_authorizations(db, eligibility.tenant, files)
+        result["download_authorizations"] = list(islice(approvals, limit))
+        if next(approvals, None) is not None:
+            result["truncated"] = True
+        if len(result["managed_runs"]) > limit:
+            result["truncated"] = True
+            result["managed_runs"] = sorted(
+                result["managed_runs"], key=lambda run: not run["requires_review"]
+            )[:limit]
     result["errors"] = sorted(set(result["errors"]))
     return result

@@ -82,6 +82,13 @@ export function outcome(overrides: Partial<TraceOutcome> = {}): TraceOutcome {
 
 export function impact(overrides: Partial<TraceImpact> = {}): TraceImpact {
     return {
+        trace_id: "trace-0001",
+        trace_status: "approved",
+        expires_at: "2026-12-12T10:00:00+00:00",
+        managed_runs: [],
+        decisions: [],
+        exports: [],
+        download_authorizations: [],
         source_usable: true,
         environments: [
             {

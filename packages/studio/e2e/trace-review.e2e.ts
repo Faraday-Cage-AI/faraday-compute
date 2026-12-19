@@ -1,4 +1,6 @@
+import { readFile } from "node:fs/promises";
 import type { Page, Route } from "@playwright/test";
+import type { TraceImpact } from "#lib/features/traces/detail/types.ts";
 import { notice, openConnected } from "./helpers.ts";
 import { expect, test } from "./fixtures.ts";
 
@@ -197,6 +199,19 @@ async function mockTrace(page: Page) {
         (route: Route) =>
             route.fulfill({
                 json: {
+                    trace_id: trace.id,
+                    trace_status: trace.status,
+                    expires_at: trace.expires_at,
+                    decisions: [
+                        {
+                            at: "2026-12-10T09:00:00Z",
+                            actor: "operator@example.com",
+                            action: "approve",
+                        },
+                    ],
+                    managed_runs: [],
+                    download_authorizations: [],
+                    exports: [],
                     source_usable: true,
                     environments: [
                         {
@@ -217,7 +232,7 @@ async function mockTrace(page: Page) {
                     boundary:
                         "Withdrawal does not delete copies outside this workspace.",
                     checked_at: "2026-12-10T10:00:00Z",
-                },
+                } satisfies TraceImpact,
             }),
     );
     return sent;
@@ -347,6 +362,17 @@ test("reviews a trace, adds a later outcome, follows its request and checks wher
     await expect(
         detail.getByRole("button", { name: "Withdraw trace" }),
     ).toBeVisible();
+    const ready = page.waitForEvent("download");
+    await detail.getByRole("button", { name: "Download report" }).click();
+    const file = await ready;
+    expect(file.suggestedFilename()).toBe(`trace-use-${id}.json`);
+    const report = JSON.parse(await readFile(await file.path(), "utf8"));
+    expect(report).toMatchObject({
+        trace_id: id,
+        trace_status: "approved",
+        environments: [{ id: "env-e2e" }],
+        decisions: [{ action: "approve", actor: "operator@example.com" }],
+    });
     await detail.getByRole("button", { name: "Back to trace" }).click();
     await expect(
         page.getByRole("dialog", { name: "orders.review" }),
