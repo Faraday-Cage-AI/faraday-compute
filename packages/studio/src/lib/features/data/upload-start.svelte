@@ -2,7 +2,7 @@
     import { droppedSource, type UploadSource } from "./erp-files.ts";
     import type { Recipe, PracticeRecipe } from "./synthetic.ts";
     import SyntheticGenerator from "./synthetic-generator.svelte";
-    import TrainingFiles from "#lib/components/studio/training-files.svelte";
+    import FieldDrawing from "#lib/components/studio/field-drawing.svelte";
     import SheetIcon from "@lucide/svelte/icons/sheet";
     import BoxesIcon from "@lucide/svelte/icons/boxes";
     import MessagesIcon from "@lucide/svelte/icons/messages-square";
@@ -131,7 +131,7 @@
     <label
         class="group relative mt-6 flex min-h-52 flex-col items-center justify-center rounded-2xl border border-dashed border-foreground/20 bg-muted/45 p-6 text-center transition-colors focus-within:ring-2 focus-within:ring-ring hover:border-primary/60 hover:bg-primary/5"
     >
-        <TrainingFiles compact />
+        <FieldDrawing kind="files" />
         <span class="text-base font-semibold">
             Drop a file here or <span
                 class="text-primary group-hover:underline"

@@ -1,4 +1,5 @@
 import type { StatusTone } from "#lib/format/index.ts";
+import { recipeLabel } from "#lib/features/training/managed.ts";
 import type { ManagedCatalog } from "#lib/features/training/types.ts";
 import {
     canServeTrainedModel,
@@ -172,7 +173,9 @@ const methodLabels: Readonly<Record<string, string>> = {
 /** The training method as the model list shows it. */
 export function modelMethodLabel(model: Pick<TrainedModel, "method">): string {
     const method = model.method ?? "";
-    return Object.hasOwn(methodLabels, method) ? methodLabels[method] : method;
+    return Object.hasOwn(methodLabels, method)
+        ? methodLabels[method]
+        : recipeLabel(method);
 }
 
 /** "4 / 4 passed" with its tone, or why there is no evaluation. */

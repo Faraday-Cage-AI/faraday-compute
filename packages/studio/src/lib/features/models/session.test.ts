@@ -85,6 +85,12 @@ describe("model sessions", () => {
 
     it("labels methods and evaluations as the list shows them", () => {
         expect(modelMethodLabel({ method: "sft" })).toBe("SFT · LoRA");
+        expect(modelMethodLabel({ method: "sft_env" })).toBe(
+            "Workflow SFT · LoRA",
+        );
+        expect(modelMethodLabel({ method: "grpo_env" })).toBe(
+            "Harbor RL · LoRA",
+        );
         expect(modelMethodLabel({ method: "custom" })).toBe("custom");
         expect(modelEvaluationLabel(trainedModel())).toEqual({
             label: "4 / 4 passed",

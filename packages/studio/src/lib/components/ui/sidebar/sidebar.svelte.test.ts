@@ -91,6 +91,8 @@ it("takes the sidebar widths from layout.css", async () => {
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
 
     expect(style.getPropertyValue("--sidebar-width").trim()).toBe("15.5rem");
-    expect(style.getPropertyValue("--sidebar-width-icon").trim()).toBe("3rem");
+    expect(style.getPropertyValue("--sidebar-width-icon").trim()).toBe(
+        "3.5rem",
+    );
     expect(container.getBoundingClientRect().width).toBe(15.5 * rem);
 });

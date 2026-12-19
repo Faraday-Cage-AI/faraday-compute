@@ -20,10 +20,7 @@
         loadManagedFiles,
         type ManagedFiles,
     } from "#lib/features/training/files.ts";
-    import {
-        isManagedMethod,
-        managedMethodLabels,
-    } from "#lib/features/training/managed.ts";
+    import { recipeLabel } from "#lib/features/training/managed.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
     import { openSavedServing } from "#lib/features/training/serving.ts";
     import {
@@ -88,9 +85,6 @@
         const loaded = await loadManagedFiles(studio, runId);
         if (current()) files = loaded;
     }
-
-    const methodLabel = (method: string | undefined) =>
-        isManagedMethod(method) ? managedMethodLabels[method] : (method ?? "");
 </script>
 
 {#if failure}
@@ -174,7 +168,7 @@
             </Alert.Root>
         {/if}
         <KeyValues>
-            <KeyValue label="Method" value={methodLabel(m.method)} />
+            <KeyValue label="Method" value={recipeLabel(m.method)} />
             <KeyValue
                 label="Data"
                 value="{m.source.name ?? ''} · {labelStatus(
