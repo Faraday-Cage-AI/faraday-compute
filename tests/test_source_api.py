@@ -184,3 +184,62 @@ def test_cli_and_studio_share_the_default_tenant_store(settings, monkeypatch):
     result = CliRunner().invoke(app, ["data", "verify", "datasets", dataset["id"]])
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)["id"] == dataset["id"]
+
+
+def test_workspace_pages_keep_saved_datasets_visible_among_many_sources(settings):
+    from faraday_compute.source_data import SourceStore
+
+    store = SourceStore(settings.data_dir / settings.tenant / "sources")
+    with client_for(settings) as client:
+        demo = client.post("/v1/data/demo").raise_for_status().json()
+        sources = {demo["snapshot"]["id"]}
+        for i in range(205):
+            sources.add(
+                store._write("snapshots", {"record_count": i}, {"records.jsonl": b"{}"})["id"]
+            )
+        route = "/v1/data/workspace"
+        first = client.get(route).raise_for_status().json()
+        assert first["total"] == 207 and first["truncated"] and first["next_offset"] == 200
+        assert first["artifacts"][0]["id"] == demo["dataset"]["id"]
+        pin = {"inventory": first["inventory"]}
+        more = {**pin, "offset": first["next_offset"]}
+        second = client.get(route, params=more).raise_for_status().json()
+        assert not second["truncated"] and second["next_offset"] is None
+        rows = first["artifacts"] + second["artifacts"]
+        assert len(rows) == 207 and {r["id"] for r in rows} == sources | {demo["dataset"]["id"]}
+        filtered = client.get(route, params={**pin, "kind": "datasets"}).raise_for_status().json()
+        assert filtered["total"] == 1 and filtered["artifacts"] == rows[:1]
+        for invalid in (
+            {"limit": 201},
+            {"limit": 0},
+            {"offset": -1},
+            {"kind": "all"},
+            {"inventory": "bad"},
+        ):
+            assert client.get(route, params=invalid).status_code == 422
+        store._write("datasets", {"counts": {"train": 1}}, {"train.sft.jsonl": b"{}"})
+        assert client.get(route, params=more).status_code == 409
+
+
+def test_workspace_corrupted_page_consumes_a_slot_without_hiding_following_data(settings):
+    from pathlib import Path
+
+    with client_for(settings) as client:
+        demo = client.post("/v1/data/demo").raise_for_status().json()
+        Path(demo["dataset"]["path"], "manifest.json").write_text("{}")
+        route = "/v1/data/workspace"
+        first = client.get(route, params={"limit": 1}).raise_for_status().json()
+        assert not first["artifacts"] and first["errors"][0]["id"] == demo["dataset"]["id"]
+        second = (
+            client.get(
+                route,
+                params={
+                    "limit": 1,
+                    "offset": first["next_offset"],
+                    "inventory": first["inventory"],
+                },
+            )
+            .raise_for_status()
+            .json()
+        )
+        assert second["artifacts"][0]["id"] == demo["snapshot"]["id"] and not second["truncated"]

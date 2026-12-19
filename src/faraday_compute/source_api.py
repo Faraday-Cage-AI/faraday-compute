@@ -3,10 +3,11 @@
 import re
 import sqlite3
 import tempfile
+from itertools import zip_longest
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import Field, StrictBool, field_validator
 from starlette.concurrency import run_in_threadpool
@@ -24,7 +25,7 @@ from .environment_service import EnvironmentService
 from .learning_models import Actor, Contract, Name
 from .record_practice import RecordPractice, practice_examples
 from .reviewed_uploads import MAX_UPLOAD, ReviewedUpload, build_reviewed, save_reviewed
-from .source_data import SourceStore
+from .source_data import SourceStore, encode, sha
 from .source_demo import run_data_demo
 from .source_eligibility import SourceEligibility
 from .source_models import DatasetSpec, SourceSpec
@@ -295,22 +296,43 @@ def data_router(
         return {"dataset": describe(dataset)}
 
     @router.get("/workspace")
-    def workspace(request: Request):
-        artifacts, errors = [], []
-        truncated = False
-        for kind in ("snapshots", "datasets"):
-            for path in sorted((store.directory / kind).glob("*")):
+    def workspace(
+        request: Request,
+        offset: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=200)] = 200,
+        inventory: Annotated[str | None, Query(pattern=r"^[a-f0-9]{64}$")] = None,
+        kind: Literal["snapshots", "datasets"] | None = None,
+    ):
+        """Page verified entries. Pin the inventory when requesting additional pages."""
+
+        def recent(source):
+            entries = []
+            for path in (store.directory / source).glob("*"):
                 if not re.fullmatch(r"[a-f0-9]{64}", path.name):
                     continue
-                if len(artifacts) + len(errors) >= 200:
-                    truncated = True
-                    break
                 try:
-                    artifacts.append(describe(store.load(kind, path.name)))
-                except (OSError, ValueError, KeyError):
-                    errors.append(
-                        {"id": path.name, "kind": kind, "error": "Integrity check failed"}
-                    )
+                    stamp = path.lstat().st_mtime_ns
+                except OSError:
+                    stamp = 0  # Still account for unreadable entries during verification.
+                entries.append((stamp, path.name))
+            return [(source, name) for _, name in sorted(entries, reverse=True)]
+
+        # Interleave the two lists so a workspace full of sources can still
+        # open a just-saved dataset. Verify the contents only for this page.
+        pairs = zip_longest(recent("datasets"), recent("snapshots"))
+        entries = [entry for pair in pairs for entry in pair if entry is not None]
+        revision = sha(encode(entries))
+        if inventory is not None and inventory != revision:
+            raise Conflict("Saved data changed. Refresh the workspace before loading more.")
+        if kind:
+            entries = [entry for entry in entries if entry[0] == kind]
+        artifacts, errors = [], []
+        for source, identifier in entries[offset : offset + limit]:
+            try:
+                artifacts.append(describe(store.load(source, identifier)))
+            except (OSError, ValueError, KeyError):
+                errors.append({"id": identifier, "kind": source, "error": "Integrity check failed"})
+        following = offset + limit if offset + limit < len(entries) else None
         # Only the authenticated loopback UI needs this path to form a client command.
         # It is not part of the MCP workspace projection.
         link = {}
@@ -334,8 +356,12 @@ def data_router(
             "workspace_role": getattr(request.state, "workspace_role", "admin"),
             "artifacts": artifacts,
             "errors": errors,
-            "limit": 200,
-            "truncated": truncated,
+            "inventory": revision,
+            "total": len(entries),
+            "offset": offset,
+            "limit": limit,
+            "next_offset": following,
+            "truncated": following is not None,
             "apply_enabled": settings.apply_enabled,
             "network_policy_verified": settings.network_policy_verified,
             "cluster_configured": bool(settings.context),

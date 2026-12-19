@@ -227,7 +227,7 @@ READS = {
     "verify_environment": (workflows.Environment, workflows.verify_environment),
     "task_economics": (workflows.Economics, workflows.task_economics),
     "cost_plan": (training.Run, workflows.cost_plan),
-    "workspace": (Page, data.workspace),
+    "workspace": (data.WorkspacePage, data.workspace),
     "preview_synthetic": (SyntheticExamples, data.preview_synthetic),
     "preview_record_practice": (RecordPractice, data.preview_record_practice),
     "preview_paste": (data.Paste, data.preview_paste),

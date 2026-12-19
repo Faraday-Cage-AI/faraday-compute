@@ -10,6 +10,10 @@ export interface Workspace {
     tenant: string;
     errors: unknown[];
     truncated?: boolean;
+    inventory?: string;
+    offset?: number;
+    next_offset?: number | null;
+    total?: number;
     artifacts?: Record<string, unknown>[];
     [key: string]: unknown;
 }
