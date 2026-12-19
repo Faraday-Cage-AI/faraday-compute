@@ -667,3 +667,25 @@ def test_stdio_can_reach_datasets_beyond_the_mixed_inventory_limit(settings):
 
     with operator(settings) as api:
         asyncio.run(exercise())
+
+
+def test_workspace_pin_detects_retained_environment_without_a_new_dataset(settings):
+    async def exercise():
+        async with stdio(api, settings) as client:
+            page = await tool(client, "workspace", limit=1)
+            first = api.get("/v1/data/workspace").raise_for_status().json()
+            api.post(
+                "/v1/environments/from-dataset",
+                json={"dataset": dataset, "approve_retained_copy": True},
+            ).raise_for_status()
+            assert first["inventory"] == api.get("/v1/data/workspace").json()["inventory"]
+            await refused(client, "workspace", offset=1, inventory=page["inventory"])
+            fresh = await tool(client, "workspace", limit=1)
+            assert fresh["inventory"] != page["inventory"]
+            more = await tool(client, "workspace", offset=1, inventory=fresh["inventory"])
+            assert len(more["items"]) == 1 and more["items"][0]["dataset_id"] == dataset
+            assert more["next_offset"] is None
+
+    with operator(settings) as api:
+        dataset = api.post("/v1/data/demo").raise_for_status().json()["dataset"]["id"]
+        asyncio.run(exercise())

@@ -346,8 +346,21 @@ async def workspace(op, args):
     envs = await op.request("environments")
     if data["tenant"] != op.tenant:
         raise Problem("Unexpected workspace.")
+    # An environment can be retained from an existing dataset without
+    # changing the source inventory. Pin both lists in their display order.
+    inventory = sha(
+        encode(
+            [
+                op.tenant,
+                data.get("inventory") or [r["id"] for r in data["artifacts"]],
+                [e["id"] for e in envs["items"]],
+                [e["id"] for e in envs["errors"]],
+                envs["truncated"],
+            ]
+        )
+    )
     pinned = getattr(args, "inventory", None)
-    if pinned is not None and data.get("inventory") != pinned:
+    if pinned is not None and inventory != pinned:
         raise Problem("Saved data changed. List the workspace again.")
     # Older operators expose one mixed page. On current operators, avoid
     # walking (and re-hashing) every preceding page just to find one dataset.
@@ -391,7 +404,8 @@ async def workspace(op, args):
     else:
         result = args.select(items + environments)
     return {
-        **fields(data, "tenant workspace_name workspace_role synthetic_only eval_suites inventory"),
+        **fields(data, "tenant workspace_name workspace_role synthetic_only eval_suites"),
+        "inventory": inventory,
         "operator_truncated": data["truncated"] or envs["truncated"],
         "integrity_errors": errors + len(envs["errors"]),
         "max_hold_usd": str(op.max_hold) if op.max_hold is not None else None,
