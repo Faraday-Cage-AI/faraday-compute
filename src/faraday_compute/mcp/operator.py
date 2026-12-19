@@ -123,12 +123,25 @@ class Operator:
             raise Problem("Unexpected operator identity or workspace. Check the connection.")
         self.tenant = tenant
 
-    async def request(self, route, payload=None, *, key=None, profile_sha256=None, method=None):
+    async def request(
+        self,
+        route,
+        payload=None,
+        *,
+        key=None,
+        profile_sha256=None,
+        workflow_sha256=None,
+        method=None,
+    ):
         # Routes are constants, optionally extended with validated UUIDs, digests or slugs.
         headers = {"Idempotency-Key": str(key)} if key else {}
         if profile_sha256 is not None:
             headers["X-Faraday-Profile-SHA256"] = TypeAdapter(Digest).validate_python(
                 profile_sha256
+            )
+        if workflow_sha256 is not None:
+            headers["X-Faraday-Workflow-SHA256"] = TypeAdapter(Digest).validate_python(
+                workflow_sha256
             )
         async with self.http.stream(
             method or ("GET" if payload is None else "POST"), route, json=payload, headers=headers

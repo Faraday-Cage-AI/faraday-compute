@@ -80,7 +80,7 @@ it("test_preview_copies_the_same_request_and_invalidates_on_change", async () =>
         });
     const h = await host();
     h.route = async (url, options) => {
-        if (url === "/v1/managed-runs/prepare")
+        if (url === "/v1/managed-runs/prepare?include_blocked=true")
             return prepare(JSON.parse(String(options.body)));
         if (url === "/v1/managed-runs" && options.method === "POST")
             return h.response(201, {
@@ -113,7 +113,10 @@ it("test_preview_copies_the_same_request_and_invalidates_on_change", async () =>
             ),
         )
         .toBeVisible();
-    const [prepared] = bodies(h, "/v1/managed-runs/prepare");
+    const [prepared] = bodies(
+        h,
+        "/v1/managed-runs/prepare?include_blocked=true",
+    );
     expect(prepared).toMatchObject({
         id,
         name: "adapter",
@@ -159,9 +162,11 @@ it("test_preview_copies_the_same_request_and_invalidates_on_change", async () =>
         .element(form().getByRole("button", { name: "Copy JSON" }))
         .not.toBeInTheDocument();
     expect(copied).toHaveLength(1);
-    expect(writesOf(h.calls).every((c) => c.path.endsWith("/prepare"))).toBe(
-        true,
-    );
+    expect(
+        writesOf(h.calls).every((c) =>
+            c.path.endsWith("/prepare?include_blocked=true"),
+        ),
+    ).toBe(true);
 
     // Starting the run sends the same run ID the checks used.
     await form().getByRole("button", { name: "Start run" }).click();
@@ -302,4 +307,49 @@ it("reduces only the holds a person explicitly chooses to lower", async () => {
         .toBeVisible();
     await expect.element(start).toBeDisabled();
     expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("keeps a blocked or pending plan read-only until a fresh check succeeds", async () => {
+    const h = await host();
+    const checkUrl = "/v1/managed-runs/prepare?include_blocked=true";
+    let available = false;
+    h.route = async (url, opts) => {
+        if (url === checkUrl)
+            return h.response(200, {
+                reserved: false,
+                request: JSON.parse(String(opts.body)),
+                profile_sha256: pin,
+                training_file: "train.sft.jsonl",
+                compute_hold_usd: "3",
+                inference_hold_usd: "0.05",
+                ...(!available
+                    ? { launch_blocked: { reason: "active_runs" } }
+                    : {}),
+            });
+        return h.normal(url);
+    };
+    expect(openManagedRunForm(h.studio)).toBe(true);
+    await form().getByRole("textbox", { name: "Run name" }).fill("read-only");
+    await form()
+        .getByRole("combobox", { name: "Dataset" })
+        .selectOptions(datasetRecord.id);
+    const check = form().getByRole("button", {
+        name: "Check run & view API request",
+    });
+    const submit = form().getByRole("button", { name: "Start run" });
+    await check.click();
+    await expect
+        .element(form().getByText(/All run slots are in use/))
+        .toBeVisible();
+    await expect.element(submit).toBeDisabled();
+    await expect
+        .element(form().getByRole("button", { name: "Copy JSON" }))
+        .not.toBeInTheDocument();
+    available = true;
+    await check.click();
+    await expect.element(submit).toBeEnabled();
+    await expect
+        .element(form().getByRole("button", { name: "Copy JSON" }))
+        .toBeVisible();
+    expect(writesOf(h.calls).map((c) => c.path)).toEqual([checkUrl, checkUrl]);
 });

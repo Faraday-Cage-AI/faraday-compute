@@ -645,6 +645,14 @@ additions persist in the new version. Use its ID with `check_dataset` and
    only option is `auto`, which omits the field. GPU rates alone imply no
    placement choice. Review the expanded request, time limits, compute hold
    and inference hold. A quote reserves nothing.
+   For a read-only plan, add `inspect_only: true`. This works even if all
+   slots are busy or a budget is short. It returns no approval digest.
+   Check `launch_blocked` and `next_action`, then request a fresh quote to start.
+   Supply an earlier managed run ID in `compare_to` on `quote_training` or
+   `training_status` to see changed stages and profile changes.
+   `workflow.limits_usd` counts the shared evaluation and serving GPU once.
+   Matching settings do not authorize a launch or skip training. To use
+   saved weights, request `quote_serving` for a passing training run.
 2. Follow the start procedure below. Use `training_status` with the run ID to
    check the phase, evaluation gate and compute holds. A benchmark requires a
    serving endpoint. If a job passes and serves, use its `endpoint.model`

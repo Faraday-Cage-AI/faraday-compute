@@ -32,6 +32,7 @@
     import {
         managedMoney,
         submitManagedRun,
+        capacityNotice,
         trainingProfile,
     } from "#lib/features/training/managed.ts";
     import { gpuOptions } from "#lib/features/training/gpu.ts";
@@ -44,7 +45,12 @@
     import RowRepair from "./row-repair.svelte";
     import TrainingVariants from "./training-variants.svelte";
     import DatasetComparison from "./dataset-comparison.svelte";
-    import type { ManagedSubmission } from "#lib/features/training/types.ts";
+    import RunPlan from "#lib/features/training/run-plan.svelte";
+    import type {
+        ManagedSubmission,
+        ManagedWorkflow,
+        CapacityBlock,
+    } from "#lib/features/training/types.ts";
     import type { DataArtifact } from "./types.ts";
     import {
         independent,
@@ -77,6 +83,9 @@
     } from "./eval-check.ts";
 
     interface Quote {
+        launch_blocked?: CapacityBlock;
+        workflow?: ManagedWorkflow;
+        next_action?: string;
         profile_sha256?: string;
         raw_order_review?: { min_score: number | null };
         recommendation?: { method: string; adapter: string };
@@ -788,7 +797,7 @@
         const useQuick = compact;
         try {
             const result = await studio.post<Quote>(
-                "/v1/managed-runs/prepare",
+                "/v1/managed-runs/prepare?include_blocked=true",
                 {
                     id,
                     name: dataset.name,
@@ -852,6 +861,7 @@
     async function start() {
         if (
             !quote ||
+            quote.launch_blocked ||
             quote.raw_order_review?.min_score === null ||
             !checked ||
             reviewingVariants ||
@@ -876,6 +886,7 @@
                 quote.request,
                 undefined,
                 quote.profile_sha256,
+                quote.workflow?.version_sha256,
             );
             quote = null;
             if (epoch !== studio.epoch) return;
@@ -1999,22 +2010,51 @@
                         {/if}
                     </div>
                 </div>
-                <Button
-                    class="mt-4"
-                    disabled={blocked ||
-                        reviewingVariants ||
-                        quote.raw_order_review?.min_score === null ||
-                        busy ||
-                        permission ||
-                        !!studio.managed.pending}
-                    onclick={start}
-                >
-                    {busy
-                        ? "Submitting…"
-                        : local
-                          ? "Start local CPU training"
-                          : "Start training on AWS"}
-                </Button>
+                {#if quote.workflow}
+                    <div class="mt-3">
+                        <RunPlan
+                            plan={quote.workflow}
+                            action={quote.next_action}
+                            onreview={(run) => {
+                                close();
+                                openManagedRun(studio, run);
+                            }}
+                        />
+                    </div>
+                {/if}
+                {#if quote.launch_blocked}
+                    <p role="status" class="mt-3 text-sm">
+                        {capacityNotice(quote.launch_blocked)}
+                    </p>
+                    <Button
+                        class="mt-3"
+                        variant="outline"
+                        disabled={busy ||
+                            blocked ||
+                            permission ||
+                            !!studio.managed.pending}
+                        onclick={prepare}
+                    >
+                        Recheck availability
+                    </Button>
+                {:else}
+                    <Button
+                        class="mt-4"
+                        disabled={blocked ||
+                            reviewingVariants ||
+                            quote.raw_order_review?.min_score === null ||
+                            busy ||
+                            permission ||
+                            !!studio.managed.pending}
+                        onclick={start}
+                    >
+                        {busy
+                            ? "Submitting…"
+                            : local
+                              ? "Start local CPU training"
+                              : "Start training on AWS"}
+                    </Button>
+                {/if}
             {:else}
                 <Button
                     class="mt-3"

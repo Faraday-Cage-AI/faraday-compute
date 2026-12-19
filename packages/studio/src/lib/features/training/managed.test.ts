@@ -91,7 +91,8 @@ describe("managed run submissions", () => {
         h.route = async () => {
             throw new Error("lost reply");
         };
-        await submitManagedRun(studio, body, path, pin);
+        const reviewed = "d".repeat(64);
+        await submitManagedRun(studio, body, path, pin, reviewed);
         studio.managed.catalog = catalog(next);
         h.route = async () => response(409, { detail: "Review again" });
         await retryManagedRun(studio);
@@ -101,6 +102,9 @@ describe("managed run submissions", () => {
             expect(
                 new Headers(x.options.headers).get("X-Faraday-Profile-SHA256"),
             ).toBe(pin);
+            expect(
+                new Headers(x.options.headers).get("X-Faraday-Workflow-SHA256"),
+            ).toBe(reviewed);
             expect(x.path).toBe(path);
             expect(x.options.body).toBe(JSON.stringify(body));
         }

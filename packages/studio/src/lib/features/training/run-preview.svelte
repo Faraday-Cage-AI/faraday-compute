@@ -6,6 +6,8 @@
     dropped. "Copy JSON" copies only a preview that still matches the form.
 -->
 <script lang="ts">
+    import RunPlan from "#lib/features/training/run-plan.svelte";
+    import type { CapacityBlock, ManagedWorkflow } from "./types.ts";
     import { untrack } from "svelte";
     import CodeBlock from "#lib/components/studio/code-block.svelte";
     import { Button } from "#lib/components/ui/button/index.js";
@@ -16,7 +18,11 @@
         type FormValues,
     } from "#lib/forms/index.ts";
     import { useStudio } from "#lib/state/context.ts";
-    import { managedMoney, trainingProfile } from "./managed.ts";
+    import {
+        capacityNotice,
+        managedMoney,
+        trainingProfile,
+    } from "./managed.ts";
     import type { RunFormContext } from "./run-form.ts";
     import { managedRunRequest } from "./run-request.ts";
 
@@ -33,12 +39,17 @@
 
     let section = $state<HTMLElement>();
     let preview = $state("");
+    let plan = $state<ManagedWorkflow>();
+    let action = $state<string>();
     let status = $state(idle);
     let checking = $state(false);
     let revision = 0;
 
     function clear() {
         revision++;
+        plan = undefined;
+        action = undefined;
+        context.setReview(false);
         preview = "";
         status = idle;
         checking = false;
@@ -77,6 +88,7 @@
             studio.connected &&
             studio.form === request;
         checking = true;
+        context.setReview(true);
         status = "Checking data and allowances…";
         try {
             const sent = body(form);
@@ -84,11 +96,14 @@
                 reserved?: boolean;
                 raw_order_review?: { min_score: number | null };
                 profile_sha256?: string;
+                workflow?: ManagedWorkflow;
+                launch_blocked?: CapacityBlock;
+                next_action?: string;
                 request?: { id?: string; instance_type?: string };
                 training_file?: string;
                 compute_hold_usd?: string;
                 inference_hold_usd?: string;
-            } | null>("/v1/managed-runs/prepare", sent);
+            } | null>("/v1/managed-runs/prepare?include_blocked=true", sent);
             if (!active()) return;
             if (
                 result?.reserved !== false ||
@@ -97,11 +112,18 @@
             )
                 throw new Error("Check the run again.");
             trainingProfile(context.catalog, result);
+            plan = result.workflow;
+            action = result.next_action;
+            if (result.launch_blocked) {
+                status = capacityNotice(result.launch_blocked);
+                return;
+            }
             if (result.raw_order_review?.min_score === null) {
                 status =
                     "Training is blocked until the workspace operator sets a minimum score for raw orders. Nothing reserved.";
                 return;
             }
+            context.setReview(false, plan?.version_sha256);
             preview = JSON.stringify(sent, null, 2);
             status =
                 `${result.training_file} · ${managedMoney(result.compute_hold_usd)} compute · ` +
@@ -155,6 +177,7 @@
             <Button variant="ghost" size="sm" onclick={copy}>Copy JSON</Button>
         {/if}
     </div>
+    {#if plan}<RunPlan {plan} {action} />{/if}
     <small role="status" class="text-xs text-muted-foreground">{status}</small>
     {#if preview}
         <div class="flex flex-col gap-1">

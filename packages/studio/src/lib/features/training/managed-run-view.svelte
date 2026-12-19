@@ -26,6 +26,7 @@
     import { useStudio } from "#lib/state/context.ts";
     import { cn } from "#lib/utils.js";
     import { loadManagedFiles, type ManagedFiles } from "./files.ts";
+    import RunPlan from "#lib/features/training/run-plan.svelte";
     import InferenceCost from "./inference-cost.svelte";
     import ManagedRunFiles from "./managed-run-files.svelte";
     import ManagedStatusBadge from "./managed-status-badge.svelte";
@@ -275,6 +276,13 @@
                     </li>
                 {/each}
             </ol>
+            {#if run.workflow}
+                {#key run.id}<RunPlan
+                        plan={run.workflow}
+                        action={run.next_action}
+                        runId={run.id}
+                    />{/key}
+            {/if}
             {#if orderEndpoint(run, now)}
                 {#key run.id}<OrderCheck {run} />{/key}
             {/if}

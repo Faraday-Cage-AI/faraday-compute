@@ -115,6 +115,22 @@ export function managedMoney(value: unknown): string {
         : `$${Number(value).toLocaleString(undefined, { maximumFractionDigits: 6 })}`;
 }
 
+export function capacityNotice(
+    block: import("./types.ts").CapacityBlock,
+): string {
+    if (block.reason === "active_runs")
+        return "All run slots are in use. Check again when another run finishes.";
+    const name = block.reason === "requests" ? "Inference" : "Compute";
+    return (
+        name +
+        " needs " +
+        managedMoney(block.required_usd) +
+        ". " +
+        managedMoney(block.available_usd) +
+        " is available. Nothing reserved."
+    );
+}
+
 export function managedMicros(value: string | number): bigint {
     const [whole, fraction = ""] = String(value).split(".");
     if (!/^\d+$/.test(whole) || !/^\d{0,6}$/.test(fraction))
@@ -868,12 +884,20 @@ async function send(
     body?: ManagedSubmission,
     path = "/v1/managed-runs",
     profile?: string,
+    workflow?: string,
 ): Promise<ManagedRun | null> {
     const epoch = studio.epoch;
     const pending: ManagedPending | null = retry
         ? studio.managed.pending
         : body
-          ? { id: body.id, body: JSON.stringify(body), path, epoch, profile }
+          ? {
+                id: body.id,
+                body: JSON.stringify(body),
+                path,
+                epoch,
+                profile,
+                workflow,
+            }
           : null;
     if (
         !pending ||
@@ -886,8 +910,20 @@ async function send(
         const run = await studio.api<ManagedRun | null>(pending.path, {
             method: "POST",
             body: pending.body,
-            ...(pending.profile
-                ? { headers: { "X-Faraday-Profile-SHA256": pending.profile } }
+            ...(pending.profile || pending.workflow
+                ? {
+                      headers: {
+                          ...(pending.profile
+                              ? { "X-Faraday-Profile-SHA256": pending.profile }
+                              : {}),
+                          ...(pending.workflow
+                              ? {
+                                    "X-Faraday-Workflow-SHA256":
+                                        pending.workflow,
+                                }
+                              : {}),
+                      },
+                  }
                 : {}),
         });
         if (epoch !== studio.epoch || !studio.connected) return null;
@@ -927,6 +963,7 @@ export function submitManagedRun(
     body: ManagedSubmission,
     path = "/v1/managed-runs",
     profile?: string,
+    workflow?: string,
 ): Promise<ManagedRun | null> {
     // Saved-model serving uses its own server-verified quote digest.
     if (
@@ -934,7 +971,9 @@ export function submitManagedRun(
         profile !== trainingProfile(studio.managed.catalog)
     )
         return Promise.reject(new Error(changedProfile));
-    return send(studio, false, body, path, profile);
+    if (workflow !== undefined && !/^[a-f0-9]{64}$/.test(workflow))
+        return Promise.reject(new Error("Review the workflow again."));
+    return send(studio, false, body, path, profile, workflow);
 }
 
 /**

@@ -150,9 +150,35 @@ returned `request` unchanged with its `profile_sha256` in the
 `X-Faraday-Profile-SHA256` header. Studio requires the header on both direct and
 draft launches. Operator token clients can still submit directly without a quote.
 
-If compute settings changed (HTTP 409), refresh the catalog and review a new quote.
+For reviewed requests to `POST /v1/managed-runs`, also send
+`workflow.version_sha256` in `X-Faraday-Workflow-SHA256`. Studio sends this pin
+from a checked plan. The server checks it before reserving compute. A retry
+with the same ID and body checks the original version, even after a rollout.
+Keep both headers on a retry. If settings changed (HTTP 409), refresh the catalog
+and review a new quote.
 If the response was lost, look up the original ID first. Retry only the original
-ID, body and profile together. Lookup and stop work even after a profile change.
+ID, body and pins together. Lookup and stop work even after a profile change.
+
+In Studio, open **Run plan** on the training preview or a saved run. Select
+**Compare settings** to see which steps an edit affects. The API accepts
+`?compare_to=<run-id>` on both prepare and run detail. A change to the training
+data changes training and downstream checks. A grader change leaves the training
+inputs intact. The version identifies settings, independent of the run name,
+ID, live balance and progress. Older runs without a version remain readable.
+
+`workflow.limits_usd` shows the training limit, one shared compute limit for
+evaluation and serving, and the allowance for future inference requests.
+`combined` is their sum. Compute is held on admission. Inference is held as
+requests arrive. Read `compute` for current holds and recorded charges.
+To inspect a plan with a busy worker or insufficient funds, use
+`POST /v1/managed-runs/prepare?include_blocked=true`. Check `launch_blocked`
+and `next_action`. Recheck availability before submitting. This option keeps
+permission checks in place and never queues work.
+
+A new training submission always trains. To reuse a passing AWS checkpoint,
+review a saved-model serving quote from Models. It skips training, runs the
+held-out check again and only enables inference on success. Setting
+`serving_requests` to zero during training keeps serving approval separate.
 
 Poll `GET /v1/managed-runs/{id}`. `serving` includes the model name to use at
 `POST /v1/chat/completions`; no endpoint is published when evaluation fails.
@@ -282,8 +308,9 @@ estimates from `GET /v1/managed-runs/{id}`.
 
 ```sh
 profile=$(jq -er '.profile_sha256' quote.json) || exit 1
+plan=$(jq -er '.workflow.version_sha256' quote.json) || exit 1
 jq .request quote.json |
-  curl -H "X-Faraday-Profile-SHA256: $profile" -fsS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  curl -H "X-Faraday-Profile-SHA256: $profile" -H "X-Faraday-Workflow-SHA256: $plan" -fsS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   --data-binary @- "$API/v1/managed-runs"
 ```
 

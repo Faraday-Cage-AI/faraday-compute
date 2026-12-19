@@ -10,6 +10,7 @@ from .managed_orders import shipment_check
 from .managed_sagemaker_models import L4_TYPES
 from .managed_sagemaker_storage import training_output_key
 from .managed_store import TERMINAL
+from .managed_workflow import harness
 from .model_snapshot import plain_path
 from .source_data import encode, sha
 from .store import Conflict
@@ -175,8 +176,12 @@ class SavedServing:
             review["l4_only"] = True
         if idle:
             review["idle_seconds"] = idle
+        # A new session runs the held-out check again, even with the same weights.
+        gate = harness(runs.settings, request["recipe"]["method"], check is not None)
         digest = sha(
-            encode([profile.model_dump(mode="json"), parent["digest"], budget["digest"], review])
+            encode(
+                [profile.model_dump(mode="json"), parent["digest"], budget["digest"], gate, review]
+            )
         )
         return parent, archive, {**review, "quote_sha256": digest}
 

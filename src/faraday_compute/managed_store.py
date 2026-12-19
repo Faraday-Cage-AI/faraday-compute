@@ -26,6 +26,16 @@ TRANSITIONS = {
 }
 
 
+class CapacityBlocked(Conflict):
+    """A valid plan can still be inspected when compute or requests are unavailable."""
+
+    def __init__(self, message, reason, available=None, required=None):
+        super().__init__(message)
+        self.detail = {"reason": reason}
+        if available is not None:
+            self.detail.update(available_usd=available, required_usd=dollars(micro(required)))
+
+
 class ManagedStore:
     def __init__(self, store, tenant):
         self.store, self.tenant = store, tenant
@@ -222,12 +232,16 @@ class ManagedStore:
         if capacity["history_full"]:
             raise Conflict("Managed run history limit reached; operator maintenance is required")
         if capacity["active_runs"] >= profile.max_active_runs:
-            raise Conflict("Managed compute is at its concurrent run limit")
+            raise CapacityBlocked("Managed compute is at its concurrent run limit", "active_runs")
         committed = Decimal(capacity["held_usd"]) + Decimal(capacity["recorded_charges_usd"])
         if committed + amount > profile.max_reserved_usd:
-            raise Conflict(
+            raise CapacityBlocked(
                 "Compute budget has insufficient uncommitted funds. "
-                f"Available USD {capacity['available_usd']}, requested USD {dollars(micro(amount))}"
+                f"Available USD {capacity['available_usd']}, "
+                f"requested USD {dollars(micro(amount))}",
+                "compute",
+                capacity["available_usd"],
+                amount,
             )
 
     def insert(
@@ -239,6 +253,7 @@ class ManagedStore:
         model,
         actor,
         *,
+        workflow,
         learning_draft=None,
         serving_from=None,
         reward_binding=None,
@@ -266,6 +281,7 @@ class ManagedStore:
             "phase": "queued",
             "revision": 1,
             "request": config,
+            "workflow": workflow,
             "source": source,
             "model": model.model_dump(mode="json"),
             "stop_requested": False,
