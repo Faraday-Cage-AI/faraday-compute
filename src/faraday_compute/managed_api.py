@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 import sqlite3
 import stat
 from pathlib import Path
@@ -47,21 +48,33 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
         return result
 
     @router.post("/prepare")
-    def prepare(body: ManagedRunOptions | ManagedRunCreate):
+    def prepare(body: ManagedRunOptions | ManagedRunCreate, request: Request):
         """Check a compact LoRA recipe or a complete run. No reservation or GPU allocation."""
-        return call(runs.prepare, body)
+        runs.check_profile(profile_header(request, launching=False))
+        # The serialized request contains a model name, not its underlying snapshot.
+        # Carry the host's exact model and placement revision alongside the quote.
+        return {**call(runs.prepare, body), "profile_sha256": runs.profile_sha256()}
 
     @router.get("")
     def listing():
         return call(runs.list)
 
+    def profile_header(request: Request, *, launching=True):
+        # A pre-update Studio tab must refresh before spending. Direct API clients
+        # can still submit without a prior quote. Stop and lookup stay available.
+        pinned = request.headers.getlist("X-Faraday-Profile-SHA256")
+        browser_launch = launching and request.state.principal.get("method") == "cloudflare_access"
+        if not pinned and not browser_launch:
+            return None
+        if len(pinned) != 1 or not re.fullmatch(r"[0-9a-f]{64}", pinned[0]):
+            raise HTTPException(
+                409, "Compute settings changed. Refresh Studio and review the run again."
+            )
+        return pinned[0]
+
     @router.post("", status_code=202)
     def create(body: ManagedRunCreate, request: Request):
-        # Guard the interval between the final MCP quote check and HTTP admission.
-        pinned = request.headers.getlist("X-Faraday-Profile-SHA256")
-        if pinned and pinned != [runs.profile_sha256()]:
-            raise HTTPException(409, "Compute profile changed. Review a new training quote.")
-        return call(runs.submit, body, actor(request))
+        return call(runs.submit, body, actor(request), profile_header(request))
 
     @router.get("/drafts/{identifier}")
     def draft(identifier: UUID):
@@ -69,7 +82,9 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
 
     @router.post("/drafts/{identifier}", status_code=202)
     def submit_draft(identifier: UUID, body: ManagedDraftRunCreate, request: Request):
-        return call(runs.submit_draft, str(identifier), body, actor(request))
+        return call(
+            runs.submit_draft, str(identifier), body, actor(request), profile_header(request)
+        )
 
     @router.get("/{identifier}")
     def detail(identifier: UUID):

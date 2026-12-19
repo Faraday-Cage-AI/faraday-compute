@@ -46,6 +46,7 @@ import {
     stopManagedPolling,
     stopManagedRun,
     submitManagedRun,
+    trainingProfile,
     upsertManagedRun,
 } from "./managed.ts";
 import {
@@ -61,6 +62,50 @@ afterEach(() => {
 });
 
 describe("managed run submissions", () => {
+    it("pins the same compute profile on a manual retry after a catalog refresh", async () => {
+        const h = connectHarness(createHarness());
+        const { studio } = h;
+        const pin = "a".repeat(64);
+        const next = "b".repeat(64);
+        const path = "/v1/managed-runs/drafts/reviewed";
+        const body = { id: record().id };
+        const catalog = (profile_sha256: string) =>
+            sagemakerCatalog({ compute: { profile_sha256 } });
+        studio.managed.catalog = catalog(pin);
+        expect(() => trainingProfile(catalog("malformed"))).toThrow(
+            /Compute settings/,
+        );
+        expect(() => trainingProfile(catalog(pin), {})).toThrow(
+            /Compute settings/,
+        );
+        expect(() =>
+            trainingProfile(catalog(pin), { profile_sha256: next }),
+        ).toThrow(/Compute settings/);
+        await expect(
+            submitManagedRun(studio, body, path, next),
+        ).rejects.toThrow(/Compute settings/);
+        await expect(submitManagedRun(studio, body, path)).rejects.toThrow(
+            /Compute settings/,
+        );
+        expect(writesOf(h.calls)).toHaveLength(0);
+        h.route = async () => {
+            throw new Error("lost reply");
+        };
+        await submitManagedRun(studio, body, path, pin);
+        studio.managed.catalog = catalog(next);
+        h.route = async () => response(409, { detail: "Review again" });
+        await retryManagedRun(studio);
+        const writes = writesOf(h.calls);
+        expect(writes).toHaveLength(2);
+        for (const x of writes) {
+            expect(
+                new Headers(x.options.headers).get("X-Faraday-Profile-SHA256"),
+            ).toBe(pin);
+            expect(x.path).toBe(path);
+            expect(x.options.body).toBe(JSON.stringify(body));
+        }
+        expect(studio.managed.pending?.profile).toBe(pin);
+    });
     it("test_uncertain_submission_preserves_exact_request_and_never_automatically_retries", async () => {
         const h = connectHarness(createHarness());
         const { studio } = h;

@@ -23,7 +23,9 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
+const pin = "d".repeat(64);
 const catalog = sagemakerCatalog({
+    compute: { profile_sha256: pin },
     models: [{ name: "tiny", kind: "causal-lm", methods: ["sft"] }],
     compute_rate: {
         hourly_usd: "1.515",
@@ -70,6 +72,7 @@ it("test_preview_copies_the_same_request_and_invalidates_on_change", async () =>
     ) =>
         h.response(200, {
             request: body,
+            profile_sha256: pin,
             training_file: "train.sft.jsonl",
             compute_hold_usd: "3",
             inference_hold_usd: "0.05",
@@ -151,6 +154,11 @@ it("test_preview_copies_the_same_request_and_invalidates_on_change", async () =>
     // Starting the run sends the same run ID the checks used.
     await form().getByRole("button", { name: "Start run" }).click();
     await expect.element(form()).not.toBeInTheDocument();
+    expect(
+        new Headers(writesOf(h.calls).at(-1)?.options.headers).get(
+            "X-Faraday-Profile-SHA256",
+        ),
+    ).toBe(pin);
     const [started] = bodies(h, "/v1/managed-runs");
     expect(started).toMatchObject({ id, recipe: { lora_rank: 4 } });
     expect(h.studio.detail).toMatchObject({
@@ -205,6 +213,9 @@ it("shows the reviewed draft and starts its run only once the draft is confirmed
     expect(posts.map((c) => c.path)).toEqual([
         `/v1/managed-runs/drafts/${draft.id}`,
     ]);
+    expect(
+        new Headers(posts[0].options.headers).get("X-Faraday-Profile-SHA256"),
+    ).toBe(pin);
     const body = JSON.parse(String(posts[0].options.body));
     for (const name of ["name", "source", "model"])
         expect(body).not.toHaveProperty(name);
@@ -218,4 +229,65 @@ it("sends a person without prepared data to Data instead of opening the form", a
         "Prepare a dataset before starting training.",
     );
     await expect.poll(() => gotoCalls).toEqual(["/studio/data"]);
+});
+
+it("explains a hold above the budget before a run is submitted", async () => {
+    const h = await host();
+    h.studio.managed.catalog = {
+        ...catalog,
+        compute_allowance: {
+            available_usd: "0.410000",
+            active_runs: 0,
+            max_active_runs: 1,
+        },
+    };
+    expect(openManagedRunForm(h.studio)).toBe(true);
+    await expect
+        .element(form().getByText("Compute hold $2.3725"))
+        .toBeVisible();
+    await expect
+        .element(
+            form().getByText(
+                /\$1.9625 over budget. Shorter time limits won’t fit/,
+            ),
+        )
+        .toBeVisible();
+    await expect
+        .element(form().getByRole("button", { name: "Start run" }))
+        .toBeDisabled();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("reduces only the holds a person explicitly chooses to lower", async () => {
+    const h = await host();
+    h.studio.managed.catalog = {
+        ...catalog,
+        compute_allowance: {
+            available_usd: "2.372500",
+            active_runs: 0,
+            max_active_runs: 1,
+        },
+    };
+    expect(openManagedRunForm(h.studio)).toBe(true);
+    const start = form().getByRole("button", { name: "Start run" });
+    const amount = form().getByRole("textbox", {
+        name: "Training compute allowance (USD)",
+    });
+    await expect.element(start).toBeEnabled();
+    await amount.fill("1.236251");
+    await expect
+        .element(form().getByText(/\$0.000001 over budget/))
+        .toBeVisible();
+    await expect.element(start).toBeDisabled();
+    await form()
+        .getByRole("button", { name: "Reduce hold to $2.3725" })
+        .click();
+    await expect.element(amount).toHaveValue("1.236250");
+    await expect.element(start).toBeEnabled();
+    await amount.fill("1");
+    await expect
+        .element(form().getByText(/training allowance is below/))
+        .toBeVisible();
+    await expect.element(start).toBeDisabled();
+    expect(writesOf(h.calls)).toHaveLength(0);
 });

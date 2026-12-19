@@ -96,6 +96,10 @@ async def prepare(op, options):
             f"{exc} Available compute allowance at preview: USD {available}. "
             "No reservation was made. Refresh training_catalog before requesting another quote."
         ) from exc
+    if "profile_sha256" in preview and preview["profile_sha256"] != catalog.get("compute", {}).get(
+        "profile_sha256"
+    ):
+        raise Problem("Compute settings changed. Check training_catalog and request a new quote.")
     request = preview["request"]
     # Operators predating instance selection omit this field entirely.
     run = ManagedRunCreate.model_validate(

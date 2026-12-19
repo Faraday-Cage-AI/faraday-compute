@@ -6,10 +6,12 @@
 <script lang="ts">
     import type { FormValues } from "#lib/forms/index.ts";
     import { useStudio } from "#lib/state/context.ts";
+    import { Button } from "#lib/components/ui/button/index.js";
     import ManagedAllowance from "./managed-allowance.svelte";
     import RunPreview from "./run-preview.svelte";
     import {
         runFormContext,
+        runFormBudget,
         runFormCost,
         runFormMethod,
         runFormRateLabel,
@@ -32,6 +34,22 @@
               )
             : "",
     );
+    const budget = $derived(
+        context
+            ? runFormBudget(
+                  context.catalog,
+                  values,
+                  runFormMethod(values, context.draft),
+              )
+            : null,
+    );
+    function reduceAllowances() {
+        const next = budget?.reduce;
+        const live = studio.form?.state?.values;
+        if (!next || !live || live !== values) return;
+        live.max_training_usd = next.training;
+        if (next.serving) live.max_serving_usd = next.serving;
+    }
     const local = context?.catalog.execution === "local-qualification";
 </script>
 
@@ -40,6 +58,26 @@
         aria-label="Run cost"
         class="flex flex-col gap-2 rounded-lg bg-muted/50 p-3 text-sm"
     >
+        {#if budget}
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <strong>Compute hold {budget.hold}</strong>
+                {#if budget.reduce}
+                    <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onclick={reduceAllowances}
+                    >
+                        Reduce hold to {budget.reduce.total}
+                    </Button>
+                {/if}
+            </div>
+            {#if budget.problem}
+                <p role="alert" class="font-medium text-destructive">
+                    {budget.problem}
+                </p>
+            {/if}
+        {/if}
         <span class="font-medium">
             {runFormRateLabel(context.catalog, values.instance_type)}
         </span>

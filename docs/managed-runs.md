@@ -121,7 +121,16 @@ preparation and drafts, and managed submissions return a clear configuration err
 }
 ```
 
-The values above are illustrative, not approved spending or a model selection.
+The values above are examples. To review the run before starting it, send the
+request to `POST /v1/managed-runs/prepare`. This step reserves nothing. Submit the
+returned `request` unchanged with its `profile_sha256` in the
+`X-Faraday-Profile-SHA256` header. Studio requires the header on both direct and
+draft launches. Operator token clients can still submit directly without a quote.
+
+If compute settings changed (HTTP 409), refresh the catalog and review a new quote.
+If the response was lost, look up the original ID first. Retry only the original
+ID, body and profile together. Lookup and stop work even after a profile change.
+
 Poll `GET /v1/managed-runs/{id}`. `serving` includes the model name to use at
 `POST /v1/chat/completions`; no endpoint is published when evaluation fails.
 Use `POST /v1/managed-runs/{id}/stop` to block new requests and begin cleanup.
@@ -249,8 +258,9 @@ and body. Read the phase, training counts, gate result and measured compute
 estimates from `GET /v1/managed-runs/{id}`.
 
 ```sh
+profile=$(jq -er '.profile_sha256' quote.json) || exit 1
 jq .request quote.json |
-  curl -fsS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  curl -H "X-Faraday-Profile-SHA256: $profile" -fsS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   --data-binary @- "$API/v1/managed-runs"
 ```
 

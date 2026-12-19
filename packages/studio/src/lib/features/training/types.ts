@@ -62,6 +62,7 @@ export interface ManagedComputeRate {
 }
 
 export interface ManagedCatalog {
+    compute?: { profile_sha256?: string; [key: string]: unknown };
     local_lora?: boolean;
     local_dataset_lora?: boolean;
     save_after_evaluation?: boolean;
@@ -252,6 +253,8 @@ export type CheckedManagedRun = ManagedRun &
 
 /** A submission whose response was interrupted. */
 export interface ManagedPending {
+    /** Retry against the reviewed model and compute settings, even after a refresh. */
+    profile?: string;
     /** The run ID the client chose, as submitted. */
     id: string;
     /** The serialized body, sent again unchanged by a retry. */

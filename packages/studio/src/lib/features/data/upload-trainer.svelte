@@ -32,6 +32,7 @@
     import {
         managedMoney,
         submitManagedRun,
+        trainingProfile,
     } from "#lib/features/training/managed.ts";
     import { gpuOptions } from "#lib/features/training/gpu.ts";
     import {
@@ -76,6 +77,7 @@
     } from "./eval-check.ts";
 
     interface Quote {
+        profile_sha256?: string;
         recommendation?: { method: string; adapter: string };
         request: ManagedSubmission & {
             source: { id: string; kind: string };
@@ -838,6 +840,7 @@
                 req.evaluation.metric !== (dataset.metric ?? "exact_match")
             )
                 throw new Error("Settings changed. Review this run again.");
+            trainingProfile(catalog, result);
             quote = result;
         } catch (err) {
             problem = message(err);
@@ -866,7 +869,12 @@
         busy = true;
         problem = "";
         try {
-            const run = await submitManagedRun(studio, quote.request);
+            const run = await submitManagedRun(
+                studio,
+                quote.request,
+                undefined,
+                quote.profile_sha256,
+            );
             quote = null;
             if (epoch !== studio.epoch) return;
             if (run) {
@@ -876,6 +884,7 @@
                 problem =
                     "Check the last submission in Training before trying again.";
         } catch (err) {
+            quote = null;
             problem = message(err);
         } finally {
             busy = false;

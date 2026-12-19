@@ -263,7 +263,14 @@ def test_managed_example_preserves_reviewed_request(aws_managed, tmp_path, metho
         with TestClient(app, base_url="https://different.test") as other:
             with pytest.raises(ValueError, match="another workspace"):
                 execute(other, SimpleNamespace(action="submit", plan=plan))
+        # Reusing the same registered model name for new weights invalidates the plan.
+        original = runs.profile
+        runs.profile = copy.deepcopy(original)
+        runs.profile.models[0].sha256 = "f" * 64
+        with pytest.raises(Conflict, match="Compute settings changed"):
+            invoke("submit")
         assert not runs.list()["items"] and not cloud.calls
+        runs.profile = original
         run = invoke("submit")
         assert run["request"] == preview["request"]
         assert invoke("submit") == invoke("status") == run

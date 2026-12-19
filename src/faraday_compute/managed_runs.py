@@ -299,12 +299,21 @@ class ManagedRuns:
             }
         )
 
-    def submit(self, request: ManagedRunCreate, actor):
+    def check_profile(self, reviewed, existing=None):
+        # Compare an exact retry to its original receipt. A new run must match the
+        # active compute profile. Call inside the same transaction as admission.
+        if reviewed is not None and reviewed != (
+            existing["profile_digest"] if existing else self.profile_sha256()
+        ):
+            raise Conflict("Compute settings changed. Refresh Studio and review the run again.")
+
+    def submit(self, request: ManagedRunCreate, actor, reviewed_profile=None):
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             existing = self.journal.existing(
                 db, request.id.hex, sha(encode(request.model_dump(mode="json")))
             )
+            self.check_profile(reviewed_profile, existing)
             if existing:
                 return self.public(existing)
             run = self._admit(db, request, actor)
@@ -707,7 +716,7 @@ class ManagedRuns:
                 "truncated": truncated,
             }
 
-    def submit_draft(self, identifier, body: ManagedDraftRunCreate, actor):
+    def submit_draft(self, identifier, body: ManagedDraftRunCreate, actor, reviewed_profile=None):
         # Per Datta, Compute build chat, 10 December 2026: resume saved learning
         # choices without requiring the customer to rebuild infrastructure setup.
         launch_digest = sha(
@@ -721,7 +730,9 @@ class ManagedRuns:
                     raise Conflict(
                         "This request ID already submitted different choices; use a new ID"
                     )
+                self.check_profile(reviewed_profile, existing)
                 return self.public(existing)
+            self.check_profile(reviewed_profile)
             draft, _ = self.drafts._row(db, identifier)
             if draft["digest"] != body.expected_digest:
                 raise Conflict("This draft changed. Reopen it before starting a run")

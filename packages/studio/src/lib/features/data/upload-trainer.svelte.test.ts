@@ -23,6 +23,7 @@ function show(
     const h = connectHarness(createHarness());
     const close = vi.fn();
     const catalog = sagemakerCatalog({
+        compute: { profile_sha256: "c".repeat(64) },
         compute_rate: {
             hourly_usd: "1.50",
             instance_types: ["ml.g6.xlarge", "ml.g5.xlarge"],
@@ -166,6 +167,7 @@ function show(
                           : "sft"
                     : method;
             return h.response(200, {
+                profile_sha256: "c".repeat(64),
                 recommendation: { method: resolved, adapter: "lora" },
                 request: {
                     id,
@@ -248,6 +250,30 @@ it("projects only approved examples and asks separately before paying for AWS", 
     await vi.waitFor(() => expect(detail).toHaveBeenCalledOnce());
     expect(close).toHaveBeenCalledOnce();
     expect(writesOf(h.calls)).toHaveLength(4);
+    expect(
+        new Headers(writesOf(h.calls).at(-1)?.options.headers).get(
+            "X-Faraday-Profile-SHA256",
+        ),
+    ).toBe("c".repeat(64));
+});
+it("requires another review when the profile changes before an upload starts", async () => {
+    const { h, detail } = show();
+    await pick();
+    await page.getByLabelText("Reviewer").fill("Reviewer");
+    await page.getByLabelText("Approval reference").fill("Approved policy");
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    h.studio.managed.catalog!.compute = { profile_sha256: "d".repeat(64) };
+    await button("Start training on AWS").click();
+    await expect
+        .element(page.getByText(/Compute settings changed/))
+        .toBeVisible();
+    await expect.element(button("Review run")).toBeEnabled();
+    expect(
+        writesOf(h.calls).filter((c) => c.path === "/v1/managed-runs"),
+    ).toHaveLength(0);
+    expect(detail).not.toHaveBeenCalled();
 });
 it("resets the quote when the GPU changes and submits only the reviewed placement", async () => {
     const { h, detail } = show();
