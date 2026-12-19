@@ -739,6 +739,18 @@ per-model counts, exclusions and changed trials. After approval call
 and explicit approval. On the operator host, use `faraday env regrade RUN_ID --grader label-v1`
 and add `--approve-digest DIGEST` to save that preview.
 
+Before starting a development comparison, check the per-model `regrade_capture`
+field in `plan_benchmark` or the API plan. With `capture_off`, `metadata_only` or
+`output_excluded`, the original scores remain available. A new grader would
+require a new run. With `output_requested`, reuse depends on the saved output
+and current permissions. The preview never turns recording on. Only enable output
+capture for approved data. Final tests and prompt searches have no regrade plan.
+
+When answers are unavailable, `preview_regrade` breaks down that count in
+`unavailable_by_reason`. Unusable answers from endpoints that requested output
+share one `not_available` count. This keeps the reason a particular trace was
+removed private. Changing settings cannot recover an old answer.
+
 Use fixed-prompt, direct-answer or JSON-action development comparisons. The
 operator checks the final answer captured by the host against the original
 grade and task. Output capture needs evaluation rights. Unavailable, expired,

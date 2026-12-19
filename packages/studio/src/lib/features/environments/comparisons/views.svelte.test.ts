@@ -955,3 +955,66 @@ it.each([0, 3])(
         expect(writes(h)).toEqual([]);
     },
 );
+
+it("explains the cost of changing graders before starting a mixed comparison", async () => {
+    const { h } = await setup();
+    showEnvironmentPreview(
+        h.studio,
+        "env",
+        plan({
+            spec: {
+                models: ["baseline", "candidate"],
+                split: "dev",
+                protocol: "direct_answer",
+            },
+            capture_contracts: {
+                baseline: { mode: "off", fields: [] },
+                candidate: {
+                    mode: "content",
+                    fields: ["output"],
+                    retention_days: 7,
+                },
+            },
+            regrade_capture: {
+                baseline: "capture_off",
+                candidate: "output_requested",
+            },
+        }),
+    );
+    await expect
+        .element(dialog().getByText("Scores only", { exact: true }))
+        .toBeVisible();
+    await expect
+        .element(dialog().getByText("Output requested", { exact: true }))
+        .toBeVisible();
+    await expect
+        .element(
+            dialog().getByText(/will need a new run if you change the grader/),
+        )
+        .toBeVisible();
+    expect(writes(h)).toEqual([]);
+});
+
+it("explains why old scores cannot be regraded without running anything", async () => {
+    const { h } = await setup();
+    const original = report("completed", 3, {
+        plan: plan({
+            spec: {
+                models: ["baseline"],
+                protocol: "direct_answer",
+                split: "dev",
+            },
+            capture_contracts: { baseline: { mode: "off", fields: [] } },
+        }),
+    });
+    h.route = async (path) =>
+        path === reportPath(runId) ? h.response(200, original) : h.normal(path);
+    openEnvironmentReport(h.studio, runId);
+    await expect
+        .element(
+            dialog().getByText(/Capture was off. This run saved scores only/),
+        )
+        .toBeVisible();
+    expect(h.calls.some((c) => c.path.includes("/regrades"))).toBe(false);
+    expect(writes(h)).toEqual([]);
+});

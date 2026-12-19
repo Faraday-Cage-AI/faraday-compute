@@ -90,6 +90,10 @@ export interface ComparisonPlan extends BenchmarkPlan {
     model_contracts?: Record<string, ModelContract>;
     template_evidence?: string;
     capture_contracts?: Record<string, CaptureContract>;
+    regrade_capture?: Record<
+        string,
+        "capture_off" | "metadata_only" | "output_excluded" | "output_requested"
+    >;
 }
 
 export interface ComparisonExecution {

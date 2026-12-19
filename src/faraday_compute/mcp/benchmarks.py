@@ -111,6 +111,7 @@ async def plan_benchmark(op, args):
             "environment_id evidence_kind spec partition_size unique_tasks_per_model "
             "cases_per_model "
             "measured_cases_per_model maximum_model_requests budgets capture_contracts "
+            "regrade_capture "
             "model_requests_made blockers issues approval_digest test_used resume",
         ),
         "model_contracts": {k: destination(v) for k, v in plan["model_contracts"].items()},

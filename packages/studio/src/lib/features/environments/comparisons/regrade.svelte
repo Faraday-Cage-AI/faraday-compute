@@ -20,6 +20,7 @@
         approval_digest: string;
         graded: number;
         excluded: Record<string, number>;
+        unavailable_by_reason?: Record<string, number>;
         rows: ScoreRow[];
         matched_rows?: ScoreRow[];
         changes: {
@@ -203,10 +204,27 @@
                 ? "delivery failure"
                 : "delivery failures"} excluded.
         </p>{/if}
-    {#if item.excluded.unavailable}<p>
-            {`${item.excluded.unavailable} ${item.excluded.unavailable === 1 ? "answer" : "answers"} unavailable.`}
-            Only unredacted output with active evaluation permission can be graded.
-        </p>{/if}
+    {#if item.excluded.unavailable}
+        {@const reasons = item.unavailable_by_reason}
+        {@const omitted =
+            (reasons?.capture_off ?? 0) +
+            (reasons?.metadata_only ?? 0) +
+            (reasons?.output_excluded ?? 0)}
+        <p>
+            {item.excluded.unavailable === 1
+                ? "1 answer unavailable."
+                : item.excluded.unavailable + " answers unavailable."}
+            {#if omitted}
+                {omitted === 1
+                    ? "Output capture was off for 1 answer."
+                    : "Output capture was off for " + omitted + " answers."}
+            {/if}
+            {#if omitted < item.excluded.unavailable}
+                Only saved, unredacted answers with current permission can be
+                regraded.
+            {/if}
+        </p>
+    {/if}
     {#if item.excluded.no_final_answer || item.excluded.missing}
         <p>
             {(item.excluded.no_final_answer ?? 0) +

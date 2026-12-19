@@ -153,6 +153,8 @@ def test_unavailable_answers_are_excluded(settings, wire, mode):
         save = dict(approved=True, grader=card["grader"], approval_digest=card["approval_digest"])
         if mode == "no-capture":
             assert not card["graded"] and card["excluded"] == {"unavailable": 5}
+            assert card["unavailable_by_reason"] == {"capture_off": 5}
+            assert "wrong-answer-canary" not in response.text
             assert api.post(path, json=save).status_code == 409
             return
         assert len(api.post(path, json=save).json()["history"]) == 1
@@ -170,6 +172,7 @@ def test_unavailable_answers_are_excluded(settings, wire, mode):
         assert api.post(path, json=save).status_code == 409
         current = api.get(path).json()
         assert current["graded"] == 4 and current["excluded"] == {"unavailable": 1}
+        assert current["unavailable_by_reason"] == {"not_available": 1}
         assert not current["history"]
     assert len(wire["requests"]) == 5
 
@@ -208,6 +211,7 @@ def test_provider_retry_through_stdio(settings, wire):
     async def exercise(api):
         async with stdio(api, settings, max_hold="1") as client:
             quote = await tool(client, "plan_benchmark", **args)
+            assert quote["regrade_capture"] == {"orders": "output_requested"}
             await tool(client, "start_benchmark", **approval(quote))
             run = quote["run_id"]
             initial = await terminal(client, run)
@@ -416,3 +420,43 @@ def test_paired_regrade_uses_shared_trials_not_equal_counts(settings, wire):
             assert len(wire["requests"]) == 10
     finally:
         service.inference.close()
+
+
+def test_plan_distinguishes_capture_without_issuing_requests(settings, wire):
+    service, env = setup_orders(settings, wire, capture=False, paired=True)
+    with operator(settings) as api:
+        path = f"/v1/environments/{env}/benchmark-plan"
+        args = dict(
+            models=["orders", "second"],
+            protocol="direct_answer",
+            split="dev",
+            max_cases=5,
+            max_requests=10,
+        )
+        plan = api.post(path, json=args).json()
+        assert plan["regrade_capture"] == {"orders": "capture_off", "second": "output_requested"}
+        assert plan["model_requests_made"] == 0
+        assert plan["approval_digest"] == service.approval_digest(plan)
+        assert not api.post(path, json=dict(args, split="test")).json()["regrade_capture"]
+    assert not wire["requests"]
+    service.inference.close()
+
+
+def test_capture_status_never_promises_reuse():
+    from faraday_compute.environment_regrade import regrade_capture
+
+    plan = {
+        "spec": {"split": "dev", "protocol": "direct_answer"},
+        "capture_contracts": {
+            "metadata": {"mode": "metadata", "fields": []},
+            "input": {"mode": "content", "fields": ["input"]},
+            "both": {"mode": "content", "fields": ["input", "output"]},
+        },
+    }
+    assert regrade_capture(plan) == {
+        "metadata": "metadata_only",
+        "input": "output_excluded",
+        "both": "output_requested",
+    }
+    for key in ("prompt_search", "evaluation_policy_id"):
+        assert regrade_capture(dict(plan, spec=dict(plan["spec"], **{key: True}))) == {}
