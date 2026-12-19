@@ -83,3 +83,45 @@ The report also breaks out false releases, missed shipments, invalid replies,
 and the number of order quantities for which every variation was right.
 Replaying an order for timing does not increase the number of test examples.
 These commands generate and score files locally without starting any jobs.
+
+### Try the same order format in Studio
+
+Open **Data → Upload and train** and choose `orders/studio-orders.jsonl` from
+`prepare`. It contains 512 examples from the training split and fits the
+1,000-row import limit. Studio detects `input`, `expected` and `group`. All
+four versions of one order quantity share a group, so Studio can split the
+sample without putting related cases on opposite sides. Review the 128 groups
+before saving. Keep the original blind tests separate for the offline comparison.
+
+### Compare raw order decisions before release
+
+Use `scripts/order_posttraining.py prepare` with a fresh seed and the agreed
+`--min-raw-correct N` out of 64. Without a threshold, the audit still reports
+scores and blocks the candidate. Keep the manifest and its receipt template
+with the evaluator. Give each model the same blind `worker/raw.jsonl`. Keep
+runs with an inventory balance, restricted answers or the optional inventory
+check in a separate experiment.
+
+For each run, copy `raw-receipt-template.json` at preparation time. Fill in
+a distinct `model` name, a decimal string for `cost_usd` covering all attempts
+on this split, and a `predictions` array with the same `id`, `text` and `finish`
+fields as the scorer. Use the same cost basis across runs. Use an empty text
+and an error finish for a failed request. Keep the original hashes and include
+each order once.
+
+```bash
+python scripts/order_posttraining.py audit orders base.json tuned.json comparison.json
+```
+
+The first two files are the base and candidate. Extra comparisons are optional.
+The report shows correct decisions, cost per correct decision, false releases,
+false holds (`missed_ship`) and invalid answers. Each breakdown counts the same
+orders by QA grade, stock boundary or whether reservations caused a shortage.
+With zero correct decisions, cost per correct decision is undefined (`null`).
+
+Exit 1 means the candidate missed the threshold, has no threshold, failed to
+beat the majority baseline, regressed against the base, released an unsafe
+order or gave an invalid reply. Exit 2 means the evidence could not be graded.
+Exit 0 passes this offline check only. The command never changes deployment.
+It verifies file hashes and coverage. It relies on the operator for accurate
+run costs, model identity, input mode and a fresh evaluation set.
