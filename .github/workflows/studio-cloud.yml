@@ -11,6 +11,7 @@ on:
       - "scripts/modal_contract.py"
       - "tests/test_cloud*.py"
       - ".github/workflows/studio-cloud.yml"
+      - ".github/workflows/studio-release.yml"
   workflow_dispatch:
 permissions:
   contents: read
