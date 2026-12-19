@@ -10,7 +10,17 @@ import time
 import botocore.session
 import httpx
 from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import (
+    BotoCoreError,
+    ClientError,
+    CredentialRetrievalError,
+    LoginError,
+    NoCredentialsError,
+    PartialCredentialsError,
+    ProfileNotFound,
+    SSOError,
+    TokenRetrievalError,
+)
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 
 from .comparison import Comparison, Plan, create_server
@@ -111,14 +121,16 @@ def relay(arn, stream, output):
             TypeError,
             RecursionError,
             OSError,
-        ):
+        ) as exc:
             if "id" in rpc:
-                _error(
-                    output,
-                    rpc["id"],
-                    -32000,
-                    "Request unconfirmed. Check comparison_health before retrying.",
-                )
+                hint = _aws_hint(exc)
+                if _read_only(rpc):
+                    message = hint or "Comparison read failed. Reconnect and retry this read."
+                else:
+                    message = "Request unconfirmed. Check comparison_health before retrying."
+                    if hint:
+                        message = f"{hint} {message}"
+                _error(output, rpc["id"], -32000, message)
 
 
 def _lines(stream):
@@ -144,13 +156,42 @@ def _error(output, request_id, code, message):
     )
 
 
-def _invoke(client, arn, body, rpc):
+def _aws_hint(exc):
+    # Never forward an SDK message, profile name, request ID or Lambda ARN.
+    code = None
+    if isinstance(exc, ClientError):
+        error = exc.response.get("Error")
+        if isinstance(error, dict) and isinstance(error.get("Code"), str):
+            code = error["Code"]
+    if isinstance(exc, (SSOError, TokenRetrievalError, LoginError)) or code in {
+        "ExpiredToken",
+        "ExpiredTokenException",
+        "InvalidClientTokenId",
+        "UnrecognizedClientException",
+    }:
+        return "Refresh the configured AWS sign-in, then reconnect the comparison client."
+    if isinstance(
+        exc,
+        (NoCredentialsError, PartialCredentialsError, CredentialRetrievalError, ProfileNotFound),
+    ):
+        return "AWS credentials unavailable. Check the configured profile and reconnect."
+    if code in {"AccessDenied", "AccessDeniedException"}:
+        return "AWS denied the request. Check permission to invoke the pinned Lambda version."
+    if code == "ResourceNotFoundException":
+        return "Comparison service unavailable. Check the pinned Lambda version and region."
+    return None
+
+
+def _read_only(rpc):
     params = rpc.get("params")
-    read_only = rpc["method"] in {"tools/list", "initialize", "ping"} or (
+    return rpc["method"] in {"tools/list", "initialize", "ping"} or (
         rpc["method"] == "tools/call"
         and isinstance(params, dict)
         and params.get("name") in {"quote_comparison", "comparison_status", "comparison_health"}
     )
+
+
+def _invoke(client, arn, body, rpc):
     for attempt in range(2):
         try:
             result = client.invoke(FunctionName=arn, InvocationType="RequestResponse", Payload=body)
@@ -158,8 +199,8 @@ def _invoke(client, arn, body, rpc):
                 raise ValueError("Invocation failed")
             response = json.loads(result["Payload"].read())
             break
-        except (BotoCoreError, ClientError, OSError):
-            if not read_only or attempt:
+        except (BotoCoreError, ClientError, OSError) as exc:
+            if not _read_only(rpc) or attempt or _aws_hint(exc):
                 raise
             time.sleep(0.25)
     if "id" in rpc and (
@@ -175,7 +216,7 @@ def _invoke(client, arn, body, rpc):
 def main():
     try:
         relay(os.environ["FARADAY_MCP_LAMBDA_ARN"], sys.stdin.buffer, sys.stdout)
-    except Exception:
+    except Exception as exc:
         raise SystemExit(
-            "Private MCP unavailable. Verify the pinned function and AWS session."
+            _aws_hint(exc) or "Private MCP unavailable. Verify the pinned function and AWS session."
         ) from None

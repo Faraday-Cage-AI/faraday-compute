@@ -120,6 +120,14 @@ about model quality or cost.
 
 ## Recover a monitoring session
 
+If the client reports an expired AWS sign-in, refresh the configured profile
+outside MCP. For IAM Identity Center, use `aws sso login --profile <profile>`,
+then reconnect the client. A permissions error requires checking access to the
+pinned Lambda version. Never put access keys or sign-in codes in a tool call.
+
+The relay retries a transient read once. It never automatically repeats a start.
+For an unconfirmed start, check the existing claim before considering any retry.
+
 Run `comparison_health` after reconnecting. A worker that stops reporting for
 120 seconds is stale. An unclaimed provider with no report after that time is
 flagged for inspection. Neither condition releases a claim. A malformed provider
