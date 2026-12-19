@@ -46,6 +46,8 @@ def workflow(
     runs, request, model, source, budget, reward, check, test_sha, *, parent=None, link=None
 ):
     """Pin the expanded request before admission. Exclude run labels and live balances."""
+    if request.weights_from and test_sha != request.weights_from.test_sha256:
+        raise Conflict("The held-out file changed since this checkpoint was evaluated")
     method = request.recipe.method
     engine, harness_sha = harness(runs.settings, method, check is not None)
     policy = method != "reward"
@@ -74,6 +76,7 @@ def workflow(
             stages["data"],
             model.sha256,
             config["recipe"],
+            *([config["weights_from"]] if request.weights_from else []),
             reward,
             request.feedback_origin,
             request.feedback_ref,

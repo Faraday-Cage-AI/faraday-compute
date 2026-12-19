@@ -80,6 +80,7 @@ export interface ManagedCatalog {
     local_lora?: boolean;
     local_dataset_lora?: boolean;
     save_after_evaluation?: boolean;
+    start_from_weights?: boolean;
     evaluation_only?: { base: boolean; checkpoint: boolean };
     idle_limit_seconds?: number;
     short_answers?: boolean;
@@ -116,6 +117,7 @@ export interface ManagedCatalog {
 
 /** What a run was asked to do, as the API echoes it back. */
 export interface ManagedRunRequestRecord {
+    weights_from?: StartingWeights;
     instance_type?: string;
     name: string;
     model: string;
@@ -246,6 +248,14 @@ export type SavedModelMatch = {
     | { action: "reuse" | "wait"; session_id: string }
     | { action: "saved" }
 );
+
+export interface StartingWeights {
+    run_id: string;
+    catalog_sha256: string;
+    model_sha256: string;
+    artifact_sha256: string;
+    test_sha256: string;
+}
 
 export interface ManagedWorkflow {
     version_sha256: string;

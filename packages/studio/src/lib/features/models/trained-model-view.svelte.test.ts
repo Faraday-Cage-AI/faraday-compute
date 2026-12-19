@@ -305,3 +305,181 @@ it("says when the model could not be loaded", async () => {
         )
         .toBeVisible();
 });
+
+const reviewPath = "/v1/managed-runs/prepare?include_blocked=true";
+const profile = "6".repeat(64),
+    version = "7".repeat(64);
+const eligible = () => {
+    const m = trainedModel();
+    m.source = { ...m.source, id: "4".repeat(64), kind: "datasets" };
+    m.base_sha256 = "1".repeat(64);
+    m.evaluation = { ...m.evaluation!, dataset_sha256: "8".repeat(64) };
+    return m;
+};
+function weightsPlan(quoteId: string, maxSteps: number) {
+    const m = eligible();
+    const source = {
+        run_id: m.id,
+        model_sha256: m.model_sha256,
+        artifact_sha256: m.artifact_sha256,
+        test_sha256: m.evaluation!.dataset_sha256,
+        catalog_sha256: m.base_sha256,
+    };
+    return {
+        request: {
+            id: quoteId,
+            name: "sft-aaaaaaaa",
+            model: "tiny",
+            weights_from: source,
+            source: { id: m.source.id, kind: "datasets" },
+            recipe: { method: "sft", max_steps: maxSteps, lora_rank: 8 },
+            serving_requests: 0,
+            serving_seconds: 900,
+            training_timeout_seconds: 900,
+            max_training_usd: "1.236250",
+            max_serving_usd: "1.236250",
+        },
+        workflow: {
+            model_sha256: m.model_sha256,
+            test_file_sha256: source.test_sha256,
+            serving_requests: 0,
+            version_sha256: version,
+            profile_sha256: profile,
+            limits_usd: {
+                training: "1.236250",
+                evaluation_and_serving: "1.236250",
+                requests: "0.000000",
+                combined: "2.472500",
+            },
+        },
+        profile_sha256: profile,
+        compute_hold_usd: "2.472500",
+        inference_hold_usd: "0.000000",
+        next_action: "approve_training",
+        reserved: false,
+    };
+}
+const chooseButton = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+async function openWeights(
+    change: (q: ReturnType<typeof weightsPlan>) => object = (q) => q,
+) {
+    const { h } = await show({
+        record: eligible(),
+        setup(h) {
+            h.studio.managed.catalog = sagemakerCatalog({
+                compute: { profile_sha256: profile },
+                start_from_weights: true,
+            });
+            const route = h.route;
+            h.route = async (url, options) => {
+                if (url === reviewPath) {
+                    const draft = JSON.parse(String(options.body));
+                    return response(
+                        200,
+                        change(weightsPlan(draft.id, draft.max_steps)),
+                    );
+                }
+                if (url === "/v1/managed-runs" && options.method === "POST") {
+                    const request = JSON.parse(String(options.body));
+                    return response(202, {
+                        id: request.id.replaceAll("-", ""),
+                        request,
+                        phase: "queued",
+                        revision: 1,
+                        compute: [],
+                        progress: {},
+                    });
+                }
+                return route(url, options);
+            };
+        },
+    });
+    await chooseButton("Start from weights").click();
+    return h;
+}
+
+it("evaluates the fresh optimizer on the original split, only after a pinned review", async () => {
+    const h = await openWeights();
+    await expect
+        .element(page.getByText(/step 0 with a fresh optimizer/))
+        .toBeVisible();
+    await page.getByRole("spinbutton", { name: "New steps" }).fill("4");
+    await chooseButton("Review cost").click();
+    await expect
+        .element(page.getByText("4 new steps · $2.4725 maximum hold"))
+        .toBeVisible();
+    expect(writesOf(h.calls).map((c) => c.path)).toEqual([reviewPath]);
+    const draft = JSON.parse(String(writesOf(h.calls)[0].options.body));
+    expect(draft).toMatchObject({
+        start_from: id,
+        max_steps: 4,
+        serving_requests: 0,
+        method: "sft",
+        dataset: "4".repeat(64),
+    });
+    await chooseButton("Start new run").click();
+    const result = writesOf(h.calls)[1];
+    expect(result.path).toBe("/v1/managed-runs");
+    expect(JSON.parse(String(result.options.body))).toEqual(
+        weightsPlan(draft.id, 4).request,
+    );
+    const headers = new Headers(result.options.headers);
+    expect(headers.get("X-Faraday-Profile-SHA256")).toBe(profile);
+    expect(headers.get("X-Faraday-Workflow-SHA256")).toBe(version);
+    await expect
+        .poll(() => h.studio.detail?.params?.id)
+        .toBe(draft.id.replaceAll("-", ""));
+    expect(writesOf(h.calls)).toHaveLength(2);
+});
+it("invalidates a quote on edit and never launches on cancel", async () => {
+    const h = await openWeights();
+    await page.getByRole("spinbutton").fill("0");
+    await expect.element(chooseButton("Review cost")).toBeDisabled();
+    await page.getByRole("spinbutton").fill("9");
+    await chooseButton("Review cost").click();
+    await chooseButton("Edit steps").click();
+    await expect.element(chooseButton("Start new run")).not.toBeInTheDocument();
+    await chooseButton("Cancel").click();
+    expect(writesOf(h.calls).map((c) => c.path)).toEqual([reviewPath]);
+});
+it.each(["parent", "weights", "split", "cost", "requests"])(
+    "blocks a mismatched %s in a new run",
+    async (field) => {
+        const h = await openWeights((q) => {
+            if (field === "parent")
+                q.request.weights_from.run_id = "f".repeat(32);
+            if (field === "weights") q.workflow.model_sha256 = "f".repeat(64);
+            if (field === "split")
+                q.request.weights_from.test_sha256 = "f".repeat(64);
+            if (field === "cost") q.request.max_training_usd = "220";
+            if (field === "requests") q.request.serving_requests = 5;
+            return q;
+        });
+        await chooseButton("Review cost").click();
+        await expect
+            .element(page.getByRole("alert"))
+            .toHaveTextContent(/estimate doesn’t match/);
+        await expect
+            .element(chooseButton("Start new run"))
+            .not.toBeInTheDocument();
+        expect(writesOf(h.calls).map((c) => c.path)).toEqual([reviewPath]);
+    },
+);
+it("keeps the quote read-only when the GPU limit is reached", async () => {
+    const h = await openWeights((q) => ({
+        ...q,
+        launch_blocked: { reason: "active_runs" },
+        next_action: "recheck_capacity",
+    }));
+    await chooseButton("Review cost").click();
+    await expect
+        .element(page.getByText(/All run slots are in use/))
+        .toBeVisible();
+    await expect.element(chooseButton("Start new run")).not.toBeInTheDocument();
+    await chooseButton("Check again").click();
+    expect(writesOf(h.calls).map((c) => c.path)).toEqual([
+        reviewPath,
+        reviewPath,
+    ]);
+});

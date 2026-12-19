@@ -24,6 +24,7 @@ from .managed_serving import (
     warm_options,
 )
 from .managed_store import TERMINAL, CapacityBlocked, ManagedStore
+from .managed_weights import expand_weights, training_snapshot
 from .managed_workflow import check_version, compare, next_action, review_split, workflow
 from .reviewed_uploads import require_company_text
 from .source_data import encode, sha
@@ -206,6 +207,7 @@ class ManagedRuns:
                 {
                     "idle_limit_seconds": self.profile.compute.aws.idle_ceiling,
                     "save_after_evaluation": True,
+                    "start_from_weights": bool(self._models_for("sft")),
                     "evaluation_only": {
                         "checkpoint": True,
                         "base": base_worker_approved(self.profile.compute.aws, self.serving_digest),
@@ -553,12 +555,19 @@ class ManagedRuns:
         recommendation = None
         if isinstance(options, ManagedRunOptions) and options.method == "auto":
             options, recommendation = self._automatic(options)
-        request = self._expand(options) if isinstance(options, ManagedRunOptions) else options
-        body = request.model_dump(mode="json")
         with self.store.connection() as db:
             db.execute("BEGIN")
+            if isinstance(options, ManagedRunOptions):
+                request = (
+                    expand_weights(self, options, db)
+                    if options.start_from
+                    else self._expand(options)
+                )
+            else:
+                request = options
+            body = request.model_dump(mode="json")
             model, source, budget, reward = self._validate(db, request)
-            short = isinstance(options, ManagedRunOptions)
+            short = isinstance(options, ManagedRunOptions) and not request.weights_from
             test_sha, check = review_split(self, source, body, expand=short)
             if short and check and check.total > request.evaluation.max_samples:
                 # Studio and MCP supply no sample limit. Pin the full costed split
@@ -715,6 +724,14 @@ class ManagedRuns:
         ):
             raise Conflict("Save after evaluation requires a SageMaker policy training run")
         source = self.source(request, db)
+        if request.weights_from:
+            if not serving_from and request.serving_requests:
+                raise Conflict(
+                    "Start from weights with zero serving requests. Serve after evaluation."
+                )
+            model = training_snapshot(
+                self, db, request, source, model, serving=serving_from is not None
+            )
         if request.feedback_origin == "human" and source["evidence_kind"] == "synthetic":
             raise Conflict("Synthetic data cannot establish human feedback")
         reward = self.reward_binding(db, request, source, model)
@@ -748,6 +765,8 @@ class ManagedRuns:
         serving_from=None,
         reviewed_workflow=None,
     ):
+        if request.weights_from and not serving_from and not reviewed_workflow:
+            raise Conflict("Review the workflow and starting weights before training")
         model, source, budget, reward = self._validate(db, request, serving_from)
         self._check_requests(request, budget)
         test_sha, check = review_split(self, source, request.model_dump(mode="json"))

@@ -199,6 +199,11 @@ class ModelInventory:
             "phase": run["phase"],
             "base_model": run["request"]["model"],
             "base_sha256": run["model"]["sha256"],
+            **(
+                {"weights_from": run["request"]["weights_from"]}
+                if run["request"].get("weights_from")
+                else {}
+            ),
             "method": run["request"]["recipe"]["method"],
             "kind": artifact["kind"],
             "artifact_sha256": artifact["sha256"],

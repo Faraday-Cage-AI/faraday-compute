@@ -132,11 +132,16 @@ class SageMakerStorage:
         return f"{self.aws.prefix}/{run['tenant']}/runs/{run['id']}"
 
     def model_prefix(self, run):
+        if run["request"].get("weights_from"):
+            # Keep private weights with this run's inputs, outside the catalog cache.
+            return f"{self.prefix(run)}/data/weights/{run['model']['sha256']}/"
         return f"{self.aws.prefix}/{run['tenant']}/models/{run['model']['sha256']}/"
 
     def channels(self, run):
         prefix = self.prefix(run)
         channels = {"control": f"{prefix}/control/", "data": f"{prefix}/data/"}
+        if run["request"].get("weights_from"):
+            channels["data"] += "examples/"
         channels["model"] = self.model_prefix(run)
         if run["request"].get("reward_model"):
             _, reward = self.runs.files.reward_input(run)
@@ -152,7 +157,7 @@ class SageMakerStorage:
             or run["result"]["artifact"]["sha256"] != digest
         ):
             raise Conflict("Only the reviewed base may run on this evaluation lease")
-        root = self.runs.files.model_folder(run["model"])
+        root = self.runs.files.starting_folder(run)
         snapshot = inspect_model(root, digest)
         prefix = self.model_prefix(run)
         files = []
@@ -188,7 +193,7 @@ class SageMakerStorage:
         add(
             folder / "inputs/train.jsonl", channels["data"] + "train.jsonl", run["source"]["sha256"]
         )
-        models = [(self.runs.files.model_folder(run["model"]), run["model"], "model")]
+        models = [(self.runs.files.starting_folder(run), run["model"], "model")]
         if "reward" in channels:
             models.append((*self.runs.files.reward_input(run), "reward"))
         for root, model, channel in models:

@@ -66,12 +66,27 @@ class ManagedPlacement(StrictModel):
         return value
 
 
+class StartingWeights(StrictModel):
+    """Server-resolved identities. Never accept a URI, path, optimizer or pickle."""
+
+    run_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    catalog_sha256: Digest
+    artifact_sha256: Digest
+    model_sha256: Digest
+    test_sha256: Digest
+
+
 class ManagedRunOptions(ManagedPlacement):
     """Short form for a no-spend LoRA preview. The server resolves the model and allowances."""
 
     id: UUID = Field(default_factory=uuid4)
     name: Slug
     dataset: Digest
+    start_from: UUID | None = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description="Saved SFT run ID. Keep its data and evaluation. Start a fresh optimizer.",
+    )
     method: Literal["auto", "sft", "dpo", "reward", "grpo", "sft_env", "grpo_env"]
     reward_model: Name | None = None
     feedback_origin: Literal["human", "synthetic"] | None = None
@@ -93,6 +108,14 @@ class ManagedRunOptions(ManagedPlacement):
 
     @model_validator(mode="after")
     def provenance(self):
+        if self.start_from is not None and (
+            self.method != "sft"
+            or self.short_answers
+            or ("serving_requests" in self.model_fields_set and self.serving_requests != 0)
+        ):
+            raise ValueError(
+                "Start from weights with SFT, the saved evaluation and zero serving requests"
+            )
         if self.method == "auto":
             if self.reward_model or (self.feedback_origin is None) != (self.feedback_ref is None):
                 raise ValueError("Include feedback origin and review evidence together")
@@ -141,6 +164,7 @@ class ManagedRunCreate(ManagedPlacement):
     id: UUID = Field(default_factory=uuid4)
     name: Slug
     source: TrainingSource
+    weights_from: StartingWeights | None = Field(default=None, exclude_if=lambda v: v is None)
     model: Name
     recipe: ManagedRecipe = Field(default_factory=ManagedRecipe)
     evaluation: ManagedEvaluation = Field(default_factory=ManagedEvaluation)
@@ -161,6 +185,8 @@ class ManagedRunCreate(ManagedPlacement):
 
     @model_validator(mode="after")
     def feedback(self):
+        if self.weights_from and self.recipe.method != "sft":
+            raise ValueError("Starting from weights requires SFT")
         check_feedback(
             self.recipe.method, self.reward_model, self.feedback_origin, self.feedback_ref
         )
@@ -193,7 +219,7 @@ ManagedDraftRunCreate = create_model(
     **{
         name: (field.annotation, deepcopy(field))
         for name, field in ManagedRunCreate.model_fields.items()
-        if name not in {"name", "source", "model", "recipe", "instance_type"}
+        if name not in {"name", "source", "model", "recipe", "instance_type", "weights_from"}
     },
 )
 
