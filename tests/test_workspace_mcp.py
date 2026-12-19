@@ -21,7 +21,7 @@ from test_managed_runs import create_budget, profile
 from test_synthetic_suites import RECIPE
 
 from faraday_compute.api import create_app
-from faraday_compute.compute_policy import cloud_only
+from faraday_compute.compute_policy import CLOUD_REQUIRED, cloud_only
 from faraday_compute.inference import InferenceService
 from faraday_compute.inference_models import InferenceSetup
 from faraday_compute.managed_controller import ManagedController
@@ -207,6 +207,19 @@ def test_stdio_training_admission_binds_the_expanded_request(settings):
     async def exercise():
         async with stdio(api, settings) as client:
             catalog = await tool(client, "training_catalog")
+            if cloud_only():
+                # This fixture is local-only. A restricted operator must not quote or admit it.
+                assert not catalog["available"] and catalog["reason"] == CLOUD_REQUIRED
+                await refused(
+                    client,
+                    "quote_training",
+                    name="tiny-test",
+                    dataset=dataset["dataset"]["id"],
+                    model="tiny",
+                    method="sft",
+                )
+                assert api.get("/v1/managed-runs").json()["items"] == []
+                return
             assert catalog["compute_holds"]["finished"]["run_count"] == 0
             assert catalog["compute_holds"]["active_usd"] == "0.000000"
             assert catalog["instance_choices"] == ["auto"]
@@ -438,6 +451,7 @@ def test_instance_pin_is_catalog_only_and_rechecked_before_single_submission(set
                     "available": True,
                     "models": [{"name": "tiny", "sha256": "a" * 64}],
                     "compute_rate": {"instance_types": advertised},
+                    **({"execution": "aws-sagemaker"} if pin.startswith("ml.") else {}),
                 },
             )
         body = json.loads(request.content)
@@ -477,6 +491,13 @@ def test_instance_pin_is_catalog_only_and_rechecked_before_single_submission(set
             ).is_error
             assert not prepared
             assert (await call(op, "quote_training", opts)).is_error
+            if cloud_only() and not pin.startswith("ml."):
+                # The opaque pool has no explicit provider. Never reach prepare on this host.
+                assert not prepared and not submitted
+                assert (await call(op, "training_catalog", {})).structured_content[
+                    "reason"
+                ] == CLOUD_REQUIRED
+                return
             drop_pin = False
             quote = (await call(op, "quote_training", opts)).structured_content
             assert quote["request"]["instance_type"] == pin

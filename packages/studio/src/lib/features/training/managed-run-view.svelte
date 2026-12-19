@@ -57,6 +57,7 @@
     import DatasetComparison from "../data/dataset-comparison.svelte";
     import { openManagedRunForm } from "./run-form.ts";
     import { orderEndpoint } from "./order-check.ts";
+    import TrainingSteps from "./training-steps.svelte";
     import MetricsPanel from "./metrics-panel.svelte";
     import { newManagedMetricsView, refreshManagedMetrics } from "./metrics.ts";
     import { openLearningDraft, openManagedRun } from "./open.ts";
@@ -414,6 +415,9 @@
         {/if}
 
         {#if !run.serving_from}
+            {#if run.private_steps && run.request?.recipe.method === "sft"}
+                <TrainingSteps {id} {current} />
+            {/if}
             <MetricsPanel view={metrics} />
         {/if}
         <p role="status" class="text-muted-foreground empty:hidden">{live}</p>

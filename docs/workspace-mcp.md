@@ -1255,3 +1255,16 @@ visible tokens. GPU and overhead assumptions use USD per hour. Review overloads,
 latency and false positives alongside the margin.
 
 Use `compare_serving_capacity` for [structured CPU capacity and projected AWS costs](serving-traffic.md#size-the-operator-with-measured-traffic). It reads the home operator and starts no resources.
+
+### Inspect a private training save
+
+Call `training_status` with the original `run_id` and `include_steps=true`.
+For older entries pass `before_step` from `training_steps.next_before`.
+For a specific entry, use the same tool with `run_id` and `verify_step`
+containing its exact `step` and `review_sha256`. Studio can copy these
+arguments after a successful check.
+
+Read `verified_step.remaining_steps` and `verified_step.verified_at`.
+This operation verifies the retained bytes. It cannot reserve compute,
+download an optimizer or resume a job. A missing or mismatched save requires a
+new review. See [operator storage and permissions](managed-runs.md#review-a-retained-step-in-studio).

@@ -20,6 +20,7 @@ from .managed_models import (
     ManagedRunOptions,
     ServeSavedModel,
 )
+from .managed_recovery import CheckedStep, StepChoice, StepPage, list_steps, verified_checkpoint
 from .managed_serving import SavedServing
 from .model_snapshot import plain_path
 from .store import record_download
@@ -108,6 +109,16 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     @router.get("/{identifier}")
     def detail(identifier: UUID, compare_to: UUID | None = None):
         return call(runs.get, identifier.hex, compare_to.hex if compare_to else None)
+
+    @router.get("/{identifier}/training-steps", response_model=StepPage)
+    def training_steps(identifier: UUID, before: int | None = Query(None, gt=0, le=10000)):
+        return call(list_steps, runs, identifier.hex, before)
+
+    @router.post("/{identifier}/training-steps/verify", response_model=CheckedStep)
+    def check_step(identifier: UUID, body: StepChoice):
+        """Verify one retained training step. This cannot start or modify a job."""
+        checked, _ = call(verified_checkpoint, runs, identifier.hex, body)
+        return checked
 
     @router.post("/{identifier}/stop")
     def stop(identifier: UUID, request: Request):

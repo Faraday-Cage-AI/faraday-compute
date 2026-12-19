@@ -606,3 +606,39 @@ Never accept optimizer state or an expected receipt from an upload. The worker
 verifies a private copy before giving it to the trainer. The recovery interface
 does not grant compute, create a job, authorize a retry or alter billing. Studio,
 MCP and the managed SageMaker launcher do not schedule optimizer retries yet.
+
+### Review a retained step in Studio
+
+An operator can publish private saves to the workspace during a managed LoRA
+SFT run. In the trusted worker integration, use
+`operator_archive(settings, binding)` from `faraday_compute.managed_recovery`
+in place of the archive constructor above. Use the exact binding staged for
+that run. The operator reads `training-state` and `training-receipts` under the
+workspace data directory. Mount those two directories separately on persistent
+storage. Keep the rest of the operator directory off the worker. Only the trusted
+publisher may create receipts. Do not mount either directory on inference workers.
+
+In **Training**, open the run and choose **View saves**. Studio shows the newest
+25 receipts with step number, save time and size. Use **Older steps** to page
+back. **Verify** checks all retained files against the exact receipt and checks
+access again afterwards. **Copy MCP arguments** copies only the run ID, step
+number and review digest. A new verification checks those values again.
+The panel appears for runs with a mounted receipt directory and current access.
+
+The same flow is available through the operator API.
+
+1. Read `GET /v1/managed-runs/{id}/training-steps`. For another page set
+   `before` to the previous page's `next_before`.
+2. Send the selected row's `step` and `review_sha256` as a JSON object to
+   `POST /v1/managed-runs/{id}/training-steps/verify`.
+3. Check the returned step, remaining steps and verification time. A failure
+   requires inspecting the selected save or permissions. No other step is tried.
+
+The review pins the original request, workflow, compute profile, source and
+receipt. Verification reads private files on the operator and never loads an
+optimizer or transfers files to the browser. A trusted controller can use
+`verified_checkpoint(runs, identifier, choice)` to recheck that selection before
+an independently authorized restore. Keep the returned checkpoint handle
+inside the trusted worker integration. The worker must still verify its runtime,
+staged bytes and training binding. Verification alone reserves no funds and
+leaves the job unchanged.
