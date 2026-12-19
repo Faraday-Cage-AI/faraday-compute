@@ -13,9 +13,14 @@ def _linked_files(eligibility, snapshot, errors):
     for kind in ("datasets", "environments"):
         directory = eligibility.artifacts.directory / kind
         linked[kind] = {}
-        if not directory.is_dir():
+        try:
+            paths = sorted(directory.iterdir())
+        except FileNotFoundError:
             continue
-        for path in sorted(directory.iterdir()):
+        except OSError:
+            errors.add(f"Some {kind} could not be checked.")
+            continue
+        for path in paths:
             if not re.fullmatch(r"[0-9a-f]{64}", path.name):
                 continue
             try:
@@ -102,6 +107,13 @@ def upload_impact(eligibility, journal, identifier):
     linked = _linked_files(eligibility, snapshot, errors)
     if identifier not in linked["datasets"]:
         errors.add("The original dataset was unavailable during the scan.")
+        # The explicit source manifest was already verified even if directory
+        # listing failed. Still report direct jobs and authorizations.
+        linked["datasets"][identifier] = {
+            "id": identifier,
+            "name": source["spec"]["name"],
+            "derived_from": None,
+        }
     with eligibility.store.connection() as db:
         db.execute("BEGIN")
         withdrawal = db.execute(

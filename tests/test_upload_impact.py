@@ -1,5 +1,7 @@
 """Read the real journal, receipts and deployment state with the SageMaker test backend."""
 
+from pathlib import Path
+
 import pytest
 from test_managed_sagemaker import aws_managed as aws_managed
 from test_managed_sagemaker import evaluating
@@ -61,6 +63,20 @@ def test_checkpoint_impact_and_withdrawal(settings, aws_managed, monkeypatch):
             "train.sft.jsonl",
             "merged/config.json",
         }
+        iterdir = Path.iterdir
+
+        def unavailable(directory):
+            if directory.name == "environments":
+                raise PermissionError("private storage detail")
+            return iterdir(directory)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "iterdir", unavailable)
+            partial = c.get(path + "/impact").raise_for_status().json()
+        assert partial["errors"] == ["Some environments could not be checked."]
+        assert partial["managed_runs"] == report["managed_runs"]
+        assert partial["datasets"] == report["datasets"]
+        assert not partial["environments"]
         action = {"snapshot_id": snapshot, "confirm_withdrawal_and_stop": True}
         c.post(path + "/withdraw", json=action).raise_for_status()
         after = c.get(path + "/impact").raise_for_status().json()
