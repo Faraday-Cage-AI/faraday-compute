@@ -20,7 +20,8 @@
     let { catalog, showRuns = false }: Props = $props();
     const studio = useStudio();
     const cost = $derived(catalog?.compute_allowance);
-    const holds = $derived(cost?.finished_holds);
+    const breakdown = $derived(catalog?.compute_holds);
+    const holds = $derived(breakdown?.finished);
 
     const allowance = $derived(managedAllowance(catalog));
 </script>
@@ -46,7 +47,7 @@
             <div><dt>Synthetic data only</dt></div>
         {/if}
     </dl>
-    {#if cost && holds && (holds.run_count || Number(cost.active_held_usd) > 0 || Number(cost.recorded_charges_usd) > 0)}
+    {#if cost && breakdown && holds && (holds.run_count || Number(breakdown.active_usd) > 0 || Number(cost.recorded_charges_usd) > 0)}
         <details class="max-w-xl text-xs" aria-label="Compute budget">
             <summary class="cursor-pointer py-1 font-medium text-foreground">
                 {#if holds.run_count}
@@ -64,7 +65,7 @@
                 <dt>Recorded charges</dt>
                 <dd>{managedMoney(cost.recorded_charges_usd)}</dd>
                 <dt>Held for active runs</dt>
-                <dd>{managedMoney(cost.active_held_usd)}</dd>
+                <dd>{managedMoney(breakdown.active_usd)}</dd>
                 {#if holds.run_count}
                     <dt>Held for finished training</dt>
                     <dd>{managedMoney(holds.training_usd)}</dd>

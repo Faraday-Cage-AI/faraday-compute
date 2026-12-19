@@ -29,20 +29,23 @@ export interface ManagedRewardModel {
     [key: string]: unknown;
 }
 
-/** What the tenant may still spend on managed compute. */
-export interface ManagedComputeAllowance {
-    available_usd?: string;
-    held_usd?: string;
-    limit_usd?: string;
-    recorded_charges_usd?: string;
-    active_held_usd?: string;
-    finished_holds?: {
+export interface ManagedComputeHolds {
+    active_usd: string;
+    finished: {
         total_usd: string;
         training_usd: string;
         serving_usd: string;
         run_count: number;
         items: { run_id: string; held_usd: string }[];
     };
+}
+
+/** What the tenant may still spend on managed compute. */
+export interface ManagedComputeAllowance {
+    available_usd?: string;
+    held_usd?: string;
+    limit_usd?: string;
+    recorded_charges_usd?: string;
     active_runs: number;
     max_active_runs: number;
     /** No more runs can be recorded. */
@@ -98,6 +101,7 @@ export interface ManagedCatalog {
     compute_rate?: ManagedComputeRate;
     time_limits?: { training_seconds?: number; serving_seconds?: number };
     compute_allowance?: ManagedComputeAllowance;
+    compute_holds?: ManagedComputeHolds;
     inference_allowance?: ManagedInferenceAllowance | null;
     /** Only synthetic preferences may train a reward model. */
     synthetic_only?: boolean;

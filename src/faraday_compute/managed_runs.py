@@ -141,7 +141,7 @@ class ManagedRuns:
             return {"available": False, "reason": "Managed compute is not configured", "models": []}
         with self.store.connection() as db:
             db.execute("BEGIN")
-            compute = self.journal.capacity(db, self.profile)
+            compute, holds = self.journal.capacity_with_holds(db, self.profile)
             try:
                 budget = self.inference.budgets.summary(db, self.profile.inference_budget)
             except KeyError:
@@ -171,6 +171,7 @@ class ManagedRuns:
                 else {}
             ),
             "compute_allowance": compute,
+            "compute_holds": holds,
             "inference_allowance": requests,
             "customer_sft_only": bool(
                 self.profile.compute.aws and self.profile.compute.aws.customer_sft_only

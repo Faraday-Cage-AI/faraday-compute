@@ -186,6 +186,8 @@ def test_stdio_training_admission_binds_the_expanded_request(settings):
     async def exercise():
         async with stdio(api, settings) as client:
             catalog = await tool(client, "training_catalog")
+            assert catalog["compute_holds"]["finished"]["run_count"] == 0
+            assert catalog["compute_holds"]["active_usd"] == "0.000000"
             assert catalog["instance_choices"] == ["auto"]
             assert catalog["models"][0]["name"] == "tiny"
             opts = dict(
