@@ -156,3 +156,32 @@ dedicated workspace that also runs synthetic Harbor workflows, provision a new r
 profile with `compute.aws.synthetic_only` false and `compute.aws.customer_sft_only` true.
 This restricts company training to dataset SFT. Harbor, preference and reward runs
 remain synthetic. No profile setting replaces tenant isolation or data authorization.
+
+## Import ERP-Bench in Studio
+
+Download [ERP-Bench 1.0.0](https://hub.harborframework.com/orgs/agentic-labs/datasets/erp-bench)
+with the Harbor CLI.
+
+    harbor download agentic-labs/erp-bench
+
+Open **Data → Upload and train → Choose ERP-Bench folder**. Select the entire
+download, or drop the folder or a ZIP (up to 64 MiB). The
+[repository ZIP](https://github.com/agentic-labs/erp-bench/archive/refs/heads/main.zip)
+also works. Studio uses the standard tasks when both the standard and UI versions
+of a scenario are present. A single folder lets you inspect a task. Saving requires
+at least three independent task patterns.
+
+Choose **Read orders** for the order count, units and earliest deadline, or
+**Audit a plan** for stock, purchases, builds and unmet demand. The latter includes
+proposed quantities as input. Open a task to review the exact prompt and expected JSON.
+Studio checks the brief against the scenario and matches allocations by customer
+reference, quantity and deadline. A missing file or inconsistent plan stops the import.
+
+Review and approve the examples to save a dataset. Each task pattern stays together
+in one split. Only the pinned public set of 300 projected tasks is recognized
+automatically as synthetic. Modified or partial imports follow company data controls.
+Files stay local. Studio sends the reviewed rows and approval details to the workspace.
+
+These exercises measure structured order reading and plan arithmetic. The original
+ERP-Bench score requires an agent operating Odoo and the benchmark's own verifier.
+Studio never starts Odoo or runs uploaded scripts.

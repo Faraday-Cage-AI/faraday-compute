@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { droppedSource, type UploadSource } from "./erp-files.ts";
     import type { Recipe, PracticeRecipe } from "./synthetic.ts";
     import SyntheticGenerator from "./synthetic-generator.svelte";
     import TrainingFiles from "#lib/components/studio/training-files.svelte";
@@ -17,12 +18,14 @@
         initialPaste,
         generate,
         pick,
+        readFile,
         load,
     }: {
         busy: boolean;
         feedback: boolean;
         initialPaste: boolean;
         generate: boolean;
+        readFile: (source: UploadSource) => void;
         pick: (e: Event & { currentTarget: HTMLInputElement }) => void;
         load: (
             content: string,
@@ -122,8 +125,8 @@
     {@render pasteRows()}
 {:else}
     <p class="mt-1 text-sm text-muted-foreground">
-        Include an input and an approved answer in each row. Review changes in
-        your browser before saving.
+        Choose examples with approved answers or an ERP-Bench task bundle.
+        Review in your browser before saving.
     </p>
     <label
         class="group relative mt-6 flex min-h-52 flex-col items-center justify-center rounded-2xl border border-dashed border-foreground/20 bg-muted/45 p-6 text-center transition-colors focus-within:ring-2 focus-within:ring-ring hover:border-primary/60 hover:bg-primary/5"
@@ -144,11 +147,37 @@
             type="file"
             aria-label="CSV, TSV, JSON or JSONL · 1 MiB · 1,000 rows"
             class="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-            accept=".csv,.tsv,.json,.jsonl,.ndjson"
+            accept=".csv,.tsv,.json,.jsonl,.ndjson,.zip"
+            ondragover={(event) => event.preventDefault()}
+            ondrop={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!busy && event.dataTransfer)
+                    readFile(droppedSource(event.dataTransfer) ?? []);
+            }}
             onchange={pick}
             disabled={busy}
         />
     </label>
+    <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
+        <label
+            class="relative cursor-pointer rounded-lg border px-3 py-2 font-medium focus-within:ring-2 focus-within:ring-ring hover:bg-muted"
+        >
+            Choose ERP-Bench folder
+            <input
+                aria-label="Choose ERP-Bench folder"
+                type="file"
+                webkitdirectory
+                multiple
+                class="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                onchange={pick}
+                disabled={busy}
+            />
+        </label>
+        <span class="text-xs text-muted-foreground">
+            Or drop the folder or ZIP above · ZIP up to 64 MiB
+        </span>
+    </div>
     <details class="mt-4 rounded-xl border p-4 text-sm">
         <summary class="cursor-pointer font-medium">
             Paste a table or JSON

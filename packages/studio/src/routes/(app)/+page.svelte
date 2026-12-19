@@ -4,6 +4,10 @@
     import ChevronDown from "@lucide/svelte/icons/chevron-down";
     import { onDestroy, tick } from "svelte";
     import FolderInputIcon from "@lucide/svelte/icons/folder-input";
+    import {
+        droppedSource,
+        type DropSource,
+    } from "#lib/features/data/erp-files.ts";
     import UploadTrainer from "#lib/features/data/upload-trainer.svelte";
     import {
         requestExamples,
@@ -80,7 +84,7 @@
         picker: boolean;
         epoch: number;
         stock?: Generated;
-        file?: File;
+        file?: DropSource;
         repair?: number;
     } | null>(null);
     let target = $state<HTMLElement>();
@@ -115,12 +119,12 @@
         if (epoch === undefined) return;
         event.preventDefault();
         if (epoch !== studio.epoch || !acceptsDrop()) return;
-        const files = event.dataTransfer?.files;
-        if (files?.length !== 1) {
+        const file = event.dataTransfer && droppedSource(event.dataTransfer);
+        if (!file) {
             studio.notify("Drop one file at a time.", true);
             return;
         }
-        void edit("upload", { file: files[0] });
+        void edit("upload", { file });
     }
     async function edit(
         start: Start = "upload",
@@ -128,7 +132,7 @@
             file,
             picker = false,
             repair,
-        }: { file?: File; picker?: boolean; repair?: number } = {},
+        }: { file?: DropSource; picker?: boolean; repair?: number } = {},
     ) {
         const epoch = studio.epoch,
             token = ++revision;
@@ -205,7 +209,7 @@
             Drop a file to review
         </p>
         <p class="text-muted-foreground">
-            CSV, TSV, JSON or JSONL · Up to 1 MiB
+            CSV, TSV, JSON or JSONL · Up to 1 MiB · ERP-Bench folder or ZIP
         </p>
     </div>
 {/if}
@@ -245,7 +249,10 @@
     >
         <UploadTrainer
             stock={editor.stock}
-            initialFile={editor.file}
+            initialFile={editor.file instanceof File ? editor.file : undefined}
+            initialFolder={editor.file instanceof File
+                ? undefined
+                : editor.file}
             initialPaste={editor.start === "paste"}
             generate={editor.start === "generate" || !!editor.stock}
             initialOrders={editor.start === "orders"}
