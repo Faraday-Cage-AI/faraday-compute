@@ -47,7 +47,8 @@ Starts that require a hold also require `FARADAY_MCP_MAX_HOLD_USD`, a ceiling
 per action. Existing Studio budget and approval checks still apply. A host
 allowance alone never approves a quote. Restarting discards pending approvals.
 
-`starts_enabled` means the host has a positive ceiling. Check the target's
+`starts_enabled` reports whether the host has a positive spending ceiling.
+An explicit zero ceiling still permits approved free local trials. Check the target's
 `managed_training_available` and `customer_preflight` separately. For
 `quote_training` or a new session in `quote_serving`, check `host_limit`.
 It compares the **combined** compute and request hold to this connection's

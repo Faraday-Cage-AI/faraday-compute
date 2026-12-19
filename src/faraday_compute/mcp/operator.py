@@ -187,7 +187,7 @@ class Operator:
         preview = self.review(kind, args.run_id)
         if not args.approved or args.approval_digest != preview["approval_digest"]:
             raise Problem("Review and approve this exact preview before starting.")
-        if not self.max_hold:
+        if self.max_hold is None:
             raise Problem("Starts disabled. Configure FARADAY_MCP_MAX_HOLD_USD on the MCP host.")
         if money(preview["total_hold_usd"]) > min(self.max_hold, args.max_hold_usd):
             raise Problem("The quoted hold exceeds the approved or host limit.")
