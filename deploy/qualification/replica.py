@@ -10,6 +10,11 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+if __package__:
+    from . import continuation
+else:
+    import continuation
+
 ADAPTER = "ca8641532be72710049a1db2b5e8d32eb636b8be6de9d16cd5be67b534fb62ff"
 FIXTURE = "200fa8383d93e92cd35769c16228f88dfdd1d4c8c8c4faf71f2c0d9750cc066e"
 HERE = Path(__file__).resolve().parent
@@ -41,7 +46,8 @@ def cuda():
     torch.set_num_threads(4)
     base = Path(os.environ["MODEL_DIR"])
     gpu.base_identity(base)
-    test = gpu.split("balance")[2]
+    train, _, test, _ = gpu.split("balance")
+    training = gpu.digest(train)
     adapter = HERE / "adapter"
     if gpu.digest(test) != FIXTURE or gpu.sha(adapter / "adapter_model.safetensors") != ADAPTER:
         raise ValueError("Fixture or adapter mismatch")
@@ -100,6 +106,10 @@ def cuda():
     print("FC " + json.dumps(intro), flush=True)
     for line in sys.stdin:
         query = json.loads(line)
+        if query.get("drill") in (continuation.RECIPE, continuation.EPOCH):
+            part = continuation.advance(query, net, token, train, training, ADAPTER, predict)
+            print("FC " + json.dumps(dict(**part, **intro)), flush=True)
+            continue
         result, ms = predict(batch(query))
         print(
             "FC " + json.dumps(dict(**query, **intro, answers=result, ms=round(ms, 3))), flush=True
@@ -138,7 +148,7 @@ class Replica:
             env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            bufsize=0,
+            bufsize=-1,
         )
         self.ready = self.read(240)
 
@@ -147,7 +157,7 @@ class Replica:
         while time.monotonic() < end:
             if not select.select([self.process.stdout], [], [], max(0, end - time.monotonic()))[0]:
                 break
-            line = self.process.stdout.readline(8192)
+            line = self.process.stdout.readline(continuation.LIMIT)
             if not line:
                 raise RuntimeError("CUDA process exited")
             if line.startswith(b"FC "):
@@ -161,9 +171,17 @@ class Replica:
             return dict(exit_code=self.process.wait(timeout=15))
         if self.process.poll() is not None:
             return dict(unavailable=True, exit_code=self.process.returncode)
-        batch(query)
+        training = isinstance(query, dict) and query.get("drill") in (
+            continuation.RECIPE,
+            continuation.EPOCH,
+        )
+        if training:
+            continuation.validate(query)
+        else:
+            batch(query)
         self.process.stdin.write(json.dumps(query).encode() + b"\n")
-        return self.read(12)
+        self.process.stdin.flush()
+        return self.read(45 if training else 12)
 
 
 def host():
@@ -184,7 +202,7 @@ def host():
 
         def do_POST(self):
             size = int(self.headers.get("Content-Length", 0))
-            if self.path != "/invocations" or not 0 < size < 4096:
+            if self.path != "/invocations" or not 0 < size < continuation.LIMIT:
                 return self.reply(400, {})
             try:
                 result = instance.request(json.loads(self.rfile.read(size)))

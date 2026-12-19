@@ -21,6 +21,20 @@ class Unavailable(Exception):
     """A transport confirmed it cannot serve this request."""
 
 
+class AllocationRemoved(Unavailable):
+    """The provider confirmed the allocation gone. Even a successful late reply is stale."""
+
+
+def checked_exchange(removed, send, *args):
+    """Control-plane withdrawal takes precedence over a still-serving connection."""
+    if removed():
+        raise AllocationRemoved("Allocation is no longer active")
+    result = send(*args)
+    if removed():
+        raise AllocationRemoved("Discarded a response from a removed GPU")
+    return result
+
+
 class BadReply(Exception):
     """A response failed integrity checks. Quarantine and surface the incident."""
 
@@ -239,7 +253,7 @@ def comparison(record, *, now=None):
         )
         for r in ranked
     ]
-    return dict(
+    report = dict(
         workload=record["id"],
         measured_at=record["at"],
         evidence_sha256=record["evidence"],
@@ -251,3 +265,137 @@ def comparison(record, *, now=None):
         options=options,
         recovery_seconds=record["gaps"],
     )
+    if "loss" in record:
+        test = loss_receipt(record["loss"], now)
+        if test:
+            report["allocation_loss"] = test
+    return report
+
+
+def loss_receipt(data, now):
+    """Expose only operator-pinned evidence from a closed, independently replayed drill."""
+    try:
+        if (
+            data["closed"] is not True
+            or type(data["at"]) is not int
+            or not 0 <= now - data["at"] <= 7 * 86400
+            or not re.fullmatch("[a-f0-9]{64}", data["sha"])
+            or sorted(data["order"]) != ["aws", "modal", "shadeform"]
+            or type(data["batches"]) is not int
+            or not 1 <= data["batches"] <= 100000
+            or type(data["denied"]) is not int
+            or not 1 <= data["denied"] <= 4
+            or len(data["retry_ms"]) != 2
+            or not all(positive(x) and x < 10000 for x in data["retry_ms"])
+            or data["steps"] != [4, 8, 12]
+            or type(data["clients"]) is not int
+            or data["clients"] != 4
+            or type(data["correct"]) is not int
+            or type(data["unsafe"]) is not int
+            or not 0 <= data["unsafe"] <= data["batches"] * 16 - data["correct"]
+            or data["correct"] < 0
+        ):
+            return None
+        return dict(
+            measured_at=data["at"],
+            evidence_sha256=data["sha"],
+            all_released=True,
+            synthetic_only=True,
+            clients=4,
+            batch_size=16,
+            complete_batches=data["batches"],
+            correct=data["correct"],
+            false_releases=data["unsafe"],
+            rejected_after_last_removal=data["denied"],
+            removal_order=data["order"],
+            interrupted_request_ms=data["retry_ms"],
+            checkpoint_steps=data["steps"],
+            training_scope="Qwen3 4B, final attention value projection, rank 8 LoRA",
+        )
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return None
+
+
+class ConcurrentPool(WarmPool):
+    """Bounded FIFO admission. Only one exchange can own each replica's transport.
+
+    The caller owns durable request IDs. Keep a key reserved across all fallback
+    attempts. Slow or failed replicas cannot stall unrelated healthy transports.
+    """
+
+    def __init__(self, policy, measurements, *, limit=16, **kwargs):
+        super().__init__(policy, measurements, **kwargs)
+        if type(limit) is not int or not 1 <= limit <= 1024:
+            raise ValueError("Invalid queue bound")
+        self.limit = limit
+        self.ready = threading.Condition(self.lock)
+        self.active = set()
+        self.busy = set()
+        self.waiting = []
+
+    def _lease(self, key, deadline):
+        with self.ready:
+            self.waiting.append(key)
+            try:
+                while True:
+                    remaining = deadline - self.clock()
+                    rows = self.rank()
+                    if not rows or remaining <= 0:
+                        raise NoCapacity("No worker before deadline")
+                    if self.waiting[0] == key:
+                        for row in rows:
+                            if row.provider not in self.busy:
+                                self.busy.add(row.provider)
+                                return row, remaining, len(rows)
+                    if not self.ready.wait(remaining):
+                        raise NoCapacity("Admission timeout")
+            finally:
+                self.waiting.remove(key)
+                self.ready.notify_all()
+
+    def dispatch(self, request_id, indices, send, *, deadline, verify, attempt_s=None):
+        indices = tuple(indices)
+        if (
+            not isinstance(request_id, str)
+            or not request_id
+            or not positive(deadline)
+            or len(indices) != self.policy.batch_size
+            or (attempt_s is not None and not positive(attempt_s))
+        ):
+            raise ValueError("Invalid request")
+        with self.ready:
+            if request_id in self.active or len(self.active) >= self.limit:
+                raise NoCapacity("Duplicate or queue full")
+            self.active.add(request_id)
+        attempted = []
+        try:
+            while True:
+                row, remaining, count = self._lease(request_id, deadline)
+                provider = row.provider
+                attempted.append(provider)
+                failure = "Unconfirmed"
+                try:
+                    if attempt_s is not None and count > 1:
+                        remaining = min(remaining, attempt_s)
+                    try:
+                        answer = send(provider, request_id, indices, remaining)
+                    except (Unavailable, TimeoutError) as exc:
+                        failure = type(exc).__name__
+                        continue
+                    if self.clock() >= deadline:
+                        failure = "Deadline"
+                        raise NoCapacity("Late response")
+                    if not verify(row, answer, request_id, indices):
+                        failure = "Integrity"
+                        raise BadReply(provider)
+                    failure = None
+                    return row, answer, attempted
+                finally:
+                    with self.ready:
+                        if failure:
+                            self.failures[provider] = failure
+                        self.busy.remove(provider)
+                        self.ready.notify_all()
+        finally:
+            with self.ready:
+                self.active.remove(request_id)

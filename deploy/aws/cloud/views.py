@@ -76,10 +76,28 @@ def warm_table(comparison):
             <span>{row["correct"]}/96 correct · {row["p95_ms"]:.0f} ms p95</span>
             <strong>${row["usd_per_1000_correct"]:.5f}</strong></li>"""
         )
+    proof = comparison.get("allocation_loss")
+    status = ""
+    if proof:
+        order = " → ".join(
+            {"modal": "Modal", "aws": "AWS", "shadeform": "Shadeform"}[p]
+            for p in proof["removal_order"]
+        )
+        first, second = proof["interrupted_request_ms"]
+        status = f"""<h2>GPU failover test</h2>
+        <p>Removed in order · {order}. All three GPUs stopped.</p>
+        <p>Four clients · {proof["complete_batches"]:,} completed batches ·
+        {proof["rejected_after_last_removal"]} rejected after the last GPU stopped.</p>
+        <p>Interrupted requests finished in {first / 1000:.2f} s and {second / 1000:.2f} s.
+        Training resumed at steps 4 and 8 and finished step 12.</p>
+        <details><summary>Test scope</summary><p>Repeated synthetic orders ·
+        {proof["correct"]:,} correct decisions · {proof["false_releases"]:,} false releases.
+        One LoRA projection. Serving used the original adapter. Only the test resources
+        were removed.</p></details>"""
     return f"""<h2>Warm inference on Qwen3 4B LoRA</h2>
     <p>Cost per 1,000 correct answers, lowest first. Each GPU repeated the same 96 synthetic orders in batches of 16.</p>
     <ul>{"".join(rows)}</ul><p>Includes the active GPU and controller. Excludes startup, standby, transfer and storage.
-    This completed test has no running replicas.</p>"""
+    This completed test has no running replicas.</p>{status}"""
 
 
 def cloud(actor, providers, history, routes, book, warm=None):

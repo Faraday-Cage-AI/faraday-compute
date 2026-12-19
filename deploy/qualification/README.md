@@ -44,3 +44,51 @@ ephemeral L4 app and returns the archive bytes and validated report. The worker
 receives no deployment keys and has outbound networking blocked. It streams a
 digest and 256 KiB chunks to avoid a separate storage connection. The controller
 owns durable private storage, billing reconciliation and checking app termination.
+
+## Concurrent traffic and allocation loss
+
+Use the operator-only AWS load runner with the plan field `exercise` set to
+`allocation-loss`. It destroys only the disposable resources that it creates.
+The runner needs a new per-run S3 prefix, a conditional claim, an approved
+ceiling covering all three simultaneous rentals, and an independently armed
+SageMaker deletion workflow. The Modal workspace must be pinned. Shadeform
+accepts public synthetic inputs only. No live customer request belongs here.
+
+1. Bundle the same pinned adapter, base revision, GPU script, replica script
+   and continuation module on all three providers. Check the GPU type, run
+   the full calibration set and rank by measured cost per correct result.
+2. Run four clients. A bounded FIFO queue shares one transport per provider.
+   Requests use the cheapest idle qualified GPU. If all are busy, clients
+   wait within their original deadline. A timeout retires its transport.
+   A bad response fails the request. Only pure reads can be replayed.
+3. Train in segments of four optimizer steps of eight synthetic examples.
+   Update the rank-eight LoRA matrices in the last attention value projection.
+   Save both matrices, Adam moments and step number in private encrypted S3.
+   Restore the serving adapter before measuring inference. Each successor
+   reloads the committed state and checks the bytes again on its GPU.
+4. Remove the current training provider's entire rental during inference.
+   Discard late responses after provider-confirmed removal. Require a confirmed
+   release before the next training segment. After the last outage, the
+   expected result is a capacity error. Never rent a replacement in response.
+5. Recheck the saved traffic file and committed checkpoints with
+   `outage.verify` in a separate read-only job. Verify provider absence
+   independently before clearing the budget hold and removing the watchdog.
+
+This measures overlapping requests, transfer at a committed step boundary
+and loss of a single allocation per provider. A regional outage, loss of the
+controller or storage, arbitrary training recipes and many-tenant operation
+need separate tests. No drill can qualify a model for automatic shipping.
+
+### In-flight optimizer interruption
+
+For a separate operator test set `exercise` to `training-loss` and pin the
+approved training cost estimates in `prices`. This mode keeps the three
+replicas warm. It trains three epochs of 256 examples with 32 steps per epoch.
+Only the coordinator writes checkpoints. Start a new epoch on the current GPU,
+withdraw its right to commit while the RPC is pending, and remove that rental.
+Require confirmed removal before loading the last durable checkpoint on the
+next eligible GPU. Report late replies separately from transport errors.
+If removal cannot be proved, stop. Never retry a provider creation request.
+Verify the final 96 decisions and checksums with `interrupted.verify`. This
+does not migrate the full weights, qualify a new base model or grant permission
+to run a customer job.
