@@ -57,6 +57,9 @@ class Leases:
                 if name in pool.failures:
                     break
                 until = self.deadline
+                if not pool.policy.synthetic:
+                    ttl = pool.rows[name].allocation.expires_at - pool.wall()
+                    until = min(until, now + ttl)
                 if name not in pool.busy:
                     until = min(until, pool.last_used[name] + self.idle)
                 pool.ready.wait(until - now)
@@ -64,7 +67,8 @@ class Leases:
         delay = self.retry
         while not self.done.is_set():
             try:
-                if self.release[name]() is True:
+                args = () if pool.policy.synthetic else (pool.rows[name].allocation,)
+                if self.release[name](*args) is True:
                     with pool.ready:
                         self.released.add(name)
                         pool.ready.notify_all()

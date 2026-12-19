@@ -320,3 +320,21 @@ request a quote. Confirm the exact dataset, scope, amount, request allowance
 and deployment policy at submission. The private three-provider qualification
 gateway remains restricted to approved synthetic jobs. Its outage study
 cannot enable customer data or authorize a new rental.
+
+### Dedicated inference pools
+
+Build a separate pool for each authenticated workspace, project, budget and
+checkpoint digest. The operator must independently verify each dedicated GPU
+and bind its provider, exact resource ID, evidence digest and expiry to that
+scope. Use the same scope for the request ledger. A caller cannot supply
+grants or measurements. The transport must verify the peer and correlate
+the response with the request before constructing a DedicatedReply.
+An echoed model field is insufficient. The release callback receives the
+original grant even after expiry.
+
+A newer operator calibration for that allocation changes the next admission
+order by measured cost per correct answer. Failed quality, safety or p95
+checks withdraw the replica. Recovery requires separate admission.
+Public drills explicitly select synthetic mode and cannot use dedicated rows.
+This library provides admission checks. It does not attest provider isolation
+or enable new customer routes.

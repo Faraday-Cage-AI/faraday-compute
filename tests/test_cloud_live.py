@@ -14,16 +14,51 @@ with pytest.MonkeyPatch.context() as paths:
     from deploy.qualification.replica_pool import transport_call
 
 
+SCOPE = live.Scope("workspace", "orders", "pilot", "a" * 64)
+GRANTS = {
+    p: live.Allocation(SCOPE, p, "resource-" + p, "b" * 64, 2000)
+    for p in ("aws", "modal", "shadeform")
+}
+
+
+def approved(send):
+    def exchange(grant, key, indices, timeout):
+        return live.DedicatedReply(grant, key, send(grant.provider, key, indices, timeout))
+
+    return exchange
+
+
 def sample(provider="aws", **updates):
-    row = live.Measurement(
-        provider, "gpu", "checkpoint", "fixture", 16, 96, 93, 2, 60, 1, 1, 900, True
+    row = live.DedicatedMeasurement(
+        provider,
+        "gpu",
+        "checkpoint",
+        "fixture",
+        16,
+        96,
+        93,
+        2,
+        60,
+        1,
+        1,
+        900,
+        True,
+        allocation=GRANTS[provider],
     )
     return dataclasses.replace(row, **updates)
 
 
 def router(*rows, public_fixture=False):
     policy = live.Requirements(
-        "checkpoint", "fixture", 16, 96, 90, 3, 100, synthetic=public_fixture
+        "checkpoint",
+        "fixture",
+        16,
+        96,
+        90,
+        3,
+        100,
+        synthetic=public_fixture,
+        allocations=() if public_fixture else tuple(GRANTS.values()),
     )
     return live.WarmPool(policy, rows, wall=lambda: 1000, clock=lambda: 1)
 
@@ -36,6 +71,8 @@ def test_economics():
     assert router(sample(correct=92), sample("modal", correct=93)).rank()[0].provider == "modal"
     with pytest.raises(ValueError):
         router(expensive, expensive)
+    with pytest.raises(ValueError):
+        router(dataclasses.replace(expensive, provider="unknown"))
 
 
 @pytest.mark.parametrize(
@@ -59,7 +96,6 @@ def test_economics():
         dict(hourly_usd=0),
         dict(other_usd=-1),
         dict(samples=90),
-        dict(provider="unknown"),
     ],
 )
 def test_unqualified(delta):
@@ -67,9 +103,14 @@ def test_unqualified(delta):
 
 
 def test_eligibility_never_changes_the_privacy_policy():
-    external = sample("shadeform", isolated=False)
+    scoped = sample("shadeform", isolated=False)
+    external = live.Measurement(**{k: v for k, v in vars(scoped).items() if k != "allocation"})
     assert router(external, public_fixture=True).rank() == [external]
-    assert not router(external).rank()
+    assert not router(scoped).rank()
+    with pytest.raises(ValueError):
+        router(dataclasses.replace(external, isolated=True))
+    with pytest.raises(ValueError):
+        router(scoped, public_fixture=True)
 
 
 def test_quarantine_and_idempotent_replay():
@@ -87,7 +128,12 @@ def test_quarantine_and_idempotent_replay():
 
     for key in ("a", "b"):
         which, _, attempts = r.dispatch(
-            key, range(16), send, deadline=3, verify=lambda _, reply, k, indices: reply == k
+            key,
+            range(16),
+            approved(send),
+            scope=SCOPE,
+            deadline=3,
+            verify=lambda _, reply, k, indices: reply == k,
         )
         assert which.provider == "shadeform"
         assert len(attempts) == (3 if key == "a" else 1)
@@ -99,7 +145,14 @@ def test_reject_late_malformed_and_exhausted():
     r = router(sample(), sample("modal"))
 
     def call():
-        return r.dispatch("a", range(16), lambda *a: None, deadline=2, verify=lambda *a: False)
+        return r.dispatch(
+            "a",
+            range(16),
+            approved(lambda *a: None),
+            scope=SCOPE,
+            deadline=2,
+            verify=lambda *a: False,
+        )
 
     with r.lock, pytest.raises(live.NoCapacity):
         call()
@@ -362,7 +415,17 @@ def test_timeout_reserves_room_for_failover_then_spends_only_time_left():
             raise TimeoutError
         return key
 
-    pool.dispatch("x", range(16), send, deadline=9, verify=lambda *args: True, attempt_s=2.5)
+    pool.dispatch(
+        "x",
+        range(16),
+        approved(send),
+        scope=SCOPE,
+        deadline=9,
+        verify=lambda *args: True,
+        attempt_s=2.5,
+    )
     assert limits == [2.5, 2.5, 4]
     with pytest.raises(ValueError):
-        pool.dispatch("x", range(16), send, deadline=9, verify=None, attempt_s=0)
+        pool.dispatch(
+            "x", range(16), approved(send), scope=SCOPE, deadline=9, verify=None, attempt_s=0
+        )
