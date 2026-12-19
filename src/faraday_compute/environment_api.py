@@ -25,7 +25,7 @@ from .environment_models import (
     EnvironmentSpec,
     EnvironmentSubmission,
 )
-from .environment_regrade import Grader, SaveRegrade, regrade
+from .environment_regrade import Grader, SaveRegrade, regrade, regrade_capture
 from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
 from .inference_api import RUN_KEY_HEADERS, read_personal_key
@@ -216,7 +216,7 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
             if body.resume_run_id
             else service.plan(identifier, spec)
         )
-        return {**plan, "worker": comparisons.status()}
+        return {**plan, "worker": comparisons.status(), "regrade_capture": regrade_capture(plan)}
 
     @router.post(
         "/{identifier}/runs",

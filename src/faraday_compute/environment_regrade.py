@@ -53,14 +53,36 @@ def _change_reason(answer, reference, grader, after):
     return "case_and_whitespace"
 
 
+def _capture_status(contract):
+    if contract["mode"] == "off":
+        return "capture_off"
+    if contract["mode"] == "metadata":
+        return "metadata_only"
+    if contract["mode"] == "content" and "output" in contract["fields"]:
+        return "output_requested"
+    return "output_excluded"
+
+
+def regrade_capture(plan):
+    """Describe the reviewed settings, without promising any answer will survive retention."""
+    spec = plan["spec"]
+    if (
+        spec["split"] != "dev"
+        or spec["protocol"] not in {"direct_answer", "json_actions"}
+        or spec.get("prompt_search")
+        or spec.get("evaluation_policy_id")
+    ):
+        return {}
+    return {name: _capture_status(contract) for name, contract in plan["capture_contracts"].items()}
+
+
 def _answer(db, report, manifest, case, entry):
     """Don't recapture, call a provider, accept client output or read unrelated trace content."""
     plan, name = report["plan"], case["model"]
     contract = plan["capture_contracts"][name]
     link = entry.get("captured_trace")
     if (
-        contract["mode"] != "content"
-        or "output" not in contract["fields"]
+        _capture_status(contract) != "output_requested"
         or entry["status"] != "completed"
         or entry.get("finish_reason") in {"length", "content_filter", "error"}
         or not link
@@ -138,6 +160,8 @@ def _scores(service, db, run_id, grader):
                 raise Conflict("Duplicate response evidence.")
             replies[key] = entry
     rows, sources, skipped = [], [], Counter()
+    unavailable = Counter()
+    capture = regrade_capture(plan)
     for case in report["cases"]:
         if case.get("phase") != "measured":
             continue
@@ -165,6 +189,10 @@ def _scores(service, db, run_id, grader):
         retained = _answer(db, report, manifest, case, entry)
         if not retained:
             skipped["unavailable"] += 1
+            # Disclose the approved capture setting only. Keep redaction, withdrawal,
+            # expiry and missing evidence indistinguishable.
+            reason = capture[model]
+            unavailable["not_available" if reason == "output_requested" else reason] += 1
             continue
         answer, digest = retained
         reference = task["expected"]
@@ -223,6 +251,10 @@ def _scores(service, db, run_id, grader):
             {"model": name, **totals([group[k] for k in common])} for name, group in groups.items()
         ]
     result["approval_digest"] = sha(encode([plan["approval_digest"], result, sources, rows]))
+    # This explanation is derived from the approved plan. Preserve existing
+    # approval digests so a read-only upgrade cannot invalidate a reviewed score.
+    if unavailable:
+        result["unavailable_by_reason"] = dict(unavailable)
     return result, sources
 
 

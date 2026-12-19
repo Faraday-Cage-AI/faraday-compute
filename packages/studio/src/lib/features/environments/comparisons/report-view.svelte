@@ -369,10 +369,15 @@
                 {#key v}
                     {#if Object.values(plan.capture_contracts ?? {}).some((c) => c.mode === "content" && c.fields?.includes("output"))}
                         <Regrade {id} current={() => v.current()} />
-                    {:else}
-                        <p class="text-xs text-muted-foreground">
-                            To regrade future runs, enable output capture with
-                            evaluation permission on the endpoint.
+                    {:else if Object.keys(plan.capture_contracts ?? {}).length}
+                        <p class="text-sm">
+                            {Object.values(plan.capture_contracts ?? {}).every(
+                                (c) => c.mode === "off",
+                            )
+                                ? "Capture was off. This run saved scores only."
+                                : "This run did not record model answers."}
+                            To change the grader, run the comparison again with approved
+                            output capture.
                         </p>
                     {/if}
                 {/key}
