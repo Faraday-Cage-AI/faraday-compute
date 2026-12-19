@@ -132,6 +132,10 @@ class DatasetChecks:
                     _, built = build_reviewed(dataset, scratch.settings, scratch.artifacts)
                     package = from_dataset(scratch, built["id"])
                 else:
+                    # Only tasks are copied to scratch. Harbor must check the saved
+                    # dataset and approval in the workspace that owns the upload.
+                    if not trial:
+                        scratch.eligibility = self.source.eligibility
                     package = from_dataset(self.source, dataset, destination=scratch)
                 if trial:
                     parent = self.source.artifacts.load("datasets", dataset)

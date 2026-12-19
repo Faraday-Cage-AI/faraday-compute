@@ -21,7 +21,7 @@ from .environment_api import comparison_keys
 from .environment_models import DatasetBenchmark
 from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
-from .learning_models import Actor, Contract, Name
+from .learning_models import Actor, Contract, Digest, Name
 from .record_practice import RecordPractice, practice_examples
 from .reviewed_uploads import MAX_UPLOAD, ReviewedUpload, build_reviewed, save_reviewed
 from .source_data import SourceStore
@@ -32,6 +32,11 @@ from .source_preview import preview_source
 from .store import Conflict
 from .synthetic_examples import DraftRecipe, SyntheticExamples, draft_recipe, synthetic_examples
 from .training_variants import VariantApproval, VariantRequest, generate
+
+
+class WithdrawUpload(Contract):
+    snapshot_id: Digest
+    confirm: StrictBool
 
 
 class EvalSuiteUpload(ReviewedUpload):
@@ -189,6 +194,7 @@ def data_router(
         snapshot, dataset = await run_in_threadpool(
             save_reviewed, body, settings, request.app.state.managed_runs.profile, store
         )
+        await run_in_threadpool(eligibility.require, dataset)
         return {"snapshot": describe(snapshot), "dataset": describe(dataset)}
 
     @router.post(
@@ -203,6 +209,21 @@ def data_router(
     )
     async def practice_check(request: Request):
         return await run_in_threadpool(checks.run, await approved_rows(request))
+
+    @router.post("/datasets/{identifier}/withdraw")
+    def withdraw(identifier: Digest, body: WithdrawUpload, request: Request):
+        """Block new uses of the reviewed upload. Leave prior runs and history intact."""
+        if not body.confirm:
+            raise HTTPException(422, "Confirm withdrawal of the reviewed upload")
+        try:
+            status = eligibility.withdraw_upload(
+                identifier,
+                body.snapshot_id,
+                request.state.principal.get("email") or "operator-token",
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "Dataset not found") from exc
+        return {"id": identifier, "source_eligibility": status}
 
     @router.post("/datasets/{identifier}/eval-check")
     def eval_check(identifier: str, request: Request):
@@ -269,6 +290,7 @@ def data_router(
         summary="Preview synthetic inputs from approved SFT training rows without writing data",
     )
     def preview_variants(identifier: str, body: VariantRequest, request: Request):
+        eligibility.require(store.metadata("datasets", identifier))
         return generate(
             store,
             identifier,
@@ -284,6 +306,7 @@ def data_router(
         summary="Save reviewed training variants in a new dataset with unchanged holdouts",
     )
     def apply_variants(identifier: str, body: VariantApproval, request: Request):
+        eligibility.require(store.metadata("datasets", identifier))
         dataset = generate(
             store,
             identifier,
@@ -346,7 +369,8 @@ def data_router(
     def artifact(kind: str, identifier: str):
         try:
             manifest = store.load(kind, identifier)
-            return {**manifest, "source_eligibility": eligibility.inspect(manifest)}
+            flags = {"withdrawal_supported": True} if manifest.get("reviewed_upload") else {}
+            return {**manifest, **flags, "source_eligibility": eligibility.inspect(manifest)}
         except FileNotFoundError as exc:
             raise HTTPException(404, "Artifact not found") from exc
 
@@ -375,6 +399,7 @@ def data_router(
     @router.get("/snapshots/{identifier}/preview")
     def preview(identifier: str):
         try:
+            eligibility.require(store.metadata("snapshots", identifier))
             return preview_source(store, identifier)
         except FileNotFoundError as exc:
             raise HTTPException(404, "Source snapshot not found") from exc
@@ -435,6 +460,8 @@ def data_router(
     @router.post("/datasets", status_code=201)
     def build(body: DatasetSpec):
         try:
+            for snapshot in body.snapshot_ids:
+                eligibility.require(store.metadata("snapshots", snapshot))
             return describe(store.build(body))
         except FileNotFoundError as exc:
             raise HTTPException(404, "Source snapshot not found") from exc

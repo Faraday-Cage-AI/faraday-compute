@@ -247,3 +247,84 @@ def test_auto_does_not_infer_human_feedback_from_synthetic_pairs(settings, aws_m
             ManagedRunOptions(**args)
         with pytest.raises(Conflict, match="Synthetic"):
             runs.prepare(ManagedRunOptions(**args, feedback_ref="reviewer-01"))
+
+
+def test_withdrawing_reviewed_upload_blocks_stale_quotes_and_its_variants(settings, aws_managed):
+    from faraday_compute.managed_models import ManagedRunCreate
+
+    runs, _, cloud, request = aws_managed
+    configure(runs, company=True)
+    with client_for(settings) as c:
+        c.app.state.managed_runs = runs
+        saved = c.post(URL, json=upload()).raise_for_status().json()
+        dataset, snapshot = (saved[k]["id"] for k in ("dataset", "snapshot"))
+        path = f"/v1/data/datasets/{dataset}"
+        variants = path + "/training-variants"
+        opts = {"recipe": "format-v1"}
+        preview = c.post(variants + "/preview", json=opts).raise_for_status().json()
+        approval = {
+            **opts,
+            "selected": [preview["variants"][0]["id"]],
+            "approved_by": "reviewer",
+            "approved_for_training": True,
+        }
+        child = c.post(variants, json=approval).raise_for_status().json()["dataset"]["id"]
+        quote = runs.prepare(
+            ManagedRunOptions(
+                name="orders",
+                dataset=dataset,
+                method="sft",
+                model=request.model,
+                metric="exact_match",
+                lora_rank=16,
+            )
+        )
+        assert not quote["reserved"]
+        stale = ManagedRunCreate.model_validate(quote["request"])
+        assert stale.source.id == dataset
+        before = runs.list()
+        retained = (
+            c.post(
+                "/v1/environments/from-dataset",
+                json={"dataset": dataset, "approve_retained_copy": True},
+            )
+            .raise_for_status()
+            .json()["id"]
+        )
+        action = path + "/withdraw"
+        confirmation = {"confirm": True, "snapshot_id": snapshot}
+        for invalid in [False, 1, "true", None]:
+            assert c.post(action, json={**confirmation, "confirm": invalid}).status_code == 422
+        assert c.post(action, json={**confirmation, "snapshot_id": "0" * 64}).status_code == 409
+        assert c.post(f"/v1/data/datasets/{child}/withdraw", json=confirmation).status_code == 409
+        assert c.get(f"/v1/data/artifacts/datasets/{dataset}").json()["source_eligibility"][
+            "usable"
+        ]
+        for _ in range(2):
+            result = c.post(action, json=confirmation).raise_for_status().json()
+            assert not result["source_eligibility"]["usable"]
+        with pytest.raises(Conflict, match="withdrawn"):
+            runs.submit(stale, "operator")
+        with pytest.raises(Conflict, match="withdrawn"):
+            runs.prepare(
+                ManagedRunOptions(name="orders", dataset=child, method="sft", model=request.model)
+            )
+        assert before == runs.list()
+        assert c.post(path + "/eval-check").status_code == 409
+        environment = c.get(f"/v1/environments/{retained}").raise_for_status().json()
+        assert environment["source_eligibility"]["state"] == "blocked"
+        assert c.post(variants, json=approval).status_code == 409
+        assert c.post(URL, json=upload()).status_code == 409
+        assert not any(method.startswith("create_") for method, _ in cloud.calls)
+
+    # The denial survives reopening Studio and applies to the exact source, not the project.
+    with client_for(settings) as c:
+        c.app.state.managed_runs = runs
+        for kind, id_ in (("snapshots", snapshot), ("datasets", dataset), ("datasets", child)):
+            route = f"/v1/data/artifacts/{kind}/{id_}"
+            assert c.get(route).json()["source_eligibility"]["state"] == "blocked"
+            assert c.get(route + "/files/manifest.json").status_code == 409
+        assert c.get(f"/v1/data/snapshots/{snapshot}/preview").status_code == 409
+        other = upload()
+        other["rows"][0]["prompt"] = "Check a different order"
+        assert c.post(URL, json=other).status_code == 201

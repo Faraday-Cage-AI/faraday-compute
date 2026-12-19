@@ -25,6 +25,11 @@ class Store:
         with self.connection() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS withdrawn_uploads (
+                    tenant TEXT NOT NULL, snapshot_id TEXT NOT NULL, dataset_id TEXT NOT NULL,
+                    actor TEXT NOT NULL, withdrawn_at TEXT NOT NULL,
+                    PRIMARY KEY(tenant, snapshot_id)
+                );
                 CREATE TABLE IF NOT EXISTS plans (
                     id TEXT PRIMARY KEY, status TEXT NOT NULL, body TEXT NOT NULL
                 );
