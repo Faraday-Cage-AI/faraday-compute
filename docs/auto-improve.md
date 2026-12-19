@@ -28,6 +28,10 @@ In **Training → Drafts → Auto improve**, open **Run history** to switch betw
 up to 30 runs of the same draft revision. Previous runs are read-only. The latest
 run keeps its original trial history, source, price and limits.
 
+If a busy worker explicitly refuses a start, Studio keeps the reviewed plan
+available. You can try again when the worker is free. If the response is lost,
+Studio checks the original run ID and never repeats the submission automatically.
+
 **Run analysis** explains why a candidate was rejected. Expand a lost pass to
 check its position and the first failed step. A search trial is compared with
 its parent. Confirmation compares the proposed checkpoint with the baseline

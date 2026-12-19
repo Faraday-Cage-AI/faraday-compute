@@ -118,6 +118,44 @@ def test_replay_marks_the_bad_step_without_saving_arguments(output, reason, monk
         assert "tool sequence" in details["diagnosis"]["proposal"]
 
 
+def test_only_a_preflight_conflict_can_reject_the_start(settings, aws_workspace, monkeypatch):
+    drafts, req, _, _ = aws_workspace
+    service = Improvements(drafts)
+    p = resolve(drafts, req).plan
+    payload = Start(
+        request=req, approved_run_id=p.run_id, approved_hold_cents=p.aws.hold_cents
+    ).model_dump(mode="json")
+    root = "/v1/improvements"
+    marker = "X-Faraday-Request-Accepted"
+    actions = []
+
+    def invoke(route, plan, action):
+        actions.append(action)
+        if action == "preview":
+            return {"state": "ready"}
+        raise Conflict("Lost contact")
+
+    monkeypatch.setattr(dispatch, "invoke", invoke)
+    with TestClient(
+        create_app(settings), headers={"Authorization": "Bearer " + settings.token}
+    ) as api:
+        with service.lock(aws=True):
+            refused = api.post(root, json=payload)
+        assert refused.status_code == 409 and refused.headers[marker] == "false"
+        assert not actions and not (service.root / p.run_id).exists()
+        accepted = api.post(root, json=payload)
+        assert accepted.status_code == 202 and marker not in accepted.headers
+        assert actions == ["preview", "start"]
+
+        def uncertain(*args):
+            raise Conflict("Could not verify the current job")
+
+        monkeypatch.setattr(dispatch, "refresh", uncertain)
+        repeated = api.post(root, json=payload)
+        assert repeated.status_code == 409 and marker not in repeated.headers
+        assert actions == ["preview", "start"]
+
+
 def test_uncertain_job_then_regression_one_submission_across_api_and_mcp(
     settings, aws_workspace, monkeypatch
 ):

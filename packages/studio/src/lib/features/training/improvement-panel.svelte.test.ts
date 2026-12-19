@@ -228,6 +228,67 @@ it("hides the control without a matching operator profile", async () => {
         .not.toBeInTheDocument();
 });
 
+it("keeps the reviewed plan available after the worker explicitly refuses a start", async () => {
+    const h = connectHarness(createHarness());
+    const draft = savedDraft();
+    const root = "/v1/improvements";
+    const option = {
+        draft_digest: draft.digest,
+        step_limit: 100,
+        trial_limit: 4,
+    };
+    const plan = {
+        draft_digest: draft.digest,
+        run_id: "a".repeat(64),
+        method: "sft",
+        steps_per_trial: 10,
+        trials: 3,
+        metric: "exact_match",
+        confirmation_count: 10,
+        search_count: 25,
+        timeout_seconds: 300,
+        max_rank: 16,
+        base_model_sha256: "b".repeat(64),
+    };
+    let starts = 0;
+    const reads: string[] = [];
+    h.route = async (path) => {
+        if (path.startsWith(root + "?draft_id="))
+            return h.response(200, { items: [option] });
+        if (path === root + "/preview") return h.response(200, plan);
+        if (path === root + "?explain=true") {
+            starts++;
+            if (starts === 1)
+                return h.response(409, { detail: "Worker busy" }, false, {
+                    "X-Faraday-Request-Accepted": "false",
+                });
+            return h.response(202, {
+                plan,
+                state: "running",
+                phase: "training",
+                active_trial: 1,
+                history: [],
+            });
+        }
+        if (path.startsWith(root + "/")) reads.push(path);
+        return h.normal(path);
+    };
+    await render(ImprovementPanel, {
+        props: { draft },
+        context: studioContext(h.studio),
+    });
+    const button = (name: string) => page.getByRole("button", { name });
+    await button("Review trials").click();
+    await button("Start trials").click();
+    await expect.element(button("Start trials")).toBeEnabled();
+    await expect.element(button("Check original run")).not.toBeInTheDocument();
+    expect(starts).toBe(1);
+    expect(reads).toEqual([]);
+    await button("Start trials").click();
+    await expect.element(page.getByText(/Trial 1 of 3/)).toBeVisible();
+    expect(starts).toBe(2);
+});
+
 it("offers a retry when the catalog fails and recovers without starting a run", async () => {
     const h = connectHarness(createHarness());
     const draft = savedDraft();

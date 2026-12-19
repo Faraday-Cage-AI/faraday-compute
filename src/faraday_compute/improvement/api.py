@@ -6,13 +6,14 @@ import os
 import signal
 import subprocess
 import sys
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from threading import Thread
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 from fastapi import Request as HTTPRequest
 
 from ..compute_policy import require_local_compute
@@ -27,6 +28,20 @@ from .options import SourceQuery, options, selected_profile
 from .predict import CheckpointApproval, CheckpointPredictions, PredictionRequest
 from .report import report
 from .worker import fail, write
+
+
+class StartRejected(Conflict):
+    """Preflight refused this request before it could create a job."""
+
+
+@contextmanager
+def preflight():
+    # Scope this narrowly. A conflict while reconciling an existing job or
+    # after recording the intent must never make a paid start retryable.
+    try:
+        yield
+    except Conflict as exc:
+        raise StartRejected(str(exc)) from exc
 
 
 def environment():
@@ -173,23 +188,26 @@ class Improvements:
         return inputs.plan
 
     def start(self, body, synthetic_only, actor, *, persist_intent=None):
-        inputs = self.inputs(body.request, synthetic_only)
-        plan = inputs.plan
-        if not plan.aws:
-            require_local_compute()
-        if body.approved_run_id != plan.run_id or body.approved_hold_cents != (
-            plan.aws.hold_cents if plan.aws else None
-        ):
-            raise Conflict("Review the updated improvement plan")
+        with preflight():
+            inputs = self.inputs(body.request, synthetic_only)
+            plan = inputs.plan
+            if not plan.aws:
+                require_local_compute()
+            if body.approved_run_id != plan.run_id or body.approved_hold_cents != (
+                plan.aws.hold_cents if plan.aws else None
+            ):
+                raise Conflict("Review the updated improvement plan")
         directory = self.root / plan.run_id
         if directory.exists():
             return self.status(plan.run_id)
-        lock = self.lock(aws=plan.aws is not None)
+        with preflight():
+            lock = self.lock(aws=plan.aws is not None)
         try:
             if directory.exists():
                 return read(directory)
-            if self.plan(body.request, synthetic_only) != plan:
-                raise Conflict("The improvement plan changed")
+            with preflight():
+                if self.plan(body.request, synthetic_only) != plan:
+                    raise Conflict("The improvement plan changed")
             directory.mkdir(mode=0o700)
             run = Run(plan=plan)
             if plan.aws:
@@ -331,12 +349,17 @@ def improvement_router(drafts):
 
     @router.post("", status_code=202)
     def start(body: Start, request: HTTPRequest, explain: bool = False, coverage: bool = False):
-        run = service.start(
-            body,
-            request.app.state.synthetic_only,
-            request.state.principal.get("email") or "operator-token",
-            persist_intent=getattr(request.app.state, "persist_aws_intent", None),
-        )
+        try:
+            run = service.start(
+                body,
+                request.app.state.synthetic_only,
+                request.state.principal.get("email") or "operator-token",
+                persist_intent=getattr(request.app.state, "persist_aws_intent", None),
+            )
+        except StartRejected as exc:
+            raise HTTPException(
+                409, str(exc), headers={"X-Faraday-Request-Accepted": "false"}
+            ) from exc
         return service.describe(
             run, request.app.state.synthetic_only, explain=explain, coverage=coverage
         )
