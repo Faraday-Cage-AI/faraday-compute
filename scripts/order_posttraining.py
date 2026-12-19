@@ -133,12 +133,27 @@ def validate_threshold(value):
         raise ValueError("Expected min_raw_correct between 1 and 64")
 
 
+def studio_sample(training):
+    """Give Studio 128 complete groups from the shuffled training split only."""
+    groups = {}
+    rows = []
+    for item in training:
+        _, (_, _, quantity) = parse(item["input"])
+        if quantity not in groups and len(groups) >= 128:
+            continue
+        group = groups.setdefault(quantity, str(len(groups) + 1))
+        rows.append({"group": group, "input": item["input"], "expected": item["expected"]})
+    return rows
+
+
 def prepare(dest: Path, seed: int, exclude=(), *, min_raw_correct=None):
     validate_threshold(min_raw_correct)
     groups = generate(seed, exclude)
     dest.mkdir(mode=0o700, parents=True, exist_ok=False)
     worker = dest / "worker"
     worker.mkdir()
+    # Per-input IDs would let Studio split variations of one order across partitions.
+    (dest / "studio-orders.jsonl").write_bytes(encode(studio_sample(groups["train"])))
     hashes = {}
     for name, rows in groups.items():
         if name in ("raw", "stress"):

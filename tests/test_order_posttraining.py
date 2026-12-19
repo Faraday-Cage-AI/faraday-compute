@@ -204,3 +204,24 @@ def test_inventory_check_prefers_holding_when_qa_is_the_only_difference():
     predictions = [{"id": key, "text": "ship", "finish": "stop"} for key in dev]
     rule = pilot["fit_check"](dev, predictions)
     assert rule == {"weights": [0, 0, 0], "cut": 1, "n": 2, "unsafe": 0, "missed": 1}
+
+
+def test_studio_sample_is_complete_grouped_and_training_only(prepared):
+    export = prepared / "studio-orders.jsonl"
+    rows = pilot["read_jsonl"](export)
+    assert len(rows) == 512 and export.stat().st_size <= 1024 * 1024
+    train = {
+        x["input"]: x["expected"] for x in pilot["read_jsonl"](prepared / "worker/train.jsonl")
+    }
+    groups = defaultdict(set)
+    labels = defaultdict(Counter)
+    for row in rows:
+        assert set(row) == {"input", "expected", "group"}
+        assert train[row["input"]] == row["expected"]
+        _, (_, _, quantity) = pilot["parse"](row["input"])
+        groups[quantity].add(row["group"])
+        labels[row["group"]].update([row["expected"]])
+    assert len({row["input"] for row in rows}) == len(rows)
+    assert len(groups) == len(labels) == 128
+    assert all(len(aliases) == 1 for aliases in groups.values())
+    assert all(counts == {"ship": 2, "hold": 2} for counts in labels.values())

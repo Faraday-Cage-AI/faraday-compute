@@ -84,6 +84,15 @@ and the number of order quantities for which every variation was right.
 Replaying an order for timing does not increase the number of test examples.
 These commands generate and score files locally without starting any jobs.
 
+### Try the same order format in Studio
+
+Open **Data → Upload and train** and choose `orders/studio-orders.jsonl` from
+`prepare`. It contains 512 examples from the training split and fits the
+1,000-row import limit. Studio detects `input`, `expected` and `group`. All
+four versions of one order quantity share a group, so Studio can split the
+sample without putting related cases on opposite sides. Review the 128 groups
+before saving. Keep the original blind tests separate for the offline comparison.
+
 ### Compare raw order decisions before release
 
 Use `scripts/order_posttraining.py prepare` with a fresh seed and the agreed
