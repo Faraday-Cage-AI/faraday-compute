@@ -76,7 +76,7 @@ def test_model_must_be_complete_and_unchanged(monkeypatch):
 
 def test_modal_rejects_other_workspaces_before_listing(monkeypatch):
     monkeypatch.setenv("WORKSPACE", "pilot")
-    monkeypatch.setenv("PYTHONPATH", "path")
+    monkeypatch.setattr(audit.sys, "path", ["/opt/python", "/tmp/ignored"])
     monkeypatch.setenv("AWS_SESSION_TOKEN", "private")
     monkeypatch.setattr(audit, "_secret", lambda _: {"token_id": "i", "token_secret": "s"})
     call = Mock(return_value=Mock(stdout="Workspace: other (id)"))
@@ -85,3 +85,4 @@ def test_modal_rejects_other_workspaces_before_listing(monkeypatch):
         audit.modal_inventory()
     assert call.call_count == 1
     assert "AWS_SESSION_TOKEN" not in call.call_args.kwargs["env"]
+    assert call.call_args.kwargs["env"]["PYTHONPATH"] == "/opt/python"

@@ -91,7 +91,10 @@ def modal_inventory():
         env = {
             "HOME": home,
             "PATH": os.environ["PATH"],
-            "PYTHONPATH": os.environ["PYTHONPATH"],
+            # Lambda adds layers to the parent interpreter, outside PYTHONPATH.
+            "PYTHONPATH": ":".join(
+                p for p in sys.path if p.startswith(("/opt/python", "/var/runtime", "/var/lang/"))
+            ),
             "MODAL_TOKEN_ID": creds["token_id"],
             "MODAL_TOKEN_SECRET": creds["token_secret"],
             "NO_COLOR": "1",
