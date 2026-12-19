@@ -11,6 +11,7 @@ import random
 import re
 import sys
 from collections import Counter, defaultdict
+from decimal import Decimal
 from itertools import product
 from operator import mul
 from pathlib import Path
@@ -127,7 +128,13 @@ def parse(prompt):
     return d["QA"], (int(d["Stock"]), int(d["Reserved"]), int(d["Order"]))
 
 
-def prepare(dest: Path, seed: int, exclude=()):
+def validate_threshold(value):
+    if value is not None and (type(value) is not int or not 1 <= value <= SPLIT_COUNTS["raw"]):
+        raise ValueError("Expected min_raw_correct between 1 and 64")
+
+
+def prepare(dest: Path, seed: int, exclude=(), *, min_raw_correct=None):
+    validate_threshold(min_raw_correct)
     groups = generate(seed, exclude)
     dest.mkdir(mode=0o700, parents=True, exist_ok=False)
     worker = dest / "worker"
@@ -140,7 +147,20 @@ def prepare(dest: Path, seed: int, exclude=()):
         data = encode(rows)
         (worker / f"{name}.jsonl").write_bytes(data)
         hashes[name] = sha(data)
-    (dest / "manifest.json").write_text(json.dumps({"seed": seed, "hashes": hashes}, indent=2))
+    manifest = {"seed": seed, "hashes": hashes}
+    if min_raw_correct is not None:
+        manifest["min_raw_correct"] = min_raw_correct
+    metadata = json.dumps(manifest, indent=2).encode()
+    (dest / "manifest.json").write_bytes(metadata)
+    template = {
+        "manifest_sha256": sha(metadata),
+        "input_sha256": hashes["raw"],
+        "mode": "raw",
+        "model": "",
+        "cost_usd": "",
+        "predictions": [],
+    }
+    (dest / "raw-receipt-template.json").write_text(json.dumps(template, indent=2))
 
 
 def grade(answers, predictions):
@@ -150,6 +170,9 @@ def grade(answers, predictions):
     seen = set()
     scores = Counter()
     categories = defaultdict(Counter)
+    by_qa = defaultdict(Counter)
+    by_boundary = defaultdict(Counter)
+    by_reservation = defaultdict(Counter)
     correct_by_group = defaultdict(list)
     for row in predictions:
         ident = row["id"]
@@ -177,6 +200,17 @@ def grade(answers, predictions):
             missed_ship=int(truth == "ship" and raw == "hold"),
             invalid=int(raw not in ("ship", "hold")),
         )
+        # Keep independent views. A QA failure can also be a stock shortage.
+        boundary = "short" if gap < 0 else "exact" if gap == 0 else "surplus"
+        if not reserved:
+            reservation = "none"
+        elif stock < order:
+            reservation = "already_short"
+        else:
+            reservation = "causes_shortage" if gap < 0 else "covered"
+        by_qa[qa].update(counts)
+        by_boundary[boundary].update(counts)
+        by_reservation[reservation].update(counts)
         categories[kind].update(counts)
         scores.update(counts)
     if seen != answers.keys():
@@ -186,6 +220,9 @@ def grade(answers, predictions):
         "groups": len(correct_by_group),
         "groups_correct": sum(all(items) for items in correct_by_group.values()),
         "slices": dict(categories),
+        "by_qa": dict(by_qa),
+        "by_stock_boundary": dict(by_boundary),
+        "by_reservation": dict(by_reservation),
     }
 
 
@@ -261,6 +298,100 @@ def checked_predictions(worker, dev_predictions, split, predictions):
     return rule, results
 
 
+def raw_experiment(dest):
+    """Check file identity, blindness and partition separation before using any scores."""
+    metadata = (dest / "manifest.json").read_bytes()
+    manifest = json.loads(metadata)
+    threshold = manifest.get("min_raw_correct")
+    validate_threshold(threshold)
+    answers = json.loads((dest / "raw-answers.json").read_text())
+    prior = set()
+    for name, size in SPLIT_COUNTS.items():
+        data = (dest / "worker" / f"{name}.jsonl").read_bytes()
+        if sha(data) != manifest["hashes"][name]:
+            raise ValueError(f"Changed {name} inputs")
+        rows = indexed([json.loads(line) for line in data.splitlines()])
+        if len(rows) != size:
+            raise ValueError(f"Incomplete {name} split")
+        if name == "raw" and rows.keys() != answers.keys():
+            raise ValueError("Raw order IDs differ from answer key")
+        quantities = set()
+        for ident, row in rows.items():
+            if name == "raw":
+                if set(row) != {"id", "input", "task"} or row["task"] != "release":
+                    raise ValueError("Expected blind raw orders")
+                if {k: v for k, v in answers[ident].items() if k != "expected"} != row:
+                    raise ValueError("Raw order differs from answer key")
+            _, (_, _, qty) = parse(row["input"])
+            quantities.add(qty)
+        if prior.intersection(quantities):
+            raise ValueError("Order quantity reused across splits")
+        prior.update(quantities)
+    return answers, manifest["hashes"]["raw"], sha(metadata), threshold
+
+
+def audit_raw(dest, receipts):
+    """Compare raw receipts. Cost is the operator's total for the whole split, including errors."""
+    answers, digest, manifest_digest, threshold = raw_experiment(dest)
+    if len(receipts) < 2:
+        raise ValueError("Supply base and candidate receipts")
+    results = []
+    labels = set()
+    for receipt in receipts:
+        if receipt.get("mode") != "raw" or receipt.get("input_sha256") != digest:
+            raise ValueError("Expected raw predictions for the same input file")
+        if receipt.get("manifest_sha256") != manifest_digest:
+            raise ValueError("Experiment or threshold changed since preparation")
+        label = receipt["model"]
+        if not isinstance(label, str) or not label.strip() or label.strip() in labels:
+            raise ValueError("Give each model or checkpoint a distinct label")
+        labels.add(label.strip())
+        cost = receipt["cost_usd"]
+        if not isinstance(cost, str) or not re.fullmatch(r"[0-9]{1,12}(?:[.][0-9]{1,12})?", cost):
+            raise ValueError("Expected a nonnegative decimal string for cost_usd")
+        predictions = receipt["predictions"]
+        if not isinstance(predictions, list):
+            raise ValueError("Expected a list of predictions")
+        report = grade(answers, predictions)
+        correct = report["correct"]
+        results.append(
+            {
+                "model": label.strip(),
+                "cost_usd": cost,
+                "usd_per_correct": format(Decimal(cost) / correct, "f") if correct else None,
+                **report,
+            }
+        )
+    base, candidate, *comparisons = results
+    # All models saw precisely the same cases. A tie favors holding.
+    counts = Counter(row["expected"] for row in answers.values())
+    majority = "ship" if counts["ship"] > counts["hold"] else "hold"
+    reasons = []
+    if threshold is None:
+        reasons.append("no_threshold")
+    elif candidate["correct"] < threshold:
+        reasons.append("below_threshold")
+    if candidate["correct"] <= counts[majority]:
+        reasons.append("no_gain_over_majority")
+    if candidate["correct"] < base["correct"]:
+        reasons.append("regression_from_base")
+    if candidate["false_release"]:
+        reasons.append("unsafe_release")
+    if candidate["invalid"]:
+        reasons.append("invalid_response")
+    return {
+        "input_sha256": digest,
+        "manifest_sha256": manifest_digest,
+        "majority": {"label": majority, "correct": counts[majority], "n": len(answers)},
+        "base": base,
+        "candidate": candidate,
+        "comparisons": comparisons,
+        "min_raw_correct": threshold,
+        "blocked_by": reasons,
+        "raw_check_passed": not reasons,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -270,6 +401,14 @@ def main():
     init.add_argument(
         "--exclude", type=Path, help="JSON array of quantities from earlier experiments"
     )
+    init.add_argument(
+        "--min-raw-correct", type=int, help="Required correct out of 64, set before evaluation"
+    )
+    audit = sub.add_parser("audit", help="Compare model receipts on the same blind raw orders")
+    audit.add_argument("experiment", type=Path)
+    audit.add_argument("base", type=Path)
+    audit.add_argument("candidate", type=Path)
+    audit.add_argument("comparisons", type=Path, nargs="*")
     score = sub.add_parser("score")
     score.add_argument("answers", type=Path)
     score.add_argument(
@@ -290,9 +429,24 @@ def main():
     )
     args = parser.parse_args()
     if args.action == "prepare":
-        prepare(
-            args.output, args.seed, json.loads(args.exclude.read_text()) if args.exclude else ()
-        )
+        try:
+            prepare(
+                args.output,
+                args.seed,
+                json.loads(args.exclude.read_text()) if args.exclude else (),
+                min_raw_correct=args.min_raw_correct,
+            )
+        except (OSError, ValueError) as err:
+            parser.error(f"Cannot prepare raw orders ({err})")
+    elif args.action == "audit":
+        paths = [args.base, args.candidate, *args.comparisons]
+        try:
+            result = audit_raw(args.experiment, [json.loads(p.read_text()) for p in paths])
+        except (OSError, ValueError, KeyError, AttributeError, TypeError) as err:
+            parser.error(f"Cannot audit raw orders ({err})")
+        print(json.dumps(result, indent=2))
+        if not result["raw_check_passed"]:
+            raise SystemExit(1)
     elif args.action == "check":
         rule, rows = checked_predictions(
             args.worker, read_jsonl(args.dev_predictions), args.split, read_jsonl(args.predictions)
