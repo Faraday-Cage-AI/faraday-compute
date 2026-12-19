@@ -20,7 +20,33 @@ breaks a previous success cannot displace that leader even with a higher score.
 MCP returns `accuracy_gap` when a completed trial missed its accuracy target.
 For the same breakdown over HTTP, use `GET /v1/improvements/{run_id}?explain=true`
 or add `?explain=true` when starting a run to cover a previously completed plan.
-The default HTTP response and saved run stay unchanged.
+The explanation leaves the saved verdict unchanged.
+
+## Review a stalled search
+
+In **Training → Drafts → Auto improve**, open **Run history** to switch between
+up to 30 runs of the same draft revision. Previous runs are read-only. The latest
+run keeps its original trial history, source, price and limits.
+
+**Run analysis** explains why a candidate was rejected. Expand a lost pass to
+check its position and the first failed step. A search trial is compared with
+its parent. Confirmation compares the proposed checkpoint with the baseline
+on separate development groups. A new synthetic worker records up to 32 lost
+passes per comparison. Customer runs and older receipts show aggregate counts.
+Final tests and required checks never contribute examples to this view.
+
+The suggested change is a hypothesis to test. For example, a regression can
+suggest an untried lower learning rate while holding the examples and rank fixed.
+An experiment with new examples should keep the other settings unchanged.
+Review the new plan separately. Reusing a billable duration and hourly rate
+estimates compute only. The previous hold cannot fund another job.
+
+Use `GET /v1/improvements?draft_id=<uuid>&history=true` to list that revision's
+runs, then `GET /v1/improvements/<run_id>?explain=true` to inspect one.
+`losses` positions start at one within search or confirmation. `case_refs` maps
+those positions to development IDs only when the current authorized source and
+plan still match. No prompt, reply, tool arguments or expected answer crosses
+this interface.
 
 ## Try it on a CPU
 
@@ -368,6 +394,7 @@ limits for another attempt.
 Results live under `$FARADAY_DATA_DIR/<tenant>/improvements/<run_id>/`. The
 recommended local `trial-<number>/` contains the adapter, merged snapshot and verified
 training receipt. The receipt remains in `requires_evaluation`. Rejected trial
-folders are removed. Run summaries expose aggregate scores and hashes. Treat
+folders are removed. Run summaries expose scores, hashes and the bounded synthetic
+regression evidence described above. Treat
 retained weights and local records as private workspace data under the operator's
 retention policy.

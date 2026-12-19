@@ -7,6 +7,7 @@ from ..environment_runtime import ReplaySession, parse_action
 from ..evaluator import score_answer
 from ..text_training import prompt_tokens
 from ..workflow_policy import prompt_ids
+from .contracts import LostCase
 from .search import Measurement
 
 
@@ -82,40 +83,58 @@ def text_ids(tokenizer, method, prompt):
     return tokenizer(prompt)["input_ids"]
 
 
-def score(path, profile, metric, rows, *, required_count=0):
+def replay_verdict(row, generate, tokenizer):
+    """Return only the first failed action, without echoing its arguments or result."""
+    session = ReplaySession(row)
+    for step in range(1, 2 + len(row["calls"])):
+        answer = generate(prompt_ids(tokenizer, session.messages))
+        if answer is None:
+            return "truncated", step
+        try:
+            action = parse_action(answer)
+            session.step(action)
+        except (TypeError, ValueError, RecursionError):
+            return "invalid_action", step
+        if session.status == "out_of_coverage":
+            if session.position >= len(row["calls"]):
+                return "extra_tool", step
+            expected = row["calls"][session.position]["name"]
+            return ("wrong_tool" if action["tool"] != expected else "wrong_arguments"), step
+        if session.status != "running":
+            return (None if session.status == "passed" else session.status), step
+    return "step_limit", step
+
+
+def score(path, profile, metric, rows, *, required_count=0, explain=False):
     import torch
 
     tokenizer, generate, reward = decoder(path, profile, metric)
 
     def check(row):
         if metric == "preference":
-            return reward(row["input"], row["expected"]) > reward(row["input"], row["rejected"])
+            win = reward(row["input"], row["expected"]) > reward(row["input"], row["rejected"])
+            return (None if win else "preference"), None
         if metric == "replay":
-            session = ReplaySession(row)
-            for _ in range(1 + len(row["calls"])):
-                action = generate(prompt_ids(tokenizer, session.messages))
-                if action is None:
-                    return False
-                try:
-                    session.step(parse_action(action))
-                except (TypeError, ValueError, RecursionError):
-                    return False
-                if session.status != "running":
-                    return session.status == "passed"
-            return False
+            return replay_verdict(row, generate, tokenizer)
         ids = text_ids(tokenizer, profile.method, row["input"])
         answer = generate(ids)
-        return answer is not None and score_answer(answer, row["expected"], metric)
+        if answer is None:
+            return "truncated", None
+        return (None if score_answer(answer, row["expected"], metric) else "incorrect"), None
 
-    passed, latencies = [], []
+    passed, latencies, failures = [], [], []
+    count = len(rows) - required_count
     with torch.inference_mode():
-        for row in rows:
+        for i, row in enumerate(rows, 1):
             started = time.perf_counter()
-            passed.append(check(row))
+            reason, step = check(row)
+            passed.append(reason is None)
             latencies.append((time.perf_counter() - started) * 1000)
-    if not required_count:
-        return Measurement.collect(passed, latencies)
+            if explain and reason and i <= count:
+                failures.append(LostCase(position=i, reason=reason, step=step))
     # Share the model load, never the denominators or timing windows.
-    regular = Measurement.collect(passed[:-required_count], latencies[:-required_count])
-    required = Measurement.collect(passed[-required_count:], latencies[-required_count:])
-    return Measurement(regular.passed, regular.score, required.score)
+    regular = Measurement.collect(passed[:count], latencies[:count])
+    required = Measurement.collect(passed[count:], latencies[count:]) if required_count else None
+    return Measurement(
+        regular.passed, regular.score, required.score if required else None, tuple(failures)
+    )

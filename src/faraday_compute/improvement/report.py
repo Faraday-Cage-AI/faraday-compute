@@ -1,6 +1,7 @@
 """Derived scoring evidence. Keep approval plans and saved runs byte-for-byte intact."""
 
 from .contracts import Run
+from .diagnosis import diagnosis
 
 
 def report(run: Run) -> dict:
@@ -10,6 +11,8 @@ def report(run: Run) -> dict:
     if job and job.hourly_usd is not None and run.billable_seconds is not None:
         # Auto improve authorizes exactly one on-demand instance. A hold is not a rate.
         data["estimated_compute_usd"] = f"{job.hourly_usd * run.billable_seconds / 3600:.6f}"
+    if suggestion := diagnosis(run, data.get("estimated_compute_usd")):
+        data["diagnosis"] = suggestion
     if run.state != "kept" or run.phase != "finished" or not run.plan.min_accuracy_pct:
         return data
     if run.confirmation is not None:

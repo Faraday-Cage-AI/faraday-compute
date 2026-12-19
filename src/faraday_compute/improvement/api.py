@@ -1,10 +1,12 @@
 """Run an exact reviewed draft on the local worker or a pinned AWS dispatcher."""
 
 import fcntl
+import json
 import os
 import signal
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from threading import Thread
 from typing import Annotated
@@ -18,7 +20,7 @@ from ..learning_models import Digest
 from ..source_data import encode
 from ..store import Conflict, now
 from . import dispatch
-from .contracts import Request, ReviewPlan, Run, RunStatus, Start
+from .contracts import CaseReference, Request, ReviewPlan, Run, RunStatus, Start
 from .final import FinalTests, TestApproval
 from .inputs import profiles, resolve
 from .options import SourceQuery, options, selected_profile
@@ -132,18 +134,34 @@ class Improvements:
     def describe(self, run, synthetic_only, *, explain, coverage):
         # Never re-dispatch, re-read training data on every poll, or derive evidence
         # from a newer draft. Old runs must remain readable after the source expires.
+        lost = {("search", item.position) for row in run.history for item in row.losses or []}
+        if run.confirmation:
+            lost.update(("confirmation", x.position) for x in run.confirmation.losses or [])
         if (
             (coverage or explain)
-            and run.plan.order_balance
+            and (run.plan.order_balance or lost)
             and run.state in {"kept", "recommended"}
         ):
             request = Request.model_validate(run.plan.model_dump(include=set(Request.model_fields)))
             try:
                 inputs = self.inputs(request, synthetic_only)
-            except (KeyError, OSError, ValueError):
-                inputs = None
-            if inputs and inputs.plan == run.plan and inputs.order_coverage:
-                run = RunStatus(**run.model_dump(), order_coverage=inputs.order_coverage)
+                if inputs.plan == run.plan:
+                    refs = [
+                        CaseReference(
+                            stage=stage,
+                            position=position,
+                            case_id=getattr(inputs, stage)[position - 1]["id"],
+                        )
+                        for stage, position in sorted(lost)
+                    ]
+                    run = RunStatus(
+                        **run.model_dump(),
+                        order_coverage=inputs.order_coverage,
+                        case_refs=refs or None,
+                    )
+            except (KeyError, IndexError, OSError, ValueError):
+                # History stays readable. Never display unverified case IDs.
+                pass
         return report(run) if explain else run
 
     def plan(self, request, synthetic_only, *, coverage=False):
@@ -220,7 +238,40 @@ class Improvements:
             if lock:
                 lock.close()
 
-    def catalog(self, synthetic_only, draft_id=None):
+    def history(self, draft):
+        """Index only this exact revision. Reading the list never contacts a worker."""
+        records = []
+        if self.root.exists():
+            for directory in self.root.iterdir():
+                if len(directory.name) != 64 or directory.is_symlink() or not directory.is_dir():
+                    continue
+                try:
+                    run = read(directory)
+                    plan = run.plan
+                    if (
+                        str(plan.draft_id) != str(draft["id"])
+                        or plan.draft_digest != draft["digest"]
+                        or plan.source_id != draft["source"]["id"]
+                    ):
+                        continue
+                    at = datetime.fromisoformat(
+                        json.loads((directory / "approval.json").read_bytes())["at"]
+                    )
+                except (OSError, KeyError, TypeError, ValueError):
+                    continue
+                records.append(
+                    dict(
+                        run_id=plan.run_id,
+                        at=at.isoformat(),
+                        state=run.state,
+                        trials=plan.trials,
+                        min_accuracy_pct=plan.min_accuracy_pct,
+                    )
+                )
+        records.sort(key=lambda r: r["at"], reverse=True)
+        return {"runs": records[:30], "has_older_runs": len(records) > 30}
+
+    def catalog(self, synthetic_only, draft_id=None, *, history=False):
         choices = profiles(self.settings.tenant)
         if not choices:
             return {"items": [], "truncated": False}
@@ -237,6 +288,12 @@ class Improvements:
             spec, source = draft["spec"], draft["source"]
             route = profile.aws
             path = self.root / f"{draft['id']}.latest"
+            details = self.history(draft) if history and draft_id is not None else {}
+            if details:
+                # The latest pointer can still belong to the previous draft revision.
+                latest = details["runs"][0]["run_id"] if details["runs"] else None
+            else:
+                latest = path.read_text() if path.exists() else None
             items.append(
                 dict(
                     draft_id=draft["id"],
@@ -248,7 +305,8 @@ class Improvements:
                     base_model_sha256=profile.base_model_sha256,
                     step_limit=profile.step_limit,
                     trial_limit=profile.trial_limit,
-                    latest_run_id=path.read_text() if path.exists() else None,
+                    latest_run_id=latest,
+                    **details,
                     **({"aws_preset": route.preset.model_dump(mode="json")} if route else {}),
                 )
             )
@@ -260,8 +318,8 @@ def improvement_router(drafts):
     router = APIRouter(prefix="/v1/improvements", tags=["Improvement"])
 
     @router.get("")
-    def catalog(request: HTTPRequest, draft_id: UUID | None = None):
-        return service.catalog(request.app.state.synthetic_only, draft_id)
+    def catalog(request: HTTPRequest, draft_id: UUID | None = None, history: bool = False):
+        return service.catalog(request.app.state.synthetic_only, draft_id, history=history)
 
     @router.get("/draft-options")
     def draft_options(query: Annotated[SourceQuery, Query()], request: HTTPRequest):

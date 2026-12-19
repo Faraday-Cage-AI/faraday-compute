@@ -5,6 +5,8 @@
 -->
 <script lang="ts">
     import { onMount } from "svelte";
+    import { ApiError } from "#lib/api/errors.ts";
+    import TrialReview, { type Review, type Loss } from "./trial-review.svelte";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import { Badge } from "#lib/components/ui/badge/index.js";
     import { Button } from "#lib/components/ui/button/index.js";
@@ -20,6 +22,14 @@
         trial_limit: number;
         step_limit: number;
         latest_run_id: string | null;
+        runs?: {
+            run_id: string;
+            at: string;
+            state: string;
+            trials: number;
+            min_accuracy_pct: number;
+        }[];
+        has_older_runs?: boolean;
         aws_preset?: {
             order_balance?: "v1";
             trials: number;
@@ -75,7 +85,7 @@
         p50_ms: number;
         p95_ms: number;
     }
-    interface Run {
+    interface Run extends Review {
         order_coverage?: OrderCoverage;
         plan: Plan;
         state: "running" | "failed" | "timed_out" | "recommended" | "kept";
@@ -83,7 +93,7 @@
         phase: string;
         billable_seconds?: number | null;
         estimated_compute_usd?: string;
-        status_issue?: "aws_access_required";
+        status_issue?: "aws_access_required" | "aws_unconfirmed";
         active_trial: number | null;
         recommended_trial: number | null;
         artifact_sha256: string | null;
@@ -98,6 +108,8 @@
         };
         history: {
             number: number;
+            parent?: number | null;
+            losses?: Loss[];
             score: Score | null;
             decision: string;
             regressions: number;
@@ -110,6 +122,8 @@
             contrast_intervals: number | null;
         }[];
         confirmation: {
+            challenger: number;
+            losses?: Loss[];
             baseline: Score;
             candidate: Score;
             required?: Score;
@@ -151,10 +165,62 @@
     let loading = $state(true);
     let reviewing = $state(false);
     let testing = $state(false);
+    let opening = $state(false);
+    let uncertain = $state("");
+    let starting = $state(false);
+    const archived = $derived(
+        !!run &&
+            !!option?.latest_run_id &&
+            option.latest_run_id !== run.plan.run_id,
+    );
+    const previous = $derived(
+        option?.runs?.filter((item) => item.run_id !== option?.latest_run_id) ??
+            [],
+    );
+
+    async function readRun(id: string) {
+        const result = await studio.api<Run>(statusUrl(id));
+        if (
+            result.plan.run_id !== id ||
+            result.plan.draft_digest !== draft.digest
+        )
+            throw new Error("The saved run does not match this draft.");
+        return result;
+    }
+
+    async function reopen(id: string) {
+        if (
+            !current() ||
+            opening ||
+            testing ||
+            reviewing ||
+            starting ||
+            preview ||
+            !id
+        )
+            return;
+        opening = true;
+        try {
+            const result = await readRun(id);
+            if (!current()) return;
+            if (uncertain === id && option) option.latest_run_id = id;
+            follow(result);
+        } catch {
+            if (current())
+                problem = uncertain
+                    ? "Could not confirm the submission. Check this run again before starting another job."
+                    : "Could not open that run. Try again.";
+        } finally {
+            opening = false;
+        }
+    }
 
     function follow(result: Run) {
         if (!current() || result.plan.draft_digest !== draft.digest) return;
+        studio.polls.stop(poll);
         run = result;
+        uncertain = "";
+        problem = "";
         preview = undefined;
         if (result.state !== "running") return;
         studio.polls.start(poll, {
@@ -163,9 +229,7 @@
             run: async (tick) => {
                 if (!current() || !tick.active) return null;
                 try {
-                    const next = await studio.api<Run>(
-                        statusUrl(result.plan.run_id),
-                    );
+                    const next = await readRun(result.plan.run_id);
                     if (!current() || !tick.active) return null;
                     run = next;
                     problem = "";
@@ -186,7 +250,10 @@
         loadError = "";
         try {
             const catalog = await studio.api<{ items: Option[] }>(
-                root + "?draft_id=" + encodeURIComponent(draft.id),
+                root +
+                    "?draft_id=" +
+                    encodeURIComponent(draft.id) +
+                    "&history=true",
             );
             const item = catalog.items?.find(
                 (i) => i.draft_digest === draft.digest,
@@ -198,8 +265,7 @@
             trials = item.aws_preset?.trials ?? Math.min(3, item.trial_limit);
             minimum = item.aws_preset?.min_accuracy_pct;
             ceiling = item.aws_preset?.max_p95_ms ?? undefined;
-            if (item.latest_run_id)
-                follow(await studio.api<Run>(statusUrl(item.latest_run_id)));
+            if (item.latest_run_id) follow(await readRun(item.latest_run_id));
         } catch {
             if (current())
                 loadError = option
@@ -232,7 +298,7 @@
     }
 
     async function review() {
-        if (viewer || !current()) return;
+        if (viewer || !current() || opening || archived || uncertain) return;
         reviewing = true;
         try {
             const url =
@@ -250,19 +316,43 @@
         if (
             viewer ||
             !current() ||
+            starting ||
+            opening ||
+            archived ||
+            uncertain ||
             !preview ||
             preview.draft_digest !== draft.digest
         )
             return;
-        follow(
-            await studio.post<Run>(root + "?explain=true", {
+        const id = preview.run_id;
+        starting = true;
+        try {
+            const result = await studio.post<Run>(root + "?explain=true", {
                 request: request(),
-                approved_run_id: preview.run_id,
+                approved_run_id: id,
                 ...(preview.aws
                     ? { approved_hold_cents: preview.aws.hold_cents }
                     : {}),
-            }),
-        );
+            });
+            if (!current()) return;
+            if (
+                result.plan.run_id !== id ||
+                result.plan.draft_digest !== draft.digest
+            )
+                throw new Error("Unexpected run.");
+            if (option) option.latest_run_id = id;
+            follow(result);
+        } catch (error) {
+            if (!current()) return;
+            if (error instanceof ApiError && error.notAccepted) throw error;
+            // A lost response after a paid submission is never a reason to POST again.
+            preview = undefined;
+            run = undefined;
+            uncertain = id;
+        } finally {
+            starting = false;
+        }
+        if (uncertain === id) await reopen(id);
     }
 
     const valid = $derived(
@@ -332,6 +422,50 @@
                 {option.aws_preset ? "AWS SageMaker" : "Local worker"}
             </Badge>
         </div>
+        {#if option.latest_run_id && previous.length && run && !preview}
+            <label class="flex min-w-0 flex-col gap-1 text-xs">
+                Run history
+                <select
+                    class="h-9 w-full max-w-full min-w-0 rounded-md border bg-background px-2"
+                    disabled={opening ||
+                        testing ||
+                        reviewing ||
+                        starting ||
+                        run.state === "running"}
+                    value={run.plan.run_id}
+                    onchange={(e) => {
+                        const choice = e.currentTarget.value;
+                        e.currentTarget.value = run?.plan.run_id ?? "";
+                        void reopen(choice);
+                    }}
+                >
+                    <option value={option.latest_run_id}>Latest run</option>
+                    {#each previous as item (item.run_id)}
+                        <option value={item.run_id}>
+                            {new Date(item.at).toLocaleString()} · {item.trials} trials
+                            · {item.min_accuracy_pct}% target · {short(
+                                item.run_id,
+                            )}
+                        </option>
+                    {/each}
+                </select>
+                {#if option.has_older_runs}Showing the 30 most recent runs for
+                    this revision.{/if}
+            </label>
+        {/if}
+        {#if uncertain}
+            <div class="space-y-2" role="status">
+                <p>Submission unconfirmed. Charges may continue.</p>
+                <ActionButton
+                    size="sm"
+                    variant="outline"
+                    disabled={opening}
+                    action={() => reopen(uncertain)}
+                >
+                    Check original run
+                </ActionButton>
+            </div>
+        {/if}
         {#if reviewed?.order_balance || option.aws_preset?.order_balance}
             <p class="text-xs text-muted-foreground">
                 Order balance · Stock − Reserved − Order. Training, scoring and
@@ -392,7 +526,14 @@
                 </p>
             {/if}
             <div aria-live="polite">
-                {#if run.status_issue === "aws_access_required"}
+                {#if run.status_issue === "aws_unconfirmed"}
+                    <strong>AWS has not confirmed this job</strong>
+                    <p class="mt-1 text-xs">
+                        Last update · {awsPhases[run.phase] ??
+                            labelStatus(run.phase)}. Studio will check the same
+                        job again. Charges may continue.
+                    </p>
+                {:else if run.status_issue === "aws_access_required"}
                     <strong>AWS updates paused</strong>
                     <p class="text-xs text-muted-foreground">
                         Last update · {awsPhases[run.phase] ??
@@ -572,7 +713,10 @@
                     </p>
                 {/if}
             {/if}
-            {#if run.state === "recommended" && run.artifact_sha256 && !run.plan.aws && run.plan.method !== "reward"}
+            {#key run.plan.run_id}
+                <TrialReview {run} />
+            {/key}
+            {#if !archived && !opening && run.state === "recommended" && run.artifact_sha256 && !run.plan.aws && run.plan.method !== "reward"}
                 {#key run.plan.run_id}
                     <FinalTestPanel
                         runId={run.plan.run_id}
@@ -613,11 +757,16 @@
             </details>
         {/if}
         {#if problem}<p role="alert" class="text-destructive">{problem}</p>{/if}
-        {#if viewer}
+        {#if archived}
+            <p class="text-xs text-muted-foreground">
+                Viewing a previous run. Return to the latest run to review new
+                trials.
+            </p>
+        {:else if viewer}
             <p class="text-xs text-muted-foreground">
                 Ask a workspace operator to start trials.
             </p>
-        {:else if run?.state !== "running" && !(run?.plan.aws && option.aws_preset)}
+        {:else if !opening && !uncertain && run?.state !== "running" && !(run?.plan.aws && option.aws_preset)}
             {#if preview}
                 {#if preview.aws}
                     <p class="font-medium">
@@ -668,13 +817,15 @@
                     <ActionButton
                         size="sm"
                         action={start}
-                        disabled={preview.run_id === run?.plan.run_id}
+                        disabled={starting ||
+                            preview.run_id === run?.plan.run_id}
                     >
                         {preview.aws ? "Start paid AWS trials" : "Start trials"}
                     </ActionButton>
                     <Button
                         variant="outline"
                         size="sm"
+                        disabled={starting}
                         onclick={() => (preview = undefined)}
                     >
                         {preview.aws ? "Back" : "Edit limits"}

@@ -438,8 +438,9 @@ def test_mcp_requires_the_exact_unconsumed_preview_and_enabled_starts(settings, 
 def aws_workspace(workspace):
     drafts, req, profile, path = workspace
     name = "fc-auto-" + "f" * 20
+    # An AWS test workspace must also load on an operator that forbids local training.
     profile.update(
-        source_id=resolve(drafts, req).plan.source_id,
+        source_id=drafts.get(req.draft_id)["source"]["id"],
         base_model_path="/opt/ml/input/data/model",
         aws=dict(
             function_arn=f"arn:aws:lambda:us-east-1:123456789012:function:{name}:1",

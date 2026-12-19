@@ -1,4 +1,4 @@
-"""Operator-owned profiles and the public, aggregate-only improvement contract."""
+"""Operator-owned profiles and improvement receipts without raw training content."""
 
 from decimal import Decimal
 from typing import Literal
@@ -176,13 +176,55 @@ Decision = Literal[
 ]
 
 
-class Trial(StrictModel):
+class LostCase(StrictModel):
+    """Position in one development slice. Never include prompts, answers or tool data."""
+
+    position: int = Field(strict=True, ge=1)
+    reason: Literal[
+        "lost_pass",
+        "incorrect",
+        "preference",
+        "truncated",
+        "invalid_action",
+        "incomplete_tools",
+        "extra_tool",
+        "wrong_tool",
+        "wrong_arguments",
+        "step_limit",
+    ]
+    step: int | None = Field(default=None, strict=True, ge=1, exclude_if=lambda v: v is None)
+
+
+# Keep the largest receipt well within the 128 KiB dispatcher limit.
+MAX_LOSSES = 32
+
+
+class RegressionEvidence(StrictModel):
+    decision: Decision
+    regressions: int = Field(default=0, ge=0, strict=True)
+    losses: list[LostCase] | None = Field(
+        default=None, max_length=MAX_LOSSES, exclude_if=lambda v: v is None
+    )
+
+    @model_validator(mode="after")
+    def valid_losses(self):
+        if self.losses is not None:
+            positions = [c.position for c in self.losses]
+            if (
+                self.decision != "regression"
+                or not positions
+                or len(positions) != min(self.regressions, MAX_LOSSES)
+                or positions != sorted(set(positions))
+            ):
+                raise ValueError("Invalid regression samples")
+        return self
+
+
+class Trial(RegressionEvidence):
     number: int
     parent: int | None
     settings: Knobs | None
     score: Score | None
-    decision: Decision
-    regressions: int = 0
     training_seconds: float = Field(default=0, ge=0, allow_inf_nan=False)
     policy_updates: int | None = None
     contrast_intervals: int | None = None
@@ -192,13 +234,12 @@ class Trial(StrictModel):
     ) = None
 
 
-class Confirmation(StrictModel):
+class Confirmation(RegressionEvidence):
     required: Score | None = Field(default=None, exclude_if=lambda v: v is None)
     challenger: int
     baseline: Score
     candidate: Score
-    regressions: int
-    decision: Decision
+    regressions: int = Field(ge=0, strict=True)
 
 
 class Run(StrictModel):
@@ -243,6 +284,21 @@ class Run(StrictModel):
 
     @model_validator(mode="after")
     def required_evidence(self):
+        for row in [*self.history, self.confirmation]:
+            if row is None or not row.losses:
+                continue
+            score = row.score if isinstance(row, Trial) else row.candidate
+            count = (
+                self.plan.search_count if isinstance(row, Trial) else self.plan.confirmation_count
+            )
+            if (
+                self.plan.evidence_kind != "synthetic"
+                or score is None
+                or score.total != count
+                or row.regressions > count - score.correct
+                or row.losses[-1].position > count
+            ):
+                raise ValueError("Invalid development evidence")
         count = self.plan.required_count
         evidence = self.confirmation
         observed = evidence.required if evidence else None
@@ -293,16 +349,39 @@ class ReviewPlan(Plan):
         return self
 
 
+class CaseReference(StrictModel):
+    stage: Literal["search", "confirmation"]
+    position: int = Field(strict=True, ge=1)
+    case_id: str = Field(pattern=r"^(case-[a-f0-9]{40}|[a-f0-9]{64})$")
+
+
 class RunStatus(Run):
     """A live response can flag stale progress without changing the durable run."""
 
     order_coverage: OrderCoverage | None = Field(default=None, exclude_if=lambda v: v is None)
-    status_issue: Literal["aws_access_required"] | None = Field(
+    case_refs: list[CaseReference] | None = Field(
+        default=None, max_length=14 * MAX_LOSSES, exclude_if=lambda v: v is None
+    )
+    status_issue: Literal["aws_access_required", "aws_unconfirmed"] | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
 
     @model_validator(mode="after")
     def live_status(self):
+        if self.case_refs is not None:
+            keys = {(ref.stage, ref.position) for ref in self.case_refs}
+            allowed = {
+                ("search" if isinstance(row, Trial) else "confirmation", item.position)
+                for row in [*self.history, self.confirmation]
+                if row
+                for item in row.losses or []
+            }
+            if (
+                self.state not in {"kept", "recommended"}
+                or len(keys) != len(self.case_refs)
+                or keys != allowed
+            ):
+                raise ValueError("Mismatched case references")
         if self.order_coverage is not None:
             self.order_coverage.check(self.plan)
         if self.status_issue and (not self.plan.aws or self.state != "running"):

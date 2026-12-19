@@ -233,7 +233,7 @@ READS = {
     "review_data": (data.Review, data.review_data),
     "check_dataset": (data.Dataset, data.check_dataset),
     "preview_improvement_draft": (drafts.Preview, drafts.preview_improvement_draft),
-    "improvement_drafts": (Page, improvement.improvement_drafts),
+    "improvement_drafts": (improvement.DraftQuery, improvement.improvement_drafts),
     "preview_improvement": (improvement.Request, improvement.preview_improvement),
     "improvement_status": (improvement.Status, improvement.improvement_status),
     "preview_checkpoint_prediction": (
