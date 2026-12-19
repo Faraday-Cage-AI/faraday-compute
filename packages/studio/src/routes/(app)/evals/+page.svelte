@@ -15,7 +15,12 @@
     import { startModelComparison } from "#lib/features/environments/open.ts";
     import { selectEvaluationTab } from "#lib/features/environments/list/actions.ts";
     import ComparisonTable from "#lib/features/environments/list/comparison-table.svelte";
-    import { matchingWorkflowReports } from "#lib/features/environments/list/list.ts";
+    import {
+        evaluationTabs,
+        matchingWorkflowReports,
+    } from "#lib/features/environments/list/list.ts";
+    import { artifactsOf } from "#lib/features/data/logic.ts";
+    import DatasetResults from "#lib/features/evaluations/dataset-results.svelte";
     import LoadPanel from "#lib/features/evaluations/load-panel.svelte";
     import QualityCostPanel from "#lib/features/evaluations/quality-cost-panel.svelte";
     import UploadTrainer from "#lib/features/data/upload-trainer.svelte";
@@ -35,10 +40,11 @@
     let generate = $state(false);
 
     const tab = $derived(
-        (["workflows", "models", "plans"] as const).find(
+        evaluationTabs.find(
             (value) => value === studio.consoleLists.evals.tab,
         ) ?? "workflows",
     );
+    const datasets = $derived(artifactsOf(studio.workspace, "datasets"));
     const evaluationPlans = $derived(plansOf(studio.plans, "evaluation"));
     const workflowReports = $derived(
         matchingWorkflowReports(
@@ -96,7 +102,7 @@
         </ActionButton>
     {:else if tab === "models"}
         <Button onclick={() => openCompareHelp(studio)}>Compare models</Button>
-    {:else}
+    {:else if tab === "workflows"}
         <ActionButton action={() => startModelComparison(studio)}>
             <PlusIcon data-icon="inline-start" />
             New comparison
@@ -162,6 +168,12 @@
                         {studio.environmentReports.length}
                     </Badge>
                 </Tabs.Trigger>
+                <Tabs.Trigger value="datasets">
+                    Datasets
+                    <Badge variant="secondary" class="max-sm:sr-only">
+                        {datasets.length}
+                    </Badge>
+                </Tabs.Trigger>
                 <Tabs.Trigger value="models">
                     Model comparisons
                     <Badge variant="secondary" class="max-sm:sr-only">
@@ -179,12 +191,21 @@
                 <FilterInput
                     placeholder={tab === "plans"
                         ? "Search plans"
-                        : "Search comparisons"}
+                        : tab === "datasets"
+                          ? "Search datasets"
+                          : "Search comparisons"}
                 />
             </div>
         </div>
         <Tabs.Content value="workflows">
             {#if tab === "workflows"}{@render list()}{/if}
+        </Tabs.Content>
+        <Tabs.Content value="datasets">
+            {#if tab === "datasets" && studio.connected}
+                {#key studio.epoch}
+                    <DatasetResults {datasets} />
+                {/key}
+            {/if}
         </Tabs.Content>
         <Tabs.Content value="models">
             {#if tab === "models"}{@render list()}{/if}

@@ -10,6 +10,7 @@
     import { measurementCost } from "../environments/comparisons/measurements.ts";
     import { openEnvironmentReport } from "../environments/open.ts";
     import {
+        displayRevision,
         groupedScores,
         milliseconds,
         type DatasetPage,
@@ -118,7 +119,7 @@
                             <Table.Head>Passed</Table.Head>
                             <Table.Head>p50 / p95</Table.Head>
                             <Table.Head>Tokens</Table.Head>
-                            <Table.Head>Recorded</Table.Head>
+                            <Table.Head>Charges</Table.Head>
                             <Table.Head>Per correct</Table.Head>
                         </Table.Row>
                     </Table.Header>
@@ -146,13 +147,14 @@
                                         >
                                             {#if name !== endpoint}{endpoint} ·
                                             {/if}
-                                            {#if row.revision && /^[a-f0-9]{32,64}$/i.test(row.revision)}
+                                            {#if row.revision}
                                                 <span title={row.revision}>
-                                                    {row.revision.slice(0, 8)}
+                                                    {displayRevision(
+                                                        row.revision,
+                                                    )}
                                                 </span>
                                             {:else}
-                                                {row.revision ||
-                                                    "Revision unknown"}
+                                                Revision unknown
                                             {/if}
                                         </small>
                                         <small
@@ -217,11 +219,11 @@
                                         {row.tokens?.toLocaleString() ??
                                             "Unknown"}
                                     </Table.Cell>
-                                    <Table.Cell data-label="Recorded">
-                                        {row.recorded_usd === null
+                                    <Table.Cell data-label="Charges">
+                                        {row.recorded_usd == null
                                             ? "Unconfirmed"
                                             : measurementCost(row.recorded_usd)}
-                                        {#if row.recorded_usd === null && row.estimated_tokens_usd !== null}
+                                        {#if row.recorded_usd == null && row.estimated_tokens_usd != null}
                                             <small
                                                 class="block text-xs text-muted-foreground"
                                             >
@@ -250,9 +252,11 @@
         {/each}
         {#if runs.length}
             <p class="text-xs text-muted-foreground">
-                Times cover each task. Recorded model charges exclude
-                infrastructure. Estimates use token rates.{#if runs.some( (r) => r.rows.some((row) => row.warmup_trials) )}
-                    Tokens and charges include warm-ups.{/if}
+                Latency is per task. Charges exclude infrastructure. Estimates
+                use token rates.
+                {#if runs.some((r) => r.rows.some((row) => row.warmup_trials))}
+                    Tokens and charges include warm-ups.
+                {/if}
             </p>
         {/if}
         {#if next !== null}
