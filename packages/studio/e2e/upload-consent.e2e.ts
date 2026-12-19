@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { callApi, openConnected, uniqueName } from "./helpers.ts";
 import { expect, test } from "./fixtures.ts";
 
@@ -80,9 +81,26 @@ test("review a messy order export, reopen it and withdraw the upload", async ({
     await page.getByRole("tab", { name: /^Datasets/ }).click();
     await button("Open " + name).click();
     await button("Data permissions & sources").click();
+    await button("Review source use").click();
+    const report = page.getByRole("region", { name: "Source use" });
+    await expect(report).toContainText("No active managed runs found.");
+    const ready = page.waitForEvent("download");
+    await button("Download report").click();
+    const file = await ready;
+    expect(file.suggestedFilename()).toBe(
+        "source-use-" + saved.id.slice(0, 12) + ".json",
+    );
+    const receipt = JSON.parse(await readFile(await file.path(), "utf8"));
+    expect(receipt.dataset_id).toBe(saved.id);
+    expect(receipt.withdrawal).toBeNull();
+    expect(JSON.stringify(receipt)).not.toMatch(
+        /private@|unused-note|Check step|answer-/,
+    );
     await button("Withdraw upload approval").click();
+    await expect(report).toContainText("1 dataset");
     expect(writes).toEqual(["/v1/data/eval-suites"]);
     await button("Confirm withdrawal").click();
+    await expect(report).toContainText("Approval withdrawn by");
     await expect(button("Train with these examples")).toBeDisabled();
     await expect(button("Evaluate this dataset")).toBeDisabled();
     const reopened = await callApi<{ source_eligibility: { usable: boolean } }>(

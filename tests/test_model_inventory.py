@@ -7,6 +7,7 @@ import time
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 from test_managed_runs import managed as managed
 from test_training_artifact import output as output
@@ -204,7 +205,8 @@ def test_withdrawal_interrupts_remaining_weight_bytes(managed, output, monkeypat
     identifier, _, _ = saved_model(managed, output)
     runs.profile = runs.files = None
     route = next(r for r in managed_router(runs).routes if "/files/" in r.path)
-    response = route.endpoint(UUID(identifier), "merged/model.safetensors")
+    request = Request({"type": "http", "state": {"principal": {"email": "operator@example.org"}}})
+    response = route.endpoint(UUID(identifier), "merged/model.safetensors", request)
 
     async def consume():
         assert len(await anext(response.body_iterator)) == 1024 * 1024

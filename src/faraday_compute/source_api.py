@@ -33,6 +33,7 @@ from .source_preview import preview_source
 from .store import Conflict
 from .synthetic_examples import DraftRecipe, SyntheticExamples, draft_recipe, synthetic_examples
 from .training_variants import VariantApproval, VariantRequest, generate
+from .upload_impact import upload_impact
 
 
 class WithdrawUpload(Contract):
@@ -210,6 +211,16 @@ def data_router(
     )
     async def practice_check(request: Request):
         return await run_in_threadpool(checks.run, await approved_rows(request))
+
+    @router.get("/datasets/{identifier}/impact")
+    def impact(identifier: Digest, request: Request):
+        """Workspace-only inventory of a reviewed source, excluding training content."""
+        if getattr(request.state, "workspace_role", "admin") == "viewer":
+            raise HTTPException(403, "An operator must review source use")
+        try:
+            return upload_impact(eligibility, request.app.state.managed_runs.journal, identifier)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "Dataset not found") from exc
 
     @router.post("/datasets/{identifier}/withdraw")
     def withdraw(identifier: Digest, body: WithdrawUpload, request: Request):

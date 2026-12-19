@@ -8,7 +8,7 @@ from uuid import UUID
 from . import comparison_traces
 from .portable_runtime import content_digest
 from .source_data import SourceStore, jsonl, sha
-from .store import Conflict, Store, now
+from .store import Conflict, Store, now, record_download
 from .traces import TraceService
 
 
@@ -33,14 +33,20 @@ class SourceEligibility:
             "expires_at": expires_at,
         }
 
-    def withdraw_upload(self, identifier, snapshot, actor):
-        """Withdraw this reviewed source and all splits built from the same snapshot."""
+    def reviewed_source(self, identifier):
         data = self.artifacts.metadata("datasets", identifier)
         if (
             not data.get("reviewed_upload")
-            or data.get("spec", {}).get("snapshot_ids") != [snapshot]
+            or len(data.get("spec", {}).get("snapshot_ids", [])) != 1
             or data["policy"]["tenant"] != self.tenant
         ):
+            raise Conflict("Confirm the original reviewed dataset and its source snapshot.")
+        return data
+
+    def withdraw_upload(self, identifier, snapshot, actor):
+        """Withdraw this reviewed source and all splits built from the same snapshot."""
+        data = self.reviewed_source(identifier)
+        if data["spec"]["snapshot_ids"] != [snapshot]:
             raise Conflict("Confirm the original reviewed dataset and its source snapshot.")
         # Serialize with managed run admission. A retry keeps the original actor and time.
         with self.store.connection() as db:
@@ -193,6 +199,7 @@ class SourceEligibility:
 
     def authorize_download(self, manifest, filename, actor, db):
         status = self.require(manifest, db)
+        record_download(db, self.tenant, manifest["kind"], manifest["id"], filename, actor)
         for item in status["traces"]:
             TraceService._event(
                 db,

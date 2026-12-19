@@ -16,6 +16,14 @@ def now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def record_download(db, tenant, kind, identifier, filename, actor):
+    """Permission granted by the operator. This is not a delivery receipt."""
+    db.execute(
+        "INSERT INTO download_authorizations VALUES (?,?,?,?,?,?)",
+        (tenant, kind, identifier, filename, actor, now()),
+    )
+
+
 class Store:
     """Single-host durable state. State transitions and audit entries commit together."""
 
@@ -25,6 +33,12 @@ class Store:
         with self.connection() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS download_authorizations (
+                    tenant TEXT NOT NULL, kind TEXT NOT NULL, artifact_id TEXT NOT NULL,
+                    filename TEXT NOT NULL, actor TEXT NOT NULL, authorized_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS download_source
+                    ON download_authorizations(tenant, kind, artifact_id);
                 CREATE TABLE IF NOT EXISTS withdrawn_uploads (
                     tenant TEXT NOT NULL, snapshot_id TEXT NOT NULL, dataset_id TEXT NOT NULL,
                     actor TEXT NOT NULL, withdrawn_at TEXT NOT NULL,

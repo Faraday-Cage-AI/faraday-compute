@@ -41,6 +41,7 @@
     import { openBuild } from "./forms.svelte.ts";
     import { metricLabel, splitCounts } from "./logic.ts";
     import { artifactLabel, artifactTitle, openArtifact } from "./open.ts";
+    import UploadImpact from "./upload-impact.svelte";
     import PreviewTable from "./preview-table.svelte";
     import type { ArtifactManifest, SnapshotPreview } from "./types.ts";
 
@@ -59,6 +60,7 @@
     let preview = $state<SnapshotPreview | null>(null);
     let previewError = $state("");
     let reviewing = $state(false);
+    let showingImpact = $state(false);
     let confirming = $state(false);
     let withdrawing = $state(false);
     let withdrawn = false;
@@ -135,6 +137,7 @@
                 throw new Error("Reopen the dataset to check its approval.");
             }
             withdrawn = true;
+            showingImpact = true;
             confirming = false;
             reviewing = false;
             record = {
@@ -416,9 +419,27 @@
                             </li>
                         {/each}
                     </ul>
-                    {#if isDataset && manifest.withdrawal_supported && manifest.reviewed_upload && !blocked && sources.length === 1 && sources[0]?.id && studio.workspace?.workspace_role !== "viewer"}
+                    {#if isDataset && manifest.withdrawal_supported && manifest.reviewed_upload && sources.length === 1 && sources[0]?.id && studio.workspace?.workspace_role !== "viewer"}
                         {@const snapshot = sources[0].id}
-                        {#if confirming}
+                        {#if showingImpact || confirming}
+                            {#key blocked ? "blocked" : confirming ? "confirm" : "read"}
+                                <UploadImpact
+                                    dataset={ref.id}
+                                    {snapshot}
+                                    {current}
+                                />
+                            {/key}
+                        {:else}
+                            <Button
+                                size="sm"
+                                class="self-start"
+                                variant="outline"
+                                onclick={() => (showingImpact = true)}
+                            >
+                                Review source use
+                            </Button>
+                        {/if}
+                        {#if confirming && !blocked}
                             <div
                                 class="flex flex-col gap-2 rounded-md border p-3"
                             >
@@ -452,7 +473,7 @@
                                     </ActionButton>
                                 </div>
                             </div>
-                        {:else}
+                        {:else if !blocked}
                             <Button
                                 size="sm"
                                 class="self-start"
