@@ -14,7 +14,7 @@ from .managed_models import ManagedProfile
 from .managed_readiness import check_managed_aws
 from .managed_runs import ManagedRuns
 from .managed_setup import ManagedAWSSetup, prepare_managed_aws
-from .model_inventory import ModelInventory
+from .model_inventory import ModelFilters, ModelInventory
 
 managed = typer.Typer(help="Prepare managed compute, inspect runs and reconcile verified charges.")
 
@@ -94,11 +94,20 @@ def models(
     query: Annotated[str, typer.Option()] = "",
     limit: Annotated[int, typer.Option(min=1, max=100)] = 50,
     before: Annotated[int | None, typer.Option(min=1)] = None,
+    base_model: Annotated[str | None, typer.Option(help="Exact base model name.")] = None,
+    method: Annotated[str | None, typer.Option(help="Training method, e.g. sft or dpo.")] = None,
+    kind: Annotated[str | None, typer.Option(help="causal-lm or reward-model.")] = None,
+    evaluation: Annotated[str | None, typer.Option(help="passed, failed or unscored.")] = None,
 ):
     """List saved models on this operator host; no active compute is required."""
     output(
         ModelInventory(ManagedRuns(Settings.from_env())).list(
-            query=query, limit=limit, before=before
+            query=query,
+            limit=limit,
+            before=before,
+            filters=ModelFilters(
+                base_model=base_model, method=method, kind=kind, evaluation=evaluation
+            ),
         )
     )
 

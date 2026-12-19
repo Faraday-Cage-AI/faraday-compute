@@ -1,8 +1,10 @@
 # Saved models
 
 Studio **Models** lists exported models, their measured evaluation results and
-current inference eligibility. Search covers all saved exports by name, base
-model or run ID; **Load more** reads older pages. **Model files** verifies the
+current inference eligibility. Search by name, base model, run ID, dataset name or ID, or part
+of the artifact or weight digest. Open **Filters** to narrow the full list by
+exact base model, model type, training method and evaluation result. Use
+**Load more** to read older matches and **Clear search and filters** to reset. **Model files** verifies the
 export and offers merged weights, the LoRA adapter and their manifest. Large
 files use a download command so the browser does not buffer them in memory.
 
@@ -30,7 +32,26 @@ faraday managed models --query invoice --limit 50
 faraday managed model "$RUN_ID"
 ```
 
-Pass the returned `next_cursor` as `before` to continue the same query. A page
+For example, to find a language model that passed evaluation after SFT, send
+`GET /v1/trained-models?query=invoice&kind=causal-lm&method=sft&evaluation=passed`.
+On the operator host run
+`faraday managed models --query invoice --kind causal-lm --method sft --evaluation passed`.
+From MCP use `list_models` with the same fields.
+
+| Exact filter | Values |
+| --- | --- |
+| `base_model` | Registered model name |
+| `kind` | `causal-lm`, `reward-model` |
+| `method` | `sft`, `sft_env`, `dpo`, `reward`, `grpo`, `grpo_env` |
+| `evaluation` | `passed`, `failed`, `unscored` |
+
+A recorded true or false gate determines passed or failed. Unscored means no
+boolean gate was recorded. These results describe the original evaluation.
+Current access, capacity and serving status are checked separately. Results
+include exported models only. Private optimizer state stays out of this list.
+
+The response echoes `query` and `filters`. Pass the returned `next_cursor` as
+`before` and keep all filters and search terms unchanged for each page. A page
 can include `errors`; these records are not silently treated as missing, and
 the cursor advances past them. `checked_at` is the status snapshot time.
 

@@ -83,6 +83,21 @@ describe("model sessions", () => {
         expect(sortModelsBySession(items, now)).toEqual(items);
     });
 
+    it("never marks a missing or malformed evaluation as passed or ready to start", () => {
+        for (const gate of [undefined, 1, "false"]) {
+            const model = trainedModel();
+            // Simulate a legacy operator response outside the typed contract.
+            Object.assign(model.evaluation!, { gate_passed: gate });
+            expect(modelEvaluationLabel(model)).toEqual({
+                label: "Not scored",
+                tone: null,
+            });
+            expect(
+                modelSessionAction(model, sagemakerCatalog(), now).kind,
+            ).toBe("view");
+        }
+    });
+
     it("labels methods and evaluations as the list shows them", () => {
         expect(modelMethodLabel({ method: "sft" })).toBe("SFT · LoRA");
         expect(modelMethodLabel({ method: "sft_env" })).toBe(

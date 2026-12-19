@@ -183,6 +183,8 @@ export function modelEvaluationLabel(
     model: Pick<TrainedModel, "evaluation" | "kind">,
 ): { label: string; tone: StatusTone | null } {
     const e = model.evaluation;
+    if (e && typeof e.gate_passed !== "boolean")
+        return { label: "Not scored", tone: null };
     if (e)
         return {
             label: `${e.passed} / ${e.total} passed`,

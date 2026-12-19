@@ -293,3 +293,44 @@ describe("watchModelSessions", () => {
         expect(studio.polls.has(modelSessionPoll)).toBe(false);
     });
 });
+
+it("keeps exact filters across pages and refuses unconfirmed operator responses", async () => {
+    const h = onModels();
+    const { studio } = h;
+    const filters = { method: "dpo", base_model: "acme-2" };
+    const first = deferred<Response>();
+    h.route = () => first.wait();
+    const earlier = refreshModelInventory(studio);
+    searchModelInventory(studio, "", filters);
+    first.resolve(response(200, page([trainedModel()])));
+    await earlier;
+    expect(studio.modelInventory.items).toEqual([]);
+    h.route = async (path) => {
+        expect(path).toContain("method=dpo&base_model=acme-2");
+        return response(200, { ...page([trainedModel("b")], "", 34), filters });
+    };
+    await runTimer(h.timers, modelSearchDelay);
+    await until(() => !studio.modelInventory.loading);
+    expect(studio.modelInventory.items[0].id).toBe("b".repeat(32));
+    h.route = async (path) => {
+        expect(path).toContain("method=dpo&base_model=acme-2&before=34");
+        return response(200, page([trainedModel("c")]));
+    };
+    await refreshModelInventory(studio, true);
+    expect(studio.modelInventory.error).toContain("Refresh failed");
+    expect(studio.modelInventory.items).toHaveLength(1);
+    expect(studio.modelInventory.items[0].id).toBe("b".repeat(32));
+    expect(writesOf(h.calls)).toEqual([]);
+});
+
+it("explains invalid registered names before querying the operator", async () => {
+    const h = onModels();
+    const before = h.calls.length;
+    searchModelInventory(h.studio, "", { base_model: "vendor/model" });
+    await runTimer(h.timers, modelSearchDelay);
+    expect(h.studio.modelInventory.error).toContain(
+        "registered base model name",
+    );
+    expect(h.studio.modelInventory.loading).toBe(false);
+    expect(h.calls).toHaveLength(before);
+});

@@ -39,7 +39,7 @@ export function canServeTrainedModel(
     return Boolean(
         model.access.allowed &&
         model.phase === "stopped" &&
-        model.evaluation?.gate_passed &&
+        model.evaluation?.gate_passed === true &&
         !model.serving_session &&
         !model.serving_from &&
         !model.serving.session_id &&

@@ -15,7 +15,7 @@ from test_training_artifact import output as output
 from faraday_compute.api import create_app
 from faraday_compute.inference_models import AwsIam, InferenceEndpoint, SageMakerDeployment
 from faraday_compute.managed_api import managed_router
-from faraday_compute.model_inventory import ModelInventory
+from faraday_compute.model_inventory import ModelFilters, ModelInventory
 from faraday_compute.source_data import encode, sha
 from faraday_compute.source_eligibility import SourceBlocked
 from faraday_compute.store import Conflict
@@ -138,7 +138,9 @@ def test_operator_cli_lists_and_inspects_saved_models(managed, output, monkeypat
     monkeypatch.setenv("FARADAY_TENANT", runs.settings.tenant)
     monkeypatch.delenv("FARADAY_MANAGED_PROFILE", raising=False)
     runner = CliRunner()
-    listing = runner.invoke(app, ["managed", "models", "--query", "owned"])
+    listing = runner.invoke(
+        app, ["managed", "models", "--query", "owned", "--method", "sft", "--evaluation", "passed"]
+    )
     assert listing.exit_code == 0, listing.output
     assert json.loads(listing.output)["items"][0]["id"] == identifier
     detail = runner.invoke(app, ["managed", "model", identifier])
@@ -351,10 +353,109 @@ def test_foreign_tenant_and_corrupt_model_record_are_not_exposed(managed, output
         db.execute("UPDATE managed_runs SET body=? WHERE id=?", (json.dumps(body), identifier))
     result = ModelInventory(runs).list()
     assert not result["items"] and result["errors"]
+    filtered = ModelInventory(runs).list(filters=ModelFilters(method="sft"))
+    assert not filtered["items"] and filtered["errors"]
     with runs.store.connection() as db:
         db.execute(
             "UPDATE managed_runs SET body=?, tenant='other' WHERE id=?", (original, identifier)
         )
     assert ModelInventory(runs).list()["items"] == []
+    assert ModelInventory(runs).list(filters=ModelFilters(method="sft"))["items"] == []
     with pytest.raises(KeyError):
         ModelInventory(runs).get(identifier)
+
+
+def test_checkpoint_filters_search_source_and_digests_before_paging(managed, output):
+    runs, _ = managed
+    first, _, _ = saved_model(managed, output, name="first-owned")
+    second, _, _ = saved_model(managed, output, name="second-owned")
+    inventory = ModelInventory(runs)
+    older = inventory.get(first)
+    passed = ModelFilters(
+        base_model=older["base_model"], method="sft", kind="causal-lm", evaluation="passed"
+    )
+    page = inventory.list(filters=passed, limit=1)
+    assert page["items"][0]["id"] == second
+    assert inventory.list(filters=passed, before=page["next_cursor"])["items"][0]["id"] == first
+    for key in ["artifact_sha256", "model_sha256"]:
+        assert first in {item["id"] for item in inventory.list(query=older[key].upper())["items"]}
+    assert inventory.list(query=older["artifact_sha256"], filters=passed)["items"][0]["id"] == first
+    assert inventory.list(query=older["source"]["id"], filters=passed)["items"]
+    assert inventory.list(query=older["source"]["name"].upper(), filters=passed)["items"]
+    for key, value in (
+        ("base_model", "other"),
+        ("method", "dpo"),
+        ("kind", "reward-model"),
+        ("evaluation", "failed"),
+    ):
+        assert not inventory.list(filters=ModelFilters(**{key: value}))["items"]
+    for gate, expected in [
+        (False, "failed"),
+        (None, "unscored"),
+        (1, "unscored"),
+        ("false", "unscored"),
+    ]:
+        with runs.store.connection() as db:
+            current = runs.journal.get(second, db)
+            runs.journal.save(
+                db, current, result={"evaluation": None if gate is None else {"gate_passed": gate}}
+            )
+        matches = inventory.list(filters=ModelFilters(evaluation=expected))["items"]
+        assert [item["id"] for item in matches] == [second]
+        assert (matches[0]["evaluation"] or {}).get("gate_passed") is (
+            False if expected == "failed" else None
+        )
+        older_page = inventory.list(filters=passed, limit=1)
+        assert [m["id"] for m in older_page["items"]] == [first]
+        assert older_page["next_cursor"] is None
+    assert not runs.inference.requests()
+
+
+def test_checkpoint_filters_api_and_mcp_match_without_starting_compute(settings, managed, output):
+    from test_workspace_mcp import operator, stdio, tool
+
+    runs, _ = managed
+    identifier, artifact, _ = saved_model(managed, output)
+    filters = {
+        "kind": "causal-lm",
+        "method": "sft",
+        "evaluation": "passed",
+        "base_model": ModelInventory(runs).get(identifier)["base_model"],
+    }
+    params = {"query": artifact["sha256"][:16], **filters}
+    with operator(settings) as api:
+        for key, bad in (
+            ("kind", "sampler"),
+            ("method", "unknown"),
+            ("evaluation", "yes"),
+            ("base_model", "x" * 64),
+            ("base_model", "   "),
+            ("base_model", "bad/name"),
+            ("query", "x" * 121),
+            ("before", 2**63),
+        ):
+            assert api.get("/v1/trained-models", params={key: bad}).status_code == 422
+        row = api.get("/v1/trained-models", params=params).json()
+        assert row["filters"] == filters and row["items"][0]["id"] == identifier
+
+        async def check():
+            async with stdio(api, settings) as client:
+                result = await tool(client, "list_models", **params)
+                assert result["filters"] == filters and result["query"] == params["query"]
+                assert [r["id"] for r in result["items"]] == [identifier]
+                assert not (await tool(client, "list_models", method="grpo_env"))["items"]
+
+        asyncio.run(check())
+    assert not runs.inference.requests()
+
+
+def test_mcp_rejects_old_operator_ignoring_checkpoint_filters():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from faraday_compute.mcp.operator import Problem
+    from faraday_compute.mcp.serving import Inventory, list_models
+
+    op = SimpleNamespace(request=AsyncMock(return_value={"items": [], "errors": []}))
+    with pytest.raises(Problem, match="did not confirm"):
+        asyncio.run(list_models(op, Inventory(evaluation="passed")))
