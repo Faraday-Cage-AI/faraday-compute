@@ -7,7 +7,7 @@
 -->
 <script lang="ts">
     import RunPlan from "#lib/features/training/run-plan.svelte";
-    import type { ManagedWorkflow } from "./types.ts";
+    import type { CapacityBlock, ManagedWorkflow } from "./types.ts";
     import { untrack } from "svelte";
     import CodeBlock from "#lib/components/studio/code-block.svelte";
     import { Button } from "#lib/components/ui/button/index.js";
@@ -18,7 +18,11 @@
         type FormValues,
     } from "#lib/forms/index.ts";
     import { useStudio } from "#lib/state/context.ts";
-    import { managedMoney, trainingProfile } from "./managed.ts";
+    import {
+        capacityNotice,
+        managedMoney,
+        trainingProfile,
+    } from "./managed.ts";
     import type { RunFormContext } from "./run-form.ts";
     import { managedRunRequest } from "./run-request.ts";
 
@@ -45,7 +49,7 @@
         revision++;
         plan = undefined;
         action = undefined;
-        context.workflow = undefined;
+        context.setReview(false);
         preview = "";
         status = idle;
         checking = false;
@@ -84,6 +88,7 @@
             studio.connected &&
             studio.form === request;
         checking = true;
+        context.setReview(true);
         status = "Checking data and allowances…";
         try {
             const sent = body(form);
@@ -92,12 +97,13 @@
                 raw_order_review?: { min_score: number | null };
                 profile_sha256?: string;
                 workflow?: ManagedWorkflow;
+                launch_blocked?: CapacityBlock;
                 next_action?: string;
                 request?: { id?: string; instance_type?: string };
                 training_file?: string;
                 compute_hold_usd?: string;
                 inference_hold_usd?: string;
-            } | null>("/v1/managed-runs/prepare", sent);
+            } | null>("/v1/managed-runs/prepare?include_blocked=true", sent);
             if (!active()) return;
             if (
                 result?.reserved !== false ||
@@ -108,12 +114,16 @@
             trainingProfile(context.catalog, result);
             plan = result.workflow;
             action = result.next_action;
-            context.workflow = plan?.version_sha256;
+            if (result.launch_blocked) {
+                status = capacityNotice(result.launch_blocked);
+                return;
+            }
             if (result.raw_order_review?.min_score === null) {
                 status =
                     "Training is blocked until the workspace operator sets a minimum score for raw orders. Nothing reserved.";
                 return;
             }
+            context.setReview(false, plan?.version_sha256);
             preview = JSON.stringify(sent, null, 2);
             status =
                 `${result.training_file} · ${managedMoney(result.compute_hold_usd)} compute · ` +

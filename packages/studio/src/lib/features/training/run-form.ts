@@ -40,7 +40,7 @@ export interface ManagedRunFormOptions {
 
 /** What the run form's summary and request preview need besides the live values. */
 export interface RunFormContext {
-    workflow?: string;
+    setReview: (blocked: boolean, version?: string) => void;
     /** The run ID the client chose. Every check and submission of this opening uses it. */
     id: string;
     epoch: number;
@@ -711,6 +711,13 @@ export function openManagedRunForm(
           ]
         : all;
     const update = runFormUpdate(catalog, draft);
+    // Keep the latest preview state separate from edits that invalidate it.
+    const review = new FormState({ blocked: false });
+    let reviewedVersion: string | undefined;
+    const setReview = (blocked: boolean, version?: string) => {
+        review.values.blocked = blocked;
+        reviewedVersion = version;
+    };
     const state = new FormState();
     state.seed(fields);
     const values = state.values;
@@ -738,6 +745,7 @@ export function openManagedRunForm(
         update,
         submitLabel: "Start run",
         canSubmit: (live) =>
+            !review.values.blocked &&
             (!draft || live[draftReadyKey] === "ready") &&
             !runFormBudget(catalog, live, runFormMethod(live, draft))?.problem,
         onChange: (name, live) => {
@@ -765,6 +773,8 @@ export function openManagedRunForm(
         onSubmit: async (submitted) => {
             if (epoch !== studio.epoch || !studio.connected)
                 throw new Error("The connection changed. Reopen the run form.");
+            if (review.values.blocked)
+                throw new Error("Check the run again before starting.");
             const path = draft
                 ? `/v1/managed-runs/drafts/${encodeURIComponent(draft.id)}`
                 : "/v1/managed-runs";
@@ -773,7 +783,7 @@ export function openManagedRunForm(
                 managedRunRequest(submitted, id, draft),
                 path,
                 profile,
-                contexts.get(request)?.workflow,
+                reviewedVersion,
             );
             if (epoch !== studio.epoch || !studio.connected) return;
             if (run) openManagedRun(studio, run);
@@ -788,7 +798,15 @@ export function openManagedRunForm(
             : undefined,
         after: section(studio, () => import("./run-form-summary.svelte")),
     };
-    contexts.set(request, { id, epoch, catalog, draft, fields, update });
+    contexts.set(request, {
+        id,
+        epoch,
+        catalog,
+        draft,
+        fields,
+        update,
+        setReview,
+    });
     if (!studio.openForm(request)) return false;
     if (draft) {
         studio
