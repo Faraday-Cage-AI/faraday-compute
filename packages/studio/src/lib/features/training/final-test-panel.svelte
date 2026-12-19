@@ -30,6 +30,7 @@
         total: number;
         p50_ms: number;
         p95_ms: number;
+        elapsed_ms: number;
     }
     const labels = {
         improved: "Checkpoint improved",
@@ -222,6 +223,9 @@
                     <th class="font-normal">p50 ms</th><th class="font-normal">
                         p95 ms
                     </th>
+                    {#if report.plan.min_latency_reduction_pct}
+                        <th class="font-normal">Total ms</th>
+                    {/if}
                 </tr>
             </thead>
             <tbody>
@@ -233,6 +237,9 @@
                         <td>{score.correct}/{score.total}</td><td>
                             {score.p50_ms.toFixed(1)}
                         </td><td>{score.p95_ms.toFixed(1)}</td>
+                        {#if report.plan.min_latency_reduction_pct}
+                            <td>{score.elapsed_ms.toFixed(1)}</td>
+                        {/if}
                     </tr>
                 {/each}
             </tbody>
@@ -242,6 +249,12 @@
                 report.candidate.correct -
                 report.regressions} missed by both
         </p>
+        {#if report.plan.min_latency_reduction_pct}
+            <p>
+                On a tie, p95 and total time must each fall by at least {report
+                    .plan.min_latency_reduction_pct}%.
+            </p>
+        {/if}
         <p class="text-muted-foreground">Times exclude model loading.</p>
         {#if report.decision === "improved" && !viewer}
             <CheckpointPrediction

@@ -36,7 +36,13 @@ it("reviews limits, starts only the reviewed run and polls for a confirmation ve
         max_rank: 16,
         base_model_sha256: "b".repeat(64),
     };
-    const score = { total: 25, correct: 20, p50_ms: 10, p95_ms: 40 };
+    const score = {
+        total: 25,
+        correct: 20,
+        p50_ms: 10,
+        p95_ms: 40,
+        elapsed_ms: 355,
+    };
     const started = {
         plan,
         state: "running",

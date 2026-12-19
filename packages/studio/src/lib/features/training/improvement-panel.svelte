@@ -684,6 +684,9 @@
                             <Table.Head>Trial</Table.Head>
                             <Table.Head>Correct</Table.Head>
                             <Table.Head>p50 / p95</Table.Head>
+                            {#if run.plan.min_latency_reduction_pct}
+                                <Table.Head>Total ms</Table.Head>
+                            {/if}
                             <Table.Head>Result</Table.Head>
                         </Table.Row>
                     </Table.Header>
@@ -743,6 +746,13 @@
                                           " ms"
                                         : "—"}
                                 </Table.Cell>
+                                {#if run.plan.min_latency_reduction_pct}
+                                    <Table.Cell>
+                                        {t.score
+                                            ? t.score.elapsed_ms.toFixed(1)
+                                            : "—"}
+                                    </Table.Cell>
+                                {/if}
                                 <Table.Cell>
                                     {labels[t.decision]}{t.regressions
                                         ? " · " + t.regressions
