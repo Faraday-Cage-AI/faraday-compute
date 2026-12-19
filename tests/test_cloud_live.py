@@ -349,3 +349,20 @@ def test_modal_launcher_matches_serialized_runtime(monkeypatch, tmp_path):
     assert calls[2][0][:2] == [exe, "-c"] and "(3, 12)" in calls[2][0][2]
     assert all("MODAL_TOKEN_SECRET" not in env for _, env in calls[:-1])
     assert "MODAL_TOKEN_SECRET" in calls[-1][1]
+
+
+def test_timeout_reserves_room_for_failover_then_spends_only_time_left():
+    pool = router(sample(), sample("modal"), sample("shadeform"))
+    pool.clock = iter((1, 3.5, 5, 8.9)).__next__
+    limits = []
+
+    def send(provider, key, indices, timeout):
+        limits.append(timeout)
+        if provider != "shadeform":
+            raise TimeoutError
+        return key
+
+    pool.dispatch("x", range(16), send, deadline=9, verify=lambda *args: True, attempt_s=2.5)
+    assert limits == [2.5, 2.5, 4]
+    with pytest.raises(ValueError):
+        pool.dispatch("x", range(16), send, deadline=9, verify=None, attempt_s=0)

@@ -73,7 +73,7 @@ def calibrate(provider, send, truth, hourly, overhead):
             key = uuid.uuid4().hex
             unit = tuple(range(i, i + BATCH))
             start = time.monotonic()
-            reply = send(provider, key, unit, 15)
+            reply = send(provider, key, unit, 2.5)
             elapsed = time.monotonic() - start
             if not valid(metadata, reply, key, unit):
                 raise RuntimeError("Incorrect calibration identity")
@@ -171,7 +171,7 @@ def run(send, terminate, rates, progress, *, period_s=60, controller_hourly=0.30
         key = uuid.uuid4().hex
         started = clock()
         selected, reply, attempted = pool.dispatch(
-            key, indices, send, deadline=begin + elapsed + 8, verify=valid
+            key, indices, send, deadline=begin + elapsed + 8, verify=valid, attempt_s=2.5
         )
         end = clock()
         if selected.provider != ranked[switches]:

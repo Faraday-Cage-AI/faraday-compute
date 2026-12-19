@@ -472,8 +472,7 @@ def exercise(folder, plan, secret, progress, write):
                     or time.time() - summary["shade_start"] > 1210
                 ):
                     raise TimeoutError("Shutdown margin reached")
-                limit = min(timeout, 2.5) if "indices" in query else timeout
-                reply = transport_call(io_pool, transports[provider], query, limit)
+                reply = transport_call(io_pool, transports[provider], query, timeout)
                 if reply.get("unavailable") is True:
                     raise live.Unavailable(provider)
                 return reply

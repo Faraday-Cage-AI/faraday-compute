@@ -1,6 +1,7 @@
 """Outbound-only, fixed mailbox for synthetic data on a disposable VM."""
 
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -20,6 +22,37 @@ def download(url, limit):
     if len(data) > limit:
         raise ValueError("Too large")
     return data
+
+
+class Inbox:
+    """Keep a private HTTPS connection open and bound stale reads during standby."""
+
+    def __init__(self, url):
+        u = urllib.parse.urlsplit(url)
+        if (
+            u.scheme != "https"
+            or not u.hostname
+            or not u.hostname.endswith(".s3.us-east-1.amazonaws.com")
+            or u.port is not None
+            or u.username is not None
+        ):
+            raise ValueError("Expected the signed regional mailbox")
+        self.conn = http.client.HTTPSConnection(u.hostname, timeout=0.8)
+        self.path = u.path + "?" + u.query
+
+    def poll(self):
+        try:
+            self.conn.request("GET", self.path)
+            with self.conn.getresponse() as response:
+                if response.status != 200:
+                    raise ValueError("Unreadable request")
+                data = response.read(4097)
+                if len(data) > 4096:
+                    raise ValueError("Oversized request")
+                return json.loads(data)
+        except (OSError, http.client.HTTPException):
+            self.conn.close()
+            return None
 
 
 def serve_worker():
@@ -106,13 +139,13 @@ def run():
         ) as child:
             ready = json.loads(child.stdout.readline())
             report("ready", **ready)
+            inbox = Inbox(ctx["read"])
             last = None
             stage = "serve"
             while time.time() < ctx["expires"]:
-                try:
-                    message = json.loads(download(ctx["read"], 4096))
-                except (OSError, TimeoutError):
-                    time.sleep(0.15)
+                message = inbox.poll()
+                if message is None:
+                    time.sleep(0.035)
                     continue
                 if message["nonce"] == last:
                     time.sleep(0.035)

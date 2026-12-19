@@ -121,8 +121,10 @@ class WarmPool:
             key=lambda r: (r.per_correct(), r.p95_ms, r.provider),
         )
 
-    def dispatch(self, request_id, indices, send, *, deadline, verify):
+    def dispatch(self, request_id, indices, send, *, deadline, verify, attempt_s=None):
         """Replay a pure read once per distinct provider with the original logical ID."""
+        if attempt_s is not None and not positive(attempt_s):
+            raise ValueError("Invalid attempt limit")
         if not request_id or len(indices) != self.policy.batch_size or not positive(deadline):
             raise ValueError("Invalid request")
         if not self.lock.acquire(blocking=False):
@@ -130,7 +132,8 @@ class WarmPool:
         try:
             indices = tuple(indices)
             attempted = []
-            for row in self.rank():
+            ranked = self.rank()
+            for pos, row in enumerate(ranked):
                 remaining = deadline - self.clock()
                 if remaining <= 0:
                     break
@@ -138,6 +141,10 @@ class WarmPool:
                     continue
                 attempted.append(row.provider)
                 try:
+                    # Keep time for failover while alternatives exist. The final
+                    # replica may use the full remainder of the same deadline.
+                    if attempt_s is not None and pos + 1 < len(ranked):
+                        remaining = min(remaining, attempt_s)
                     answer = send(row.provider, request_id, indices, remaining)
                 except (Unavailable, TimeoutError) as error:
                     self.failures[row.provider] = type(error).__name__
