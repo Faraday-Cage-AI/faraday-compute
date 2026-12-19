@@ -254,3 +254,14 @@ it("never displays or downloads a different trace's inventory", async () => {
         .element(page.getByRole("button", { name: "Withdraw trace" }))
         .toBeVisible();
 });
+
+it("keeps the same report usable when withdrawal is canceled", async () => {
+    const h = show();
+    await page.getByRole("button", { name: "Withdraw trace" }).click();
+    const form = page.getByRole("alertdialog");
+    await form.getByRole("button", { name: "Cancel" }).click();
+    await expect.element(form).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Download report" }).click();
+    expect(h.downloads).toHaveLength(1);
+    expect(h.calls.some((c) => c.path.endsWith("/revoke"))).toBe(false);
+});

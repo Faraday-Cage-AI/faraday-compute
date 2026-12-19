@@ -45,11 +45,20 @@
     let inventoryError = $state("");
     let error = $state("");
     let mounted = true;
-    let currentReport: (() => boolean) | undefined;
+    let reportEpoch = -1;
     const decision = $derived(impact?.decisions.at(-1));
 
     function download() {
-        if (!impact || impact.trace_id !== id || !currentReport?.()) return;
+        // Opening and canceling a form advances the view generation. The
+        // displayed snapshot still belongs to the same connection and detail.
+        if (
+            !mounted ||
+            !impact ||
+            impact.trace_id !== id ||
+            studio.epoch !== reportEpoch ||
+            studio.detail?.key !== detail.key
+        )
+            return;
         studio.saveBlob(
             new Blob([JSON.stringify(impact, null, 2)], {
                 type: "application/json",
@@ -141,7 +150,7 @@
         if (!current()) return;
         record = trace;
         studio.selected = { type: "trace", id, record: trace };
-        currentReport = current;
+        reportEpoch = studio.epoch;
         impact = inventory;
         inventoryError = failure;
         if (failure)

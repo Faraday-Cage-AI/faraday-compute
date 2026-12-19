@@ -1,14 +1,30 @@
 """Shared read-only run and file inventory for operator source reports."""
 
+import re
+
 from .managed_store import TERMINAL
 
 
 def managed_uses(db, journal, linked, errors):
+    if not any(linked.values()):
+        return []
     items = []
+    # Select references before hydrating runs and compute holds. Only trust
+    # matched runs after rechecking the full record with the journal.
     for row in db.execute(
-        "SELECT id FROM managed_runs WHERE tenant=? ORDER BY rowid DESC", (journal.tenant,)
+        "SELECT id, "
+        "CASE WHEN json_valid(body) THEN json_extract(body,'$.source.kind') END AS kind, "
+        "CASE WHEN json_valid(body) THEN json_extract(body,'$.source.id') END AS source_id "
+        "FROM managed_runs WHERE tenant=? ORDER BY rowid DESC",
+        (journal.tenant,),
     ):
         try:
+            if row["kind"] not in ("datasets", "environments") or not re.fullmatch(
+                r"[a-f0-9]{64}", row["source_id"]
+            ):
+                raise ValueError()
+            if row["source_id"] not in linked.get(row["kind"], {}):
+                continue
             run = journal.get(row["id"], db)
             source = run["source"]
             if source["id"] not in linked.get(source["kind"], {}):

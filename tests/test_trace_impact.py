@@ -161,3 +161,36 @@ def test_workflow_checkpoint_tracks_trace_and_blocks_reuse(
         final = c.get(path).raise_for_status().json()["managed_runs"][0]
         assert not final["requires_review"] and not final["endpoint_enabled"]
         assert final["checkpoint_sha256"] == item["checkpoint_sha256"]
+
+
+def test_trace_checks_only_matching_runs(inbox, environment, aws_managed, monkeypatch):
+    from test_traces import capture
+
+    from faraday_compute.managed_impact import managed_uses
+
+    traces, _, records, _ = inbox
+    standalone = traces.record(capture())
+    eligibility = environment[0].eligibility
+    journal = aws_managed[0].journal
+
+    def unexpected(*args):
+        pytest.fail("Loaded details of an unrelated run")
+
+    monkeypatch.setattr(journal, "get", unexpected)
+    with journal.store.connection() as db:
+        checked = []
+        db.set_trace_callback(checked.append)
+        assert managed_uses(db, journal, {"environments": set()}, set()) == []
+        assert not checked
+        db.set_trace_callback(None)
+        db.execute(
+            "INSERT INTO managed_runs VALUES('unrelated',?, 'fixture','fixture','stopped',1,?)",
+            (journal.tenant, json.dumps({"source": {"kind": "environments", "id": "a" * 64}})),
+        )
+    for trace in [standalone, records[0]]:
+        report = trace_impact(eligibility, trace["id"], journal=journal)
+        assert not report["managed_runs"] and not report["errors"]
+    with journal.store.connection() as db:
+        db.execute("UPDATE managed_runs SET body='broken' WHERE id='unrelated'")
+    report = trace_impact(eligibility, records[0]["id"], journal=journal)
+    assert report["errors"] == ["Some managed runs could not be checked."]
