@@ -47,6 +47,10 @@ export function watchExports(studio: Studio) {
                     return modelSessionDelay;
                 inventory.trainingError = false;
                 if (!managedActive(run) && !inventory.loading) {
+                    // A failed or superseded list read must not lose the export.
+                    const refreshed = await refreshModelInventory(studio);
+                    if (!tick.active || !current()) return null;
+                    if (!refreshed) return modelSessionRetryDelay;
                     inventory.awaiting = inventory.awaiting.filter(
                         (saved) => saved !== id,
                     );
@@ -59,7 +63,6 @@ export function watchExports(studio: Studio) {
                             true,
                         );
                     }
-                    await refreshModelInventory(studio);
                 }
             } catch {
                 if (!tick.active || !current()) return null;
