@@ -187,13 +187,29 @@ class Operator:
         preview = self.review(kind, args.run_id)
         if not args.approved or args.approval_digest != preview["approval_digest"]:
             raise Problem("Review and approve this exact preview before starting.")
-        if self.max_hold is None:
+        if not self.max_hold:
             raise Problem("Starts disabled. Configure FARADAY_MCP_MAX_HOLD_USD on the MCP host.")
         if money(preview["total_hold_usd"]) > min(self.max_hold, args.max_hold_usd):
             raise Problem("The quoted hold exceeds the approved or host limit.")
         # Consume before the first await. A lost response must never trigger another dispatch.
         self.pending.pop(args.run_id)
         return preview
+
+
+def host_limit(cap: Decimal | None, hold: str):
+    """Compare the entire quote to the MCP host ceiling without changing the Studio quote."""
+    amount = money(hold)
+    limit = money(cap) if cap is not None else None
+    if not limit:
+        return {
+            "status": "starts_disabled",
+            "max_hold_usd": None if limit is None else dollars(limit),
+        }
+    return {
+        "status": "within_limit" if amount <= limit else "exceeds_limit",
+        "max_hold_usd": dollars(limit),
+        "shortfall_usd": dollars(max(Decimal(0), amount - limit)),
+    }
 
 
 def dollars(amount: Decimal):

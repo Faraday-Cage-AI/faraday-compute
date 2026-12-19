@@ -163,7 +163,7 @@ async def describe(op):
             }
             for name, store in op.checkpoint_stores.items()
         ],
-        "starts_enabled": op.max_hold is not None,
+        "starts_enabled": bool(op.max_hold),
         "per_action_hold_usd": str(op.max_hold) if op.max_hold is not None else None,
     }
     try:

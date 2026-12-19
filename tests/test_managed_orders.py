@@ -157,7 +157,12 @@ def test_mcp_does_not_issue_approval_until_policy_is_set(settings, aws_managed, 
         }
 
     op = SimpleNamespace(
-        workspace="home", target="default", tenant="demo", request=response, remember=Mock()
+        workspace="home",
+        target="default",
+        tenant="demo",
+        request=response,
+        remember=Mock(),
+        max_hold=10,
     )
     args = Training(dataset=request.source.id, name="shipment", method="sft", model="tiny")
     if minimum is None:

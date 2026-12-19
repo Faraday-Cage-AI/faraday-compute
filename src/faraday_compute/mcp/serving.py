@@ -12,7 +12,7 @@ from ..managed_models import ServeSavedModel
 from ..model_inventory import ModelFilters
 from ..source_data import encode, sha
 from ..training_metrics import MetricsSnapshot
-from .operator import Problem, dollars, fields, money
+from .operator import Problem, dollars, fields, host_limit, money
 from .training import Run, evaluation_fields, status
 
 SESSION = (
@@ -165,15 +165,25 @@ async def serving_plan(op, args):
 async def quote_serving(op, args):
     """Prefer reuse of a warm model. Use the original training run ID. Only start needs approval.
     No compute is reserved. Review the idle limit, optional ready_at (Unix seconds), and holds.
+    A start over the host limit returns an inspection without an approval digest.
     """
     plan = await serving_plan(op, args)
     if plan["action"] != "start":
         return plan
+    limit = host_limit(op.max_hold, plan["total_hold_usd"])
+    if limit["status"] != "within_limit":
+        return {
+            **plan,
+            "host_limit": limit,
+            "inspect_only": True,
+            "next_action": "review_host_limit",
+            "run_id": None,
+        }
     identifier = uuid4()
     plan["run_id"] = str(identifier)
     plan["approval_digest"] = sha(encode([op.workspace, op.tenant, op.target, plan]))
     op.remember("serving", {"args": args, **plan}, identifier)
-    return plan
+    return {**plan, "host_limit": limit}
 
 
 async def start_serving(op, args):

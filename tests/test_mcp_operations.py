@@ -3,6 +3,7 @@
 import asyncio
 import json
 import runpy
+from decimal import Decimal
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -163,6 +164,17 @@ def test_serving_prefers_existing_and_rechecks_quote(existing):
         op = make_op(handler)
         opts = {"run_id": str(parent), "serving_seconds": 300, "serving_requests": 3}
         async with op.http:
+            if existing == "start":
+                for cap in (None, Decimal("0"), Decimal("0.35")):
+                    op.max_hold = cap
+                    blocked = (await call(op, "quote_serving", opts)).structured_content
+                    assert blocked["inspect_only"] and blocked["run_id"] is None
+                    assert "approval_digest" not in blocked and not op.pending and not writes
+                    if cap:
+                        assert blocked["host_limit"]["shortfall_usd"] == "0.010000"
+                    else:
+                        assert blocked["host_limit"]["status"] == "starts_disabled"
+                op.max_hold = Decimal("0.36")
             res = await call(op, "quote_serving", opts)
             assert not res.is_error
             plan = res.structured_content
