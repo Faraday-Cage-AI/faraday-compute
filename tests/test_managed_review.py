@@ -8,11 +8,13 @@ from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from test_managed_drafts import launch, saved_draft, untouched
 from test_managed_sagemaker import aws_managed as aws_managed
 
 from faraday_compute.managed_api import managed_router
+from faraday_compute.store import Conflict
 
 RUNS = "/v1/managed-runs"
 PIN = "X-Faraday-Profile-SHA256"
@@ -28,6 +30,10 @@ def test_profile_is_bound_across_review_admission_and_recovery(aws_managed, draf
     async def identify(request, call_next):
         request.state.principal = principal
         return await call_next(request)
+
+    @app.exception_handler(Conflict)
+    def conflict(_, exc):
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
 
     app.include_router(managed_router(runs))
     with TestClient(app) as api:
@@ -71,6 +77,18 @@ def test_profile_is_bound_across_review_admission_and_recovery(aws_managed, draf
         submitted = api.post(route, json=body, headers={PIN: profile}).raise_for_status().json()
         assert submitted["id"] == body["id"].replace("-", "")
         assert api.post(route, json=body, headers={PIN: profile}).json() == submitted
+        # An interrupted request can retrieve its original receipt after a rollout
+        # or disconnect. It cannot change the pin or the request to spend again.
+        runs.profile = deepcopy(original)
+        runs.profile.models[0].sha256 = "f" * 64
+        other = runs.profile_sha256()
+        for changed in (runs.profile, None):
+            runs.profile = changed
+            assert api.post(route, json=body, headers={PIN: profile}).json() == submitted
+            assert api.post(route, json=body, headers={PIN: other}).status_code == 409
+            edited = {**body, "max_training_usd": "1.5"}
+            assert api.post(route, json=edited, headers={PIN: profile}).status_code == 409
+        runs.profile = original
         assert len(runs.list()["items"]) == 1
         path = RUNS + "/" + submitted["id"]
         assert api.get(path).status_code == 200

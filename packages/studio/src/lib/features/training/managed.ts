@@ -115,7 +115,7 @@ export function managedMoney(value: unknown): string {
         : `$${Number(value).toLocaleString(undefined, { maximumFractionDigits: 6 })}`;
 }
 
-function micro(value: string | number): bigint {
+export function managedMicros(value: string | number): bigint {
     const [whole, fraction = ""] = String(value).split(".");
     if (!/^\d+$/.test(whole) || !/^\d{0,6}$/.test(fraction))
         throw new Error("Invalid compute rate");
@@ -133,7 +133,8 @@ export function managedCost(
     overhead: string | number = "0",
 ): string {
     const amount =
-        (micro(rate) * BigInt(seconds) + 3599n) / 3600n + micro(overhead);
+        (managedMicros(rate) * BigInt(seconds) + 3599n) / 3600n +
+        managedMicros(overhead);
     return `${amount / 1000000n}.${String(amount % 1000000n).padStart(6, "0")}`;
 }
 

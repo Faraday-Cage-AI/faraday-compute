@@ -267,9 +267,8 @@ def test_managed_example_preserves_reviewed_request(aws_managed, tmp_path, metho
         original = runs.profile
         runs.profile = copy.deepcopy(original)
         runs.profile.models[0].sha256 = "f" * 64
-        with pytest.raises(Exception, match="409 Conflict") as conflict:
+        with pytest.raises(Conflict, match="Compute settings changed"):
             invoke("submit")
-        assert conflict.value.response.status_code == 409
         assert not runs.list()["items"] and not cloud.calls
         runs.profile = original
         run = invoke("submit")

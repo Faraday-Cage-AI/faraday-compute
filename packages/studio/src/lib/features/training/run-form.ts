@@ -15,6 +15,7 @@ import {
     managedCost,
     managedMethodLabels,
     managedMoney,
+    managedMicros,
     submitManagedRun,
     trainingProfile,
     type ManagedMethod,
@@ -152,6 +153,82 @@ const validSeconds = (value: unknown) =>
     Number.isInteger(value) &&
     value >= 1 &&
     value <= 86400;
+
+/** Admission reserves the entered caps, even when the time limits cost less. */
+export function runFormBudget(
+    catalog: ManagedCatalog,
+    values: FormValues,
+    method: string,
+) {
+    const rate = catalog.compute_rate;
+    const available = catalog.compute_allowance?.available_usd;
+    const reward = method === "reward";
+    const training = values.training_timeout_seconds;
+    const serving = reward ? 0 : values.serving_seconds;
+    const cap = String(values.max_training_usd);
+    const other = reward ? "0" : String(values.max_serving_usd);
+    if (
+        !rate ||
+        catalog.execution === "local-qualification" ||
+        !available ||
+        ![available, cap, other].every((v) =>
+            /^\d{1,18}(?:\.\d{1,6})?$/.test(v),
+        ) ||
+        !validSeconds(training) ||
+        (!reward && !validSeconds(serving))
+    )
+        return null;
+
+    const cleanup = rate.cleanup_seconds || 0;
+    const minimum = (seconds: number, overhead = false) =>
+        managedCost(
+            rate.hourly_usd,
+            seconds + cleanup,
+            overhead ? rate.run_overhead_usd : "0",
+        );
+    const required = minimum(Number(training), true);
+    const evaluation = reward ? "0" : minimum(Number(serving));
+    const funds = managedMicros(available);
+    const maxTraining = managedMicros(cap);
+    const maxServing = managedMicros(other);
+    const hold = maxTraining + maxServing;
+    const needed = managedMicros(required) + managedMicros(evaluation);
+    const display = (amount: bigint) =>
+        managedMoney(Number(amount) / 1_000_000);
+    let problem = "";
+    if (maxTraining < managedMicros(required))
+        problem =
+            "The training allowance is below the amount required for this time limit.";
+    else if (maxServing < managedMicros(evaluation))
+        problem =
+            "The evaluation and serving allowance is below the amount required for this time limit.";
+    else if (hold > funds) {
+        const floor =
+            managedMicros(minimum(1, true)) +
+            (reward ? 0n : managedMicros(minimum(1)));
+        const hint =
+            floor > funds
+                ? "Shorter time limits won’t fit. Check the workspace budget."
+                : needed > funds
+                  ? "Shorten the time limits and reduce the allowances."
+                  : "Reduce the allowances to match the time limits.";
+        problem = display(hold - funds) + " over budget. " + hint;
+    }
+    return {
+        hold: display(hold),
+        problem,
+        reduce:
+            hold > needed &&
+            maxTraining >= managedMicros(required) &&
+            maxServing >= managedMicros(evaluation)
+                ? {
+                      training: required,
+                      serving: reward ? undefined : evaluation,
+                      total: display(needed),
+                  }
+                : null,
+    };
+}
 
 /** The allowance the time limits need, or what to fix first. */
 export function runFormCost(
@@ -659,7 +736,9 @@ export function openManagedRunForm(
         state,
         update,
         submitLabel: "Start run",
-        canSubmit: (live) => !draft || live[draftReadyKey] === "ready",
+        canSubmit: (live) =>
+            (!draft || live[draftReadyKey] === "ready") &&
+            !runFormBudget(catalog, live, runFormMethod(live, draft))?.problem,
         onChange: (name, live) => {
             if (name === "recipe.method" && !draft) {
                 const next = String(live["recipe.method"] ?? "");

@@ -303,9 +303,11 @@ def wait_phase(client, identifier, expected, seconds=60, *, stopping=False):
         # A stop requested while the source check needs attention is reconciled
         # on the next controller tick. It still must finish before the deadline.
         pending_stop = stopping and last["stop_requested"] and last["phase"] == "attention"
-        assert pending_stop or last["phase"] not in {"attention", "failed", "evaluation_failed"}, (
-            last
-        )
+        if not pending_stop and last["phase"] in {"attention", "failed", "evaluation_failed"}:
+            # Retain the failure type in CI without exposing any request or provider data.
+            result = client.app.state.managed_runs.journal.get(identifier)["result"]
+            failure = result.get("operator_failure", {}).get("type", "unknown")
+            pytest.fail(f"{last['phase']} while waiting for {expected} ({failure})")
         time.sleep(0.1)
     pytest.fail(f"Managed run did not reach {expected}: {last}")
 
