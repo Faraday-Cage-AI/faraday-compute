@@ -15,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from . import cpu_revisions, cpu_trial
 from .api_examples import SOURCE_EXAMPLES
 from .api_schema import json_request
+from .column_plan import PlanRequest, suggest_columns
 from .config import Settings
 from .connectors import strict_json
 from .dataset_checks import DatasetChecks
@@ -128,6 +129,11 @@ def data_router(
             )
 
         return allowed
+
+    @router.post("/column-plan")
+    def column_plan(body: PlanRequest):
+        """Suggest a mapping with one approved model call using only headers and counts."""
+        return suggest_columns(environments.inference, body)
 
     @router.post("/synthetic-examples")
     def generate_examples(body: SyntheticExamples):

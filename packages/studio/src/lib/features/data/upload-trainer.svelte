@@ -42,6 +42,7 @@
     } from "#lib/features/training/open.ts";
     import AfterEvaluation from "#lib/features/training/after-evaluation.svelte";
     import InputColumns from "./input-columns.svelte";
+    import ColumnAdvisor from "./column-advisor.svelte";
     import RowRepair from "./row-repair.svelte";
     import TrainingVariants from "./training-variants.svelte";
     import DatasetComparison from "./dataset-comparison.svelte";
@@ -205,8 +206,8 @@
     const recommended = $derived(
         !paired
             ? "sft"
-            : (humanReviewed && compatible("reward").length) ||
-                !compatible("dpo").length
+            : compatible("reward").length &&
+                (humanReviewed || !compatible("dpo").length)
               ? "reward"
               : "dpo",
     );
@@ -1217,6 +1218,30 @@
                                 for company data. Rejected answers stay local.
                             </p>
                         {/if}
+                        {#if !sample && !permission && studio.workspace?.workspace_role !== "viewer"}
+                            {#key parsed}
+                                {#key JSON.stringify( [mapping, extras, mask, canReject, [...excluded]] )}
+                                    <ColumnAdvisor
+                                        {parsed}
+                                        pairs={canReject}
+                                        disabled={busy ||
+                                            !!editing ||
+                                            studio.epoch !== epoch ||
+                                            !studio.connected}
+                                        {excluded}
+                                        {mask}
+                                        apply={(next, fields) => {
+                                            mapping = next;
+                                            extras = fields;
+                                            selected = "";
+                                            choice = "";
+                                            editLoRA({});
+                                            invalidate();
+                                        }}
+                                    />
+                                {/key}
+                            {/key}
+                        {/if}
                         <InputColumns
                             available={extraColumns(parsed, mapping)}
                             selected={extras}
@@ -1278,9 +1303,11 @@
                             {review.rows.length} ready
                         </strong><span>
                             {review.groups} groups
-                        </span>{#if review.skipped.length}<span
-                                class="font-medium"
-                            >
+                        </span>
+                        {#if (practice || blocked) && review.groups >= 3 && !review.copies.length}
+                            <span>Suggested · {methodLabel[recommended]}</span>
+                        {/if}
+                        {#if review.skipped.length}<span class="font-medium">
                                 {review.skipped.length} excluded
                             </span>{/if}
                         {#if !generated && parsed.columns.length > usedColumns.length}
@@ -1784,9 +1811,6 @@
             <TrainingVariants
                 source={dataset}
                 reviewer={approver.trim()}
-                initial={sample && fileName === "stock.csv"
-                    ? "boundary-v1"
-                    : "format-v1"}
                 disabled={(blocked && !evalOnly) ||
                     busy ||
                     permission ||

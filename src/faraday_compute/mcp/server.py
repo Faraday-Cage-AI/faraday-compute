@@ -30,6 +30,7 @@ from . import (
     guide,
     improvement,
     inference,
+    intake,
     local_lora,
     prompts,
     regrade,
@@ -38,6 +39,7 @@ from . import (
     study,
     tables,
     training,
+    variants,
     workflows,
 )
 from .operator import Operator, Page, Problem, Start, Stop
@@ -88,10 +90,13 @@ async def capabilities(op, args):
             "prepare": [
                 "preview_synthetic",
                 "preview_record_practice",
+                "inspect_data",
                 "preview_paste",
                 "review_data",
                 "save_data",
                 "check_dataset",
+                "preview_training_variants",
+                "save_training_variants",
                 "train_cpu_trial",
                 "preview_cpu_revision",
                 "save_cpu_revision",
@@ -230,9 +235,11 @@ READS = {
     "workspace": (data.WorkspacePage, data.workspace),
     "preview_synthetic": (SyntheticExamples, data.preview_synthetic),
     "preview_record_practice": (RecordPractice, data.preview_record_practice),
-    "preview_paste": (data.Paste, data.preview_paste),
+    "inspect_data": (intake.Export, intake.inspect_data),
+    "preview_paste": (intake.Paste, data.preview_paste),
     "review_data": (data.Review, data.review_data),
     "check_dataset": (data.Dataset, data.check_dataset),
+    "preview_training_variants": (variants.Preview, variants.preview_training_variants),
     "preview_improvement_draft": (drafts.Preview, drafts.preview_improvement_draft),
     "improvement_drafts": (improvement.DraftQuery, improvement.improvement_drafts),
     "preview_improvement": (improvement.Request, improvement.preview_improvement),
@@ -270,6 +277,7 @@ WRITES = {
     "start_serving": (Start, serving.start_serving),
     "start_inference": (Start, inference.start_inference),
     "save_data": (data.Save, data.save_data),
+    "save_training_variants": (variants.Approval, variants.save_training_variants),
     "train_cpu_trial": (data.CpuTrial, data.train_cpu_trial),
     "preview_cpu_revision": (revisions.Preview, revisions.preview_cpu_revision),
     "save_cpu_revision": (revisions.Approval, revisions.save_cpu_revision),
@@ -294,6 +302,7 @@ PRIVATE_TOOLS = frozenset(
         "next_step",
         "workspace",
         "preview_synthetic",
+        "inspect_data",
         "preview_paste",
         "review_data",
         "save_data",
@@ -388,7 +397,7 @@ async def call(op, name, arguments):
     except (ValueError, csv.Error, RecursionError):
         message = (
             "Check the pasted records and mapping."
-            if name == "preview_paste"
+            if name in {"preview_paste", "inspect_data"}
             else ("Input or operator data failed validation. Check the contract in Studio.")
         )
     except Exception:
@@ -444,6 +453,13 @@ def create_server(op):
                 "Choose a target with list_compute_targets, then call next_step. "
                 if len(op.targets) > 1
                 else "Start with next_step. "
+            )
+            + "For approved sanitized exports, use inspect_data then preview_paste with "
+            "clean=true. Show excluded records and the suggested method. "
+            + (
+                ""
+                if op.private_studio
+                else "For eligible SFT datasets, offer preview_training_variants. "
             )
             + "Keep compute_target fixed throughout a workflow. "
             "Never supply credentials. Show the exact preview and get user approval before "

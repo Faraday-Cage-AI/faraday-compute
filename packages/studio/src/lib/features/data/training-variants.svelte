@@ -31,14 +31,12 @@
     };
     let {
         source,
-        initial,
         reviewer,
         disabled,
         reviewing = $bindable(),
         useDataset,
     }: {
         source: DataArtifact;
-        initial: Recipe;
         reviewer: string;
         disabled: boolean;
         reviewing: boolean;
@@ -95,19 +93,19 @@
         if (selected.has(id)) selected.delete(id);
         else if (selected.size < capacity) selected.add(id);
     }
-    async function review(next: Recipe) {
+    async function review(next: Recipe | "auto") {
         if (disabled || pending || !studio.requireConnection()) return;
         const epoch = studio.epoch,
             dataset = source.id;
         pending = reviewing = true;
-        recipe = next;
+        if (next !== "auto") recipe = next;
         preview = null;
         selected.clear();
         offset = 0;
         error = "";
         try {
             const result = await studio.post<Preview>(api + "/preview", {
-                recipe,
+                recipe: next,
                 ...(limit === undefined ? {} : { limit }),
             });
             if (
@@ -119,7 +117,13 @@
                 return;
             if (
                 result.dataset !== dataset ||
-                result.recipe !== recipe ||
+                (next !== "auto" && result.recipe !== next) ||
+                ![
+                    "reservation-v1",
+                    "boundary-v1",
+                    "reference-v1",
+                    "format-v1",
+                ].includes(result.recipe) ||
                 result.training_rows !== source.counts?.train ||
                 !Array.isArray(result.variants) ||
                 result.max_additions < 0 ||
@@ -128,6 +132,7 @@
             )
                 throw new Error("Check the source dataset and preview again.");
             showInput = false;
+            recipe = result.recipe;
             preview = result;
         } catch (e) {
             if (alive && epoch === studio.epoch)
@@ -214,8 +219,8 @@
                     </span>
                 </h3>{/if}
             <p class="mt-0.5 text-xs text-muted-foreground">
-                Create variations from training rows. Your original data and
-                tests stay unchanged.
+                Suggest cases from training rows. Development and test sets stay
+                fixed.
             </p>
         </div>
         {#if !reviewing}
@@ -240,7 +245,7 @@
                         (!Number.isInteger(limit) ||
                             limit < 1 ||
                             limit > 1000))}
-                onclick={() => review(initial)}
+                onclick={() => review("auto")}
             >
                 Preview examples
             </Button>

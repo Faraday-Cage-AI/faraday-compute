@@ -55,18 +55,19 @@ def check_examples(body):
             raise ValueError("Resolve duplicate rows or conflicting answers before saving")
         numbers.add(item.row)
         prompts.add(normalize(item.prompt))
-        if item.rejected is not None and (
-            normalize(item.answer) == normalize(item.rejected)
-            or (
-                structured(item.answer)
-                and structured(item.rejected)
-                and encode(strict_json(item.answer)) == encode(strict_json(item.rejected))
-            )
-        ):
+        if item.rejected is not None and same_answer(item.answer, item.rejected):
             raise ValueError(f"Review row {item.row} for identical answers")
         for text in (item.prompt, item.answer, item.rejected or ""):
             if CONTROL.search(text) or CONTACT.search(text) or MARKER in text or redact(text)[1]:
                 raise ValueError(f"Review row {item.row} for private or unsupported content")
+
+
+def same_answer(answer, rejected):
+    return normalize(answer) == normalize(rejected) or (
+        structured(answer)
+        and structured(rejected)
+        and encode(strict_json(answer)) == encode(strict_json(rejected))
+    )
 
 
 def structured(text):
