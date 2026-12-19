@@ -151,40 +151,9 @@ def modal(folder, setup, summary, cuts=None):
 
 
 def stop_app(folder, env, summary):
-    app = summary["modal_app"]
-    if not re.fullmatch(r"ap-[a-zA-Z0-9]+", app):
-        raise ValueError("Invalid app identity")
-
-    def run(*args):
-        return subprocess.run(
-            [str(folder / "env/bin/modal"), "app", *args],
-            env=env,
-            timeout=18,
-            check=True,
-            capture_output=True,
-        ).stdout
-
-    requested = False
-    for _ in range(18):
-        apps = json.loads(run("list", "--json"))
-        for item in apps:
-            row = {k.lower().replace(" ", "_"): v for k, v in item.items()}
-            if row.get("app_id") != app:
-                continue
-            if row.get("description") != "faraday-inference-drill":
-                raise RuntimeError("App identity changed")
-            if row["state"] == "stopped" and int(row["tasks"]) == 0:
-                summary.update(modal_closed=True, modal_end=time.time())
-                return True
-            if not requested and row["state"] not in ("stopped", "stopping"):
-                requested = True
-                try:
-                    run("stop", "--yes", app)
-                except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
-                    # The server may already have accepted the request. Only poll from here.
-                    pass
-        time.sleep(2)
-    raise RuntimeError("Modal termination unconfirmed")
+    controller.release_modal(folder, env, summary["modal_app"], "faraday-inference-drill")
+    summary.update(modal_closed=True, modal_end=time.time())
+    return True
 
 
 def bootstrap(store, bucket, base, folder, expires):

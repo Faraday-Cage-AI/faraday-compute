@@ -12,7 +12,7 @@ import pytest
 
 with pytest.MonkeyPatch.context() as paths:
     paths.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    from deploy.aws.cloud import live
+    from deploy.aws.cloud import controller, live
     from deploy.qualification import continuation as ck
     from deploy.qualification import outage, replica, replica_pool
 
@@ -159,6 +159,77 @@ def test_app_stop_must_observe_zero_tasks(monkeypatch, tmp_path):
     monkeypatch.setattr(
         replica_pool, "time", SimpleNamespace(time=lambda: 20, sleep=lambda s: None)
     )
+    monkeypatch.setattr(controller.time, "sleep", lambda _: None)
     summary = dict(modal_app="ap-123")
     assert replica_pool.stop_app(tmp_path, {}, summary)
     assert summary["modal_closed"] and calls == ["list", "stop", "list", "list"]
+
+
+def test_stop_cannot_target_another_app(monkeypatch, tmp_path):
+    import json
+
+    queries = []
+
+    def check(command, **kw):
+        queries.append(command[2])
+        return SimpleNamespace(
+            stdout=json.dumps(
+                [dict(app_id="ap-ABC", description="another", tasks=1, state="deployed")]
+            )
+        )
+
+    monkeypatch.setattr(controller.subprocess, "run", check)
+    with pytest.raises(RuntimeError, match="identity changed"):
+        controller.release_modal(tmp_path, {}, "ap-ABC", "faraday-qualification")
+    assert queries == ["list"]
+
+
+@pytest.mark.parametrize("cause", ["ledger", "cancel", "error", "ok"])
+def test_external_training_always_confirms_release(monkeypatch, tmp_path, cause):
+    events = []
+
+    class Client:
+        returncode = None if cause in ("ledger", "cancel") else int(cause == "error")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            events.append("terminate")
+
+        def wait(self, timeout):
+            self.returncode = -15
+
+    def cancelled():
+        if cause == "ledger":
+            raise OSError("ledger unavailable")
+        return cause == "cancel"
+
+    def release(folder, env, app, expected):
+        events.append((app, expected))
+
+    (tmp_path / "app-id").write_text("ap-ABC")
+    monkeypatch.setattr(controller, "release_modal", release)
+    monkeypatch.setattr(controller.subprocess, "Popen", lambda *a, **kw: Client())
+    dispatch = SimpleNamespace(cancelled=cancelled)
+
+    def check():
+        controller.supervise_modal(dispatch, tmp_path, {}, "python", time.monotonic())
+
+    if cause == "ok":
+        check()
+    else:
+        with pytest.raises(
+            {"ledger": OSError, "cancel": controller.Cancelled, "error": controller.WorkerFailed}[
+                cause
+            ]
+        ):
+            check()
+    expected = ["terminate"] if cause in ("ledger", "cancel") else []
+    assert events == expected + [("ap-ABC", "faraday-qualification")]

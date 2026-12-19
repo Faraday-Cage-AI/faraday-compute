@@ -36,6 +36,7 @@ image = (
     cpu=4,
     memory=24576,
     timeout=1100,
+    retries=0,
     min_containers=0,
     max_containers=1,
     scaledown_window=2,
@@ -103,10 +104,12 @@ def receive(pieces):
     return bytes(output)
 
 
-def run_once(protocol):
+def run_once(protocol, *, on_start=None):
     if protocol not in gpu.SEEDS:
         raise ValueError("Unknown protocol")
     with app.run():
+        if on_start is not None:
+            on_start(app.app_id)
         chunks = worker.remote_gen(protocol, gpu.sha(Path(gpu.__file__)))
         raw = receive(iter(chunks))
     return raw, verify.verify(raw, protocol)
