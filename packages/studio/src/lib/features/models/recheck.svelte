@@ -145,7 +145,15 @@
     aria-label="Evaluation options"
 >
     {#if !scored}
-        <strong>No base score yet</strong>
+        <div class="flex flex-wrap items-baseline justify-between gap-1">
+            <strong>No base score yet</strong>
+            {#if model.evaluation?.total}
+                <span class="text-muted-foreground">
+                    Original checkpoint · {model.evaluation.passed} / {model
+                        .evaluation.total} correct
+                </span>
+            {/if}
+        </div>
     {/if}
     {#if session}
         <p>Wait for the active run to finish before starting a check.</p>
@@ -175,10 +183,17 @@
             Check the {name(q.target)} · ${q.max_serving_usd} maximum hold
         </strong>
         <p class="text-muted-foreground">
-            Up to {q.max_samples} test cases · {sessionDuration(
-                q.serving_seconds,
-            )} time limit. Includes {sessionDuration(q.cleanup_seconds)} for cleanup.
-            The GPU stops after grading.
+            {#if model.evaluation?.total && model.evaluation.total <= q.max_samples}
+                {model.evaluation.total} held-out {model.evaluation.total === 1
+                    ? "case"
+                    : "cases"}.
+            {:else}
+                Up to {q.max_samples} test cases.
+            {/if}
+            The GPU stops after grading or {sessionDuration(q.serving_seconds)},
+            whichever comes first. The hold covers an extra {sessionDuration(
+                q.cleanup_seconds,
+            )} for cleanup.
         </p>
         <div class="flex flex-wrap gap-2">
             <Button size="sm" disabled={busy} onclick={() => start(q)}>

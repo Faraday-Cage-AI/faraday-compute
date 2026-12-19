@@ -142,8 +142,8 @@
             disabled={!choices.length}
             onchange={(e) =>
                 first
-                    ? compare(e.currentTarget.value, candidate)
-                    : compare(baseline, e.currentTarget.value)}
+                    ? compare(e.currentTarget.value, candidate, latest)
+                    : compare(baseline, e.currentTarget.value, latest)}
         >
             <NativeSelect.Option value="">Select a model</NativeSelect.Option>
             {#each choices as model (model.id)}

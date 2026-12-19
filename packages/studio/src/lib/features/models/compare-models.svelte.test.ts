@@ -297,6 +297,9 @@ it("shows an absent score and requires a separate confirmation of the exact hold
     await expect
         .element(page.getByText("$1.136250 maximum hold", { exact: false }))
         .toBeVisible();
+    await expect
+        .element(page.getByText(/4 held-out cases.*extra 30m 00s/s))
+        .toBeVisible();
     await page.getByRole("button", { name: "Cancel" }).click();
     expect(writesOf(h.calls)).toHaveLength(0);
     await checkButton.click();
@@ -336,5 +339,40 @@ it("explains an unavailable worker without showing a paid action", async () => {
         )
         .toBeVisible();
     await expect.element(checkButton).not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("keeps latest scores selected when changing the checkpoint against its base", async () => {
+    const other = {
+        ...checkpoint,
+        id: c.id,
+        name: c.name,
+        model_sha256: c.model_sha256,
+    };
+    const next = `${root}/${other.id}/compare/base?latest=true`;
+    const h = show((url) => {
+        if (url === root + "?kind=causal-lm&limit=50")
+            return response(200, {
+                items: [checkpoint, other],
+                errors: [],
+                filters: { kind: "causal-lm" },
+                next_cursor: null,
+            });
+        if (url === basePath) return response(200, baseReply(true));
+        if (url === next)
+            return response(200, {
+                ...baseReply(false),
+                run_id: other.id,
+                checkpoint_sha256: other.model_sha256,
+            });
+        return undefined;
+    });
+    await selectBase();
+    await expect.element(page.getByText("+25 pp")).toBeVisible();
+    await page
+        .getByRole("combobox", { name: "Checkpoint" })
+        .selectOptions(other.id);
+    await expect.element(page.getByText("No base score yet")).toBeVisible();
+    expect(h.calls.at(-1)?.path).toBe(next);
     expect(writesOf(h.calls)).toHaveLength(0);
 });
