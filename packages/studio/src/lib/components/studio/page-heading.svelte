@@ -18,7 +18,7 @@
 
 {#if description || actions}
     <div
-        class="flex flex-wrap items-center justify-between gap-x-6 gap-y-4 pb-2 sm:pb-4"
+        class="flex flex-wrap items-center justify-between gap-x-6 gap-y-4 pb-1 sm:pb-2"
     >
         <div class="min-w-0 flex-1 basis-[15rem]">
             <h1 class="studio-title">{title}</h1>
@@ -44,7 +44,7 @@
     .studio-actions :global([data-slot="button"]),
     .studio-actions :global(a),
     .studio-actions :global([data-slot="dropdown-menu-trigger"]) {
-        min-height: 2.5rem;
+        min-height: 2.65rem;
         padding-inline: 1rem;
         border-radius: 0.68rem;
     }
@@ -52,7 +52,8 @@
         .studio-actions :global([data-slot="button"]),
         .studio-actions :global(a),
         .studio-actions :global([data-slot="dropdown-menu-trigger"]) {
-            padding-inline: 0.78rem;
+            min-height: 2.85rem;
+            padding-inline: 0.72rem;
         }
     }
 </style>

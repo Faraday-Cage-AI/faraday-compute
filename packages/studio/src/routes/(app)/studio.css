@@ -1,18 +1,37 @@
+@import "@fontsource-variable/inter/standard.css";
+
 /* Keep the workspace still during polling. Only newly opened surfaces enter. */
 :root {
-    --background: #fafaf7;
-    --foreground: #1b1d1b;
-    --muted: #f2f3ef;
-    --muted-foreground: #595c5a;
-    --border: #e0e1db;
-    --input: #d6d8d3;
-    --sidebar: #f2f3ee;
-    --sidebar-accent: #e9eae5;
+    --background: #fafaf9;
+    --foreground: #1d1d1f;
+    --muted: #f3f3f2;
+    --muted-foreground: #606269;
+    --border: #e2e3e4;
+    --input: #d6d8dc;
+    --sidebar: #f3f3f2;
+    --sidebar-accent: #e9e9e9;
     --sidebar-border: var(--border);
     --studio-ease: cubic-bezier(0.2, 0.8, 0.25, 1);
-    --studio-lift: 5px;
-    --studio-scale: 0.987;
-    --studio-enter: 210ms;
+    --studio-lift: 3px;
+    --studio-scale: 0.982;
+    --studio-enter: 190ms;
+}
+/* Only the app uses this face. Keep code, keyboard shortcuts and the preview independent. */
+body {
+    font-family: "Inter Variable", var(--font-sans);
+    font-optical-sizing: auto;
+    letter-spacing: -0.012em;
+}
+:where(pre, code, kbd, .font-mono) {
+    letter-spacing: normal;
+}
+[data-slot="card-title"] {
+    font-weight: 575;
+    letter-spacing: -0.018em;
+}
+[data-slot="sidebar-menu-badge"] {
+    top: 50%;
+    translate: 0 -50%;
 }
 @media (prefers-reduced-motion: reduce) {
     :root {
@@ -25,7 +44,7 @@
 
 @keyframes studio-enter {
     from {
-        opacity: 0.4;
+        opacity: 0.64;
         transform: translateY(var(--studio-lift));
     }
 }
@@ -83,12 +102,17 @@ section[aria-label="Upload and train"] > h2 {
 }
 [data-slot="sidebar-menu-button"] {
     transition:
+        box-shadow 150ms ease,
         background-color 150ms ease,
         color 150ms ease,
         padding var(--studio-enter) var(--studio-ease);
 }
 [data-slot="sidebar-menu-button"] svg {
     transition: color 160ms ease;
+}
+[data-slot="tabs-list"][data-variant="line"] [data-slot="tabs-trigger"] {
+    min-height: 2.4rem;
+    transition-property: color, background-color, box-shadow;
 }
 [data-slot="tabs-list"][data-variant="line"] [data-slot="tabs-trigger"]::after {
     background: var(--primary);
@@ -111,6 +135,20 @@ section[aria-label="Upload and train"] > h2 {
 [data-slot="button"]:disabled,
 [data-slot="tabs-trigger"]:disabled {
     cursor: default;
+}
+@media (prefers-reduced-motion: no-preference) {
+    [data-slot="button"]:not([aria-haspopup]) {
+        transition-property:
+            color, background-color, border-color, box-shadow, scale;
+    }
+    [data-slot="button"]:not(
+            [aria-haspopup],
+            :disabled,
+            [aria-disabled="true"]
+        ):active {
+        scale: 0.975;
+        transition-duration: 70ms;
+    }
 }
 @media (hover: hover) {
     [data-slot="table-row"]:has(a, button):hover {
@@ -141,13 +179,22 @@ section[aria-label="Upload and train"] > h2 {
 @layer components {
     .studio-title {
         animation: none; /* Its page already enters as a unit. */
-        font-family: var(--font-serif);
-        font-size: clamp(2.2rem, 1.6rem + 1.65vw, 3.1rem);
-        font-weight: 400;
-        line-height: 1.1;
-        letter-spacing: -0.035em;
+        font-family: inherit;
+        font-size: clamp(2rem, 1.65rem + 1.2vw, 2.65rem);
+        font-weight: 585;
+        line-height: 1.14;
+        letter-spacing: -0.021em;
         text-wrap: balance;
     }
+}
+
+/* Keep the overview's larger display line a little lighter than page titles. */
+.studio-title:has(em) {
+    font-weight: 520;
+}
+.studio-title em {
+    font-family: var(--font-serif);
+    font-weight: 400;
 }
 
 /* A sidebar or a dialog can leave a table with phone-sized space on a wide screen. */

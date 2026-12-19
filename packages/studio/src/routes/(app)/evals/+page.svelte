@@ -159,35 +159,53 @@
         class="gap-3"
     >
         <div
-            class="flex flex-wrap items-center justify-between gap-3 border-b max-sm:pb-2"
+            class="@container flex flex-wrap items-center justify-between gap-3 border-b"
         >
-            <Tabs.List variant="line" aria-label="Evaluation views">
+            <Tabs.List
+                variant="line"
+                aria-label="Evaluation views"
+                class="@max-[61rem]:w-full"
+            >
                 <Tabs.Trigger value="workflows">
-                    Workflow runs
-                    <Badge variant="secondary" class="max-sm:sr-only">
+                    <span class="@max-[44rem]:sr-only">Workflow runs</span><span
+                        aria-hidden="true"
+                        class="@min-[44rem]:hidden"
+                    >
+                        Workflows
+                    </span>
+                    <Badge variant="secondary" class="@max-[30rem]:sr-only">
                         {studio.environmentReports.length}
                     </Badge>
                 </Tabs.Trigger>
                 <Tabs.Trigger value="datasets">
                     Datasets
-                    <Badge variant="secondary" class="max-sm:sr-only">
+                    <Badge variant="secondary" class="@max-[30rem]:sr-only">
                         {datasets.length}
                     </Badge>
                 </Tabs.Trigger>
                 <Tabs.Trigger value="models">
-                    Model comparisons
-                    <Badge variant="secondary" class="max-sm:sr-only">
+                    <span class="@max-[44rem]:sr-only">
+                        Model comparisons
+                    </span><span aria-hidden="true" class="@min-[44rem]:hidden">
+                        Models
+                    </span>
+                    <Badge variant="secondary" class="@max-[30rem]:sr-only">
                         {studio.reports.length}
                     </Badge>
                 </Tabs.Trigger>
                 <Tabs.Trigger value="plans">
-                    Job plans
-                    <Badge variant="secondary" class="max-sm:sr-only">
+                    <span class="@max-[44rem]:sr-only">Job plans</span><span
+                        aria-hidden="true"
+                        class="@min-[44rem]:hidden"
+                    >
+                        Plans
+                    </span>
+                    <Badge variant="secondary" class="@max-[30rem]:sr-only">
                         {evaluationPlans.length}
                     </Badge>
                 </Tabs.Trigger>
             </Tabs.List>
-            <div class="w-full sm:w-64">
+            <div class="w-full pb-2 @min-[61rem]:w-64 @min-[61rem]:pb-0">
                 <FilterInput
                     placeholder={tab === "plans"
                         ? "Search plans"

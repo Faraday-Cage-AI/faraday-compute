@@ -24,7 +24,9 @@
             height="36"
             alt="Faraday"
         />
-        <h1 class="font-serif text-4xl tracking-tight text-balance">{title}</h1>
+        <h1 class="text-4xl font-semibold tracking-tight text-balance">
+            {title}
+        </h1>
         <div class="flex flex-wrap justify-center gap-2">
             {#if !missing}
                 <!-- A failed dynamic import can stay rejected for the life of this document. -->

@@ -58,6 +58,7 @@
         "vitest-browser-svelte": "^3.1.0"
     },
     "dependencies": {
+        "@fontsource-variable/inter": "5.3.2",
         "@zip.js/zip.js": "2.27.0",
         "papaparse": "5.7.1",
         "unicode-case-folding": "2.1.0"

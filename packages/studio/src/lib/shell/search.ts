@@ -112,12 +112,33 @@ export function searchWorkspace(
             type: "Lesson set",
         });
     }
-    const needle = query.toLowerCase();
+    const needle = query.trim().toLowerCase();
     return results
         .filter(
             (item) =>
                 item.id &&
                 `${item.name} ${item.id}`.toLowerCase().includes(needle),
         )
-        .slice(0, searchLimit);
+        .slice(0, searchLimit)
+        .map(displayResult);
+}
+
+// Retain the full identifier for matching and opening a record. Only the label changes.
+const generatedName =
+    /^(?:[a-z][\w.-]*?[-:.])?([a-f0-9]{16,}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/i;
+const fallback = {
+    plan: "Plan",
+    artifact: "Data file",
+    correction: "Correction",
+    capability: "Lesson set",
+};
+
+function displayResult(item: SearchResult): SearchResult {
+    if (item.action === "page" || item.id !== item.name) return item;
+    const match = generatedName.exec(item.name.trim());
+    if (!match) return item;
+    return {
+        ...item,
+        name: fallback[item.action] + " · " + match[1].slice(-6).toUpperCase(),
+    };
 }

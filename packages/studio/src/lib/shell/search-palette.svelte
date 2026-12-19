@@ -1,4 +1,11 @@
 <script lang="ts">
+    import { tick } from "svelte";
+    import ArrowRight from "@lucide/svelte/icons/arrow-right";
+    import CornerDownLeft from "@lucide/svelte/icons/corner-down-left";
+    import Terminal from "@lucide/svelte/icons/terminal";
+    import File from "@lucide/svelte/icons/file-text";
+    import { pageForRoute } from "#lib/navigation.ts";
+    import { pageIcons } from "./page-icons.ts";
     import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
     import {
         matchingTasks,
@@ -22,6 +29,22 @@
     let open = $state(false);
     let query = $state("");
     let launcher: McpLauncher;
+    let input: HTMLInputElement | null = $state(null);
+
+    async function setQuery(value: string) {
+        query = value;
+        await tick();
+        input?.focus();
+    }
+
+    function iconFor(item: SearchResult) {
+        const page = item.route && pageForRoute(item.route);
+        if (page) return pageIcons[page.id];
+        if (item.action === "artifact") return pageIcons.data;
+        if (item.action === "correction") return pageIcons.reviews;
+        return File;
+    }
+
     const shortcuts = $derived(
         open
             ? matchingTasks(query).filter(
@@ -127,24 +150,53 @@
 
 <McpLauncher palette bind:this={launcher} />
 
+{#snippet enterHint()}
+    <Command.Shortcut
+        aria-hidden="true"
+        class="invisible group-data-selected/command-item:visible"
+    >
+        <CornerDownLeft class="size-4" />
+    </Command.Shortcut>
+{/snippet}
+
 <Dialog.Root bind:open onOpenChangeComplete={closed}>
-    <Dialog.Content class="top-[15%] translate-y-0 gap-3 p-4 sm:max-w-lg">
-        <Dialog.Header>
+    <Dialog.Content
+        class="top-[min(12dvh,7rem)] flex max-h-[85dvh] translate-y-0 flex-col gap-0 overflow-hidden rounded-2xl p-0 sm:max-w-xl"
+    >
+        <Dialog.Header class="sr-only">
             <Dialog.Title>Search workspace</Dialog.Title>
-            <Dialog.Description class="sr-only">
+            <Dialog.Description>
                 Find pages and loaded records by name or ID.
             </Dialog.Description>
         </Dialog.Header>
-        <Command.Root shouldFilter={false} class="p-0">
-            <Command.Input
-                bind:value={query}
-                placeholder="Search names and IDs…"
-                aria-label="Search names and IDs"
-                aria-controls={listId}
-                autocomplete="off"
-            />
+        <Command.Root shouldFilter={false} class="h-auto min-h-0 p-0">
+            <div
+                class="flex shrink-0 items-center border-b pr-14 pl-3 transition-colors focus-within:border-primary/40"
+            >
+                <Command.Input
+                    bind:ref={input}
+                    bind:value={query}
+                    placeholder="Search names and IDs…"
+                    aria-label="Search names and IDs"
+                    aria-controls={listId}
+                    autocomplete="off"
+                />
+                {#if query}
+                    <button
+                        type="button"
+                        class="cursor-pointer rounded-md px-2 py-2 text-sm text-primary hover:bg-muted focus-visible:ring-2"
+                        aria-label="Clear search"
+                        onclick={() => setQuery("")}
+                    >
+                        Clear
+                    </button>
+                {/if}
+            </div>
             <!-- The list has no viewport, so bits-ui leaves aria-controls to the caller. -->
-            <Command.List id={listId} class="max-h-[min(24rem,60svh)]">
+            <Command.List
+                id={listId}
+                class="max-h-[min(33rem,62dvh)] min-h-0 p-1.5"
+            >
                 {#if shortcuts.length}
                     <Command.Group heading="Faraday MCP">
                         {#each shortcuts as goal (goal)}
@@ -152,12 +204,14 @@
                                 value={"mcp:" + goal}
                                 onSelect={() => selectTask(goal)}
                             >
+                                <Terminal
+                                    aria-hidden="true"
+                                    class="size-4.5 text-muted-foreground"
+                                />
                                 <span class="min-w-0 flex-1 truncate">
                                     {tasks[goal][0]}
                                 </span>
-                                <span class="text-xs text-muted-foreground">
-                                    MCP
-                                </span>
+                                {@render enterHint()}
                             </Command.Item>
                         {/each}
                     </Command.Group>
@@ -165,36 +219,52 @@
                 {#each groups as group (group.action)}
                     <Command.Group heading={group.heading}>
                         {#each group.items as item (`${item.action}:${item.kind ?? ""}:${item.id}`)}
+                            {@const Icon = iconFor(item)}
                             <Command.Item
                                 value={`${item.action}:${item.kind ?? ""}:${item.id}`}
                                 onSelect={() => select(item)}
                             >
+                                <Icon
+                                    aria-hidden="true"
+                                    class="size-4.5 text-muted-foreground"
+                                />
                                 <span class="min-w-0 flex-1 truncate">
                                     {item.name}
                                 </span>
-                                <span
-                                    class="shrink-0 text-xs text-muted-foreground"
-                                >
-                                    {item.type}
-                                </span>
+                                {#if item.action !== "page"}
+                                    <span
+                                        class="max-w-[35%] truncate text-xs text-muted-foreground"
+                                    >
+                                        {item.type}
+                                    </span>
+                                {/if}
+                                {@render enterHint()}
                             </Command.Item>
                         {/each}
                     </Command.Group>
                 {/each}
             </Command.List>
-            <!-- Outside the listbox, which may only own groups and options. -->
             {#if results.length === 0 && !shortcuts.length}
                 <Command.Empty forceMount class="text-muted-foreground">
                     No matching records.
                 </Command.Empty>
             {/if}
         </Command.Root>
-        {#if !query}
-            <p class="border-t pt-2 text-xs text-muted-foreground">
-                Type <kbd class="rounded bg-muted px-1 py-0.5 text-foreground">
-                    MCP
-                </kbd> for training, inference and evaluation tasks.
-            </p>
-        {/if}
+        <div
+            class="flex shrink-0 items-center justify-between gap-2 border-t bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground"
+        >
+            <button
+                class="inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-lg px-2 font-medium text-foreground hover:bg-muted focus-visible:ring-2"
+                type="button"
+                onclick={() => setQuery(shortcuts.length ? "" : "MCP ")}
+            >
+                <Terminal class="size-4" aria-hidden="true" />
+                {shortcuts.length ? "All results" : "MCP tasks"}
+                <ArrowRight class="size-3.5" aria-hidden="true" />
+            </button>
+            <span class="mr-2 hidden gap-3 sm:flex" aria-hidden="true">
+                <span>↑ ↓&nbsp; Navigate</span><span>↵&nbsp; Open</span>
+            </span>
+        </div>
     </Dialog.Content>
 </Dialog.Root>
