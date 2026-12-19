@@ -475,3 +475,39 @@ def test_shadeform_disconnected_cleanup_and_lost_ack(monkeypatch):
     with pytest.raises(RuntimeError, match="unconfirmed"):
         controller.release_shade(lambda: [item], delete, "expected", "ours")
     assert actions == ["stop"]
+
+
+@pytest.mark.parametrize("during_send", [True, False])
+def test_expiry_without_monitor_scheduling(during_send):
+    from deploy.aws.cloud import leases
+
+    p = make_pool(1)
+    now = [p.clock()]
+    p.clock = lambda: now[0]
+    sent = []
+
+    def send(name, key, _, timeout):
+        sent.append(name)
+        assert timeout <= 10
+        now[0] += 10
+        return key
+
+    with leases.Leases(p, {n: lambda: True for n in p.rows}, idle_s=5, maximum_s=10) as h:
+        if not during_send:
+            now[0] += 5
+        with pytest.raises(live.NoCapacity):
+            request(p, "a", send, ttl=30)
+    assert h.released == set(p.rows)
+    assert p.failures == dict.fromkeys(p.rows, "Expired" if during_send else "Idle")
+    assert sent == (["aws"] if during_send else [])
+
+
+def test_detect_per_client_stalls_even_after_one_reply():
+    from deploy.qualification.blackout import client_gaps
+
+    rows = [(0, 0, t, "modal", 1) for t in range(1, 9)]
+    rows.append((1, 0, 1, "modal", 1))
+    with pytest.raises(RuntimeError, match="stalled"):
+        client_gaps(rows, 2, 0, 9, 4)
+    rows.extend((1, 0, t, "modal", 1) for t in (4, 8))
+    assert client_gaps(rows, 2, 0, 9, 4) == [1000, 4000]

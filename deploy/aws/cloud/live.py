@@ -333,13 +333,30 @@ class ConcurrentPool(WarmPool):
         self.busy = set()
         self.waiting = []
         self.last_used = dict.fromkeys(self.rows, self.clock())
+        self.expires_at = math.inf
+        self.idle_s = math.inf
+
+    def expire_locked(self, now):
+        """Fence both admission and replies even when the cleanup thread is delayed."""
+        for name in self.rows:
+            if name in self.failures:
+                continue
+            if now >= self.expires_at:
+                self.failures[name] = "Expired"
+            elif name not in self.busy and now >= self.last_used[name] + self.idle_s:
+                self.failures[name] = "Idle"
+            else:
+                continue
+            self.ready.notify_all()
 
     def _lease(self, key, deadline):
         with self.ready:
             self.waiting.append(key)
             try:
                 while True:
-                    remaining = deadline - self.clock()
+                    now = self.clock()
+                    self.expire_locked(now)
+                    remaining = min(deadline, self.expires_at) - now
                     rows = self.rank()
                     if not rows or remaining <= 0:
                         raise NoCapacity("No worker before deadline")
@@ -390,10 +407,12 @@ class ConcurrentPool(WarmPool):
                         failure = "Integrity"
                         raise BadReply(provider)
                     with self.ready:
+                        now = self.clock()
+                        self.expire_locked(now)
                         if provider in self.failures:
                             # Withdrawal and result acceptance serialize on the same lock.
                             continue
-                        if self.clock() >= deadline:
+                        if now >= deadline:
                             failure = "Deadline"
                             raise NoCapacity("Late verification")
                         failure = None

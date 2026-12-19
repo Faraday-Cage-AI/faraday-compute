@@ -9,8 +9,24 @@ import time
 import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from itertools import pairwise
 
 from deploy.aws.cloud import leases, live
+
+
+def client_gaps(segment, clients, began, ended, limit):
+    """Measure silence up to the first reply, between replies and up to the end."""
+    times = [[began] for _ in range(clients)]
+    for idx, _, finished, _, _ in segment:
+        times[idx].append(finished)
+    gaps = []
+    for replies in times:
+        replies.append(ended)
+        worst = max(b - a for a, b in pairwise(replies))
+        if worst > limit:
+            raise RuntimeError("Client stalled during degraded service")
+        gaps.append(round(1000 * worst, 2))
+    return gaps
 
 
 def run(
@@ -116,8 +132,11 @@ def run(
                     healthy()
                     time.sleep(min(0.1, seconds / 5))
                 with lock:
+                    ended = clock()
                     segment = [v for v in records.values() if v[1] >= began]
+                    gaps = []
                     if pos < 2:
+                        gaps = client_gaps(segment, clients, began, ended, min(ttl, seconds / 2))
                         if {v[0] for v in segment} != set(range(clients)) or refused != initial:
                             raise RuntimeError("Insufficient continuous service")
                         if {v[3] for v in segment} != set(order[pos + 1 :]):
@@ -129,7 +148,8 @@ def run(
                     outages.append(
                         dict(
                             removed=name,
-                            seconds=round(clock() - began, 3),
+                            seconds=round(ended - began, 3),
+                            longest_gap_ms_by_client=gaps,
                             completed=len(segment),
                             refused=refused - initial,
                             served_by=dict(Counter(v[3] for v in segment)),

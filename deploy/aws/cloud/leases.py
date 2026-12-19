@@ -47,15 +47,12 @@ class Leases:
         with pool.ready:
             while name not in pool.failures:
                 now = pool.clock()
-                if now >= self.deadline:
-                    self._retire_locked(name, "Expired")
+                pool.expire_locked(now)
+                if name in pool.failures:
                     break
                 until = self.deadline
                 if name not in pool.busy:
                     until = min(until, pool.last_used[name] + self.idle)
-                    if now >= until:
-                        self._retire_locked(name, "Idle")
-                        break
                 pool.ready.wait(until - now)
         # A provider outage must not prevent cleanup or inference on any peer.
         delay = self.retry
@@ -77,8 +74,11 @@ class Leases:
         self.pool.ready.notify_all()
 
     def __enter__(self):
-        if self.workers:
-            raise RuntimeError("Cannot reuse retired workers")
+        with self.pool.ready:
+            if self.workers or self.pool.expires_at != float("inf") or self.pool.active:
+                raise RuntimeError("Cannot reuse active or retired workers")
+            self.pool.expires_at = self.deadline
+            self.pool.idle_s = self.idle
         for name in self.release:
             worker = threading.Thread(target=self._monitor, args=(name,), daemon=True)
             worker.start()
