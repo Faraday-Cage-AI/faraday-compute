@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .managed_files import read_file
+from .managed_sagemaker_contracts import check_run
 from .model_snapshot import inspect_model, plain_path, regular_digest
 from .source_data import encode, sha
 from .store import Conflict
@@ -129,9 +130,11 @@ class SageMakerStorage:
         return f"s3://{self.aws.bucket}/{key}"
 
     def prefix(self, run):
+        check_run(self.backend, run)
         return f"{self.aws.prefix}/{run['tenant']}/runs/{run['id']}"
 
     def model_prefix(self, run):
+        check_run(self.backend, run)
         return f"{self.aws.prefix}/{run['tenant']}/models/{run['model']['sha256']}/"
 
     def channels(self, run):
@@ -199,7 +202,13 @@ class SageMakerStorage:
                 record(root / name, channels[channel] + name, item["sha256"], item["bytes"])
         return {"kind": "Inputs", "run_id": run["id"], "role": "training", "files": entries}
 
+    def _check_key(self, key):
+        root = f"{self.aws.prefix}/{self.runs.profile.tenant}/"
+        if not key.startswith(root) or any(part in ("", ".", "..") for part in key.split("/")):
+            raise Conflict("AWS upload is outside this workspace")
+
     def upload(self, path, key, digest, size):
+        self._check_key(key)
         client = self.backend.client("s3")
         target = {"Bucket": self.aws.bucket, "Key": key, "ExpectedBucketOwner": self.aws.account_id}
         checksum = base64.b64encode(bytes.fromhex(digest)).decode()
@@ -269,6 +278,9 @@ class SageMakerStorage:
             body.close()
 
     def ensure_inputs(self, contract):
+        # Reject the whole manifest before staging even its first object.
+        for item in contract["files"]:
+            self._check_key(item["key"])
         for item in contract["files"]:
             self.upload(plain_path(Path(item["path"])), item["key"], item["sha256"], item["bytes"])
         return {
@@ -371,6 +383,8 @@ class SageMakerStorage:
     def checked_output(self, run, source, digest, size, etag):
         if not self.aws.use_training_archive or not 0 < size <= self.aws.max_artifact_bytes:
             raise Conflict("Direct serving is outside the profile limits")
+        check_run(self.backend, run)
+        check_run(self.backend, {"tenant": run["tenant"], "id": source})
         key = training_output_key(self.aws, run["tenant"], source)
         try:
             head = self.backend.client("s3").head_object(
