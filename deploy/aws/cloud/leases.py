@@ -1,5 +1,6 @@
 """Expire warm workers even with no new traffic. Provider hard limits still apply."""
 
+import math
 import threading
 
 from . import live
@@ -29,7 +30,12 @@ class Leases:
         self.pool = pool
         self.release = dict(release)
         self.idle = idle_s
-        self.deadline = pool.clock() + maximum_s
+        start = pool.clock()
+        self.deadline = start + maximum_s
+        # Adding a duration can round the absolute deadline up. Keep the
+        # monitor, admission and transport on the same bounded deadline.
+        if self.deadline - start > maximum_s:
+            self.deadline = math.nextafter(self.deadline, -math.inf)
         self.retry = retry_s
         self.drain = drain_s
         self.released = set()
