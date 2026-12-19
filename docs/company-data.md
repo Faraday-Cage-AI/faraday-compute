@@ -186,6 +186,14 @@ These exercises measure structured order reading and plan arithmetic. The origin
 ERP-Bench score requires an agent operating Odoo and the benchmark's own verifier.
 Studio never starts Odoo or runs uploaded scripts.
 
+## Review where an upload is used
+
+Open **Data → Datasets** and select the original dataset. Under **Data permissions & sources**, choose **Review source use**. Open an active run to inspect it, or choose **Download report** to keep a JSON copy. Studio checks again when you open the withdrawal confirmation. An incomplete scan never prevents you from withdrawing approval.
+
+An operator can request the same report with `GET /v1/data/datasets/{dataset_id}/impact`. It links the exact source snapshot to prepared datasets, generated variants, retained evaluation environments, managed training runs, checkpoint digests and serving sessions. It includes the declared approver, run submitters and the first withdrawal decision. Approval does not establish legal ownership. A null retention date means Studio has no scheduled deletion for this upload.
+
+Studio records file authorizations from this release onward. These include requests for data, adapters and model weights. They do not confirm a completed transfer. Review earlier downloads, backups and external copies separately. Keep the report private because it contains project names, operator identities and internal IDs.
+
 ## Withdraw approval for a reviewed upload
 
 In Studio, open the original dataset under **Data → Datasets**. Expand **Data permissions & sources**, choose **Withdraw upload approval** and confirm. The confirmation applies to that exact source snapshot in this workspace, including versions with added training rows and evaluation environments built from it.

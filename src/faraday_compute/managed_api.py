@@ -19,6 +19,7 @@ from .managed_models import (
 )
 from .managed_serving import SavedServing
 from .model_snapshot import plain_path
+from .store import record_download
 
 
 def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
@@ -121,23 +122,23 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
         return call(runs.export_adapter, identifier.hex)[0]
 
     @router.get("/{identifier}/adapter/{filename}")
-    def adapter_file(identifier: UUID, filename: str):
+    def adapter_file(identifier: UUID, filename: str, request: Request):
         if filename not in ("adapter_config.json", "adapter_model.safetensors"):
             raise HTTPException(404, "Adapter file not found")
         manifest, folder = call(runs.export_adapter, identifier.hex)
-        return download(identifier, filename, folder, manifest["adapter"]["files"])
+        return download(request, identifier, filename, folder, manifest["adapter"]["files"])
 
     @router.get("/{identifier}/files/{filename:path}")
-    def weights(identifier: UUID, filename: str):
+    def weights(identifier: UUID, filename: str, request: Request):
         manifest, folder = call(runs.export, identifier.hex)
         allowed = {
             f"{prefix}/{name}": info
             for prefix, key in (("merged", "model"), ("adapter", "adapter"))
             for name, info in manifest[key]["files"].items()
         }
-        return download(identifier, filename, folder, allowed)
+        return download(request, identifier, filename, folder, allowed)
 
-    def download(identifier, filename, folder, allowed):
+    def download(request, identifier, filename, folder, allowed):
         if filename not in allowed:
             raise HTTPException(404, "Model file not found")
         path = plain_path(folder / filename)
@@ -153,7 +154,12 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
             if digest != expected["sha256"] or before.st_mtime_ns != after.st_mtime_ns:
                 raise ValueError("Exported model file changed")
             stream.seek(0)
-            runs.artifact_access(runs.journal.get(identifier.hex))
+            with runs.store.connection() as db:
+                db.execute("BEGIN IMMEDIATE")
+                runs.artifact_access(runs.journal.get(identifier.hex, db), db=db)
+                record_download(
+                    db, runs.settings.tenant, "models", identifier.hex, filename, actor(request)
+                )
         except BaseException:
             stream.close()
             raise

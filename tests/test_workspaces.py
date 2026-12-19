@@ -75,6 +75,9 @@ def test_workspace_lifecycle_and_isolated_readback(access, model):
         assert api.post(join, headers=other).status_code == 403
         assert api.get(target + "/plans", headers=other).json()[0]["id"] == plan.json()["id"]
         assert api.post(ROOT, headers=other, json={"name": "No"}).status_code == 403
+        impact = target + "/data/datasets/" + "a" * 64 + "/impact"
+        assert api.get(impact, headers=other).status_code == 403
+        assert api.get(impact, headers=owner).status_code == 404
         blocked = api.post(target + "/data/demo", headers=other)
         assert blocked.status_code == 403 and "X-Faraday-Authentication" not in blocked.headers
         assert api.post(controls + "/invitations", headers=other, json=body).status_code == 403
