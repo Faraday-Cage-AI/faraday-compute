@@ -251,3 +251,88 @@ def comparison(record, *, now=None):
         options=options,
         recovery_seconds=record["gaps"],
     )
+
+
+class ConcurrentPool(WarmPool):
+    """Bounded FIFO admission. Only one exchange can own each replica's transport.
+
+    The caller owns durable request IDs. Keep a key reserved across all fallback
+    attempts. Slow or failed replicas cannot stall unrelated healthy transports.
+    """
+
+    def __init__(self, policy, measurements, *, limit=16, **kwargs):
+        super().__init__(policy, measurements, **kwargs)
+        if type(limit) is not int or not 1 <= limit <= 1024:
+            raise ValueError("Invalid queue bound")
+        self.limit = limit
+        self.ready = threading.Condition(self.lock)
+        self.active = set()
+        self.busy = set()
+        self.waiting = []
+
+    def _lease(self, key, deadline):
+        with self.ready:
+            self.waiting.append(key)
+            try:
+                while True:
+                    remaining = deadline - self.clock()
+                    rows = self.rank()
+                    if not rows or remaining <= 0:
+                        raise NoCapacity("No worker before deadline")
+                    if self.waiting[0] == key:
+                        for row in rows:
+                            if row.provider not in self.busy:
+                                self.busy.add(row.provider)
+                                return row, remaining, len(rows)
+                    if not self.ready.wait(remaining):
+                        raise NoCapacity("Admission timeout")
+            finally:
+                self.waiting.remove(key)
+                self.ready.notify_all()
+
+    def dispatch(self, request_id, indices, send, *, deadline, verify, attempt_s=None):
+        indices = tuple(indices)
+        if (
+            not isinstance(request_id, str)
+            or not request_id
+            or not positive(deadline)
+            or len(indices) != self.policy.batch_size
+            or (attempt_s is not None and not positive(attempt_s))
+        ):
+            raise ValueError("Invalid request")
+        with self.ready:
+            if request_id in self.active or len(self.active) >= self.limit:
+                raise NoCapacity("Duplicate or queue full")
+            self.active.add(request_id)
+        attempted = []
+        try:
+            while True:
+                row, remaining, count = self._lease(request_id, deadline)
+                provider = row.provider
+                attempted.append(provider)
+                failure = "Unconfirmed"
+                try:
+                    if attempt_s is not None and count > 1:
+                        remaining = min(remaining, attempt_s)
+                    try:
+                        answer = send(provider, request_id, indices, remaining)
+                    except (Unavailable, TimeoutError) as exc:
+                        failure = type(exc).__name__
+                        continue
+                    if self.clock() >= deadline:
+                        failure = "Deadline"
+                        raise NoCapacity("Late response")
+                    if not verify(row, answer, request_id, indices):
+                        failure = "Integrity"
+                        raise BadReply(provider)
+                    failure = None
+                    return row, answer, attempted
+                finally:
+                    with self.ready:
+                        if failure:
+                            self.failures[provider] = failure
+                        self.busy.remove(provider)
+                        self.ready.notify_all()
+        finally:
+            with self.ready:
+                self.active.remove(request_id)

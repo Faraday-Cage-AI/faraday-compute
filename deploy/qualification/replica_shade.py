@@ -46,8 +46,8 @@ class Inbox:
             with self.conn.getresponse() as response:
                 if response.status != 200:
                     raise ValueError("Unreadable request")
-                data = response.read(4097)
-                if len(data) > 4096:
+                data = response.read(1024 * 1024 + 1)
+                if len(data) > 1024 * 1024:
                     raise ValueError("Oversized request")
                 return json.loads(data)
         except (OSError, http.client.HTTPException):
@@ -82,6 +82,7 @@ def run():
             for k in (
                 "gpu.py",
                 "replica.py",
+                "continuation.py",
                 "adapter/adapter_config.json",
                 "adapter/adapter_model.safetensors",
             ):
