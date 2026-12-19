@@ -85,6 +85,11 @@ def test_directory_and_roles(access):
                 *(read(owner, "capabilities", workspace_id=w) for w in ("home", space))
             )
             assert [home["workspace_id"], other["workspace_id"]] == ["home", space]
+            plan = await read(owner, "next_step", workspace_id=space, goal="sample")
+            (suggestion,) = plan["calls"]
+            assert suggestion["arguments"]["workspace_id"] == space
+            preview_result = await read(owner, suggestion["tool"], **suggestion["arguments"])
+            assert preview_result["workspace_id"] == space
             assert owner.clients[space].tenant == space
             assert owner.home.tenant == settings.tenant
             invite = await apply(owner, space, action="invite", email=GUEST, role="viewer")

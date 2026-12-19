@@ -175,7 +175,15 @@ class Account:
             await op.http.aclose()
 
     async def directory(self):
-        directory = Directory.model_validate(await self.home.request("workspaces"))
+        try:
+            directory = Directory.model_validate(await self.home.request("workspaces"))
+        except Problem as exc:
+            if self.home.email and str(exc).startswith(("Operator HTTP 30", "Operator HTTP 401")):
+                raise Problem(
+                    "Studio sign-in expired or this site requires browser binding. "
+                    "Reconnect using a supported Studio login."
+                ) from None
+            raise
         if directory.email != self.home.email or (
             self.home.email and not directory.company_sign_in
         ):
@@ -316,22 +324,32 @@ class Account:
             if name == "list_compute_targets":
                 await op.check_session()
             answer = await server.call(op, name, inputs)
-            if name == "capabilities" and not answer.is_error:
-                data = answer.structured_content
-                allowed = (
-                    self.allowed
-                    if space.role != "viewer"
-                    else self.allowed.intersection(server.READS)
-                )
+            if answer.is_error or name not in {"capabilities", "next_step", "list_compute_targets"}:
+                return answer
+            data = answer.structured_content
+            allowed = (
+                self.allowed if space.role != "viewer" else self.allowed.intersection(server.READS)
+            )
+            if name == "capabilities":
                 data["workflows"] = {
                     k: [t for t in v if t in allowed]
                     for k, v in data["workflows"].items()
                     if allowed.intersection(v)
                 }
                 data["requires_approval"] = sorted(allowed.intersection(server.WRITES))
-                data["starts_enabled"] = data["starts_enabled"] and space.role != "viewer"
-                return self.result(data)
-            return answer
+            elif name == "next_step":
+                data["calls"] = [
+                    {
+                        "tool": item["tool"],
+                        "arguments": {**item["arguments"], "workspace_id": space.id},
+                    }
+                    for item in data["calls"]
+                    if item["tool"] in allowed
+                ]
+            if space.role == "viewer":
+                for record in data["targets"] if name == "list_compute_targets" else [data]:
+                    record.update(starts_enabled=False, per_action_hold_usd=None)
+            return self.result(data)
         except Problem as error:
             return server.failure(str(error))
         except Exception:
