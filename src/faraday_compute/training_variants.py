@@ -18,10 +18,10 @@ from .source_models import DatasetSpec
 from .store import Conflict
 from .trace_redaction import MARKER, redact
 
-# Only explicit, isolated numeric references. Never change amounts, dates,
-# arbitrary numbers, alphanumeric part codes or a reference echoed by the answer.
+# Collision checks in cpu_revisions also need ambiguous numbers. Eligibility to
+# rewrite an identifier is deliberately narrower than detection of a possible ID.
 REFERENCE = re.compile(
-    r"\b(?:order[ \t]+(?:#[ \t]*|(?:no\.?|id)[ \t]+)|"
+    r"\b(?:order[ \t]+(?:#[ \t]*|(?:no\.?|id)[ \t]+)?|"
     r"(?:ticket|case|invoice|claim|po)[ \t]+(?:#[ \t]*|no\.?[ \t]+)?)"
     r"([0-9]{1,12})(?![\w/-]|[.,][0-9])",
     re.IGNORECASE,
@@ -66,6 +66,8 @@ def alternate_reference(prompt, answer, digest):
     match = REFERENCE.search(prompt)
     if not match or REFERENCE.search(prompt, match.end()):
         return None
+    if re.match(r"order[ \t]+[0-9]", match[0], re.IGNORECASE):
+        return None  # A bare order number can be the quantity being requested.
     number = match.group(1)
     if number in answer or prompt.count(number) != 1:
         return None

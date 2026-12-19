@@ -27,6 +27,14 @@ def approve(variants, recipe="format-v1"):
     )
 
 
+def test_ambiguous_quantity_is_still_protected_across_holdouts():
+    from faraday_compute.cpu_revisions import _references
+
+    assert _references("Order 0042 has changed words.") == {"42"}
+    assert _references("Order ID 42") == {"42"}
+    assert alternate_reference("Order 0042 for ticket 99", "hold", "a" * 64) is None
+
+
 def test_variant_recipes_preserve_values_and_avoid_ambiguous_numbers():
     assert alternate_format('{"part":"001","qty":"3"}') == 'qty = "3"\npart = "001"'
     assert alternate_format('{"a":1,"a":2}') is None
