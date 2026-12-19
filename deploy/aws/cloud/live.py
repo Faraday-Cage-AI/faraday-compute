@@ -207,7 +207,9 @@ class WarmPool:
         self.policy = policy
         self.wall = wall
         self.clock = clock
+        # Serialize a single stream without blocking withdrawal during network I/O.
         self.lock = threading.Lock()
+        self.ready = threading.Condition()
         self.rows = {r.provider: r for r in measurements}
         if len(self.rows) != len(measurements):
             raise ValueError("Ambiguous replica identity")
@@ -217,7 +219,7 @@ class WarmPool:
 
     def recalibrate(self, row):
         """Accept a newer operator measurement for the same rental. Never grant a new lease."""
-        with self.lock:
+        with self.ready:
             prior = self.rows.get(row.provider)
             if (
                 not prior
@@ -233,8 +235,7 @@ class WarmPool:
                 self.failures[row.provider] = "Calibration"
             else:
                 self.rows = {**self.rows, row.provider: row}
-            if isinstance(self, ConcurrentPool):
-                self.ready.notify_all()
+            self.ready.notify_all()
             return [r.provider for r in self.rank()]
 
     def _exchange(self, row, send, request_id, indices, remaining):
@@ -254,16 +255,22 @@ class WarmPool:
             raise BadReply(row.provider)
         return result.value
 
+    def _withdraw(self, provider, reason):
+        with self.ready:
+            self.failures.setdefault(provider, reason)
+            self.ready.notify_all()
+
     def rank(self):
-        now = self.wall()
-        return sorted(
-            (
-                r
-                for key, r in self.rows.items()
-                if key not in self.failures and self.policy.accepts(r, now)
-            ),
-            key=lambda r: (r.per_correct(), r.p95_ms, r.provider),
-        )
+        with self.ready:
+            now = self.wall()
+            return sorted(
+                (
+                    r
+                    for key, r in self.rows.items()
+                    if key not in self.failures and self.policy.accepts(r, now)
+                ),
+                key=lambda r: (r.per_correct(), r.p95_ms, r.provider),
+            )
 
     def dispatch(self, request_id, indices, send, *, deadline, verify, attempt_s=None, scope=None):
         """Replay a pure read once per distinct provider with the original logical ID."""
@@ -287,9 +294,11 @@ class WarmPool:
                 remaining = deadline - self.clock()
                 if remaining <= 0:
                     break
-                if not self.policy.accepts(row, self.wall()):
-                    continue
-                attempted.append(row.provider)
+                with self.ready:
+                    row = self.rows[row.provider]
+                    if row.provider in self.failures or not self.policy.accepts(row, self.wall()):
+                        continue
+                    attempted.append(row.provider)
                 try:
                     # Keep time for failover while alternatives exist. The final
                     # replica may use the full remainder of the same deadline.
@@ -297,21 +306,27 @@ class WarmPool:
                         remaining = min(remaining, attempt_s)
                     answer = self._exchange(row, send, request_id, indices, remaining)
                 except BadReply:
-                    self.failures[row.provider] = "Integrity"
+                    self._withdraw(row.provider, "Integrity")
                     raise
                 except (Unavailable, TimeoutError) as error:
-                    self.failures[row.provider] = type(error).__name__
+                    self._withdraw(row.provider, type(error).__name__)
                     continue
                 if self.clock() >= deadline:
-                    self.failures[row.provider] = "Deadline"
+                    self._withdraw(row.provider, "Deadline")
                     break
                 if not verify(row, answer, request_id, indices):
-                    self.failures[row.provider] = "Integrity"
+                    self._withdraw(row.provider, "Integrity")
                     raise BadReply(row.provider)
-                if not self.policy.synthetic and not self.policy.accepts(row, self.wall()):
-                    self.failures[row.provider] = "Expired"
-                    continue
-                return row, answer, attempted
+                with self.ready:
+                    if row.provider in self.failures:
+                        continue
+                    if not self.policy.accepts(self.rows[row.provider], self.wall()):
+                        self._withdraw(row.provider, "Expired")
+                        continue
+                    if self.clock() >= deadline:
+                        self._withdraw(row.provider, "Deadline")
+                        break
+                    return row, answer, attempted
             raise NoCapacity("No eligible worker before deadline")
         finally:
             self.lock.release()
@@ -470,7 +485,6 @@ class ConcurrentPool(WarmPool):
         if type(limit) is not int or not 1 <= limit <= 1024:
             raise ValueError("Invalid queue bound")
         self.limit = limit
-        self.ready = threading.Condition(self.lock)
         self.active = set()
         self.busy = set()
         self.waiting = []
@@ -560,7 +574,7 @@ class ConcurrentPool(WarmPool):
                         if provider in self.failures:
                             # Withdrawal and result acceptance serialize on the same lock.
                             continue
-                        if not self.policy.synthetic and not self.policy.accepts(row, self.wall()):
+                        if not self.policy.accepts(self.rows[provider], self.wall()):
                             failure = "Expired"
                             continue
                         if now >= deadline:

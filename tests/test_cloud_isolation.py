@@ -208,3 +208,37 @@ def test_expired_grants_released_even_without_new_requests():
             assert pool.ready.wait_for(lambda: len(guard.released) == 3, 3)
     assert set(released) == set(pool.policy.allocations)
     assert len(released) == 3
+
+
+@pytest.mark.parametrize("mode", [live.WarmPool, live.ConcurrentPool])
+@pytest.mark.parametrize("passes", [True, False])
+def test_withdrawal_and_refresh_while_transport_is_busy(mode, passes):
+    now = [1000]
+    pool = pool_for(mode=mode, wall=lambda: now[0])
+    pool.policy = replace(pool.policy, max_age_s=100)
+    prior = pool.rows["aws"]
+    started, resume = threading.Event(), threading.Event()
+
+    def send(grant, key, *_):
+        if grant.provider == "aws":
+            started.set()
+            assert resume.wait(5)
+        return reply(grant, key)
+
+    with ThreadPoolExecutor(2) as workers:
+        dispatching = workers.submit(dispatch, pool, send)
+        assert started.wait(3)
+        try:
+            pending = workers.submit(
+                pool.recalibrate, replace(prior, measured_at=999, correct=98 if passes else 97)
+            )
+            assert ("aws" in pending.result(timeout=3)) is passes
+            if passes:
+                now[0] = 1002
+        finally:
+            resume.set()
+        assert dispatching.result()[2] == (["aws"] if passes else ["aws", "modal"])
+    if passes:
+        assert not pool.failures and pool.rank() == [pool.rows["aws"]]
+    else:
+        assert pool.failures == {"aws": "Calibration"}

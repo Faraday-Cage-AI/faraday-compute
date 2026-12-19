@@ -406,7 +406,7 @@ def test_modal_launcher_matches_serialized_runtime(monkeypatch, tmp_path):
 
 def test_timeout_reserves_room_for_failover_then_spends_only_time_left():
     pool = router(sample(), sample("modal"), sample("shadeform"))
-    pool.clock = iter((1, 3.5, 5, 8.9)).__next__
+    pool.clock = iter((1, 3.5, 5, 8.9, 8.95)).__next__
     limits = []
 
     def send(provider, key, indices, timeout):
