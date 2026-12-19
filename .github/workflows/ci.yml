@@ -139,6 +139,7 @@ jobs:
           .venv/bin/python -m pytest -q --junitxml="$RUNNER_TEMP/training-results.xml" \
             tests/test_workflow_policy.py \
             tests/test_improvement_training.py \
+            tests/test_improvement.py::test_trained_order_receipt_replays_the_same_inputs \
             tests/test_mcp_posttraining.py \
             tests/test_data_training.py::test_real_trl_training_on_tiny_local_model \
             tests/test_environments.py::test_real_trl_environment_training_on_local_tiny_model \
