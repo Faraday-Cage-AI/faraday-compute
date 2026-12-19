@@ -123,3 +123,26 @@ def test_aws_recovery_checks_entire_preset_and_rejects_shared_dispatcher(
     for name in (profile["tenant"], "another"):
         with pytest.raises(Conflict, match="profiles"):
             profiles(name)
+
+
+def test_restored_approval_rejects_same_job_in_another_account(aws_workspace, monkeypatch):
+    from faraday_compute.improvement.contracts import Start
+
+    drafts, req, _, path = aws_workspace
+    service = Improvements(drafts)
+    checked = resolve(drafts, req).plan
+
+    def invoke(route, plan, action):
+        return {"state": {"preview": "ready", "start": "submitted", "status": "training"}[action]}
+
+    monkeypatch.setattr(dispatch, "invoke", invoke)
+    service.start(
+        Start(request=req, approved_run_id=checked.run_id, approved_hold_cents=73), True, "test"
+    )
+    path.unlink()
+    assert service.status(checked.run_id).phase == "training"
+    target = service.root / checked.run_id / "route.json"
+    target.write_text(target.read_text().replace("123456789012", "123456789013"))
+    monkeypatch.setattr(dispatch, "invoke", lambda *_: pytest.fail("reached wrong account"))
+    with pytest.raises(Conflict, match="routing"):
+        service.status(checked.run_id)

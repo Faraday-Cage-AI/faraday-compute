@@ -153,7 +153,7 @@ class Improvements:
                 return run
             with lock:
                 if run.plan.aws:
-                    return dispatch.refresh(directory, self.receipt(key))
+                    return dispatch.refresh(directory, self.receipt(key), self.settings.tenant)
                 # A worker and its supervisor both retain the lock. If neither
                 # holds it, a persisted 'running' row is an interrupted run.
                 run = self.receipt(key)
@@ -232,11 +232,12 @@ class Improvements:
                     raise Conflict("The improvement plan changed")
             directory.mkdir(mode=0o700)
             run = Run(plan=plan)
+            approval = {"at": now(), "actor": actor}
             if plan.aws:
-                dispatch.bind(directory, inputs)
+                approval["route_sha256"] = dispatch.bind(directory, inputs)
                 run.phase = "checking"
             write(directory, run)
-            (directory / "approval.json").write_bytes(encode({"at": now(), "actor": actor}))
+            (directory / "approval.json").write_bytes(encode(approval))
             with NamedTemporaryFile(dir=self.root, delete=False) as pointer:
                 pointer.write(plan.run_id.encode())
             os.replace(pointer.name, self.root / f"{plan.draft_id}.latest")
@@ -245,7 +246,7 @@ class Improvements:
                 # before the irreversible Invoke. Local operators already did so above.
                 if persist_intent is not None:
                     persist_intent()
-                return dispatch.submit(directory, run)
+                return dispatch.submit(directory, run, self.settings.tenant)
             exe = os.environ.get("FARADAY_IMPROVEMENT_PYTHON", sys.executable)
             process = subprocess.Popen(
                 [

@@ -16,9 +16,10 @@ from botocore.exceptions import (
 )
 
 from ..connectors import strict_json
-from ..source_data import encode
+from ..source_data import encode, sha
 from ..store import Conflict
 from .contracts import AWSRoute, Request, Run, RunStatus
+from .inputs import profile_digest, profiles
 from .search import gained
 from .worker import fail, write
 
@@ -96,25 +97,39 @@ def preview(inputs):
 
 
 def bind(directory, inputs):
-    (directory / "route.json").write_bytes(encode(inputs.profile.aws.model_dump(mode="json")))
+    route = inputs.profile.aws.model_dump(mode="json")
+    (directory / "route.json").write_bytes(encode(route))
+    return sha(encode([inputs.profile.tenant, inputs.plan.run_id, route]))
 
 
-def route_for(directory, plan):
+def route_for(directory, plan, tenant):
     path = directory / "route.json"
-    if path.is_symlink():
+    approval = directory / "approval.json"
+    if path.is_symlink() or approval.is_symlink():
         raise Conflict("AWS routing changed")
     route = AWSRoute.model_validate_json(path.read_bytes())
     request = Request.model_validate(plan.model_dump(include=set(Request.model_fields)))
     if route.job != plan.aws or route.preset != request:
         raise Conflict("AWS routing changed")
+    saved = strict_json(approval.read_text()) if approval.exists() else {}
+    if "route_sha256" in saved:
+        if saved["route_sha256"] != sha(
+            encode([tenant, plan.run_id, route.model_dump(mode="json")])
+        ):
+            raise Conflict("AWS routing changed")
+    elif not any(
+        p.aws == route and profile_digest(p) == plan.profile_sha256 for p in profiles(tenant)
+    ):
+        # Older approvals have no separate routing fingerprint. Require the original profile.
+        raise Conflict("Restore the approved AWS profile to verify this run")
     return route
 
 
-def submit(directory, run):
+def submit(directory, run, tenant):
     # The intent is durable before Invoke. A lost acknowledgement never causes
     # a second write. Status reconciles the exact job after an operator restart.
     try:
-        result = invoke(route_for(directory, run.plan), run.plan, "start")
+        result = invoke(route_for(directory, run.plan, tenant), run.plan, "start")
     except AWSAccessRequired:
         return _last_known(run)
     except Conflict:
@@ -125,11 +140,11 @@ def submit(directory, run):
     return run
 
 
-def refresh(directory, run):
+def refresh(directory, run, tenant):
     if run.state != "running":
         return run
     try:
-        reply = invoke(route_for(directory, run.plan), run.plan, "status")
+        reply = invoke(route_for(directory, run.plan, tenant), run.plan, "status")
     except AWSAccessRequired:
         return _last_known(run)
     state = reply.get("state")
