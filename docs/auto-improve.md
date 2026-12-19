@@ -39,6 +39,28 @@ on separate development groups. A new synthetic worker records up to 32 lost
 passes per comparison. Customer runs and older receipts show aggregate counts.
 Final tests and required checks never contribute examples to this view.
 
+Select an underlined accuracy bar or the loss count next to **Confirmation**.
+Choose **Compare checkpoints** on an example. A search trial is paired with
+the previous leader. Confirmation uses the original baseline. The pass and
+failure belong to that case. Correct counts and p95 cover the whole split.
+You can see this comparison after the rejected checkpoint has been removed.
+
+The operator checks the current source, permissions, revision and case ID
+each time you open the comparison. Only built-in synthetic fixtures with
+matching inputs and results show field values. Other synthetic workflows show
+numbered tools, argument counts and result types. The first mismatched tool
+is identified by its position in the recorded workflow, or marked unlisted.
+No generated answers, token text or tool arguments are saved to the receipt.
+
+For synthetic local SFT or GRPO workflows, operators can opt into
+`"record_token_probability": true` on the replay profile. This changes the
+profile digest, so review a new plan. The worker records the position and
+probability of the least confident greedy token in the first failed action,
+excluding EOS. Positions start at one within that action. This diagnostic
+signal cannot establish which token caused the failure. The extra scoring work
+counts toward measured latency. Default profiles, managed AWS SFT and older
+receipts do not collect token probabilities.
+
 The suggested change is a hypothesis to test. For example, a regression can
 suggest an untried lower learning rate while holding the examples and rank fixed.
 An experiment with new examples should keep the other settings unchanged.

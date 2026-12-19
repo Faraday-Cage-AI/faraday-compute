@@ -140,6 +140,8 @@ def resolve(drafts, request: Request) -> Inputs:
     if len(matches) != 1:
         raise Conflict("Configure one matching local profile for this project, model and method")
     profile = matches[0]
+    if profile.record_token_probability and source["evidence_kind"] != "synthetic":
+        raise Conflict("Token sampling is available only on synthetic workflows")
     if profile.aws and (
         source["evidence_kind"] != "synthetic"
         or kind != "datasets"

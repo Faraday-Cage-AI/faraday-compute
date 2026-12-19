@@ -691,11 +691,122 @@ it("recovers a lost AWS submission on the same job and shows only verified regre
     await expect
         .element(analysis)
         .toHaveTextContent("Stop after two missed gains.");
-    await analysis.getByText("Confirmation · Trial 2 · 1 lost pass").click();
+    await button("Inspect confirmation losses").click();
     await expect.element(analysis.getByText(caseId)).toBeVisible();
     expect(starts).toBe(1);
     expect(reads).toBe(3);
     expect(h.studio.polls.has("training.improvement")).toBe(false);
+});
+
+it("follows the accuracy bar to a lost tool choice and checks access again on reopen", async () => {
+    const h = connectHarness(createHarness());
+    const draft = savedDraft(),
+        id = "c".repeat(64),
+        caseId = "d".repeat(64);
+    const root = "/v1/improvements";
+    const loss = { position: 2, reason: "wrong_tool", step: 2 };
+    const score = { correct: 5, total: 10, p50_ms: 1, p95_ms: 4 };
+    const current = { ...score, correct: 4 };
+    let inspections = 0;
+    h.route = async (path, options) => {
+        expect(options.method).not.toBe("POST");
+        if (path.startsWith(root + "?draft_id="))
+            return h.response(200, {
+                items: [
+                    {
+                        draft_digest: draft.digest,
+                        trial_limit: 3,
+                        step_limit: 300,
+                        latest_run_id: id,
+                    },
+                ],
+            });
+        if (path === root + "/" + id + "?explain=true")
+            return h.response(200, {
+                plan: {
+                    run_id: id,
+                    draft_digest: draft.digest,
+                    metric: "replay",
+                },
+                phase: "finished",
+                state: "kept",
+                stop: "patience",
+                history: [
+                    {
+                        number: 2,
+                        parent: 1,
+                        decision: "regression",
+                        regressions: 1,
+                        score: current,
+                        settings: null,
+                        losses: [loss],
+                    },
+                ],
+                case_refs: [{ stage: "search", position: 2, case_id: caseId }],
+            });
+        expect(path).toBe(
+            root +
+                "/" +
+                id +
+                "/case?stage=search&trial=2&position=2&case_id=" +
+                caseId,
+        );
+        if (++inspections > 1)
+            return h.response(409, { detail: "private canary" });
+        return h.response(200, {
+            run_id: id,
+            case_id: caseId,
+            stage: "search",
+            trial: 2,
+            reference_trial: 1,
+            position: 2,
+            reference: score,
+            candidate: current,
+            failure: { ...loss, selected_call: 1 },
+            steps: [
+                {
+                    step: 1,
+                    tool: 1,
+                    arguments: 0,
+                    result: "string",
+                    fixture: "stock-full",
+                },
+                {
+                    step: 2,
+                    tool: 2,
+                    arguments: 1,
+                    result: "object",
+                    fixture: null,
+                },
+            ],
+        });
+    };
+    await render(ImprovementPanel, {
+        props: { draft },
+        context: studioContext(h.studio),
+    });
+    const click = (name: string) => page.getByRole("button", { name }).click();
+    await click("Inspect trial 2, 4/10 correct");
+    await expect.element(page.getByText(caseId)).toBeVisible();
+    expect(inspections).toBe(0);
+    await click("Compare checkpoints");
+    const detail = page.getByRole("region", { name: "Checkpoint comparison" });
+    await expect.element(detail).toHaveTextContent("Tool 2");
+    await expect.element(detail).toHaveTextContent("stock");
+    await expect.element(detail).toHaveTextContent("Values hidden");
+    await expect
+        .element(detail)
+        .toHaveTextContent("Token probabilities unavailable");
+    await click("Hide comparison");
+    await click("Compare checkpoints");
+    await expect.element(detail).not.toBeInTheDocument();
+    await expect
+        .element(page.getByText(/Could not verify this case/))
+        .toBeVisible();
+    await expect
+        .element(page.getByText(/private canary/))
+        .not.toBeInTheDocument();
+    expect(inspections).toBe(2);
 });
 
 it("opens prior trials for the same draft without exposing a new action", async () => {

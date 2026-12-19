@@ -128,6 +128,7 @@ async def capabilities(op, args):
                 "preview_improvement",
                 "start_improvement",
                 "improvement_status",
+                "inspect_improvement_case",
                 "preview_final_test",
                 "start_final_test",
                 "final_test_status",
@@ -236,6 +237,7 @@ READS = {
     "improvement_drafts": (improvement.DraftQuery, improvement.improvement_drafts),
     "preview_improvement": (improvement.Request, improvement.preview_improvement),
     "improvement_status": (improvement.Status, improvement.improvement_status),
+    "inspect_improvement_case": (improvement.Selection, improvement.inspect_improvement_case),
     "preview_checkpoint_prediction": (
         improvement.PredictionInputs,
         improvement.preview_checkpoint_prediction,

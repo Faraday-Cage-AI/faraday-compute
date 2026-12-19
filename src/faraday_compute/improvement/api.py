@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from threading import Thread
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
@@ -24,6 +24,7 @@ from . import dispatch
 from .contracts import CaseReference, Request, ReviewPlan, Run, RunStatus, Start
 from .final import FinalTests, TestApproval
 from .inputs import profiles, resolve
+from .inspector import Selection, inspect_case
 from .options import SourceQuery, options, selected_profile
 from .predict import CheckpointApproval, CheckpointPredictions, PredictionRequest
 from .report import report
@@ -369,6 +370,23 @@ def improvement_router(drafts):
         run = service.status(run_id)
         return service.describe(
             run, request.app.state.synthetic_only, explain=explain, coverage=coverage
+        )
+
+    @router.get("/{run_id}/case")
+    def case(
+        run_id: Digest,
+        request: HTTPRequest,
+        stage: Literal["search", "confirmation"],
+        trial: Annotated[int, Query(ge=1, le=12)],
+        position: Annotated[int, Query(ge=1)],
+        case_id: Annotated[str, Query(pattern=r"^(case-[a-f0-9]{40}|[a-f0-9]{64})$")],
+    ):
+        selected = Selection(
+            run_id=run_id, trial=trial, stage=stage, position=position, case_id=case_id
+        )
+        # Read the saved receipt only. An inspection never polls a worker.
+        return inspect_case(
+            service, read(service.root / run_id), selected, request.app.state.synthetic_only
         )
 
     finals = FinalTests(service)

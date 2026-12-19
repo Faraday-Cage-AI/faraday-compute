@@ -66,6 +66,7 @@ class Profile(StrictModel):
     """Only read from operator configuration. Never use paths from clients."""
 
     aws: AWSRoute | None = None
+    record_token_probability: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
     required_cases: list[RequiredCase] | None = Field(
         default=None, min_length=1, max_length=64, repr=False, exclude_if=lambda v: v is None
     )
@@ -92,6 +93,8 @@ class Profile(StrictModel):
 
     @model_validator(mode="after")
     def valid(self):
+        if self.record_token_probability and (self.aws or not self.method.endswith("_env")):
+            raise ValueError("Token sampling requires a local replay profile")
         if self.required_cases and (self.method != "sft" or not self.source_id):
             raise ValueError("Bind required cases to a specific supervised dataset")
         if self.aws and any(c.evidence_kind != "synthetic" for c in self.required_cases or []):
@@ -176,6 +179,13 @@ Decision = Literal[
 ]
 
 
+class TokenPoint(StrictModel):
+    """Lowest greedy probability within the first failed action. Token text stays private."""
+
+    index: int = Field(strict=True, ge=1, le=4096)
+    probability: float = Field(strict=True, ge=0, le=1, allow_inf_nan=False)
+
+
 class LostCase(StrictModel):
     """Position in one development slice. Never include prompts, answers or tool data."""
 
@@ -193,6 +203,19 @@ class LostCase(StrictModel):
         "step_limit",
     ]
     step: int | None = Field(default=None, strict=True, ge=1, exclude_if=lambda v: v is None)
+    # Index of a tool in this task's recorded calls. Zero means an unlisted tool.
+    selected_call: int | None = Field(
+        default=None, strict=True, ge=0, le=8, exclude_if=lambda v: v is None
+    )
+    token: TokenPoint | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def replay_evidence(self):
+        if self.selected_call is not None and (self.reason != "wrong_tool" or not self.step):
+            raise ValueError("Tool selection requires a mismatched replay step")
+        if self.token and not self.step:
+            raise ValueError("Token evidence requires a replay step")
+        return self
 
 
 # Keep the largest receipt well within the 128 KiB dispatcher limit.
@@ -297,6 +320,10 @@ class Run(StrictModel):
                 or score.total != count
                 or row.regressions > count - score.correct
                 or row.losses[-1].position > count
+                or (
+                    self.plan.metric != "replay"
+                    and any(c.selected_call is not None or c.token for c in row.losses)
+                )
             ):
                 raise ValueError("Invalid development evidence")
         count = self.plan.required_count

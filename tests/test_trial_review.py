@@ -224,6 +224,11 @@ def test_uncertain_job_then_regression_one_submission_across_api_and_mcp(
     assert verified["case_refs"] == [
         dict(stage="confirmation", position=1, case_id=inputs.confirmation[0]["id"])
     ]
+    selection = dict(run_id=p.run_id, trial=1, **verified["case_refs"][0])
+    inspection = asyncio.run(through_mcp("inspect_improvement_case", **selection))
+    assert inspection["case_id"] == inputs.confirmation[0]["id"]
+    assert inspection["reference_trial"] == 0 and inspection["steps"] == []
+    assert inspection["failure"]["position"] == 1 and inspection["model_requests_made"] == 0
     assert verified["diagnosis"]["spend"]["estimate_usd"] == "0.067667"
     assert verified["diagnosis"]["spend"]["previous_hold_cents"] == 73
     assert verified["diagnosis"]["suggested_change"] == {
@@ -237,6 +242,21 @@ def test_uncertain_job_then_regression_one_submission_across_api_and_mcp(
     assert not verified["artifact_sha256"]
     with TestClient(app, headers={"Authorization": "Bearer " + settings.token}) as client:
         url = "/v1/improvements/" + p.run_id
+        case = url + "/case"
+        args = {k: v for k, v in selection.items() if k != "run_id"}
+        assert {
+            **client.get(case, params=args).json(),
+            "compute_target": "default",
+            "workspace_id": "home",
+        } == inspection
+        for change in (
+            dict(case_id="a" * 64),
+            dict(trial=2),
+            dict(position=2),
+            dict(stage="search"),
+        ):
+            assert client.get(case, params={**args, **change}).status_code == 409
+        assert client.get(case, params={**args, "stage": "test"}).status_code == 422
         response = client.get(url + "?explain=true").json()
         for field in ("case_refs", "diagnosis", "confirmation"):
             assert response[field] == verified[field]
@@ -245,6 +265,7 @@ def test_uncertain_job_then_regression_one_submission_across_api_and_mcp(
         profile["step_limit"] += 1
         file.write_text(json.dumps([profile]))
         assert "case_refs" not in client.get(url + "?explain=true").json()
+        assert client.get(case, params=args).status_code == 409
     assert "case_refs" not in status()
     assert actions == ["preview", "start", "status", "status", "status", "status"]
     assert not (root / "final-tests").exists()

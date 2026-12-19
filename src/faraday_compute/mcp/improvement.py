@@ -1,6 +1,7 @@
 """Preview-gated improvement of a saved draft on the selected operator host."""
 
 from typing import Literal
+from urllib.parse import urlencode
 from uuid import UUID
 
 from pydantic import Field, StrictBool
@@ -8,6 +9,7 @@ from pydantic import Field, StrictBool
 from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..improvement.contracts import Plan, Request, ReviewPlan, RunStatus, Start
 from ..improvement.final import TestPlan, TestReport
+from ..improvement.inspector import Inspection, Selection
 from ..improvement.predict import REVIEW_SECONDS, PredictionPlan, PredictionRequest, Predictions
 from ..improvement.report import report
 from ..learning_models import Contract, Digest
@@ -126,7 +128,7 @@ async def start_improvement(op, args):
 async def improvement_status(op, args):
     """Read scores, RL evidence, regressions, confirmation, required checks and accuracy gaps.
     Show diagnosis, suggested_change, same-runtime estimate and stop rule when present.
-    Use case_refs only on this response. No proposal authorizes spending.
+    Use case_refs from this response with inspect_improvement_case. No proposal authorizes spending.
     For aws_unconfirmed, check this run again. A job can still incur charges.
     Show order_coverage on finished order runs. Missing coverage means it could not be verified.
     With status_issue="aws_access_required", the displayed phase is the last known phase.
@@ -136,6 +138,21 @@ async def improvement_status(op, args):
     if run.plan.run_id != args.run_id:
         raise Problem("Unexpected improvement run.")
     return report(run)
+
+
+async def inspect_improvement_case(op, args: Selection):
+    """Inspect one lost synthetic development case. Use trial and case_refs from improvement_status.
+    Compares the reference to the candidate. Only recorded tool positions and safe public
+    fixtures are shown. No model calls, data writes or access to final tests.
+    """
+    query = urlencode(args.model_dump(exclude={"run_id"}))
+    result = Inspection.model_validate(await op.request(f"improvements/{args.run_id}/case?{query}"))
+    if (
+        result.model_dump(include=set(Selection.model_fields)) != args.model_dump()
+        or result.failure.position != args.position
+    ):
+        raise Problem("Unexpected development case.")
+    return result.model_dump(mode="json")
 
 
 class FinalApproval(Contract):

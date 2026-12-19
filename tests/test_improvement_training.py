@@ -146,3 +146,17 @@ def test_real_lora_search_and_rl_on_grouped_drafts(tmp_path, monkeypatch, offlin
 
         else:
             assert not list(directory.glob("trial-*")) and not run.artifact_sha256
+
+
+def test_greedy_token_measurement_drops_eos_and_preserves_scores():
+    from faraday_compute.improvement.scoring import GreedyConfidence
+
+    torch = pytest.importorskip("torch")
+    observer = GreedyConfidence()
+    for values in ([8.0, 1.0, 0.0], [0.0, 0.0, -100.0], [0.0, 0.0, 0.0]):
+        scores = torch.tensor([values])
+        assert observer(None, scores) is scores and scores.tolist() == [values]
+    assert observer.sample(2).model_dump() == {"index": 2, "probability": 0.5}
+    assert observer.sample(3).index == 3
+    assert observer.sample(0) is None
+    assert all(value.numel() == 1 for value in observer.values)
