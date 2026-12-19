@@ -288,3 +288,57 @@ def test_retired_allocation_rejects_inflight_success_and_never_receives_new_requ
     row, result, attempts = request(pool, "original", send)
     assert row.provider == "modal" and result == "original"
     assert attempts == ["aws", "modal"] and pool.failures == {"aws": "AllocationRemoved"}
+
+
+def test_interrupted_attempt_is_fenced(monkeypatch):
+    from deploy.qualification import interrupted
+
+    for scenario in ("timeout", "late", "unconfirmed"):
+        active = threading.Event()
+        lost = threading.Event()
+
+        def train(provider, query, active=active, lost=lost, scenario=scenario):
+            active.set()
+            assert lost.wait(2)
+            if scenario == "timeout":
+                raise TimeoutError
+            return {"uncommitted": "stale"}
+
+        def remove(provider, active=active, lost=lost, scenario=scenario):
+            assert active.is_set()
+            lost.set()
+            return scenario != "unconfirmed"
+
+        monkeypatch.setattr(
+            interrupted,
+            "time",
+            SimpleNamespace(monotonic=time.monotonic, sleep=lambda _, a=active: a.wait(2)),
+        )
+        request_body = dict(step=32, parent={"sha256": "a" * 64})
+        if scenario == "unconfirmed":
+            with pytest.raises(RuntimeError, match="Do not replay"):
+                interrupted.interrupt(train, remove, "aws", request_body)
+        else:
+            result = interrupted.interrupt(train, remove, "aws", request_body)
+            assert "uncommitted" not in result
+            assert result["outcome"] == (
+                "TimeoutError" if scenario == "timeout" else "DiscardedAfterRevocation"
+            )
+
+
+def test_training_prices_and_recipe_are_pinned():
+    from deploy.qualification import interrupted
+
+    prices = {"aws": 0.11, "modal": 0.058, "shadeform": 0.095}
+    assert interrupted.routes(prices) == ["modal", "shadeform", "aws"]
+    with pytest.raises(ValueError):
+        interrupted.routes(dict(prices, modal=float("nan")))
+    ck.validate(dict(drill=ck.EPOCH, step=32, parent={}))
+    for bad in (
+        dict(drill=ck.EPOCH, step=4, parent={}),
+        dict(drill=ck.RECIPE, step=32, parent={}),
+        dict(drill=ck.EPOCH, step=32, parent=None),
+        dict(drill=ck.EPOCH, step=96, parent={}),
+    ):
+        with pytest.raises(ValueError):
+            ck.validate(bad)

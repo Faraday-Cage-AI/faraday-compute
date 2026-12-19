@@ -52,8 +52,9 @@ def restore(client, bucket, prefix, step, checksum):
     return json.loads(blob)
 
 
-def verify_step(part, parent, provider, pos, fixture):
-    n = pos * ck.STEPS
+def verify_step(part, parent, provider, pos, fixture, *, recipe=ck.RECIPE):
+    stride = ck.STRIDE[recipe]
+    n = pos * stride
     if (
         part["provider"] != provider
         or part["gpu"] != traffic.DEVICES[provider]
@@ -63,11 +64,13 @@ def verify_step(part, parent, provider, pos, fixture):
         or (parent and part["before"] != parent["after"])
         or part["after"] == part["before"]
         or not all(re.fullmatch("[a-f0-9]{64}", part[k]) for k in ("after", "before"))
-        or len(part["losses"]) != ck.STEPS
+        or len(part["losses"]) != stride
         or any(not math.isfinite(v) or v < 0 for v in part["losses"])
     ):
         raise ValueError("Training lineage mismatch")
-    ck.unpack(part["checkpoint"], adapter=replica.ADAPTER, fixture=fixture, step=n + ck.STEPS)
+    ck.unpack(
+        part["checkpoint"], adapter=replica.ADAPTER, fixture=fixture, step=n + stride, recipe=recipe
+    )
 
 
 def run(send, train, destroy, persist, reload, progress, *, seconds=45):

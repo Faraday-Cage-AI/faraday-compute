@@ -28,7 +28,7 @@ from botocore.exceptions import (
 )
 
 from deploy.aws.cloud import controller, live
-from deploy.qualification import continuation, outage, traffic, verify
+from deploy.qualification import continuation, interrupted, outage, traffic, verify
 
 HERE = Path(__file__).parent
 
@@ -425,7 +425,11 @@ def endpoint(name, watchdog, summary, progress, cuts=None):
     def send(query, timeout):
         try:
             started = time.monotonic()
-            channel = train_runtime if query.get("drill") == continuation.RECIPE else runtime
+            channel = (
+                train_runtime
+                if query.get("drill") in (continuation.RECIPE, continuation.EPOCH)
+                else runtime
+            )
             with channel.invoke_endpoint(
                 EndpointName=name, Body=json.dumps(query).encode(), ContentType="application/json"
             )["Body"] as response:
@@ -508,7 +512,7 @@ def exercise(folder, plan, secret, progress, write):
         progress("dependencies")
         setup = prepare_modal(folder, secret("modal-datta-deploy"))
         key = secret("shadeform")["key"]
-        cuts = {} if plan.get("exercise") == "allocation-loss" else None
+        cuts = {} if plan.get("exercise") in ("allocation-loss", "training-loss") else None
         with ExitStack() as stack:
             progress("armed")
             ready = stack.enter_context(endpoint(name, plan["guard"], summary, progress, cuts))
@@ -573,10 +577,18 @@ def exercise(folder, plan, secret, progress, write):
                 def train(provider, query):
                     return call(provider, query, 50)
 
-                record = outage.run(send, train, destroy, persist, reload, progress)
-                write("traffic.json", record)
-                summary.update(ranking=record["ranking"], faults=record["failures"])
-                summary["result"] = outage.verify(record, reload)
+                if plan.get("exercise") == "training-loss":
+                    record = interrupted.run(
+                        train, destroy, persist, reload, plan["prices"], progress, write
+                    )
+                    write("training.json", record)
+                    summary.update(ranking=record["ranking"], faults=record["interruptions"])
+                    summary["result"] = interrupted.verify(record, reload)
+                else:
+                    record = outage.run(send, train, destroy, persist, reload, progress)
+                    write("traffic.json", record)
+                    summary.update(ranking=record["ranking"], faults=record["failures"])
+                    summary["result"] = outage.verify(record, reload)
             progress("shutting_down", ranking=record["ranking"])
     finally:
         write("shutdown.json", summary)

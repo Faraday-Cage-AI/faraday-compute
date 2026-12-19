@@ -106,8 +106,8 @@ def cuda():
     print("FC " + json.dumps(intro), flush=True)
     for line in sys.stdin:
         query = json.loads(line)
-        if query.get("drill") == continuation.RECIPE:
-            part = continuation.advance(query, net, token, train, training, ADAPTER)
+        if query.get("drill") in (continuation.RECIPE, continuation.EPOCH):
+            part = continuation.advance(query, net, token, train, training, ADAPTER, predict)
             print("FC " + json.dumps(dict(**part, **intro)), flush=True)
             continue
         result, ms = predict(batch(query))
@@ -171,7 +171,10 @@ class Replica:
             return dict(exit_code=self.process.wait(timeout=15))
         if self.process.poll() is not None:
             return dict(unavailable=True, exit_code=self.process.returncode)
-        training = isinstance(query, dict) and query.get("drill") == continuation.RECIPE
+        training = isinstance(query, dict) and query.get("drill") in (
+            continuation.RECIPE,
+            continuation.EPOCH,
+        )
         if training:
             continuation.validate(query)
         else:

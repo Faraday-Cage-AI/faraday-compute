@@ -78,3 +78,17 @@ This measures overlapping requests, transfer at a committed step boundary
 and loss of a single allocation per provider. A regional outage, loss of the
 controller or storage, arbitrary training recipes and many-tenant operation
 need separate tests. No drill can qualify a model for automatic shipping.
+
+### In-flight optimizer interruption
+
+For a separate operator test set `exercise` to `training-loss` and pin the
+approved training cost estimates in `prices`. This mode keeps the three
+replicas warm. It trains three epochs of 256 examples with 32 steps per epoch.
+Only the coordinator writes checkpoints. Start a new epoch on the current GPU,
+withdraw its right to commit while the RPC is pending, and remove that rental.
+Require confirmed removal before loading the last durable checkpoint on the
+next eligible GPU. Report late replies separately from transport errors.
+If removal cannot be proved, stop. Never retry a provider creation request.
+Verify the final 96 decisions and checksums with `interrupted.verify`. This
+does not migrate the full weights, qualify a new base model or grant permission
+to run a customer job.

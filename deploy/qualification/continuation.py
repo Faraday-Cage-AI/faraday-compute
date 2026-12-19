@@ -15,22 +15,25 @@ SEGMENTS = 3
 BATCH = 8
 LIMIT = 1024 * 1024
 RECIPE = "qwen3-4b-last-v-r8-adamw-v1"
+EPOCH = "qwen3-4b-last-v-r8-adamw-epoch-v1"
+STRIDE = {RECIPE: STEPS, EPOCH: 32}
 
 
 def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def unpack(state, *, adapter, fixture, step):
+def unpack(state, *, adapter, fixture, step, recipe=RECIPE):
+    stride = STRIDE[recipe]
     if (
         not isinstance(state, dict)
         or set(state) != {"adapter", "training", "recipe", "step", "sha256", "payload"}
-        or state["recipe"] != RECIPE
+        or state["recipe"] != recipe
         or state["adapter"] != adapter
         or state["training"] != fixture
         or type(state["step"]) is not int
         or state["step"] != step
-        or step not in range(STEPS, STEPS * SEGMENTS + 1, STEPS)
+        or step not in range(stride, stride * SEGMENTS + 1, stride)
         or not isinstance(state["payload"], str)
         or not 0 < len(state["payload"]) < LIMIT
     ):
@@ -45,20 +48,23 @@ def validate(request):
     if (
         not isinstance(request, dict)
         or set(request) != {"drill", "step", "parent"}
-        or request["drill"] != RECIPE
+        or request["drill"] not in (RECIPE, EPOCH)
         or type(request["step"]) is not int
-        or request["step"] not in range(0, STEPS * SEGMENTS, STEPS)
+        or request["step"]
+        not in range(0, STRIDE[request["drill"]] * SEGMENTS, STRIDE[request["drill"]])
         or (request["step"] == 0) != (request["parent"] is None)
     ):
         raise ValueError("Invalid training request")
 
 
-def advance(request, net, token, train, fixture, adapter):
+def advance(request, net, token, train, fixture, adapter, predict):
     """Update the fixed projection. Always restore the serving parameters before returning."""
     import torch
 
     validate(request)
     start = request["step"]
+    recipe = request["drill"]
+    steps = STRIDE[recipe]
     last = net.config.num_hidden_layers - 1
     keys = [f".layers.{last}.self_attn.v_proj.lora_{k}.default.weight" for k in "AB"]
     named = dict(net.named_parameters())
@@ -79,7 +85,7 @@ def advance(request, net, token, train, fixture, adapter):
     losses = []
     try:
         if start:
-            buf = unpack(parent, adapter=adapter, fixture=fixture, step=start)
+            buf = unpack(parent, adapter=adapter, fixture=fixture, step=start, recipe=recipe)
             if len(buf) != 12 * sum(p.numel() for p in params):
                 raise ValueError("Unexpected tensor sizes")
             off = 0
@@ -112,8 +118,9 @@ def advance(request, net, token, train, fixture, adapter):
         before = digest(b"".join(map(raw, params)))
         for p in params:
             p.requires_grad_(True)
-        for step in range(start, start + STEPS):
-            block = train[step * BATCH : (step + 1) * BATCH]
+        for step in range(start, start + steps):
+            offset = (step * BATCH) % len(train)
+            block = train[offset : offset + BATCH]
             if len(block) != BATCH:
                 raise ValueError("Missing training samples")
             samples = []
@@ -144,7 +151,7 @@ def advance(request, net, token, train, fixture, adapter):
         if (
             after == before
             or not all(math.isfinite(v) and v >= 0 for v in losses)
-            or any(optimizer.state[p]["step"].item() != start + STEPS for p in params)
+            or any(optimizer.state[p]["step"].item() != start + steps for p in params)
             or not all(
                 torch.isfinite(t).all()
                 for p in params
@@ -154,14 +161,19 @@ def advance(request, net, token, train, fixture, adapter):
             raise ValueError("Invalid optimizer update")
         data = encode()
         state = dict(
-            recipe=RECIPE,
-            step=start + STEPS,
+            recipe=recipe,
+            step=start + steps,
             adapter=adapter,
             training=fixture,
             sha256=digest(data),
             payload=base64.b64encode(data).decode(),
         )
-        return dict(restored=restored, before=before, after=after, losses=losses, checkpoint=state)
+        result = dict(
+            restored=restored, before=before, after=after, losses=losses, checkpoint=state
+        )
+        if recipe == EPOCH and start + steps == steps * SEGMENTS:
+            result["held_out"] = [x for i in range(0, 96, 16) for x in predict(range(i, i + 16))[0]]
+        return result
     finally:
         for p, old in zip(params, original, strict=True):
             p.requires_grad_(False)
