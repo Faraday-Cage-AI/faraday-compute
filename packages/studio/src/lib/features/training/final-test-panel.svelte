@@ -22,6 +22,7 @@
         timeout_seconds: number;
         evidence_kind: "synthetic" | "customer";
         min_accuracy_pct: number;
+        min_latency_reduction_pct?: number;
         max_p95_ms: number | null;
     }
     interface Score {
@@ -201,7 +202,15 @@
             report.candidate.correct -
             report.baseline.correct +
             report.regressions}
-        <strong role="status">{labels[report.decision]}</strong>
+        <strong role="status">
+            {#if report.plan.min_latency_reduction_pct && report.baseline.correct === report.candidate.correct && (report.decision === "improved" || report.decision === "no_gain")}
+                {report.decision === "improved"
+                    ? "Faster at equal accuracy"
+                    : "Time target missed"}
+            {:else}
+                {labels[report.decision]}
+            {/if}
+        </strong>
         <table class="w-full text-right tabular-nums">
             <thead class="text-muted-foreground">
                 <tr>
@@ -288,6 +297,10 @@
                 · Minimum {preview.plan.min_accuracy_pct}% correct{/if}
             {#if preview.plan.max_p95_ms}
                 · p95 ≤ {preview.plan.max_p95_ms} ms{/if}
+            {#if preview.plan.min_latency_reduction_pct}
+                · On a tie, cut p95 and total time by ≥ {preview.plan
+                    .min_latency_reduction_pct}%
+            {/if}
         </p>
         <div class="flex flex-wrap gap-2">
             <ActionButton size="sm" action={start}>Run final test</ActionButton>

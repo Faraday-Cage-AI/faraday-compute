@@ -28,6 +28,7 @@ it("reviews limits, starts only the reviewed run and polls for a confirmation ve
         metric: "exact_match",
         min_accuracy_pct: 75,
         max_p95_ms: 50,
+        min_latency_reduction_pct: 15,
         required_count: 3,
         confirmation_count: 10,
         search_count: 25,
@@ -84,7 +85,14 @@ it("reviews limits, starts only the reviewed run and polls for a confirmation ve
     const button = (name: string) => page.getByRole("button", { name });
     await page.getByLabelText("Min. accuracy (%)").fill("75");
     await page.getByLabelText("p95 limit (ms)").fill("50");
+    const speed = page.getByLabelText("Time reduction on a tie (%)");
+    await speed.fill("100");
+    await expect.element(button("Review trials")).toBeDisabled();
+    await speed.fill("15");
     await button("Review trials").click();
+    await expect
+        .element(page.getByText(/cut p95 and total time by ≥\s+15%/))
+        .toBeVisible();
     await expect
         .element(page.getByText(/10\s+separate confirmation cases/))
         .toBeVisible();
@@ -104,6 +112,7 @@ it("reviews limits, starts only the reviewed run and polls for a confirmation ve
             trials: 3,
             min_accuracy_pct: 75,
             max_p95_ms: 50,
+            min_latency_reduction_pct: 15,
             draft_digest: draft.digest,
         }),
         { request: writes[0], approved_run_id: plan.run_id },

@@ -19,6 +19,7 @@ from ..connectors import strict_json
 from ..source_data import encode
 from ..store import Conflict
 from .contracts import AWSRoute, Request, Run, RunStatus
+from .search import gained
 from .worker import fail, write
 
 
@@ -180,6 +181,19 @@ def refresh(directory, run):
             final.confirmation
             and final.confirmation.decision == "improved"
             and final.confirmation.regressions == 0
+            and final.confirmation.candidate.total == final.plan.confirmation_count
+            and final.confirmation.candidate.correct <= final.plan.confirmation_count
+            and gained(
+                final.confirmation.baseline,
+                final.confirmation.candidate,
+                final.plan.min_latency_reduction_pct,
+            )
+            and (
+                final.plan.max_p95_ms is None
+                or final.confirmation.candidate.p95_ms <= final.plan.max_p95_ms
+            )
+            and 100 * final.confirmation.candidate.correct
+            >= final.plan.min_accuracy_pct * final.plan.confirmation_count
             and final.artifact_sha256
             and final.recommended_trial == final.confirmation.challenger
         ):
