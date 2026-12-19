@@ -325,6 +325,30 @@ storage, shared infrastructure and provider billing must be accounted for separa
 Inference continues to use the existing request-budget ledger and has no automatic
 retry. The current portable worker supports bounded non-streaming text completions.
 
+### Evaluate a late SageMaker upload
+
+If a synthetic dataset SFT run reached its training deadline during upload, check
+the original job before submitting again. An operator can recover a completed,
+network-isolated job on the configured SageMaker host. Confirm that the operator
+has permission to spend the remaining evaluation hold and check the exact
+artifact SHA-256 against the worker record. The original run must have requested
+zero serving calls and must still have both compute holds in full.
+
+```sh
+faraday managed recover-upload "$RUN_ID" --expected-revision "$REVISION" \
+  --artifact-sha256 "$ARTIFACT_SHA256" --hold-usd "$ORIGINAL_TOTAL_HOLD" \
+  --confirm-evaluation
+```
+
+This command can start a billable evaluation endpoint. It verifies the AWS job,
+the full export and the dataset against the original request, then records
+`upload_recovered` with the previous revision and digest. The managed controller
+resumes verification under the same run ID. Training never restarts. The
+original evaluation threshold, serving deadline and cleanup process still apply.
+Follow `training_status` through cleanup and check the AWS resources before
+reconciling charges. An explicit stop, a previous evaluation attempt, changed
+permissions or holds, and a second recovery all block the command.
+
 ## Customer contract
 
 A customer chooses reviewed data, a permitted base model, the learning method and

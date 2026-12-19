@@ -3106,3 +3106,148 @@ def test_wrong_gpu_cannot_publish_training_artifacts(aws_managed):
     failed = runs.journal.get(run["id"])
     assert failed["phase"] == "failed" and failed["result"]["cleanup_complete"]
     assert not any(name == "create_endpoint" for name, _ in cloud.calls)
+
+
+def late_upload(fixture, monkeypatch):
+    runs, backend, cloud, request = fixture
+    fixture = (runs, backend, cloud, request.model_copy(update={"serving_requests": 0}))
+    run, job, key = direct_output(fixture, monkeypatch)
+    ident = run["id"]
+    deadline = run["result"]["training_deadline"]
+    when = datetime.fromtimestamp(deadline, UTC)
+    job["SecondaryStatusTransitions"] = [
+        {
+            "Status": "Uploading",
+            "StartTime": when - timedelta(seconds=20),
+            "EndTime": when + timedelta(seconds=30),
+        }
+    ]
+    runs.controller.save(ident, result={"provider_status": "saving_weights"})
+    runs.controller.stopping(ident, "Training deadline reached")
+    for _ in range(5):
+        runs.controller.tick(ident)
+    runs.controller.tick(ident)
+    failed = runs.journal.get(ident)
+    assert failed["phase"] == "failed" and failed["result"]["cleanup_complete"]
+    receipt = backend.storage.collect(failed, job)
+    return (
+        failed,
+        job,
+        key,
+        dict(
+            cap=Decimal(4),
+            artifact_sha256=receipt["artifact_sha256"],
+            revision=failed["revision"],
+            confirm_evaluation=True,
+        ),
+    )
+
+
+@pytest.mark.parametrize("passes", [True, False])
+def test_late_upload_uses_same_job_and_original_evaluation_only(aws_managed, monkeypatch, passes):
+    from faraday_compute.managed_upload import recover_upload
+
+    runs, backend, cloud, request = aws_managed
+    failed, job, _, options = late_upload(aws_managed, monkeypatch)
+    ident = failed["id"]
+    with pytest.raises(Conflict, match="Invalid managed run transition"):
+        runs.controller.save(ident, phase="verifying")
+    now = recover_upload(runs, ident, **options)
+    assert now["phase"] == "verifying" and now["compute"] == failed["compute"]
+    assert "cleanup_complete" not in now["result"]
+    assert now["result"]["upload_recovery"]["previous_digest"] == failed["digest"]
+    with pytest.raises(Conflict):
+        recover_upload(runs, ident, **options)
+    _, key = evaluating(aws_managed, monkeypatch, pass_gate=passes, prepared=(now, job))
+    for _ in range(3):
+        runs.controller.tick(ident)
+    assert cloud.objects[key]["EndpointStatus"] == "Deleting"
+    cloud.objects.pop(key)
+    for _ in range(6):
+        runs.controller.tick(ident)
+    latest = runs.journal.get(ident)
+    assert latest["phase"] == ("stopped" if passes else "evaluation_failed")
+    assert latest["result"]["evaluation"]["gate_passed"] is passes
+    assert latest["result"]["cleanup_complete"] and latest["compute"] == failed["compute"]
+    assert "endpoint" not in latest["result"]
+    assert sum(name == "create_training_job" for name, _ in cloud.calls) == 1
+    assert sum(name == "create_endpoint" for name, _ in cloud.calls) == 1
+    assert sum(e["action"] == "upload_recovered" for e in runs.journal.events(ident)) == 1
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "cap",
+        "fingerprint",
+        "stop",
+        "deadline",
+        "billing",
+        "paused",
+        "revision",
+        "candidate",
+        "confirm",
+        "pending",
+        "usage",
+        "not_isolated",
+        "hold_changed_during_read",
+        "invalid_amount",
+        "missing_fingerprint",
+    ],
+)
+def test_late_upload_rejects_changed_authority(aws_managed, monkeypatch, change):
+    from faraday_compute.managed_upload import recover_upload
+
+    runs, backend, cloud, _ = aws_managed
+    failed, job, _, options = late_upload(aws_managed, monkeypatch)
+    ident = failed["id"]
+
+    def settle():
+        runs.journal.reconcile(ident, "serving", Decimal(0), "observed no spend", 0, "test")
+
+    if change == "invalid_amount":
+        options["cap"] = Decimal("sNaN")
+    if change == "missing_fingerprint":
+        options["artifact_sha256"] = None
+    if change == "cap":
+        options["cap"] += Decimal("0.01")
+    if change == "fingerprint":
+        options["artifact_sha256"] = "0" * 64
+    if change == "confirm":
+        options["confirm_evaluation"] = False
+    if change == "pending":
+        job["TrainingJobStatus"] = "Stopping"
+    if change == "usage":
+        del job["BillableTimeInSeconds"]
+    if change == "not_isolated":
+        job["EnableNetworkIsolation"] = False
+    if change == "revision":
+        options["revision"] -= 1
+    if change == "billing":
+        settle()
+    if change == "paused":
+        monkeypatch.setattr(runs, "placement_blocked", lambda: True)
+    if change == "deadline":
+        job["SecondaryStatusTransitions"] = []
+    if change == "stop":
+        latest = runs.controller.save(ident, stop=True)
+        options["revision"] = latest["revision"]
+    if change == "candidate":
+        with runs.store.connection() as db:
+            # A partial endpoint intent must block recovery even when its body is unreadable.
+            db.execute(
+                "INSERT INTO managed_operations VALUES(?,?,?)", (ident, "candidate/Job", "{}")
+            )
+    if change == "hold_changed_during_read":
+        read = backend.observe
+
+        def observe(*args):
+            seen = read(*args)
+            settle()
+            return seen
+
+        monkeypatch.setattr(backend, "observe", observe)
+    with pytest.raises(Conflict):
+        recover_upload(runs, ident, **options)
+    assert runs.journal.get(ident)["phase"] == "failed"
+    assert not any(n == "create_endpoint" for n, _ in cloud.calls)
