@@ -556,6 +556,9 @@ it("requires confirmation before withdrawing a reviewed upload and blocks new us
     await button("Keep approval").click();
     expect(h.calls.some((c) => c.path === action)).toBe(false);
     await button("Withdraw upload approval").click();
+    await expect
+        .element(page.getByText("Active managed runs using this source"))
+        .toBeVisible();
     await button("Confirm withdrawal").click();
     await expect.element(button("Evaluate this dataset")).toBeDisabled();
     await expect.element(button("Train with these examples")).toBeDisabled();
@@ -567,6 +570,18 @@ it("requires confirmation before withdrawing a reviewed upload and blocks new us
     expect(posts).toHaveLength(1);
     expect(JSON.parse(String(posts[0].options.body))).toEqual({
         snapshot_id: snapshotId,
-        confirm: true,
+        confirm_withdrawal_and_stop: true,
     });
+});
+
+it("explains a blocked source without loading its preview", async () => {
+    const manifest = snapshotManifest();
+    manifest.source_eligibility = {
+        state: "blocked",
+        usable: false,
+        reason: "Withdrawn",
+    };
+    const h = await show({ kind: "snapshots", manifest });
+    await expect.element(page.getByText(/Preview unavailable/)).toBeVisible();
+    expect(h.calls.some((c) => c.path.endsWith("/preview"))).toBe(false);
 });

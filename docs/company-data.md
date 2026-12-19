@@ -191,6 +191,6 @@ Studio never starts Odoo or runs uploaded scripts.
 In Studio, open the original dataset under **Data → Datasets**. Expand **Data permissions & sources**, choose **Withdraw upload approval** and confirm. The confirmation applies to that exact source snapshot in this workspace, including versions with added training rows and evaluation environments built from it.
 
 Operators can also send `POST /v1/data/datasets/{dataset_id}/withdraw` with
-`{"snapshot_id":"<original snapshot ID>","confirm":true}`. Read the snapshot ID from the original dataset manifest's `sources[0].id`. A repeated request keeps the first actor and timestamp.
+`{"snapshot_id":"<original snapshot ID>","confirm_withdrawal_and_stop":true}`. Read the snapshot ID from the original dataset manifest's `sources[0].id`. A repeated request keeps the first actor and timestamp.
 
-Studio retains the original files and history for audit. New managed training submissions, grader checks and downloads that depend on this snapshot are blocked. This includes submissions based on earlier quotes. Withdrawal cannot recall exported copies, stop a job already launched or identify a separately imported file as the same data. Stop any running jobs separately.
+Studio retains the original files and history for audit. New managed training submissions, grader checks and downloads that depend on this snapshot are blocked. This includes submissions based on earlier quotes. At the next permission check, the controller starts stopping active managed runs that use the snapshot. This can discard training progress. Check the run's cleanup status. Withdrawal cannot recover prior compute charges, recall exported copies or identify a separate import as the same data.

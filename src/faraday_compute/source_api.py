@@ -36,7 +36,7 @@ from .training_variants import VariantApproval, VariantRequest, generate
 
 class WithdrawUpload(Contract):
     snapshot_id: Digest
-    confirm: StrictBool
+    confirm_withdrawal_and_stop: StrictBool
 
 
 class EvalSuiteUpload(ReviewedUpload):
@@ -212,9 +212,9 @@ def data_router(
 
     @router.post("/datasets/{identifier}/withdraw")
     def withdraw(identifier: Digest, body: WithdrawUpload, request: Request):
-        """Block new uses of the reviewed upload. Leave prior runs and history intact."""
-        if not body.confirm:
-            raise HTTPException(422, "Confirm withdrawal of the reviewed upload")
+        """Withdraw the source. Managed runs will stop when they recheck permission."""
+        if not body.confirm_withdrawal_and_stop:
+            raise HTTPException(422, "Confirm withdrawal and stopping affected managed runs")
         try:
             status = eligibility.withdraw_upload(
                 identifier,

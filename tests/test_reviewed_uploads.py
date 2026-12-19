@@ -292,9 +292,14 @@ def test_withdrawing_reviewed_upload_blocks_stale_quotes_and_its_variants(settin
             .json()["id"]
         )
         action = path + "/withdraw"
-        confirmation = {"confirm": True, "snapshot_id": snapshot}
+        confirmation = {"confirm_withdrawal_and_stop": True, "snapshot_id": snapshot}
         for invalid in [False, 1, "true", None]:
-            assert c.post(action, json={**confirmation, "confirm": invalid}).status_code == 422
+            assert (
+                c.post(
+                    action, json={**confirmation, "confirm_withdrawal_and_stop": invalid}
+                ).status_code
+                == 422
+            )
         assert c.post(action, json={**confirmation, "snapshot_id": "0" * 64}).status_code == 409
         assert c.post(f"/v1/data/datasets/{child}/withdraw", json=confirmation).status_code == 409
         assert c.get(f"/v1/data/artifacts/datasets/{dataset}").json()["source_eligibility"][
@@ -328,3 +333,33 @@ def test_withdrawing_reviewed_upload_blocks_stale_quotes_and_its_variants(settin
         other = upload()
         other["rows"][0]["prompt"] = "Check a different order"
         assert c.post(URL, json=other).status_code == 201
+
+
+def test_withdrawal_explicitly_stops_a_managed_run_using_the_source(settings, aws_managed):
+    from faraday_compute.managed_models import ManagedRunCreate
+
+    runs, _, cloud, _ = aws_managed
+    configure(runs, company=True)
+    with client_for(settings) as client:
+        client.app.state.managed_runs = runs
+        saved = client.post(URL, json=upload()).raise_for_status().json()
+        identifier = saved["dataset"]["id"]
+        quote = runs.prepare(ManagedRunOptions(name="active", dataset=identifier, method="sft"))
+        run = runs.submit(ManagedRunCreate.model_validate(quote["request"]), "operator")
+        for _ in range(3):
+            runs.controller.tick(run["id"])
+        assert runs.get(run["id"])["phase"] == "training"
+        action = f"/v1/data/datasets/{identifier}/withdraw"
+        snapshot = saved["snapshot"]["id"]
+        assert (
+            client.post(action, json={"snapshot_id": snapshot, "confirm": True}).status_code == 422
+        )
+        assert runs.get(run["id"])["phase"] == "training"
+        client.post(
+            action, json={"snapshot_id": snapshot, "confirm_withdrawal_and_stop": True}
+        ).raise_for_status()
+        runs.controller.tick(run["id"])
+        assert runs.get(run["id"])["phase"] == "stopping"
+        runs.controller.tick(run["id"])
+        calls = [name for name, _ in cloud.calls]
+        assert calls.count("create_training_job") == calls.count("stop_training_job") == 1

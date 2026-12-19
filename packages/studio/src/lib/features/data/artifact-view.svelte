@@ -125,7 +125,7 @@
                 Pick<ArtifactManifest, "id" | "source_eligibility">
             >("/v1/data/datasets/" + encodeURIComponent(ref.id) + "/withdraw", {
                 snapshot_id: snapshot,
-                confirm: true,
+                confirm_withdrawal_and_stop: true,
             });
             if (!current()) return;
             if (
@@ -324,7 +324,11 @@
             </div>
             <section class="flex flex-col gap-2" aria-live="polite">
                 <h3 class="text-sm font-medium">Preview</h3>
-                {#if preview}
+                {#if blocked}
+                    <p class="text-sm text-muted-foreground">
+                        Preview unavailable. Check the source permissions above.
+                    </p>
+                {:else if preview}
                     <PreviewTable {preview} />
                 {:else if previewError}
                     <p class="text-sm text-destructive">
@@ -424,8 +428,11 @@
                                 <p class="text-sm text-muted-foreground">
                                     This permanently blocks new training,
                                     evaluations and downloads for this source
-                                    and its variants. Existing jobs and exported
-                                    copies are unaffected.
+                                    and its variants. Active managed runs using
+                                    this source will stop at their next
+                                    permission check. You may lose progress and
+                                    still pay for time used. Exported copies
+                                    remain outside Studio.
                                 </p>
                                 <div class="flex flex-wrap gap-2">
                                     <Button
