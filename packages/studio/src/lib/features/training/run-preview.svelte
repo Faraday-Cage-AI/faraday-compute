@@ -7,7 +7,11 @@
 -->
 <script lang="ts">
     import RunPlan from "#lib/features/training/run-plan.svelte";
-    import type { CapacityBlock, ManagedWorkflow } from "./types.ts";
+    import type {
+        CapacityBlock,
+        ManagedWorkflow,
+        ManagedCatalog,
+    } from "./types.ts";
     import { untrack } from "svelte";
     import CodeBlock from "#lib/components/studio/code-block.svelte";
     import { Button } from "#lib/components/ui/button/index.js";
@@ -98,6 +102,12 @@
                 profile_sha256?: string;
                 workflow?: ManagedWorkflow;
                 launch_blocked?: CapacityBlock;
+                allowances?: Pick<
+                    ManagedCatalog,
+                    | "compute_allowance"
+                    | "compute_holds"
+                    | "inference_allowance"
+                >;
                 next_action?: string;
                 request?: { id?: string; instance_type?: string };
                 training_file?: string;
@@ -112,6 +122,15 @@
             )
                 throw new Error("Check the run again.");
             trainingProfile(context.catalog, result);
+            // Refresh only balances from this review. Keep the original profile
+            // and every field the operator selected when opening the form.
+            const balances = result.allowances;
+            if (balances?.compute_allowance && balances.compute_holds) {
+                context.catalog.compute_allowance = balances.compute_allowance;
+                context.catalog.compute_holds = balances.compute_holds;
+                context.catalog.inference_allowance =
+                    balances.inference_allowance;
+            }
             plan = result.workflow;
             action = result.next_action;
             if (result.launch_blocked) {

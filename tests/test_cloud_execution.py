@@ -964,3 +964,30 @@ def test_routed_receipt_matches_active_and_selected_route(routed, monkeypatch):
     html = views.job(dict(job=receipt))
     assert "modal · L4 · completed" in html and "b · $3.30 reserved" in html
     assert "Verify the model output separately" not in html
+
+
+def test_approved_cheap_worker_still_needs_matching_evidence(env, monkeypatch):
+    checked = []
+
+    def preflight(item, binding, cache):
+        checked.append(item["provider"])
+        return {}
+
+    monkeypatch.setattr(env.p, "preflight", preflight)
+    env.work.update(model="orders-v1", concurrency=8, min_memory_gib=24, min_window_s=60)
+    for item in env.work["options"]:
+        item.update(model="orders-v1", concurrency=8, memory_gib=24)
+    # These options are approved, connected and cheaper, but do not fit the run.
+    env.work["options"][1]["memory_gib"] = 16
+    env.work["options"][2]["concurrency"] = 1
+    env.sign()
+    review = env.call("preview_job", workload="mixed")
+    assert review["choice"]["provider"] == "aws"
+    env.work["options"][0]["seconds"] = 55
+    env.sign()
+    env.work["options"].append(None)
+    denied = env.call("preview_job", workload="mixed")
+    assert not denied["launch_enabled"]
+    assert all(isinstance(row["profile"], str) for row in denied["excluded"])
+    assert checked == ["aws"]
+    assert not json.loads(env.store.raw)["jobs"]

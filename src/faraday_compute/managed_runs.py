@@ -135,6 +135,17 @@ class ManagedRuns:
             not self.profile or self.profile.compute.backend != "aws-sagemaker"
         )
 
+    def _request_allowance(self, budget):
+        if not budget or budget["config"]["project"] != self.profile.project:
+            return None
+        unit = budget["config"]["reserve_per_request_usd"]
+        return {
+            "enabled": budget["enabled"],
+            "available_usd": budget["available_usd"],
+            "per_request_usd": unit,
+            "remaining_requests": int(Decimal(budget["available_usd"]) // Decimal(unit)),
+        }
+
     def catalog(self):
         if self.placement_blocked():
             return {"available": False, "reason": CLOUD_REQUIRED, "models": []}
@@ -147,15 +158,7 @@ class ManagedRuns:
                 budget = self.inference.budgets.summary(db, self.profile.inference_budget)
             except KeyError:
                 budget = None
-            requests = None
-            if budget and budget["config"]["project"] == self.profile.project:
-                unit = budget["config"]["reserve_per_request_usd"]
-                requests = {
-                    "enabled": budget["enabled"],
-                    "available_usd": budget["available_usd"],
-                    "per_request_usd": unit,
-                    "remaining_requests": int(Decimal(budget["available_usd"]) // Decimal(unit)),
-                }
+            requests = self._request_allowance(budget)
         defaults = self.profile.compute.aws and self.profile.compute.aws.session_defaults
         return {
             "available": bool(self.controller and self.controller.accepting()),
@@ -519,10 +522,13 @@ class ManagedRuns:
             if self.journal.existing(db, request.id.hex, sha(encode(body))):
                 raise Conflict("Run already submitted. Check the existing run ID")
             amount = request.max_training_usd + request.max_serving_usd
+            # Render the same balances we check, even if a hold changed after
+            # the form opened. Submission always checks again in its transaction.
+            compute, holds = self.journal.capacity_with_holds(db, self.profile)
             blocked = {}
             try:
                 self._check_requests(request, budget)
-                self.journal.check_capacity(db, self.profile, amount)
+                self.journal.check_allowance(compute, self.profile, amount)
             except CapacityBlocked as exc:
                 if not include_blocked:
                     raise
@@ -549,6 +555,17 @@ class ManagedRuns:
                 if check and check.minimum is None
                 else ("approve_training_and_serving" if count else "approve_training"),
                 **blocked,
+                **(
+                    {
+                        "allowances": {
+                            "compute_allowance": compute,
+                            "compute_holds": holds,
+                            "inference_allowance": self._request_allowance(budget),
+                        }
+                    }
+                    if include_blocked
+                    else {}
+                ),
                 **self._comparison(db, plan, compare_to),
                 "reserved": False,
                 **({"gpu_rates": self.rates} if self.rates else {}),

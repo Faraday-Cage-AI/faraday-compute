@@ -228,7 +228,10 @@ class ManagedStore:
         }
 
     def check_capacity(self, db, profile, amount):
-        capacity = self.capacity(db, profile)
+        self.check_allowance(self.capacity(db, profile), profile, amount)
+
+    @staticmethod
+    def check_allowance(capacity, profile, amount):
         if capacity["history_full"]:
             raise Conflict("Managed run history limit reached; operator maintenance is required")
         if capacity["active_runs"] >= profile.max_active_runs:

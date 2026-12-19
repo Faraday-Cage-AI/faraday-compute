@@ -83,6 +83,17 @@ and p95 bounds. Repeats use the most conservative observed figures. This is a de
 comparison. Passing a relative benchmark does not establish adequate absolute accuracy.
 Training uses total job cost within one exact recipe. Its evaluation gate is independent.
 
+A study may pin `model` and integer `concurrency` on the workload and each
+option. New inference imports set both. The selector requires exact matches
+when pinned. Set `min_memory_gib` on the workload and `memory_gib` on each option
+to require a GPU memory floor. Set `min_window_s` to require a sustained sample.
+Only the measured processing time counts toward that floor. Repeats, setup and
+idle time cannot turn a short sample into a sustained measurement. Missing
+required fields, zero processing time and inconsistent counts exclude that
+option before the provider capacity check. Legacy studies without these
+constraints still rely on the approved workload ID. Review and reissue worker
+approvals after importing new evidence.
+
 No approved match, no selection. Data older than seven days, a missing provider, a different
 model or traffic shape, or unqualified evidence cannot win. A quote neither reserves funds
 nor starts a job. The operator can preview an exact batch separately.

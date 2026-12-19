@@ -172,8 +172,10 @@ evaluation and serving, and the allowance for future inference requests.
 requests arrive. Read `compute` for current holds and recorded charges.
 To inspect a plan with a busy worker or insufficient funds, use
 `POST /v1/managed-runs/prepare?include_blocked=true`. Check `launch_blocked`
-and `next_action`. Recheck availability before submitting. This option keeps
-permission checks in place and never queues work.
+and `next_action`. The response includes `allowances` with compute, holds and
+inference balances from the same database snapshot. In Studio, check the run
+again to refresh the open form after a hold changes. Rechecking never queues
+work. Submission verifies permissions and capacity again.
 
 A new training submission always trains. To reuse a passing AWS checkpoint,
 review a saved-model serving quote from Models. It skips training, runs the
@@ -384,6 +386,12 @@ explains that balance. Its `active_usd` plus `finished.total_usd` equals
 `compute_allowance.held_usd`. The finished breakdown counts each run once
 and includes up to ten run IDs for inspection. Totals cover the entire profile.
 The general run history can include earlier profiles.
+
+Studio shows an estimated GPU cost for the finished holds when the loaded
+receipts match every held run and stage. It sums the runtime estimates for
+those stages only. A missing receipt, missing estimate or mismatched total
+hides the estimate. It excludes storage, shared overhead and credits.
+The estimate never changes the available balance.
 
 Training and serving reserve separate compute allowances before admission. Unknown
 charges retain their holds. After confirmed cleanup, an operator records measured

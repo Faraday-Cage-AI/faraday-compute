@@ -27,7 +27,10 @@ def price(workload, option, windows, idle):
     if not rate:
         raise ValueError("Missing hourly rate")
     # Always charge a cold allocation unless residency has been independently proven.
-    seconds = number(option["seconds"]) * windows + number(option["overhead_s"]) + idle
+    measured = number(option["seconds"])
+    if not measured:
+        raise ValueError("Missing processing time")
+    seconds = measured * windows + number(option["overhead_s"]) + idle
     quantum = number(option["billing_increment_s"])
     if quantum <= 0 or not seconds or (train and windows != 1):
         raise ValueError("Invalid workload window")
@@ -39,6 +42,51 @@ def price(workload, option, windows, idle):
     if correct <= 0 or correct > number(workload["samples"]):
         raise ValueError("Invalid quality measurement")
     return total, total * 1000 / (correct * windows)
+
+
+def measurement_issue(workload, option):
+    """Check the actual sample window before adding repeats, startup or idle time."""
+    train = workload["operation"] == "train"
+    fields = ("id", "sku", "region") if train else ("id", "sku", "region", "batching")
+    if any(not isinstance(option[k], str) or not option[k].strip() for k in fields):
+        return "Incomplete evidence"
+    samples = workload["samples"]
+    correct = option["best_correct" if train else "correct"]
+    if (
+        type(samples) is not int
+        or samples <= 0
+        or type(correct) is not int
+        or not 0 <= correct <= samples
+        or type(option["failures"]) is not int
+    ):
+        return "Invalid sample counts"
+    if not train and (
+        type(option["unsafe"]) is not int or not 0 <= option["unsafe"] <= samples - correct
+    ):
+        return "Invalid error counts"
+
+    # Older, pre-reviewed studies bind the model and traffic via workload_id.
+    # Never infer a missing dimension when the policy explicitly requires one.
+    if "model" in workload and (
+        not isinstance(workload["model"], str)
+        or not workload["model"].strip()
+        or option["model"] != workload["model"]
+    ):
+        return "Different model"
+    if "concurrency" in workload and (
+        type(workload["concurrency"]) is not int
+        or type(option["concurrency"]) is not int
+        or option["concurrency"] != workload["concurrency"]
+        or option["concurrency"] <= 0
+    ):
+        return "Different concurrency"
+    if "min_memory_gib" in workload and number(option["memory_gib"]) < number(
+        workload["min_memory_gib"]
+    ):
+        return "Insufficient GPU memory"
+    if number(option["seconds"]) < number(workload.get("min_window_s", 0)):
+        return "Measurement too short"
+    return None
 
 
 def reason(workload, option, connected, today, idle, *, public_fixture=False):
@@ -63,6 +111,8 @@ def reason(workload, option, connected, today, idle, *, public_fixture=False):
         or option["qualified"] is not True
     ):
         return "Incompatible or unqualified"
+    if issue := measurement_issue(workload, option):
+        return issue
     if option["failures"] != 0:
         return "Observed failures"
     if workload["operation"] == "train":
@@ -94,6 +144,9 @@ def select(workload, connected, *, windows=1, idle=0, today=None, public_fixture
     accepted = []
     rejected = []
     for option in workload["options"]:
+        if not isinstance(option, dict):
+            rejected.append({"id": None, "reason": "Incomplete evidence"})
+            continue
         try:
             rejected_for = reason(
                 workload, option, connected, today, idle, public_fixture=public_fixture

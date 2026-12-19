@@ -353,3 +353,76 @@ it("keeps a blocked or pending plan read-only until a fresh check succeeds", asy
         .toBeVisible();
     expect(writesOf(h.calls).map((c) => c.path)).toEqual([checkUrl, checkUrl]);
 });
+
+it("refreshes a released hold in the same form without changing the reviewed request", async () => {
+    const h = await host();
+    const balances = (low: boolean) => ({
+        compute_allowance: {
+            available_usd: low ? "0.41" : "4",
+            active_runs: 0,
+            max_active_runs: 1,
+        },
+        compute_holds: {
+            active_usd: "0",
+            finished: {
+                training_usd: low ? "3.59" : "0",
+                serving_usd: "0",
+                total_usd: low ? "3.59" : "0",
+                run_count: low ? 1 : 0,
+                items: low
+                    ? [{ run_id: "a".repeat(32), held_usd: "3.59" }]
+                    : [],
+            },
+        },
+    });
+    h.studio.managed.catalog = { ...catalog, ...balances(true) };
+    const url = "/v1/managed-runs/prepare?include_blocked=true";
+    let low = true;
+    h.route = async (path, opts) => {
+        if (path !== url) return h.normal(path);
+        return h.response(200, {
+            reserved: false,
+            request: JSON.parse(String(opts.body)),
+            profile_sha256: pin,
+            training_file: "train.sft.jsonl",
+            compute_hold_usd: "2.3725",
+            inference_hold_usd: "0.05",
+            allowances: balances(low),
+            ...(low
+                ? {
+                      launch_blocked: {
+                          reason: "compute",
+                          available_usd: "0.41",
+                          required_usd: "2.3725",
+                      },
+                  }
+                : {}),
+        });
+    };
+    expect(openManagedRunForm(h.studio)).toBe(true);
+    await form().getByRole("textbox", { name: "Run name" }).fill("hold-check");
+    await form()
+        .getByRole("combobox", { name: "Dataset" })
+        .selectOptions(datasetRecord.id);
+    const check = form().getByRole("button", {
+        name: "Check run & view API request",
+    });
+    const start = form().getByRole("button", { name: "Start run" });
+    await check.click();
+    await expect.element(form().getByText("$0.41 available")).toBeVisible();
+    await expect.element(start).toBeDisabled();
+    low = false;
+    await check.click();
+    await expect.element(form().getByText("$4 available")).toBeVisible();
+    await expect
+        .element(form().getByText(/over budget/))
+        .not.toBeInTheDocument();
+    await expect.element(start).toBeEnabled();
+    low = true;
+    await check.click();
+    await expect.element(form().getByText(/over budget/)).toBeVisible();
+    await expect.element(start).toBeDisabled();
+    const requests = bodies(h, url);
+    expect(requests).toEqual([requests[0], requests[0], requests[0]]);
+    expect(writesOf(h.calls).map((c) => c.path)).toEqual([url, url, url]);
+});
