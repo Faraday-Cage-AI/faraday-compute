@@ -167,6 +167,8 @@ const methodLabels: Readonly<Record<string, string>> = {
     dpo: "DPO · LoRA",
     reward: "Reward model",
     grpo: "Reward-based RL",
+    grpo_env: "Workflow RL",
+    sft_env: "Workflow SFT",
 };
 
 /** The training method as the model list shows it. */

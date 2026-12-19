@@ -7,16 +7,48 @@ using inference straightforward. Listing models never starts or probes a provide
 import sqlite3
 import time
 from decimal import Decimal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import TypeAdapter
 
-from .managed_models import Digest
+from .learning_models import Contract, Digest, Name
 from .managed_serving import active_session, idle_deadline, idle_limit, warm_options
+from .models import TrainingMethod
 from .source_data import encode, sha
 from .store import Conflict, now
 
 DIGEST = TypeAdapter(Digest)
+
+
+class ModelFilters(Contract):
+    """Exact filters over the recorded export, independent of current access and availability."""
+
+    base_model: Name | None = None
+    kind: Literal["causal-lm", "reward-model"] | None = None
+    method: TrainingMethod | None = None
+    evaluation: Literal["passed", "failed", "unscored"] | None = None
+
+
+# Only these fixed expressions are interpolated. All user input is bound separately.
+_FILTER_COLUMNS = {
+    "base_model": "json_extract(body, '$.request.model')",
+    "kind": "json_extract(body, '$.result.artifact.kind')",
+    "method": "json_extract(body, '$.request.recipe.method')",
+    # json_extract alone treats boolean true and integer 1 as equivalent.
+    "evaluation": (
+        "CASE json_type(body, '$.result.evaluation.gate_passed') "
+        "WHEN 'true' THEN 'passed' WHEN 'false' THEN 'failed' ELSE 'unscored' END"
+    ),
+}
+_SEARCH_FIELDS = (
+    "$.request.name",
+    "$.request.model",
+    "$.source.name",
+    "$.source.id",
+    "$.result.artifact.sha256",
+    "$.result.artifact.model_sha256",
+)
 
 
 class ModelInventory:
@@ -182,30 +214,39 @@ class ModelInventory:
             result = self.describe(self.runs.journal.get(identifier, db), db)
         return {**result, "checked_at": now()}
 
-    def list(self, *, before=None, limit=50, query=""):
-        if not 1 <= limit <= 100 or (before is not None and before < 1) or len(query) > 120:
+    def list(self, *, before=None, limit=50, query="", filters: ModelFilters | None = None):
+        if (
+            not 1 <= limit <= 100
+            or (before is not None and not 1 <= before < 2**63)
+            or len(query) > 120
+        ):
             raise ValueError("Use a bounded model page and search query")
         query = query.strip()
-        # Filter exported models in SQL so recent failed/in-progress runs cannot
-        # hide older saved weights behind the managed-run list's 100-row limit.
-        # Malformed records remain visible as errors and advance the cursor.
-        where = (
-            "tenant=? AND (CASE WHEN json_valid(body) THEN "
-            "json_type(body, '$.result.artifact')='object' AND "
-            "json_type(body, '$.serving_from') IS NULL ELSE 1 END)"
-        )
+        selected = (filters or ModelFilters()).model_dump(exclude_none=True)
+        # Filter before pagination so newer unrelated runs cannot hide older matches.
+        # Keep invalid JSON visible as an integrity error, even on a filtered page.
+        conditions = [
+            "json_type(body, '$.result.artifact')='object'",
+            "json_type(body, '$.serving_from') IS NULL",
+        ]
+        where = "tenant=?"
         parameters = [self.runs.settings.tenant]
         if before is not None:
             where += " AND rowid<?"
             parameters.append(before)
+        for name, value in selected.items():
+            conditions.append(f"({_FILTER_COLUMNS[name]})=?")
+            parameters.append(value)
         if query:
-            escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            where += (
-                " AND (CASE WHEN json_valid(body) THEN (id || ' ' || "
-                "json_extract(body, '$.request.name') || ' ' || "
-                "json_extract(body, '$.request.model')) LIKE ? ESCAPE '\\' ELSE 1 END)"
+            fields = ["id", *(f"json_extract(body, '{path}')" for path in _SEARCH_FIELDS)]
+            # A substring search is literal, including percent signs and underscores.
+            conditions.append(
+                "(" + " OR ".join(f"instr(lower({field}), lower(?))>0" for field in fields) + ")"
             )
-            parameters.append(f"%{escaped}%")
+            parameters.extend([query] * len(fields))
+        where += (
+            " AND (CASE WHEN json_valid(body) THEN " + " AND ".join(conditions) + " ELSE 1 END)"
+        )
         items, errors = [], []
         with self.runs.store.connection() as db:
             db.execute("BEGIN")
@@ -230,6 +271,7 @@ class ModelInventory:
             "errors": errors,
             "next_cursor": rows[limit - 1]["rowid"] if len(rows) > limit else None,
             "query": query,
+            "filters": selected,
             "checked_at": now(),
         }
 
@@ -250,11 +292,12 @@ def model_inventory_router(runs):
 
     @router.get("")
     def listing(
-        before: int | None = Query(default=None, ge=1),
+        filters: Annotated[ModelFilters, Depends()],
+        before: int | None = Query(default=None, ge=1, lt=2**63),
         limit: int = Query(default=50, ge=1, le=100),
         query: str = Query(default="", max_length=120),
     ):
-        return read(inventory.list, before=before, limit=limit, query=query)
+        return read(inventory.list, before=before, limit=limit, query=query, filters=filters)
 
     @router.get("/{identifier}")
     def detail(identifier: UUID):

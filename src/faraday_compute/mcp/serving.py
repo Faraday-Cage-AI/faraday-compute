@@ -6,8 +6,9 @@ from uuid import UUID, uuid4
 
 from pydantic import Field, StrictBool, TypeAdapter
 
-from ..learning_models import Contract, Digest
+from ..learning_models import Digest
 from ..managed_models import ServeSavedModel
+from ..model_inventory import ModelFilters
 from ..source_data import encode, sha
 from ..training_metrics import MetricsSnapshot
 from .operator import Problem, dollars, fields, money
@@ -20,7 +21,8 @@ SESSION = (
 )
 
 
-class Inventory(Contract):
+class Inventory(ModelFilters):
+    query: str = Field("", max_length=120)
     before: int | None = Field(None, strict=True, ge=1, le=2**63 - 1)
     limit: int = Field(20, strict=True, ge=1, le=50)
 
@@ -50,12 +52,21 @@ def model_info(info):
 
 
 async def list_models(op, args):
-    """List trained models and serving capacity. Page with before=next_cursor. No GPU start."""
-    result = await op.request("trained-models?" + urlencode(args.model_dump(exclude_none=True)))
+    """Find saved weights by run, name, dataset or digest. Combine exact filters across pages.
+    Keep the same filters with before=next_cursor. A passed evaluation does not imply current
+    access or a live session. No GPU start.
+    """
+    options = args.model_dump(exclude_none=True)
+    if not args.query:
+        options.pop("query")
+    result = await op.request("trained-models?" + urlencode(options))
+    wanted = args.model_dump(include=set(ModelFilters.model_fields), exclude_none=True)
+    if result.get("filters", {}) != wanted or result.get("query", "") != args.query:
+        raise Problem("The compute target did not confirm these filters. Refresh the operator.")
     return {
         "items": [model_info(m) for m in result["items"]],
         "integrity_errors": len(result["errors"]),
-        **fields(result, "next_cursor checked_at"),
+        **fields(result, "next_cursor checked_at query filters"),
     }
 
 

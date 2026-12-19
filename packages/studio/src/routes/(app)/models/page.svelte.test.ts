@@ -212,7 +212,11 @@ it("says when no model matches the search", async () => {
         .element(page.getByRole("heading", { name: "No matching models" }))
         .toBeVisible();
     await expect
-        .element(page.getByText("Search by name, base model or run ID."))
+        .element(
+            page.getByText(
+                "Try a different name, dataset, run ID or weight hash.",
+            ),
+        )
         .toBeVisible();
 });
 
@@ -836,3 +840,59 @@ for (const [failSecond, mixed] of [
         }
     });
 }
+
+it("combines checkpoint filters with search and resets without starting a session", async () => {
+    const filters = {
+        base_model: "tiny",
+        kind: "causal-lm",
+        evaluation: "passed",
+        method: "sft",
+    };
+    const h = await show({
+        items: [trainedModel()],
+        route: (url) => {
+            if (!url.includes("evaluation=passed")) return;
+            return new Response(
+                JSON.stringify({ ...inventoryPage([], queryOf(url)), filters }),
+                { headers: { "Content-Type": "application/json" } },
+            );
+        },
+    });
+    await expect
+        .element(page.getByRole("button", { name: "owned-a", exact: true }))
+        .toBeVisible();
+    await page.getByRole("button", { name: "Filters", exact: true }).click();
+    await page.getByRole("combobox", { name: "Base model" }).fill("tiny");
+    await page
+        .getByRole("combobox", { name: "Model type" })
+        .selectOptions("causal-lm");
+    await page
+        .getByRole("combobox", { name: "Training method" })
+        .selectOptions("sft");
+    await page
+        .getByRole("combobox", { name: "Evaluation result" })
+        .selectOptions("passed");
+    await page
+        .getByRole("searchbox", { name: "Find a model" })
+        .fill("acme + q");
+    await runTimer(h.timers, modelSearchDelay);
+    await expect
+        .element(page.getByRole("heading", { name: "No matching models" }))
+        .toBeVisible();
+    const q = new URL(h.calls.at(-1)!.path, "https://studio.test").searchParams;
+    expect(Object.fromEntries(q)).toEqual({
+        ...filters,
+        query: "acme + q",
+        limit: "50",
+    });
+    await page.getByRole("button", { name: "Filters (4)" }).click();
+    await page
+        .getByRole("button", { name: "Clear search and filters" })
+        .click();
+    await runTimer(h.timers, modelSearchDelay);
+    await expect
+        .element(page.getByRole("button", { name: "owned-a", exact: true }))
+        .toBeVisible();
+    expect(h.calls.at(-1)?.path).toBe("/v1/trained-models?limit=50&query=");
+    expect(writesOf(h.calls)).toEqual([]);
+});

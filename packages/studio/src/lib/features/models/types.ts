@@ -78,7 +78,12 @@ export interface TrainedModel {
     [key: string]: unknown;
 }
 
+export type ModelFilters = Partial<
+    Record<"kind" | "base_model" | "method" | "evaluation", string>
+>;
+
 export interface ModelInventory {
+    filters: ModelFilters;
     items: TrainedModel[];
     errors: unknown[];
     next_cursor: number | null;

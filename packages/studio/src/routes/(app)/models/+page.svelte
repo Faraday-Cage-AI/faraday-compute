@@ -1,5 +1,7 @@
 <script lang="ts">
     import { onDestroy, untrack } from "svelte";
+    import SlidersHorizontalIcon from "@lucide/svelte/icons/sliders-horizontal";
+    import CheckpointFilters from "#lib/features/models/checkpoint-filters.svelte";
     import BoxIcon from "@lucide/svelte/icons/box";
     import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
     import PlusIcon from "@lucide/svelte/icons/plus";
@@ -49,6 +51,9 @@
     let visible = $state(true);
 
     const inventory = $derived(studio.modelInventory);
+    const filterCount = $derived(Object.keys(inventory.filters).length);
+    const searching = $derived(Boolean(inventory.query || filterCount));
+    let expanded = $state(false);
     const catalog = $derived(studio.managed.catalog);
     const models = $derived(sortModelsBySession(inventory.items));
     const servingPlans = $derived(
@@ -139,7 +144,7 @@
             <PlusIcon data-icon="inline-start" />
             New run
         </ActionButton>
-    {:else if models.length || inventory.query || inventory.error || inventory.errors.length}
+    {:else if models.length || searching || inventory.error || inventory.errors.length}
         <a href={resolve("/(app)/training")} class={buttonVariants()}>
             View training
         </a>
@@ -154,18 +159,27 @@
             <h2 id="{searchId}-heading" class="text-base font-semibold">
                 Trained models
             </h2>
-            <div class="flex w-full items-center gap-2 sm:w-auto">
+            <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto">
                 <label class="sr-only" for={searchId}>Find a model</label>
                 <Input
                     id={searchId}
                     type="search"
                     maxlength={120}
-                    placeholder="Find a model"
-                    class="min-w-0 flex-1 sm:w-72"
+                    placeholder="Name, dataset, ID or hash"
+                    class="min-w-0 basis-full sm:w-64 sm:basis-auto"
                     value={inventory.query}
                     oninput={(event) =>
                         searchModelInventory(studio, event.currentTarget.value)}
                 />
+                <Button
+                    variant="outline"
+                    aria-expanded={expanded}
+                    aria-controls="{searchId}-filters"
+                    onclick={() => (expanded = !expanded)}
+                >
+                    <SlidersHorizontalIcon class="size-4" />
+                    Filters{filterCount ? ` (${filterCount})` : ""}
+                </Button>
                 <ActionButton
                     variant="outline"
                     action={() => refreshModelInventory(studio)}
@@ -175,6 +189,7 @@
             </div>
         </div>
 
+        <CheckpointFilters {expanded} id="{searchId}-filters" />
         <div role="status" class="flex flex-col gap-2 empty:hidden">
             {#if inventory.sessionError}
                 <Alert.Root variant="destructive">
@@ -203,7 +218,7 @@
 
         <Card.Root
             size="sm"
-            class={!models.length && !inventory.query ? "ring-0" : undefined}
+            class={!models.length && !searching ? "ring-0" : undefined}
         >
             <Card.Content>
                 <div bind:this={table} aria-busy={inventory.loading}>
@@ -410,10 +425,10 @@
                         >
                             Models could not be loaded completely.
                         </p>
-                    {:else if inventory.query}
+                    {:else if searching}
                         <EmptyState
                             title="No matching models"
-                            description="Search by name, base model or run ID."
+                            description="Try a different name, dataset, run ID or weight hash."
                             icon={BoxIcon}
                         />
                     {:else}
