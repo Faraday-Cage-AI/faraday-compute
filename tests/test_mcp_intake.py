@@ -205,3 +205,30 @@ def test_quoted_headers_do_not_change_the_separator():
     )
     assert len(rows) == 3 and rows[0].prompt == "red; green"
     assert not any(excluded.values())
+
+
+def test_oversized_fields_do_not_discard_usable_answers_or_bypass_strict_mode():
+    data = [dict(id=i, prompt=f"Task {i}", answer="ok", rejected="no") for i in range(6)]
+    data[0]["rejected"] = "x" * 1001
+    rows, reasons, info = prepare(data)
+    assert len(rows) == info["usable_pairs"] == 5 and info["usable_answers"] == 6
+    assert reasons["too_long"] == [1]
+    with pytest.raises(Problem):
+        project(
+            Paste(content=json.dumps(data), evidence_kind="synthetic", rejected_column="rejected")
+        )
+    # With only two usable pairs, retain all six reviewed answers for supervised training.
+    for row in data[1:4]:
+        row["rejected"] = ""
+    data.extend(
+        [
+            dict(id=6, prompt="x" * 4001, answer="ok"),
+            dict(id=7, prompt="Task 7", answer="x" * 1001),
+            dict(id="g" * 1001, prompt="Task 8", answer="ok"),
+        ]
+    )
+    rows, reasons, info = prepare(data)
+    assert len(rows) == 6 and all(r.rejected is None for r in rows)
+    assert reasons["too_long"] == [7, 8, 9] and info["usable_pairs"] == 2
+    with pytest.raises(Problem):
+        prepare(data, rejected_column="rejected")

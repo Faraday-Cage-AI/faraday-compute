@@ -239,6 +239,15 @@ def _project(args, records, columns):
                 ensure_ascii=False,
                 separators=(",", ":"),
             )
+        if (
+            len(row["prompt"]) > 4000
+            or len(row["answer"]) > 1000
+            or len(row.get("group", "")) > 1000
+        ):
+            if not args.clean:
+                raise Problem(f"Shorten the fields on record {index}.")
+            excluded.setdefault("too_long", []).append(index)
+            continue
         group = row.get("group", normalize(row["prompt"]))
         row["group"] = sha(("faraday-upload-v1\0" + group).encode())
         # Compare approved targets even if a rejected answer is missing or unusable.
@@ -246,6 +255,8 @@ def _project(args, records, columns):
         if rejected is not None:
             if not rejected or args.clean and _missing(rejected):
                 problem = "incomplete"
+            elif len(rejected) > 1000:
+                problem = "too_long"
             elif same_answer(row["answer"], rejected):
                 problem = "identical"
             if problem and not args.clean:
