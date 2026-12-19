@@ -172,8 +172,10 @@ evaluation and serving, and the allowance for future inference requests.
 requests arrive. Read `compute` for current holds and recorded charges.
 To inspect a plan with a busy worker or insufficient funds, use
 `POST /v1/managed-runs/prepare?include_blocked=true`. Check `launch_blocked`
-and `next_action`. Recheck availability before submitting. This option keeps
-permission checks in place and never queues work.
+and `next_action`. The response includes `allowances` with compute, holds and
+inference balances from the same database snapshot. In Studio, check the run
+again to refresh the open form after a hold changes. Rechecking never queues
+work. Submission verifies permissions and capacity again.
 
 A new training submission always trains. To reuse a passing AWS checkpoint,
 review a saved-model serving quote from Models. It skips training, runs the

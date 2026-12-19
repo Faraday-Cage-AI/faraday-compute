@@ -251,3 +251,33 @@ def test_inspect_without_capacity_never_relaxes_admission(aws_managed, reason):
     with pytest.raises(Conflict, match="budget"):
         runs.submit(request, "operator", reviewed_workflow=preview["workflow"]["version_sha256"])
     assert not runs.list()["items"] and not cloud.calls
+
+
+def test_preview_uses_the_same_balances_as_capacity_after_reconciliation(aws_managed):
+    from decimal import Decimal
+
+    runs, _, cloud, request = aws_managed
+    prior = runs.submit(request, "operator")
+    runs.stop(prior["id"], "test")
+    runs.controller.tick(prior["id"])
+    candidate = request.model_copy(update={"id": uuid4(), "max_training_usd": Decimal("5")})
+
+    def inspect():
+        plan = runs.prepare(candidate, include_blocked=True)
+        catalog = runs.catalog()
+        assert plan["allowances"] == {
+            name: catalog[name]
+            for name in ("compute_allowance", "compute_holds", "inference_allowance")
+        }
+        assert plan["reserved"] is False
+        return plan
+
+    blocked = inspect()
+    assert blocked["launch_blocked"]["available_usd"] == "6.000000"
+    runs.journal.reconcile(prior["id"], "training", Decimal(0), "test-no-work", 0, "tester")
+    refreshed = inspect()
+    assert "launch_blocked" not in refreshed
+    assert refreshed["allowances"]["compute_allowance"]["available_usd"] == "8.000000"
+    assert refreshed["workflow"] == blocked["workflow"]
+    assert "allowances" not in runs.prepare(candidate)
+    assert len(runs.list()["items"]) == 1 and not cloud.calls
