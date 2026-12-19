@@ -43,6 +43,7 @@
     let error = $state("");
     let result = $state<Comparison | null>(null);
     let request = 0;
+    let checking = $state<TrainedModel | null>(null);
     let alive = true;
     const current = () =>
         alive &&
@@ -87,6 +88,7 @@
 
     async function compare(left: string, right: string, useLatest = false) {
         const sequence = ++request;
+        checking = null;
         baseline = left;
         candidate = right;
         latest = useLatest;
@@ -120,6 +122,8 @@
         const session = m.serving_session || m.serving.session_id;
         if (session || m.serving.available)
             openManagedRun(studio, { id: session || m.id });
+        else if (studio.managed.catalog?.evaluation_only?.checkpoint)
+            throw new Error("This session has ended. Reopen the comparison.");
         else if (canServeTrainedModel(m, studio.managed.catalog))
             openSavedServing(studio, { id: m.id });
         else
@@ -469,6 +473,8 @@
             </p>
         </details>
         {#if !againstBase && !diff && result.reasons.every( (r) => ["missing_grader", "different_graders", "unverified_receipt"].includes(r) ) && (!rechecked || latest)}
+            {@const checks =
+                studio.managed.catalog?.evaluation_only?.checkpoint}
             {@const eligible = [a, b].filter((s) => {
                 const m = find(s.run_id);
                 return (
@@ -477,30 +483,57 @@
                     (m.serving_session ||
                         m.serving.session_id ||
                         m.serving.available ||
-                        canServeTrainedModel(m, studio.managed.catalog))
+                        (canServeTrainedModel(m, studio.managed.catalog) &&
+                            (!checks ||
+                                (m.base_sha256 &&
+                                    m.evaluation?.dataset_sha256 &&
+                                    m.evaluation.dataset_sha256 ===
+                                        s.test_sha256))))
                 );
             })}
-            {#if eligible.length}
+            {#if checking && checks}
+                <Recheck
+                    model={checking}
+                    scored
+                    pair={{
+                        side:
+                            checking.id === baseline ? "Baseline" : "Candidate",
+                        close: () => (checking = null),
+                    }}
+                />
+            {:else if eligible.length}
                 <div class="flex flex-wrap gap-2 border-t pt-3">
                     <p class="w-full text-sm">
-                        A new inference session rechecks saved weights. Review
-                        each quote before starting.
+                        {checks
+                            ? "Recheck each eligible model on the same test cases. The GPU stops after grading."
+                            : "A new inference session rechecks saved weights. Review each quote before starting."}
                     </p>
                     {#each eligible as side (side.run_id)}
-                        {@const m = find(side.run_id)}
-                        <ActionButton
-                            variant="outline"
-                            size="sm"
-                            action={() => review(side)}
-                        >
-                            {m?.serving_session ||
-                            m?.serving.session_id ||
-                            m?.serving.available
-                                ? "View session"
-                                : "Review cost"} · {side.run_id === baseline
-                                ? "Baseline"
-                                : "Candidate"}
-                        </ActionButton>
+                        {@const m = find(side.run_id)!}
+                        {@const session =
+                            m.serving_session ||
+                            m.serving.session_id ||
+                            m.serving.available}
+                        {@const label =
+                            side.run_id === baseline ? "Baseline" : "Candidate"}
+                        {#if checks && !session}
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={!!studio.managed.pending}
+                                onclick={() => (checking = m)}
+                            >
+                                Review evaluation · {label}
+                            </Button>
+                        {:else}
+                            <ActionButton
+                                variant="outline"
+                                size="sm"
+                                action={() => review(side)}
+                            >
+                                {session ? "View session" : "Review cost"} · {label}
+                            </ActionButton>
+                        {/if}
                     {/each}
                 </div>
             {/if}

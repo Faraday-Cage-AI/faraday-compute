@@ -122,6 +122,11 @@ class SavedServing:
             )
         ):
             raise Conflict("The current workspace cannot serve these saved weights")
+        if (
+            seconds > aws.max_serving_seconds
+            or requests + request["evaluation"]["max_samples"] > 10000
+        ):
+            raise Conflict("Choose a shorter session or fewer requests")
         if target:
             if target not in {"base", "checkpoint"} or requests or idle or ready_at or l4_only:
                 raise Conflict("Evaluation leases cannot serve traffic")
@@ -131,11 +136,6 @@ class SavedServing:
                 raise Conflict("No pinned test set is available for this model")
             if parent["model"]["sha256"] == result["artifact"]["model_sha256"]:
                 raise Conflict("This checkpoint already has the original weights")
-        if (
-            seconds > aws.max_serving_seconds
-            or requests + request["evaluation"]["max_samples"] > 10000
-        ):
-            raise Conflict("Choose a shorter session or fewer requests")
         if idle and not 10 <= idle < seconds:
             raise Conflict("Choose at least 10 idle seconds and less than the session limit")
         if idle > aws.idle_ceiling:

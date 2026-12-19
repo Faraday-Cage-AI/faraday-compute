@@ -227,6 +227,110 @@ function baseReply(scored: boolean) {
         comparison: scored ? pair : null,
     };
 }
+function checkQuote(target: "base" | "checkpoint", mismatch = false) {
+    return response(200, {
+        run_id: a.id,
+        base_sha256: b.model_sha256,
+        checkpoint_sha256: a.model_sha256,
+        test_sha256: (mismatch ? "9" : "7").repeat(64),
+        artifact_sha256: a.artifact_sha256,
+        quote_sha256: "4".repeat(64),
+        serving_seconds: 900,
+        serving_requests: 0,
+        cleanup_seconds: 1800,
+        target,
+        max_samples: 4,
+        max_serving_usd: "1.136250",
+    });
+}
+function pairScreen(deferredCheck?: ReturnType<typeof deferred<Response>>) {
+    const h = show((url) => {
+        if (url === root + "?kind=causal-lm&limit=50")
+            return response(200, {
+                items: [checkpoint, b, c],
+                errors: [],
+                filters: { kind: "causal-lm" },
+                next_cursor: null,
+            });
+        if (url === bPath) return response(200, report(false));
+        if (url === checkPath + "?target=checkpoint&serving_seconds=900")
+            return deferredCheck
+                ? deferredCheck.wait()
+                : checkQuote("checkpoint");
+        if (url === checkPath) {
+            const posted = JSON.parse(
+                String(writesOf(h.calls)[0].options.body),
+            );
+            return response(202, {
+                id: posted.id.replaceAll("-", ""),
+                revision: 1,
+                progress: {},
+                compute: [],
+                serving_from: a.id,
+                phase: "queued",
+                evaluation_only: "checkpoint",
+                request: { serving_requests: 0 },
+            });
+        }
+        return undefined;
+    });
+    h.studio.managed.catalog = sagemakerCatalog({
+        evaluation_only: { base: false, checkpoint: true },
+    });
+    return h;
+}
+
+const checkBaseline = page.getByRole("button", {
+    name: "Review evaluation · Baseline",
+});
+it("offers an evaluation-only quote without a base worker or opening an inference session", async () => {
+    const h = pairScreen();
+    await choose.selectOptions(b.id);
+    await expect.element(checkBaseline).toBeVisible();
+    await expect
+        .element(
+            page.getByRole("button", { name: "Review evaluation · Candidate" }),
+        )
+        .not.toBeInTheDocument();
+    expect(h.calls.some((x) => x.path.includes("/recheck"))).toBe(false);
+    await checkBaseline.click();
+    await expect
+        .element(page.getByText("Baseline · owned-a · aaaaaaaa"))
+        .toBeVisible();
+    await expect
+        .element(page.getByText("$1.136250 maximum hold", { exact: false }))
+        .toBeVisible();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await checkBaseline.click();
+    await startButton.click();
+    await expect.poll(() => h.studio.detail?.key).toMatch(/^managed-run:/);
+    const writes = writesOf(h.calls);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].path).toBe(checkPath);
+    expect(JSON.parse(String(writes[0].options.body))).toEqual({
+        id: expect.any(String),
+        target: "checkpoint",
+        serving_seconds: 900,
+        max_serving_usd: "1.136250",
+        quote_sha256: "4".repeat(64),
+    });
+    expect(h.calls.some((x) => x.path.includes("/serve"))).toBe(false);
+});
+it("drops a late quote when the checkpoint selection changes", async () => {
+    const late = deferred<Response>();
+    const h = pairScreen(late);
+    await choose.selectOptions(b.id);
+    await checkBaseline.click();
+    await expect.element(page.getByText("Checking cost…")).toBeVisible();
+    await choose.selectOptions("");
+    late.resolve(checkQuote("checkpoint"));
+    await choose.selectOptions(b.id);
+    await expect.element(checkBaseline).toBeVisible();
+    await expect.element(startButton).not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
 function baseScreen(scored = false, approved = true, mismatch = false) {
     const h = show((url) => {
         if (url === root + "?kind=causal-lm&limit=50")
@@ -238,20 +342,7 @@ function baseScreen(scored = false, approved = true, mismatch = false) {
             });
         if (url === basePath) return response(200, baseReply(scored));
         if (url === checkPath + "?target=base&serving_seconds=900")
-            return response(200, {
-                run_id: a.id,
-                base_sha256: b.model_sha256,
-                checkpoint_sha256: a.model_sha256,
-                test_sha256: (mismatch ? "9" : "7").repeat(64),
-                artifact_sha256: a.artifact_sha256,
-                quote_sha256: "4".repeat(64),
-                serving_seconds: 900,
-                serving_requests: 0,
-                cleanup_seconds: 1800,
-                target: "base",
-                max_samples: 4,
-                max_serving_usd: "1.136250",
-            });
+            return checkQuote("base", mismatch);
         if (url === checkPath) {
             const posted = JSON.parse(
                 String(writesOf(h.calls)[0].options.body),

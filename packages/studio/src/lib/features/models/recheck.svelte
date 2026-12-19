@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onDestroy } from "svelte";
+    import { onDestroy, onMount } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { useStudio } from "#lib/state/context.ts";
     import {
@@ -25,7 +25,15 @@
         max_samples: number;
         quote_sha256: string;
     };
-    let { model, scored }: { model: TrainedModel; scored: boolean } = $props();
+    let {
+        model,
+        scored,
+        pair,
+    }: {
+        model: TrainedModel;
+        scored: boolean;
+        pair?: { side: "Baseline" | "Candidate"; close: () => void };
+    } = $props();
     const studio = useStudio();
     const epoch = studio.epoch;
     const detail = studio.detail?.key;
@@ -49,6 +57,12 @@
         Math.min(900, catalog?.time_limits?.serving_seconds || 86400),
     );
     const name = (t: Target) => (t === "base" ? "base model" : "checkpoint");
+
+    onMount(() => {
+        // The pair view mounts this panel only after a user selects one side.
+        if (pair && available?.checkpoint && !studio.managed.pending)
+            void review("checkpoint");
+    });
 
     async function review(target: Target) {
         if (!current() || busy) return;
@@ -144,7 +158,11 @@
     class="grid gap-2 rounded-md border p-3 text-sm"
     aria-label="Evaluation options"
 >
-    {#if !scored}
+    {#if pair}
+        <strong class="break-all">
+            {pair.side} · {model.name} · {model.id.slice(0, 8)}
+        </strong>
+    {:else if !scored}
         <div class="flex flex-wrap items-baseline justify-between gap-1">
             <strong>No base score yet</strong>
             {#if model.evaluation?.total}
@@ -205,11 +223,14 @@
                 disabled={busy}
                 onclick={() => {
                     quote = null;
+                    pair?.close();
                 }}
             >
                 Cancel
             </Button>
         </div>
+    {:else if pair}
+        {#if busy}<p role="status">Checking cost…</p>{/if}
     {:else if available?.base || available?.checkpoint}
         <p class="text-muted-foreground">
             Use the same held-out cases. Each check has its own cost limit and
@@ -241,4 +262,14 @@
         <p>New evaluations are unavailable in this workspace.</p>
     {/if}
     {#if error}<p role="alert">{error}</p>{/if}
+    {#if pair && !quote}
+        <Button
+            size="sm"
+            variant="outline"
+            class="justify-self-start"
+            onclick={pair.close}
+        >
+            Back to comparison
+        </Button>
+    {/if}
 </section>

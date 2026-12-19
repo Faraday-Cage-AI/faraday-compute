@@ -101,9 +101,12 @@ idle time and training. Cost is unavailable without a measured window, a rate
 or a correct answer. A dash marks unavailable values.
 
 When a grader or receipt is missing, check the latest rechecks first. For
-eligible models, **Review cost** opens the saved model’s inference quote. A new
-session requires separate approval and rechecks those weights before serving.
-If a session already exists, **View session** takes you there. A comparison
+eligible models, **Review evaluation** quotes a single checkpoint on the
+same test cases. The GPU stops after grading and accepts no customer traffic.
+Check the selected model and maximum hold before starting. After both checks
+finish, choose **Use latest rechecks**. Earlier operators without evaluation-only
+support show **Review cost** for a full inference session instead. If a session
+already exists, **View session** takes you there. A comparison
 cannot override a failed gate or restore withdrawn source access.
 
 ## Check what training changed
