@@ -309,6 +309,46 @@ class ManagedStore:
             "attention",
         }:
             raise Conflict("Managed run has a pending stop; no new work may be dispatched")
+        return self._commit(db, body, target, actor, result, stop)
+
+    def _resume_verified_upload(self, db, current, archive, usage):
+        """Commit the operator review without making generic terminal transitions legal."""
+        identifier = current["id"]
+        body, _ = self._row(db, identifier)
+        previous = body["result"]
+        if (
+            body["digest"] != current["digest"]
+            or body["phase"] != "failed"
+            or body["stop_requested"]
+            or previous.get("reason") != "Training deadline reached"
+            or previous.get("cleanup_complete") is not True
+            or previous.get("provider_status") != "saving_weights"
+            or "upload_recovery" in previous
+            or "candidate_operations" in previous
+            or body["request"]["serving_requests"]
+        ):
+            raise Conflict("Ineligible upload recovery")
+        review = {
+            "previous_revision": body["revision"],
+            "previous_digest": body["digest"],
+            "previous_phase": body["phase"],
+            "previous_reason": previous["reason"],
+            "artifact_sha256": archive["artifact_sha256"],
+        }
+        self.event(db, identifier, "upload_recovered", "local-operator", review)
+        for key in ("final_phase", "cleanup_complete", "reason", "provider_status"):
+            previous.pop(key, None)
+        return self._commit(
+            db,
+            body,
+            "verifying",
+            "local-operator",
+            {"upload_recovery": review, "training_archive": archive, "training_usage": usage},
+            False,
+        )
+
+    def _commit(self, db, body, target, actor, result, stop):
+        identifier = body["id"]
         body.pop("digest")
         body.update(
             phase=target,

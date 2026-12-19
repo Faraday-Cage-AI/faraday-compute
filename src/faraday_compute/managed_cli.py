@@ -1,6 +1,6 @@
 """Host-side inspection and explicit compute charge reconciliation."""
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Annotated
 from uuid import UUID
@@ -140,3 +140,38 @@ def reconcile_charge(
             )
         )
     )
+
+
+@managed.command("recover-upload")
+@handled
+def recover_upload_command(
+    identifier: UUID,
+    expected_revision: Annotated[int, typer.Option(min=1)],
+    artifact_sha256: Annotated[str, typer.Option()],
+    hold_usd: Annotated[str, typer.Option()],
+    confirm_evaluation: Annotated[bool, typer.Option("--confirm-evaluation")] = False,
+):
+    """Verify a late AWS export and continue only its originally reserved evaluation."""
+    from .managed_controller import ManagedController
+    from .managed_upload import recover_upload
+    from .store import Conflict
+
+    settings = Settings.from_env()
+    if not settings.managed_profile or not confirm_evaluation:
+        raise Conflict("Use the configured host and confirm evaluation explicitly")
+    profile = ManagedProfile.model_validate_json(settings.managed_profile.read_bytes())
+    service = ManagedRuns(settings, profile)
+    ManagedController(service)
+    try:
+        cap = Decimal(hold_usd)
+    except InvalidOperation as exc:
+        raise Conflict("Expected the original USD hold") from exc
+    recovered = recover_upload(
+        service,
+        identifier.hex,
+        revision=expected_revision,
+        artifact_sha256=artifact_sha256,
+        cap=cap,
+        confirm_evaluation=confirm_evaluation,
+    )
+    output(service.public(recovered))
