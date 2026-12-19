@@ -760,3 +760,66 @@ it("suggests SFT on sparse feedback and switches to RLHF only for confirmed pair
         model: "preference",
     });
 });
+
+it("recognizes a Harbor component, then reviews an ERP folder locally and clears approval on task change", async () => {
+    const { h } = show();
+    await page
+        .getByLabelText(/CSV, TSV/)
+        .upload(new File(["{}"], "scenario_data.json"));
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("complete ERP-Bench folder");
+    const files = [1, 2, 3].flatMap((id) => {
+        const instruction = "- Demo: 3 units due in 2 days";
+        return Object.entries({
+            "task.toml": 'schema_version = "1.1"',
+            "instruction.md": instruction,
+            "environment/scenario_data.json": JSON.stringify({
+                instruction,
+                scenario_number: id,
+                customers: [
+                    {
+                        name: "Demo",
+                        ref: "demo",
+                        email: "private@example.invalid",
+                    },
+                ],
+            }),
+            "solution/optimal_plan.json": JSON.stringify({
+                allocations: [
+                    {
+                        ref: "demo",
+                        demand: 3,
+                        deadline: 2,
+                        stock_allocated: 1,
+                        purchase_units: 2,
+                        assembly_units: 0,
+                        fulfilled_demand: 3,
+                    },
+                ],
+            }),
+        }).map(([name, content]) =>
+            Object.defineProperty(
+                new File([content], name),
+                "webkitRelativePath",
+                { value: "archive/" + id + "_easy_pattern_" + id + "/" + name },
+            ),
+        );
+    });
+    const input = page.getByLabelText("Choose ERP-Bench folder").element();
+    Object.defineProperty(input, "files", { value: files });
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    await expect.element(page.getByText("3 ready")).toBeVisible();
+    await expect.element(page.getByText(/3 rows · Company data/)).toBeVisible();
+    await page.getByLabelText("Reviewer").fill("Reviewer");
+    await page.getByLabelText("Approval reference").fill("Policy");
+    const consent = page.getByRole("checkbox");
+    await consent.click();
+    await expect.element(button("Save and check evals")).toBeEnabled();
+    await page.getByRole("radio", { name: /Audit a plan/ }).click();
+    await expect.element(consent).not.toBeChecked();
+    await expect.element(button("Save and check evals")).toBeDisabled();
+    await page.getByLabelText("Find a task").selectOptions("2");
+    await expect.element(page.getByText(/Order brief 3/)).toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
