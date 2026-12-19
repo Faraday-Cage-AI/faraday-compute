@@ -130,6 +130,14 @@ export interface ManagedRunRequestRecord {
 
 /** A held-out evaluation result of a run or trained model. */
 export interface ManagedEvaluationResult {
+    raw_orders?: {
+        total: number;
+        checked: number;
+        false_release: number;
+        missed_ship: number;
+        invalid: number;
+        min_score: number;
+    };
     execution_contract?: { engine: string; version: string };
     model_requests?: number;
     latency_ms?: { p50: number; p95: number };

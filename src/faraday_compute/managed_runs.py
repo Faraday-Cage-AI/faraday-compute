@@ -15,6 +15,7 @@ from .managed_models import (
     ManagedRunCreate,
     ManagedRunOptions,
 )
+from .managed_orders import shipment_check
 from .managed_sagemaker_models import reviewed_rates, serving_digest
 from .managed_serving import idle_deadline, idle_limit, warm_options
 from .managed_store import TERMINAL, ManagedStore
@@ -485,9 +486,18 @@ class ManagedRuns:
         body = request.model_dump(mode="json")
         with self.store.connection() as db:
             db.execute("BEGIN")
+            _, source, budget, _ = self._validate(db, request)
+            short = isinstance(options, ManagedRunOptions)
+            check = shipment_check(self, source, body, expand=short)
+            if short and check and check.total > request.evaluation.max_samples:
+                # Studio and MCP supply no sample limit. Pin the full costed split
+                # in their preview, without widening a caller's explicit request.
+                if check.total + request.serving_requests > 10000:
+                    raise Conflict("Reduce serving requests to fit the full raw order test split")
+                body["evaluation"]["max_samples"] = check.total
+                request = ManagedRunCreate.model_validate(body)
             if self.journal.existing(db, request.id.hex, sha(encode(body))):
                 raise Conflict("Run already submitted. Check the existing run ID")
-            _, source, budget, _ = self._validate(db, request)
             amount = request.max_training_usd + request.max_serving_usd
             self.journal.check_capacity(db, self.profile, amount)
             count = 0 if request.recipe.method == "reward" else request.serving_requests
@@ -497,6 +507,7 @@ class ManagedRuns:
             return {
                 "request": body,
                 "adapter": "lora",
+                **({"raw_order_review": {"min_score": check.minimum}} if check else {}),
                 **({"recommendation": recommendation} if recommendation else {}),
                 "training_file": source["file"],
                 **({"idle_seconds": idle} if idle else {}),
@@ -635,6 +646,8 @@ class ManagedRuns:
 
     def _admit(self, db, request, actor, *, draft=None, link=None, serving_from=None):
         model, source, _, reward = self._validate(db, request, serving_from)
+        if check := shipment_check(self, source, request.model_dump(mode="json")):
+            check.require_policy()
         if draft is not None and source != draft["source"]:
             raise Conflict(
                 "Source permissions or the approved data version changed; review the draft"

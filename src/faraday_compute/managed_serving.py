@@ -6,6 +6,7 @@ from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
 
 from .managed_models import ManagedRunCreate, ServeSavedModel
+from .managed_orders import shipment_check
 from .managed_sagemaker_models import L4_TYPES
 from .managed_sagemaker_storage import training_output_key
 from .managed_store import TERMINAL
@@ -67,6 +68,10 @@ class SavedServing:
         ):
             raise Conflict("Choose a stopped training run with a passing evaluation")
         original = runs.artifact_access(parent, db=db)
+        if check := shipment_check(runs, parent["source"], request):
+            check.require_policy()
+            if not check.passes(result["evaluation"]):
+                raise Conflict("The saved model needs a passing raw order safety check")
         aws, previous = profile.compute.aws, original.compute.aws
         if (
             not previous

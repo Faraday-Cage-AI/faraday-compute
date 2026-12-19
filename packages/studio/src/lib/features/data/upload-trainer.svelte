@@ -78,6 +78,7 @@
 
     interface Quote {
         profile_sha256?: string;
+        raw_order_review?: { min_score: number | null };
         recommendation?: { method: string; adapter: string };
         request: ManagedSubmission & {
             source: { id: string; kind: string };
@@ -851,6 +852,7 @@
     async function start() {
         if (
             !quote ||
+            quote.raw_order_review?.min_score === null ||
             !checked ||
             reviewingVariants ||
             quote.request.source.id !== dataset?.id ||
@@ -1930,6 +1932,24 @@
                                 Scores answer pairs. Review the separate GRPO
                                 run after the reward model is ready.
                             </p>
+                        {:else if quote.raw_order_review?.min_score === null}
+                            <p role="alert" class="mt-2 text-destructive">
+                                Training is blocked. Ask the workspace operator
+                                to set a minimum score for raw orders. No GPU
+                                reserved.
+                            </p>
+                        {:else if quote.raw_order_review}
+                            <p class="mt-2">
+                                Raw orders require {Number(
+                                    (
+                                        quote.raw_order_review.min_score * 100
+                                    ).toFixed(2),
+                                )}% overall, no unsafe shipments and only ship
+                                or hold answers.
+                            </p>
+                            {#if quote.request.serving_requests === 0}
+                                <p>After evaluation the GPU shuts down.</p>
+                            {/if}
                         {:else if quote.request.serving_requests === 0}
                             <p>
                                 Run the held-out tests and shut down the GPU.
@@ -1983,6 +2003,7 @@
                     class="mt-4"
                     disabled={blocked ||
                         reviewingVariants ||
+                        quote.raw_order_review?.min_score === null ||
                         busy ||
                         permission ||
                         !!studio.managed.pending}

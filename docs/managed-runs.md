@@ -58,6 +58,29 @@ answers from errors using aggregate `evaluation.failure_counts`. For example,
 taught the model to finish its answer before raising that limit. Any evaluation
 error keeps inference off. Older runs can show only a total error count.
 
+### Raw order safety checks
+
+Managed text evaluations recognize [shipment worksheets](answer-checks.md)
+with the printed release rule and all four fields. For these worksheets,
+the operator sets `raw_order_min_score` in the approved compute profile
+after agreeing on a threshold above zero and at most one. An omitted value
+keeps launch blocked before any reservation. The API preview still shows
+the estimated hold and `raw_order_review.min_score` as `null`. Studio explains
+the block and MCP issues no approval. A profile change requires a new quote.
+
+Use exact match and set `evaluation.max_samples` to cover the full test
+split. Check the printed rule against each worksheet's expected answer.
+The higher of the workspace and run minimum applies to the overall score.
+A single unsafe shipment or a response outside `ship` and `hold` also
+blocks inference. Read `progress.evaluation.raw_orders` in the API or
+`evaluation.raw_orders` in MCP for the counts. Restarts require a passing
+safety receipt for the same test data under the current minimum.
+
+This check covers the managed text route for those specific worksheets.
+It cannot certify a free-form request or a Harbor task. Use the separate
+[blind order comparison](lora-quality-protocol.md#compare-raw-order-decisions-before-release)
+to establish improvement against base models and benchmark costs.
+
 ## Choose a GPU
 
 Studio shows **GPU** in the upload review and the training form when SageMaker

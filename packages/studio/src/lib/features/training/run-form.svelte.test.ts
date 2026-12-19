@@ -133,6 +133,18 @@ it("test_preview_copies_the_same_request_and_invalidates_on_change", async () =>
     await expect
         .element(form().getByRole("button", { name: "Copy JSON" }))
         .not.toBeInTheDocument();
+    prepare = (body) =>
+        h.response(200, {
+            request: body,
+            profile_sha256: pin,
+            raw_order_review: { min_score: null },
+            reserved: false,
+        });
+    await check.click();
+    await expect.element(form().getByText(/Training is blocked/)).toBeVisible();
+    await expect
+        .element(form().getByRole("button", { name: "Copy JSON" }))
+        .not.toBeInTheDocument();
     const late = deferred<Response>();
     prepare = () => late.wait();
     await check.click();

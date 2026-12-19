@@ -16,6 +16,7 @@ from .inference_models import InferenceEndpoint
 from .managed_backend import KubernetesBackend, LocalQualification
 from .managed_files import read_file, write_once
 from .managed_models import ManagedRunCreate
+from .managed_orders import shipment_check
 from .managed_serving import SavedServing, ScheduledStartBlocked, idle_deadline, idle_limit
 from .managed_store import TERMINAL
 from .managed_wait import PlacementMismatch, ProviderWait, ShutdownGuardLost
@@ -56,6 +57,7 @@ class ManagedController:
         self._stop, self._wake = threading.Event(), threading.Event()
         self.thread, self.lock = None, None
         self.ready = False
+        self._serving_checks: dict[str, str] = {}
         runs.controller = self
 
     def start(self):
@@ -72,6 +74,11 @@ class ManagedController:
             for run in self.journal.list(active=True):
                 if run["phase"] == "serving":
                     self.runs.profile_matches(run)
+                    try:
+                        self.check_serving_receipt(run)
+                    except (Conflict, KeyError, OSError, ValueError):
+                        self.stopping(run["id"], "Cannot verify the saved evaluation for serving")
+                        continue
                     if not getattr(self.backend, "uses_iam", False):
                         os.environ[self.credential_name(run["id"])] = self.token(run["id"])
             self.ready = True
@@ -129,6 +136,20 @@ class ManagedController:
         validate_token(token)
         return token
 
+    def check_serving_receipt(self, run):
+        # Cache only a digest for each active endpoint. An upgrade, changed
+        # receipt or different policy must recheck the entire pinned split.
+        report = run["result"].get("evaluation") or {}
+        key = sha(
+            encode([run["source"], run["request"], report, self.runs.profile.raw_order_min_score])
+        )
+        if self._serving_checks.get(run["id"]) == key:
+            return
+        orders = shipment_check(self.runs, run["source"], run["request"])
+        if orders and (not isinstance(report, dict) or not orders.passes(report)):
+            raise Conflict("The endpoint needs a passing raw order safety check")
+        self._serving_checks[run["id"]] = key
+
     def check(self, identifier, db=None):
         run = self.journal.get(identifier, db)
         self.runs.profile_matches(run, db)
@@ -137,6 +158,8 @@ class ManagedController:
         if run["stop_requested"]:
             raise _StopRequested("Run has a pending stop")
         self.runs.current_source(run, db)
+        if run["phase"] == "serving":
+            self.check_serving_receipt(run)
         if self._stop.is_set():
             raise Conflict("Controller is shutting down")
         return run
@@ -163,6 +186,8 @@ class ManagedController:
             self.journal.save(
                 db, run, phase="stopping", result={"reason": reason, "final_phase": final}
             )
+
+        self._serving_checks.pop(identifier, None)
 
     def _work(self):
         while not self._stop.is_set():
@@ -623,6 +648,9 @@ class ManagedController:
             self.backend.verify_serving_guard(run)
         identifier = run["id"]
         dataset, digest = self.runs.files.held_out(run)
+        orders = shipment_check(self.runs, run["source"], run["request"])
+        if orders:
+            orders.require_policy()
         name = "evaluation"
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -673,6 +701,7 @@ class ManagedController:
                 "" if getattr(self.backend, "uses_iam", False) else self.token(identifier),
                 **run["request"]["evaluation"],
                 before_request=authorized,
+                **({"on_answer": orders.observe} if orders else {}),
                 **(
                     {
                         "completion": self.backend.completion(run),
@@ -682,9 +711,14 @@ class ManagedController:
                     else {}
                 ),
             )
+            if orders:
+                orders.record(report)
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             self.journal.receipt(db, identifier, name, report)
+        if orders and not orders.passes(report):
+            # A pre-upgrade receipt cannot establish safety. Never replay the model to fill it.
+            report = {**report, "gate_passed": False}
         if not report["gate_passed"]:
             self.save(identifier, result={"evaluation": report})
             self.stopping(identifier, "Held-out evaluation did not pass", "evaluation_failed")

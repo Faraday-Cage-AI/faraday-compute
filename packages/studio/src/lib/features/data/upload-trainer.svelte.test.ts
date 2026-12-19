@@ -19,6 +19,7 @@ function show(
     compact = false,
     stale = false,
     wrongRecipe = false,
+    rawOrderMinimum?: number | null,
 ) {
     const h = connectHarness(createHarness());
     const close = vi.fn();
@@ -181,6 +182,9 @@ function show(
             return h.response(200, {
                 profile_sha256: "c".repeat(64),
                 recommendation: { method: resolved, adapter: "lora" },
+                ...(rawOrderMinimum !== undefined
+                    ? { raw_order_review: { min_score: rawOrderMinimum } }
+                    : {}),
                 request: {
                     id,
                     model,
@@ -317,6 +321,16 @@ it("resets the quote when the GPU changes and submits only the reviewed placemen
             .instance_type,
     ).toBe("ml.g5.xlarge");
 });
+it("shows the missing shipment threshold before reserving a GPU", async () => {
+    const { h } = show(true, false, false, false, null);
+    await button("Try a messy sample").click();
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    await expect.element(page.getByText(/Training is blocked/)).toBeVisible();
+    await expect.element(button("Start training on AWS")).toBeDisabled();
+    expect(writesOf(h.calls).at(-1)?.path).toBe("/v1/managed-runs/prepare");
+});
+
 it("keeps a real file on device in synthetic-only workspaces", async () => {
     const { h } = show(true);
     await pick();

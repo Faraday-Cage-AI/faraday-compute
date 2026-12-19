@@ -183,6 +183,7 @@ def evaluate(
     before_request=None,
     completion=None,
     batch_size: int = 1,
+    on_answer=None,
 ) -> dict:
     if not api_key and completion is None:
         raise ValueError("Set FARADAY_INFERENCE_API_KEY")
@@ -291,6 +292,8 @@ def evaluate(
                 prompt_tokens += prompt
                 completion_tokens += output_tokens
                 answer = completed_answer(result)
+                if on_answer is not None:
+                    on_answer(case, answer)
                 passed += int(score_answer(answer, case["expected"], metric))
             except EvaluationFailure as exc:
                 failure_counts[exc.kind] += 1
