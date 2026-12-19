@@ -60,6 +60,7 @@
     let singleCount = $state(stockRecipe.count);
     let groupCount = $state(orderPracticeCount);
     let groupOrders = $state(false);
+    let variedWording = $state(false);
     let seed = $state(stockRecipe.seed);
     let edge = $state(stockRecipe.edge_percent);
     let pairs = $state(stockRecipe.pairs);
@@ -86,7 +87,14 @@
         pairs: feedback && pairs,
     });
     const recipe = $derived<Recipe | PracticeRecipe>(
-        matched ? { task: "order_release", count, seed } : config,
+        matched
+            ? {
+                  task: "order_release",
+                  count,
+                  seed,
+                  ...(variedWording ? { varied_wording: true as const } : {}),
+              }
+            : config,
     );
     const key = $derived(JSON.stringify(recipe));
     const result = $derived(preview?.key === key ? preview.data : null);
@@ -325,6 +333,21 @@
                         <input type="checkbox" bind:checked={groupOrders} />
                         Test four versions of each order
                     </label>
+                    {#if matched}
+                        <div class="grid gap-1">
+                            <label class="flex items-center gap-2">
+                                <input
+                                    type="checkbox"
+                                    bind:checked={variedWording}
+                                />
+                                Use different wording for evaluation
+                            </label>
+                            <p class="text-xs text-muted-foreground">
+                                Write orders as notes. Training, development and
+                                final tests each use different phrasing.
+                            </p>
+                        </div>
+                    {/if}
                 {:else}
                     <div class="grid gap-3 sm:grid-cols-2">
                         <label>
@@ -471,7 +494,11 @@
                         append={generate}
                     />
                     {@const file =
-                        (matched ? "order-checks" : "generated-" + rule.task) +
+                        (matched
+                            ? variedWording
+                                ? "order-notes"
+                                : "order-checks"
+                            : "generated-" + rule.task) +
                         "-" +
                         seed +
                         ".json"}

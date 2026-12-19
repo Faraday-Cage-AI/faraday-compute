@@ -1,6 +1,72 @@
 import { expect, test } from "./fixtures.ts";
 import { openConnected } from "./helpers.ts";
 
+test("review order notes with separate wording and verify the saved development split", async ({
+    page,
+}) => {
+    await openConnected(page, "/evals");
+    const button = (name: string) =>
+        page.getByRole("button", { name, exact: true });
+    await button("Generate data").click();
+    await page
+        .getByRole("combobox", { name: "Task", exact: true })
+        .selectOption("order_release");
+    const notes = page.getByRole("checkbox", {
+        name: "Use different wording for evaluation",
+    });
+    await expect(notes).toHaveCount(0);
+    await page
+        .getByRole("checkbox", { name: "Test four versions of each order" })
+        .check();
+    await expect(notes).not.toBeChecked();
+    await button("Preview 480 examples").click();
+    await expect(button("Review all 480 examples")).toBeVisible();
+    await notes.check();
+    await expect(button("Review all 480 examples")).toHaveCount(0);
+    const first = page.waitForResponse((r) =>
+        r.url().endsWith("/record-practice"),
+    );
+    await button("Preview 480 examples").click();
+    expect(await (await first).json()).toMatchObject({
+        version: "order-notes-v1",
+        recipe: { varied_wording: true, seed: 42, count: 480 },
+        model_requests: 0,
+    });
+    await page.getByRole("spinbutton", { name: "Rows to add" }).fill("20");
+    const extra = page.waitForRequest((r) =>
+        r.url().endsWith("/record-practice"),
+    );
+    await button("Generate more").click();
+    expect((await extra).postDataJSON()).toMatchObject({
+        offset: 480,
+        count: 20,
+        varied_wording: true,
+    });
+    await button("Review all 500 examples").click();
+    await expect(page.getByText("125 groups", { exact: true })).toBeVisible();
+    await expect(button("Save and build evals")).toBeDisabled();
+    await page
+        .getByRole("checkbox", { name: /I reviewed these examples/ })
+        .check();
+    const saving = page.waitForResponse((r) =>
+        r.url().endsWith("/eval-suites"),
+    );
+    await button("Save and build evals").click();
+    const saved = await saving;
+    expect(saved.request().postDataJSON()).toMatchObject({
+        name: "order-notes",
+        evidence_kind: "synthetic",
+    });
+    expect((await saved.json()).evaluation).toMatchObject({
+        counts: { train: 300, dev: 100, test: 100 },
+        controls: { checked: 100, new_wording: 100, constant_hits: 75 },
+        model_requests: 0,
+    });
+    const checks = page.getByRole("region", { name: "Evaluation checks" });
+    await expect(checks).toContainText("Development examples with new wording");
+    await expect(checks).toContainText("100 of 100");
+});
+
 test("preview fresh order groups from Monitor without saving or including a trace", async ({
     page,
 }) => {

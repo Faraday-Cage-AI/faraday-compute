@@ -28,6 +28,7 @@ export type PracticeRecipe = {
     task: PracticeTask;
     count: number;
     seed: number;
+    varied_wording?: true;
 };
 export type PracticeSet = { recipe: PracticeRecipe | Recipe; data: Generated };
 export function matchedOrders(recipe: Recipe | PracticeRecipe | undefined) {
@@ -90,6 +91,12 @@ export async function requestExamples(
     const { count, task } = recipe;
     const practice = !("pairs" in recipe);
     const matched = matchedOrders(recipe);
+    const notes = practice && recipe.varied_wording === true;
+    const practiceVersion = notes
+        ? "order-notes-v1"
+        : matched
+          ? "order-checks-v1"
+          : "record-practice-v1";
     const edge_percent = practice ? 50 : recipe.edge_percent;
     const pairs = practice ? false : recipe.pairs;
     const data = await studio.post<
@@ -126,8 +133,8 @@ export async function requestExamples(
             task === "order_release" &&
             data.version !== "order-release-v1") ||
         (practice &&
-            (data.version !==
-                (matched ? "order-checks-v1" : "record-practice-v1") ||
+            (data.version !== practiceVersion ||
+                data.recipe?.varied_wording !== recipe.varied_wording ||
                 data.recipe?.task !== task ||
                 data.recipe.seed !== recipe.seed ||
                 data.recipe.offset !== offset ||

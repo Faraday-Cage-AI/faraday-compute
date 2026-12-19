@@ -10,6 +10,40 @@ from .reviewed_uploads import Example
 from .source_data import SourceStore, encode, sha
 from .source_models import DatasetSpec
 
+# The policy is constant. Only the description of the order changes. Each
+# split has its own phrasing, chosen before looking at stock, grade or label.
+_NOTES = {
+    "train": (
+        "Order for {Order} units. Stock is {Stock}, with {Reserved} reserved. QA grade {QA}.",
+        "QA graded this lot {QA}. We have {Stock} on hand and {Reserved} set aside. "
+        "The customer needs {Order}.",
+        "Of {Stock} units in stock, {Reserved} are reserved. Can we fill an order for "
+        "{Order} with a QA rating of {QA}?",
+        "The order calls for {Order}. The lot is graded {QA} by QA. The warehouse counts "
+        "{Stock} units, including {Reserved} already committed.",
+        "We have reserved {Reserved} out of {Stock} units. The request is for {Order}. "
+        "Quality grade {QA}.",
+        "Quality check returned {QA}. There are {Stock} units on the shelf. "
+        "Keep {Reserved} for other orders. This order needs {Order}.",
+    ),
+    "dev": (
+        "A buyer wants {Order} units from a grade {QA} lot. Of the {Stock} in the warehouse, "
+        "{Reserved} belong to other customers.",
+        "Can dispatch use this lot for {Order} units? QA marked it {QA}. "
+        "The count of {Stock} includes {Reserved} earmarked for other jobs.",
+        "Set aside {Reserved} from the {Stock} we counted. "
+        "The next ticket requests {Order} from this QA grade {QA} batch.",
+    ),
+    "test": (
+        "The picking slip lists {Order} units. The bin contains {Stock} in total, "
+        "including {Reserved} held for another shipment. The inspection grade is {QA}.",
+        "The inspector recorded grade {QA} for this batch. A request for {Order} just "
+        "arrived. The ledger shows {Stock} on hand and commitments of {Reserved}.",
+        "Warehouse count came to {Stock} before deducting the {Reserved} promised elsewhere. "
+        "Can the team send {Order} units from a lot rated {QA} by quality control?",
+    ),
+}
+
 
 def order_decision(prompt: str) -> str | None:
     """Return a decision only for a complete worksheet with the exact release policy."""
@@ -66,6 +100,10 @@ def order_practice(spec):
             break
         position = seen[partition]
         seen[partition] += 1
+        # Use each note for both passing grades in turn. Rotate on each deck
+        # without advancing the worksheet RNG or changing pagination.
+        notes = _NOTES[partition]
+        note = notes[(position // 2 + position // len(blocked)) % len(notes)]
         allowed = "AB"[(position + position // len(blocked)) % 2]
         denied = blocked[position % len(blocked)]
         # Both stock levels cover the order before subtracting reservations.
@@ -81,7 +119,11 @@ def order_practice(spec):
             continue
         for grade, stock in cases:
             values = {"Order": units, "Reserved": reserved, "Stock": stock, "QA": grade}
-            prompt = HEADER + " | ".join(f"{k} {values[k]}" for k in fields)
+            prompt = HEADER + (
+                note.format(**values)
+                if spec.varied_wording
+                else " | ".join(f"{k} {values[k]}" for k in fields)
+            )
             rows.append(
                 Example(
                     row=spec.offset + len(rows) + 1,
@@ -92,7 +134,7 @@ def order_practice(spec):
             )
     return {
         "recipe": spec.model_dump(),
-        "version": "order-checks-v1",
+        "version": "order-notes-v1" if spec.varied_wording else "order-checks-v1",
         "evidence_kind": "synthetic",
         "count": len(rows),
         "edge_cases": len(rows) // 2,
