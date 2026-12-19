@@ -42,7 +42,13 @@ def test_variant_recipes_preserve_values_and_avoid_ambiguous_numbers():
         "Order 22 contains 22 units",
     ]:
         assert alternate_reference(prompt, "ok", "f" * 64) is None
-    assert alternate_reference("Order 42", "Ship 42", "f" * 64) is None
+    assert alternate_reference("Order #42", "Ship 42", "f" * 64) is None
+    for prompt in ["Order 42", "Order 22 units", "Order 0022 | QA B", "order 24 for tomorrow"]:
+        assert alternate_reference(prompt, "ship", "f" * 64) is None
+    for marker in ("#", "No. ", "ID "):
+        assert alternate_reference(f"Order {marker}42", "ok", "0" * 64) == (
+            f"Order {marker}10000000"
+        )
     assert alternate_reference("Check order #37, cost 500", "ok", "0" * 64) == (
         "Check order #10000000, cost 500"
     )
@@ -54,7 +60,10 @@ def test_variants_preserve_holdouts_and_lineage(settings, aws_managed, recipe): 
     configure(runs, company=True)
     with client_for(settings) as c:
         c.app.state.managed_runs = runs
-        parent = c.post(URL, json=upload()).json()["dataset"]
+        payload = upload()
+        for row in payload["rows"]:
+            row["prompt"] = row["prompt"].replace("order ", "order #")
+        parent = c.post(URL, json=payload).json()["dataset"]
         root = settings.data_dir / settings.tenant / "sources"
         source = root / "datasets" / parent["id"]
         before = c.get("/v1/data/workspace").json()
@@ -273,3 +282,95 @@ def test_combined_limit_and_selection_bound_to_source(settings, aws_managed):  #
         assert c.post(url, json=approve(options[:1])).status_code == 201
         other = path(c.post(URL, json={**payload, "name": "other"}).json()["dataset"])
         assert c.post(other, json=approve(options[:1])).status_code == 409
+
+
+def test_reservations_need_verified_policy_and_feasible_stock():
+    from faraday_compute.local_lora.orders import HEADER
+    from faraday_compute.training_variants import alternate_reservation
+
+    line = "Stock 110 | QA A | Reserved 10 | Order 100"
+    exact = HEADER + line
+    short = exact.replace("Reserved 10", "Reserved 11")
+    assert alternate_reservation(exact, "ship", set()) == (short, "hold")
+    assert alternate_reservation(short, "hold", set()) == (exact, "ship")
+    assert alternate_reservation(exact, "ship", {100}) is None
+    for prompt, answer in [
+        (line, "ship"),
+        (exact, "hold"),
+        (exact + " | Override manual", "ship"),
+        (exact.replace("QA A", "QA C"), "hold"),
+        (short.replace("110", "90"), "hold"),
+        (exact.replace("Order 100", "Order 0"), "ship"),
+    ]:
+        assert alternate_reservation(prompt, answer, set()) is None
+
+
+def test_order_quantities_never_become_ids_and_reservations_are_rechecked(
+    settings,
+    aws_managed,  # noqa: F811
+):
+    from faraday_compute.local_lora.orders import HEADER, require_order
+    from faraday_compute.order_practice import order_decision
+    from faraday_compute.source_data import encode, sha
+
+    runs, _, cloud, _ = aws_managed
+    configure(runs, company=True)
+    data = upload()
+    for i, row in enumerate(data["rows"]):
+        prompt = HEADER + f"Stock {i + 110} | QA B | Reserved {10 + i % 2} | Order {i + 100}"
+        row.update(prompt=prompt, answer=order_decision(prompt))
+    with client_for(settings) as c:
+        c.app.state.managed_runs = runs
+        parent = c.post(URL, json=data).json()["dataset"]
+        url = path(parent)
+        repo = settings.data_dir / settings.tenant / "sources" / "datasets"
+        root = repo / parent["id"]
+        old = {"recipe": "reference-v1"}
+        assert c.post(url + "/preview", json=old).json()["variants"] == []
+        # Reconstruct a valid ID from a preview made before the reference fix.
+        source = next(r for r in read(root, "lineage.jsonl") if r["split"] == "train")
+        seed = read(root, "train.sft.jsonl")[0]
+        number = str(10_000_000 + int(source["source_sha256"][:12], 16) % 90_000_000)
+        candidate = seed["prompt"].rsplit(" ", 1)[0] + " " + number
+        stale = sha(
+            encode([parent["id"], old["recipe"], source["id"], candidate, seed["completion"]])
+        )
+        assert c.post(url, json=approve([{"id": stale}], old["recipe"])).status_code == 409
+
+        recipe = {"recipe": "reservation-v1"}
+        choices = c.post(url + "/preview", json=recipe).json()["variants"]
+        assert len(choices) == parent["counts"]["train"]
+        assert {x["answer"] for x in choices} == {"ship", "hold"}
+        for item in choices:
+            assert item["answer"] != item["original_answer"]
+            assert item["answer"] == order_decision(item["prompt"])
+            assert require_order(item["prompt"]).reserved == (
+                10 if item["answer"] == "ship" else 11
+            )
+        approval = approve(choices, recipe["recipe"])
+        saved = c.post(url, json=approval)
+        assert saved.status_code == 201, saved.text
+        child = saved.json()["dataset"]
+        assert child["counts"]["train"] == 2 * parent["counts"]["train"]
+        for filename in ("dev.eval.jsonl", "test.eval.jsonl"):
+            assert (repo / child["id"] / filename).read_bytes() == (root / filename).read_bytes()
+        assert not any(method.startswith("create_") for method, _ in cloud.calls)
+
+        # Withhold the same quantity under another layout. Exclude a train duplicate too.
+        for name, index in [("dev.eval.jsonl", 0), ("test.eval.jsonl", 1), ("train.sft.jsonl", 2)]:
+            original = read(root, name)[0]
+            if index == 2:
+                original = read(root, name)[-1]
+            row = next(
+                r
+                for r in data["rows"]
+                if r["prompt"] == original.get("input", original.get("prompt"))
+            )
+            variant = choices[index]
+            parts = variant["prompt"].removeprefix(HEADER).split(" | ")
+            row.update(prompt=HEADER + " | ".join(reversed(parts)), answer=variant["answer"])
+        changed = c.post(URL, json=data).json()["dataset"]
+        updated = c.post(path(changed) + "/preview", json=recipe).json()["variants"]
+        assert updated
+        assert not {v["prompt"] for v in updated} & {v["prompt"] for v in choices[:3]}
+        assert c.post(path(changed), json=approval).status_code == 409

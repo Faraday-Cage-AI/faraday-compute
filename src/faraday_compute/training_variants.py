@@ -10,6 +10,8 @@ from pydantic import Field, StrictBool, model_validator
 from .connectors import strict_json
 from .decision_boundaries import find_boundary, flat_record
 from .learning_models import Actor, Contract, Digest
+from .local_lora.orders import parse as parse_order
+from .order_practice import matches_rule, order_decision
 from .reviewed_uploads import CONTACT, CONTROL
 from .source_data import encode, jsonl, normalize, sha
 from .source_models import DatasetSpec
@@ -19,7 +21,8 @@ from .trace_redaction import MARKER, redact
 # Only explicit, isolated numeric references. Never change amounts, dates,
 # arbitrary numbers, alphanumeric part codes or a reference echoed by the answer.
 REFERENCE = re.compile(
-    r"\b(?:order|ticket|case|invoice|claim|po)[ \t]+(?:#|no\.?[ \t]+)?"
+    r"\b(?:order[ \t]+(?:#[ \t]*|(?:no\.?|id)[ \t]+)|"
+    r"(?:ticket|case|invoice|claim|po)[ \t]+(?:#[ \t]*|no\.?[ \t]+)?)"
     r"([0-9]{1,12})(?![\w/-]|[.,][0-9])",
     re.IGNORECASE,
 )
@@ -28,7 +31,7 @@ FIELD = re.compile(r"[\w .-]{1,100}")
 
 class VariantRequest(Contract):
     limit: int | None = Field(default=None, strict=True, ge=1, le=1000)
-    recipe: Literal["format-v1", "reference-v1", "boundary-v1"]
+    recipe: Literal["format-v1", "reference-v1", "boundary-v1", "reservation-v1"]
 
 
 class VariantApproval(VariantRequest):
@@ -70,6 +73,24 @@ def alternate_reference(prompt, answer, digest):
     if new_number in prompt or new_number in answer:
         return None
     return prompt[: match.start(1)] + new_number + prompt[match.end(1) :]
+
+
+def alternate_reservation(prompt, answer, withheld):
+    """Cross the stock boundary by changing only Reserved under the explicit release rule."""
+    if not matches_rule(prompt, answer):
+        return None
+    order = parse_order(prompt)
+    if order.order in withheld or order.qa not in "AB" or order.stock < order.order:
+        return None
+    # With this much reserved, stock covers the order exactly. One more forces a hold.
+    reserved = order.stock - order.order + int(answer == "ship")
+    if reserved > order.stock:
+        return None
+    candidate = re.sub(r"(?i)(\breserved +)[0-9]+", lambda m: m[1] + str(reserved), prompt)
+    decision = order_decision(candidate)
+    if not decision or decision == answer:
+        return None
+    return candidate, decision
 
 
 def _read(store, identifier, settings, profile, synthetic_only):
@@ -133,8 +154,12 @@ def generate(
         return normalize(encode(record).decode() if record else prompt)
 
     seen = {input_key(r["prompt"]) for r in train}
+    withheld = set()
     for split in ("dev", "test"):
-        seen.update(input_key(r["input"]) for r in _rows(files[f"{split}.eval.jsonl"]))
+        for item in _rows(files[f"{split}.eval.jsonl"]):
+            seen.add(input_key(item["input"]))
+            if request.recipe == "reservation-v1" and (order := parse_order(item["input"])):
+                withheld.add(order.order)
     if len(seen) != len(lineage) or len(train) != parent["counts"]["train"]:
         raise Conflict("Check the saved upload for overlap")
     frequency = Counter(r["completion"] for r in train)
@@ -145,6 +170,10 @@ def generate(
             [r["completion"] for r in train],
             [r["group"] for r in by_split["train"]],
         )
+    # Avoid reintroducing an existing decision under another field order.
+    existing_orders = set()
+    if request.recipe == "reservation-v1":
+        existing_orders = {parse_order(row["prompt"]) for row in train}
     candidates = {}
     capacity = 1000 - len(lineage)
     for seed, source in zip(train, by_split["train"], strict=True):
@@ -156,6 +185,15 @@ def generate(
             if not changed:
                 continue
             candidate, answer = changed
+        elif request.recipe == "reservation-v1":
+            changed = alternate_reservation(prompt, answer, withheld)
+            if not changed:
+                continue
+            candidate, answer = changed
+            order = parse_order(candidate)
+            if order in existing_orders:
+                continue
+            existing_orders.add(order)
         elif request.recipe == "format-v1":
             candidate = alternate_format(prompt)
         else:

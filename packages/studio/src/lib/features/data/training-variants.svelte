@@ -6,7 +6,8 @@
     import RecordFields from "./record-fields.svelte";
     import type { DataArtifact } from "./types.ts";
 
-    type Recipe = "format-v1" | "reference-v1" | "boundary-v1";
+    type Recipe =
+        "format-v1" | "reference-v1" | "boundary-v1" | "reservation-v1";
     type Preview = {
         dataset: string;
         recipe: Recipe;
@@ -272,14 +273,19 @@
                     <option value="format-v1">Input format</option>
                     <option value="reference-v1">Reference numbers</option>
                     <option value="boundary-v1">Decision boundaries</option>
+                    <option value="reservation-v1">
+                        Stock after reservations
+                    </option>
                 </select>
             </label>
             <span class="text-xs text-muted-foreground">
                 {recipe === "format-v1"
                     ? "Switch between text and structured records."
                     : recipe === "reference-v1"
-                      ? "Only use when the ID has no effect on the answer."
-                      : "Check where a change in quantity would flip the decision."}
+                      ? "Order IDs need #, No. or ID. Check that the number has no effect on the answer."
+                      : recipe === "reservation-v1"
+                        ? "Change only Reserved. Leave exactly enough stock or one unit too few."
+                        : "Check where a change in quantity would flip the decision."}
             </span>
         </div>
         {#if error}<p class="mt-2 text-destructive" role="alert">
@@ -293,7 +299,9 @@
             <p class="mt-2">
                 {recipe === "boundary-v1"
                     ? "No clear comparison between two numeric inputs. We need examples on both sides and at equality."
-                    : "No eligible rows for this change. Try a different option or keep the original."}
+                    : recipe === "reservation-v1"
+                      ? "No new cases. Use the raw shipment worksheet with its QA rule, stock, reserved units and order quantity."
+                      : "No eligible rows for this change. Try a different option or keep the original."}
             </p>
         {:else if preview}
             {#if preview.rule}
@@ -410,8 +418,10 @@
                             <span
                                 class="mb-1 block text-xs text-muted-foreground"
                             >
-                                {preview.rule ? "Proposed answer" : "Answer"}
-                            </span>{#if preview.rule}<span
+                                {preview.rule || recipe === "reservation-v1"
+                                    ? "Proposed answer"
+                                    : "Answer"}
+                            </span>{#if preview.rule || recipe === "reservation-v1"}<span
                                     class="text-muted-foreground"
                                 >
                                     {v.original_answer} →
