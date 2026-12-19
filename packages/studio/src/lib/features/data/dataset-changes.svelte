@@ -4,8 +4,9 @@
     import ArrowLeftRight from "@lucide/svelte/icons/arrow-left-right";
     import { Button } from "#lib/components/ui/button/index.js";
     import * as NativeSelect from "#lib/components/ui/native-select/index.js";
-    import { labelStatus, short } from "#lib/format/index.ts";
+    import { short } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
+    import DatasetTaskList from "./dataset-task-list.svelte";
     import { displayRevision, type DatasetRun } from "./dataset-history.ts";
 
     let { dataset, runs }: { dataset: string; runs: DatasetRun[] } = $props();
@@ -215,37 +216,11 @@
                             (t) => t.category === category,
                         )}
                         {#if rows.length}
-                            <details
-                                class="rounded-md border bg-background px-2"
-                            >
-                                <summary class="cursor-pointer py-1.5">
-                                    {labels[category as Category]} ({rows.length})
-                                </summary>
-                                <ul
-                                    class="max-h-44 divide-y overflow-auto pb-1 text-xs"
-                                >
-                                    {#each rows as row (row.task_id + ":" + row.repetition)}
-                                        <li
-                                            class="flex flex-wrap justify-between gap-1 py-1.5"
-                                        >
-                                            <span
-                                                class="font-mono"
-                                                title={row.task_id}
-                                            >
-                                                {short(
-                                                    row.task_id,
-                                                )}{#if result.trials !== result.unique_tasks}
-                                                    · Trial {row.repetition}{/if}
-                                            </span>
-                                            <span>
-                                                {labelStatus(row.before)} → {labelStatus(
-                                                    row.after,
-                                                )}
-                                            </span>
-                                        </li>
-                                    {/each}
-                                </ul>
-                            </details>
+                            <DatasetTaskList
+                                label={labels[category as Category]}
+                                {rows}
+                                repeated={result.trials !== result.unique_tasks}
+                            />
                         {/if}
                     {/each}
                 </section>
