@@ -326,6 +326,14 @@ independent lifetimes, private credentials and the same API/journal. It is a tes
 backend, not a customer-data or production cloud fallback. Abrupt supervisor failure
 may require operator reconciliation; no unrelated PID is signaled during recovery.
 
+In **Training**, expand the compute budget to see available funds, active holds,
+finished holds by stage and recorded charges. Select a finished run to check its
+compute details. The API catalog and MCP `training_catalog` expose the same
+`compute_allowance` for the active profile. `held_usd` is the sum of
+`active_held_usd` and `finished_holds.total_usd`. The latter counts each run once
+and includes up to ten run IDs for inspection. Totals cover the entire profile.
+The general run history can include earlier profiles.
+
 Training and serving reserve separate compute allowances before admission. Unknown
 charges retain their holds. After confirmed cleanup, an operator records measured
 charges with `faraday managed reconcile-charge RUN_ID training --charge-usd AMOUNT

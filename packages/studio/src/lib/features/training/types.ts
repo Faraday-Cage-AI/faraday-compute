@@ -32,6 +32,17 @@ export interface ManagedRewardModel {
 /** What the tenant may still spend on managed compute. */
 export interface ManagedComputeAllowance {
     available_usd?: string;
+    held_usd?: string;
+    limit_usd?: string;
+    recorded_charges_usd?: string;
+    active_held_usd?: string;
+    finished_holds?: {
+        total_usd: string;
+        training_usd: string;
+        serving_usd: string;
+        run_count: number;
+        items: { run_id: string; held_usd: string }[];
+    };
     active_runs: number;
     max_active_runs: number;
     /** No more runs can be recorded. */

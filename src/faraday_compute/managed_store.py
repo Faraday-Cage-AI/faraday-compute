@@ -170,14 +170,35 @@ class ManagedStore:
             (self.tenant, profile.name),
         ).fetchall()
         held = charged = 0
+        # The run list spans profiles and is paginated. Derive the breakdown from
+        # the same scoped ledger as admission, counting a two-stage run only once.
+        finished = {}
+        by_stage = {"training": 0, "serving": 0}
         for row in db.execute(
-            "SELECT h.held_micro, h.charge_micro FROM managed_compute_holds h "
-            "JOIN managed_runs r ON r.id=h.run_id WHERE r.tenant=? AND r.profile=?",
+            "SELECT r.id, r.phase, h.stage, h.held_micro, h.charge_micro "
+            "FROM managed_compute_holds h JOIN managed_runs r ON r.id=h.run_id "
+            "WHERE r.tenant=? AND r.profile=? ORDER BY r.rowid",
             (self.tenant, profile.name),
         ):
             held += row["held_micro"]
             charged += row["charge_micro"] or 0
+            if row["phase"] in TERMINAL and row["held_micro"]:
+                by_stage[row["stage"]] += row["held_micro"]
+                key = row["id"]
+                finished[key] = finished.get(key, 0) + row["held_micro"]
+        pending = sum(by_stage.values())
         return {
+            "active_held_usd": dollars(held - pending),
+            "finished_holds": {
+                "total_usd": dollars(pending),
+                "training_usd": dollars(by_stage["training"]),
+                "serving_usd": dollars(by_stage["serving"]),
+                "run_count": len(finished),
+                "items": [
+                    {"run_id": key, "held_usd": dollars(finished[key])}
+                    for key in list(finished)[:10]
+                ],
+            },
             "history_full": len(history) >= 10000,
             "active_runs": sum(r["phase"] not in TERMINAL for r in history),
             "max_active_runs": profile.max_active_runs,
