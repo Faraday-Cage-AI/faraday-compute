@@ -436,3 +436,30 @@ describe("openSavedServing", () => {
         expect(h.calls).toHaveLength(0);
     });
 });
+
+it("rejects different saved weights after handing off a matching training plan", async () => {
+    const h = connectHarness(createHarness());
+    h.studio.managed.catalog = sagemakerCatalog();
+    h.route = async () =>
+        response(200, quote({ artifact_sha256: "1".repeat(64) }));
+    expect(
+        openSavedServing(
+            h.studio,
+            { id: parentId },
+            {
+                action: "start",
+                run_id: parentId,
+                artifact_sha256: "0".repeat(64),
+                serving_requests: 5,
+                serving_seconds: 900,
+                compute_hold_usd: "1.236250",
+            },
+        ),
+    ).toBe(true);
+    await settle();
+    const request = h.studio.form as FormRequest;
+    const values = request.state?.values as FormValues;
+    expect(costText(request, values)).toContain("Saved weights changed");
+    expect(request.canSubmit?.(values)).toBe(false);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});

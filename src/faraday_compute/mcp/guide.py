@@ -243,13 +243,14 @@ async def prepare(op, goal):
         )
     return (
         "Check data and preview LoRA training",
-        "Review the split first. Check placement, serving and both holds in the quote.",
+        "Review the split and saved_model first. For new training, request a fresh quote without "
+        "inspect_only and confirm placement, serving and both holds.",
         "training",
         [
             check,
             (
                 "quote_training",
-                {"dataset": dataset, "method": "auto", "name": "first-run"},
+                {"dataset": dataset, "method": "auto", "name": "first-run", "inspect_only": True},
             ),
         ],
     )

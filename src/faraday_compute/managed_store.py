@@ -50,6 +50,10 @@ class ManagedStore:
                     create_digest TEXT NOT NULL, phase TEXT NOT NULL,
                     revision INTEGER NOT NULL, body TEXT NOT NULL
                 );
+                CREATE INDEX IF NOT EXISTS managed_run_evaluations ON managed_runs(
+                    tenant, CASE WHEN json_valid(body)
+                        THEN json_extract(body, '$.workflow.stages.evaluation') END
+                ) WHERE phase IN ('serving','stopped');
                 CREATE TABLE IF NOT EXISTS managed_operations (
                     run_id TEXT NOT NULL, name TEXT NOT NULL,
                     body TEXT NOT NULL, PRIMARY KEY(run_id,name)

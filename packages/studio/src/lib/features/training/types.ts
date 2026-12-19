@@ -234,6 +234,17 @@ export type CapacityBlock =
           required_usd: string;
       };
 
+/** Advisory match only. A fresh serving quote is required before any new hold. */
+export type SavedModelMatch = {
+    run_id: string;
+    artifact_sha256: string;
+    compute_hold_usd: string;
+} & (
+    | { action: "start"; serving_seconds: number; serving_requests: number }
+    | { action: "reuse" | "wait"; session_id: string }
+    | { action: "saved" }
+);
+
 export interface ManagedWorkflow {
     version_sha256: string;
     profile_sha256: string;
@@ -367,6 +378,7 @@ export type ManagedServeOffer =
     | ManagedServeQuote
     | {
           action: "reuse" | "wait";
+          artifact_sha256?: string;
           run_id: string;
           serving: WarmSchedule & { session_id: string };
           additional_compute_hold_usd: string;

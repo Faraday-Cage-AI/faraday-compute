@@ -1,13 +1,12 @@
 """Exercise suggested calls over the same MCP transport used by clients."""
 
 import asyncio
-from dataclasses import replace
 from uuid import uuid4
 
 from test_inference import config
 from test_inference import wire as wire
-from test_managed_runs import create_budget, profile
-from test_workspace_mcp import operator, refused, stdio, tool
+from test_managed_sagemaker import aws_managed as aws_managed
+from test_workspace_mcp import managed_operator_settings, operator, refused, stdio, tool
 
 from faraday_compute.inference import InferenceService
 from faraday_compute.mcp import guide, server
@@ -63,25 +62,26 @@ def test_first_step_is_reversible_and_scoped(settings):
         asyncio.run(exercise())
 
 
-def test_train_after_preparation_can_quote_without_starting(settings):
-    create_budget(settings).close()
-    path = settings.data_dir / "profile.json"
-    path.write_text(profile(settings).model_dump_json())
-    settings = replace(settings, managed_profile=path)
-    store = SourceStore(settings.data_dir / settings.tenant / "sources")
-    dataset = run_data_demo(settings.data_dir / "demo", store, settings.tenant)
+def test_train_after_preparation_can_quote_without_starting(
+    settings, aws_managed, tmp_path, monkeypatch
+):
+    _, _, cloud, request = aws_managed
+    settings = managed_operator_settings(settings, aws_managed, tmp_path, monkeypatch)
 
     async def exercise():
         async with stdio(api, settings) as client:
             plan = await tool(client, "next_step", goal="train")
-            assert plan["calls"][0]["arguments"]["dataset_id"] == dataset["dataset"]["id"]
+            assert plan["calls"][0]["arguments"]["dataset_id"] == request.source.id
             results = await follow(client, plan)
             assert list(results) == ["check_dataset", "quote_training"]
             assert results["quote_training"]["reserved"] is False
+            assert results["quote_training"]["inspect_only"] is True
+            assert "approval_digest" not in results["quote_training"]
             assert not (await tool(client, "list_runs", kind="training"))["items"]
 
     with operator(settings) as api:
         asyncio.run(exercise())
+    assert not cloud.calls
 
 
 def test_infer_preflights_only_when_one_enabled_endpoint(settings, wire):

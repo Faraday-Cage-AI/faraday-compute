@@ -10,6 +10,7 @@
     import type {
         CapacityBlock,
         ManagedWorkflow,
+        SavedModelMatch,
         ManagedCatalog,
     } from "./types.ts";
     import { untrack } from "svelte";
@@ -44,6 +45,7 @@
     let section = $state<HTMLElement>();
     let preview = $state("");
     let plan = $state<ManagedWorkflow>();
+    let match = $state<SavedModelMatch>();
     let action = $state<string>();
     let status = $state(idle);
     let checking = $state(false);
@@ -52,6 +54,7 @@
     function clear() {
         revision++;
         plan = undefined;
+        match = undefined;
         action = undefined;
         context.setReview(false);
         preview = "";
@@ -101,6 +104,7 @@
                 raw_order_review?: { min_score: number | null };
                 profile_sha256?: string;
                 workflow?: ManagedWorkflow;
+                saved_model?: SavedModelMatch;
                 launch_blocked?: CapacityBlock;
                 allowances?: Pick<
                     ManagedCatalog,
@@ -132,6 +136,7 @@
                     balances.inference_allowance;
             }
             plan = result.workflow;
+            match = result.saved_model;
             action = result.next_action;
             if (result.launch_blocked) {
                 status = capacityNotice(result.launch_blocked);
@@ -196,7 +201,14 @@
             <Button variant="ghost" size="sm" onclick={copy}>Copy JSON</Button>
         {/if}
     </div>
-    {#if plan}<RunPlan {plan} {action} />{/if}
+    {#if plan}<RunPlan
+            {plan}
+            {action}
+            {match}
+            onleave={() => {
+                if (request) studio.closeForm(request);
+            }}
+        />{/if}
     <small role="status" class="text-xs text-muted-foreground">{status}</small>
     {#if preview}
         <div class="flex flex-col gap-1">
