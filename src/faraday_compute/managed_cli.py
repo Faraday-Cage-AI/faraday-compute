@@ -8,6 +8,7 @@ from uuid import UUID
 import typer
 import yaml
 
+from .checkpoint_comparison import compare_models
 from .cli_support import handled, output
 from .config import Settings
 from .managed_models import ManagedProfile
@@ -117,6 +118,13 @@ def models(
 def model(identifier: UUID):
     """Inspect a saved model, its evaluation and current inference availability."""
     output(ModelInventory(ManagedRuns(Settings.from_env())).get(identifier.hex))
+
+
+@managed.command("compare-models")
+@handled
+def comparison(baseline: UUID, candidate: UUID, latest: bool = False):
+    """Read saved scores. Use --latest to include the newest completed inference rechecks."""
+    output(compare_models(ManagedRuns(Settings.from_env()), baseline.hex, candidate.hex, latest))
 
 
 @managed.command()

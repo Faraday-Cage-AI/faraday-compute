@@ -32,6 +32,7 @@
     import { useStudio } from "#lib/state/context.ts";
     import { cn } from "#lib/utils.js";
     import { validateInventoryModel } from "./inventory.ts";
+    import { openModelComparison } from "./comparison.ts";
     import ModelBadge from "./model-badge.svelte";
     import ModelFiles from "./model-files.svelte";
     import {
@@ -150,6 +151,14 @@
                 >
                     Try model
                 </ActionButton>
+            {/if}
+            {#if m.kind === "causal-lm" && m.access.allowed && !m.serving_from}
+                <Button
+                    variant="outline"
+                    onclick={() => openModelComparison(studio, m.id)}
+                >
+                    Compare
+                </Button>
             {/if}
             <Button
                 variant="outline"

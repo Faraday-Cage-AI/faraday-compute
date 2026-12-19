@@ -66,6 +66,46 @@ blocks remaining bytes; bytes already downloaded cannot be recalled.
 The manifest covers weights for inference or starting another training run.
 It does not contain resumable optimizer state.
 
+## Compare two saved language models
+
+Choose **Models → Compare** or open a saved model and select **Compare**.
+Select a baseline and a candidate. Studio reads existing evaluations without
+starting a session or using the compute budget. You can also use the workspace
+MCP tool `compare_models` with `baseline` and `candidate` set to training run IDs.
+
+```sh
+curl --fail --header "Authorization: Bearer $FARADAY_API_TOKEN" \
+  "$FARADAY_URL/v1/trained-models/$BASELINE/compare/$CANDIDATE"
+faraday managed compare-models "$BASELINE" "$CANDIDATE"
+```
+
+The default is the original evaluations. **Use latest rechecks**, `?latest=true`,
+`--latest` or MCP `latest=true` select each model’s most recently admitted
+inference session with a recorded evaluation, including a failed evaluation.
+A model with no recheck keeps its original result. Use the run links to see
+which evaluation was selected. Neither selection changes a saved score.
+
+The change column shows candidate minus baseline. Accuracy uses percentage
+points. The API returns `difference: null` and explains why in `reasons` unless
+the models have distinct weights, matching test file digests, sample counts,
+evaluation settings and grader versions, and verified evaluation receipts.
+The worker image, precision, attention mode, generation limits and batching
+come from the recorded launch. Missing worker evidence prevents ranking.
+Older runs can show totals without enough evidence to rank them. These
+managed reports retain aggregates only. They contain no case answers.
+
+P50 and P95 measure latency per case for text evaluations and per model
+request for Harbor. Estimated cost per correct task uses the recorded serving
+rate and timed evaluation window, including failed work. It excludes startup,
+idle time and training. Cost is unavailable without a measured window, a rate
+or a correct answer. A dash marks unavailable values.
+
+When a grader or receipt is missing, check the latest rechecks first. For
+eligible models, **Review cost** opens the saved model’s inference quote. A new
+session requires separate approval and rechecks those weights before serving.
+If a session already exists, **View session** takes you there. A comparison
+cannot override a failed gate or restore withdrawn source access.
+
 ## Inference is separate
 
 An exported model may be stopped, below its quality threshold or a reward model.

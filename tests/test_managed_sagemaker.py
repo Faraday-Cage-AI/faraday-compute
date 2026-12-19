@@ -673,7 +673,7 @@ def test_untrusted_artifact_cannot_escape_or_expand_unbounded(tmp_path, name, ki
     assert not (tmp_path / "escape").exists()
 
 
-def exported(fixture):
+def exported(fixture, *, weights="synthetic artifact contract fixture"):
     from faraday_compute.training_artifact import TrainingBinding, finalize
 
     runs, backend, cloud, _ = fixture
@@ -686,8 +686,9 @@ def exported(fixture):
     model, adapter = root / "merged", root / "adapter"
     model.mkdir()
     adapter.mkdir()
-    for name in ("config.json", "tokenizer_config.json", "tokenizer.json", "model.safetensors"):
+    for name in ("config.json", "tokenizer_config.json", "tokenizer.json"):
         (model / name).write_text("synthetic artifact contract fixture")
+    (model / "model.safetensors").write_text(weights)
     (adapter / "adapter_config.json").write_text("{}")
     (adapter / "adapter_model.safetensors").write_text("synthetic adapter")
     workflow = {}
