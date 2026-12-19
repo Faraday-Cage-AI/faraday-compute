@@ -181,7 +181,7 @@ def run(send, train, destroy, persist, reload, progress, *, seconds=45):
                 progress("withdrawing", provider=victim, requests=len(phase["requests"]))
                 phase["cut"] = clock() - start
                 # Invoke the real provider control plane while callers continue using the route.
-                # The dispatcher learns about the loss only through data-plane errors.
+                # Either a transport error or verified resource removal invalidates the lease.
                 phase["confirmed"] = destroy(victim)
                 phase["removed"] = clock() - start
                 deadline = clock() + 18

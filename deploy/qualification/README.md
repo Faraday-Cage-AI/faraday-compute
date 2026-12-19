@@ -67,7 +67,7 @@ accepts public synthetic inputs only. No live customer request belongs here.
    Restore the serving adapter before measuring inference. Each successor
    reloads the committed state and checks the bytes again on its GPU.
 4. Remove the current training provider's entire rental during inference.
-   Keep calling it until the data path actually fails. Require a confirmed
+   Discard late responses after provider-confirmed removal. Require a confirmed
    release before the next training segment. After the last outage, the
    expected result is a capacity error. Never rent a replacement in response.
 5. Recheck the saved traffic file and committed checkpoints with

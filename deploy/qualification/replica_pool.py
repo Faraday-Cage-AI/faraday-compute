@@ -527,7 +527,19 @@ def exercise(folder, plan, secret, progress, write):
                     or time.time() - summary["shade_start"] > 1210
                 ):
                     raise TimeoutError("Shutdown margin reached")
-                reply = transport_call(io_pool, transports[provider], query, timeout)
+                flag = {
+                    "aws": "aws_deleted",
+                    "modal": "modal_closed",
+                    "shadeform": "shade_deleted",
+                }[provider]
+                reply = live.checked_exchange(
+                    lambda: summary.get(flag) is True,
+                    transport_call,
+                    io_pool,
+                    transports[provider],
+                    query,
+                    timeout,
+                )
                 if reply.get("unavailable") is True:
                     raise live.Unavailable(provider)
                 return reply

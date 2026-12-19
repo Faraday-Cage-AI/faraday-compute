@@ -21,6 +21,20 @@ class Unavailable(Exception):
     """A transport confirmed it cannot serve this request."""
 
 
+class AllocationRemoved(Unavailable):
+    """The provider confirmed the allocation gone. Even a successful late reply is stale."""
+
+
+def checked_exchange(removed, send, *args):
+    """Control-plane withdrawal takes precedence over a still-serving connection."""
+    if removed():
+        raise AllocationRemoved("Allocation is no longer active")
+    result = send(*args)
+    if removed():
+        raise AllocationRemoved("Discarded a response from a removed GPU")
+    return result
+
+
 class BadReply(Exception):
     """A response failed integrity checks. Quarantine and surface the incident."""
 

@@ -265,3 +265,26 @@ def test_receipt_needs_release_and_failed_closed_after_last_gpu():
         dict(clients=1),
     ]:
         assert live.loss_receipt(dict(sample, **change), 20) is None
+
+
+def test_retired_allocation_rejects_inflight_success_and_never_receives_new_requests():
+    removed = threading.Event()
+
+    def reply():
+        removed.set()
+        return "late success"
+
+    with pytest.raises(live.AllocationRemoved, match="Discarded"):
+        live.checked_exchange(removed.is_set, reply)
+    with pytest.raises(live.AllocationRemoved, match="no longer"):
+        live.checked_exchange(removed.is_set, lambda: pytest.fail("New traffic to deleted GPU"))
+    pool = make_pool(2)
+
+    def send(provider, key, indices, timeout):
+        if provider == "aws":
+            return live.checked_exchange(removed.is_set, reply)
+        return key
+
+    row, result, attempts = request(pool, "original", send)
+    assert row.provider == "modal" and result == "original"
+    assert attempts == ["aws", "modal"] and pool.failures == {"aws": "AllocationRemoved"}
