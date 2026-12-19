@@ -70,7 +70,13 @@ function show(
 
 const dialog = () => page.getByRole("dialog");
 
-it("test_navigation_ignores_closed_old_and_disconnected_reads", async () => {
+it("test_navigation_ignores_closed_old_and_disconnected_reads", async ({
+    onTestFinished,
+}) => {
+    const warnings = vi.spyOn(console, "warn");
+    onTestFinished(() => {
+        warnings.mockRestore();
+    });
     const replies = new Map<string, ReturnType<typeof deferred<Response>>>();
     const reply = (url: string) => {
         if (!replies.has(url)) replies.set(url, deferred<Response>());
@@ -113,6 +119,7 @@ it("test_navigation_ignores_closed_old_and_disconnected_reads", async () => {
     await Promise.resolve();
     expect(h.studio.selected?.id).toBe("second");
     expect(h.studio.detail?.title).toBe("Workflow environment");
+    expect(warnings.mock.calls.flat().join(" ")).not.toContain("derived_inert");
 });
 
 it("test_failed_activity_keeps_data_and_failed_data_offers_retry", async () => {
