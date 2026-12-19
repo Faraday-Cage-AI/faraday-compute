@@ -40,7 +40,7 @@ harbor = [
 training = [
     "peft>=0.22,<0.23",
     "torch>=2.13,<2.15",
-    "trl==1.19.0",
+    "trl==1.20.0",
 ]
 telemetry = [
     "opentelemetry-sdk==1.46.1",
