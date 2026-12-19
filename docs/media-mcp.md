@@ -20,13 +20,13 @@ Keep the folder private and separate for each workspace and evidence type.
 | Input | Required locally | What becomes the prompt |
 | --- | --- | --- |
 | UTF-8 TXT | Python | File text |
-| PDF with embedded text | Poppler `pdftotext` | Extractable text |
+| PDF up to 24 pages | Poppler `pdftotext`, `pdfimages`, `pdftoppm` and English Tesseract | Embedded text plus OCR for scans |
 | PNG, JPEG, TIFF, WebP | FFmpeg and Tesseract with English data | OCR of the first image |
 | AIFF, WAV, MP3, FLAC, OGG, M4A, MP4, MOV, WebM | FFmpeg and `faster-whisper==1.2.1` in the server's Python environment | Transcript of English speech |
 
 Preload the `Systran/faster-whisper-tiny.en` model and tokenizer in the host user's
 default Hugging Face cache before transcribing. Extraction runs offline on CPU.
-For a scanned PDF, export the pages as separate images. Keep related pages or
+Check OCR against the original PDF, especially on mixed pages. Keep related pages or
 recordings in the same group. For silent video, provide a reviewed text description.
 
 ## Review the result

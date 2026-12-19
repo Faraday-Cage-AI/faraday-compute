@@ -130,12 +130,55 @@ async def _run(command, raw, limit=16_000):
             await proc.communicate()
 
 
+async def _pdf(raw):
+    # pdftotext alone can report just a page number when the body is a scan.
+    native = await _run(("pdftotext", "-enc", "UTF-8", "-", "-"), raw)
+    pages = native.decode().removesuffix("\f").split("\f")
+    if len(pages) > 24:
+        raise ValueError
+    images = await _run(("pdfimages", "-list", "-"), raw, 256 * 1024)
+    scanned = {
+        int(row[0]) for line in images.splitlines() if (row := line.split()) and row[0].isdigit()
+    }
+    for n, page in enumerate(pages, 1):
+        if n not in scanned and page.strip():
+            continue
+        pixels = await _run(
+            (
+                "pdftoppm",
+                "-f",
+                str(n),
+                "-l",
+                str(n),
+                "-singlefile",
+                "-scale-to",
+                "2048",
+                "-gray",
+                "-",
+            ),
+            raw,
+            5 * MIB,
+        )
+        if not pixels.startswith(b"P5"):
+            raise ValueError
+        text = await _run(("tesseract", "stdin", "stdout", "-l", "eng"), pixels)
+        embedded = " ".join(page.casefold().split())
+        extra = [
+            line
+            for line in text.decode().splitlines()
+            if " ".join(line.casefold().split()) not in embedded
+        ]
+        pages[n - 1] = "\n".join([page.strip(), *extra]).strip()
+        if not pages[n - 1]:
+            raise ValueError
+    return "\n".join(pages)
+
+
 async def _extract(ext, raw):
     if ext == ".txt":
         return "text", raw.decode("utf-8-sig")
     if ext == ".pdf":
-        text = await _run(("pdftotext", "-enc", "UTF-8", "-", "-"), raw)
-        return "pdf", text.decode().replace("\f", "\n")
+        return "pdf", await _pdf(raw)
     if ext in IMAGES:
         # Tesseract also accepts lists of local paths. Give it only decoded pixels.
         pixels = await _run(

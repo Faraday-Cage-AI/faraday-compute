@@ -130,13 +130,13 @@
         Documents, images, audio or video
     </summary>
     <p class="mt-3 text-muted-foreground">
-        Read PDFs and TXT, recognize English text in images or transcribe
-        English audio, including video soundtracks. Only reviewed text is saved.
+        Files stay in this browser. Review text from PDFs, TXT, scans and
+        English speech, including video soundtracks. Add answers here or include
+        a labels CSV.
     </p>
     <p class="mt-2 text-xs leading-relaxed text-muted-foreground">
-        Select up to 50 files, 32 MiB each. Use up to 24 PDF pages, 24 MP per
-        image and 6 minutes of audio per file. Add a labels CSV in the same
-        selection or enter answers here.
+        Up to 50 files · 32 MiB each · 24 PDF pages · 24 MP per image · 6
+        minutes per recording · 4,000 characters per training input
     </p>
     <div class="mt-3 flex flex-wrap items-center gap-3">
         <label

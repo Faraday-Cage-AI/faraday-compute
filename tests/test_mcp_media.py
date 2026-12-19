@@ -154,3 +154,20 @@ def test_large_tiff_is_one_frame_and_paths_never_reach_ocr(monkeypatch):
             await media._extract(".png", b"/tmp/canary.txt\n")
 
     asyncio.run(exercise())
+
+
+def test_pdf_reads_scanned_bodies_alongside_native_text(monkeypatch):
+    async def decode(command, raw, *args):
+        if command[0] == "tesseract":
+            assert raw == b"P5\npixels"
+            return b"Request\nPlease send a quote."
+        assert raw == b"document"
+        if command[0] == "pdftotext":
+            return b"Page one\fRequest\f"
+        if command[0] == "pdfimages":
+            return b"page num type\n   2  0 image 500\n"
+        assert command[:5] == ("pdftoppm", "-f", "2", "-l", "2")
+        return b"P5\npixels"
+
+    monkeypatch.setattr(media, "_run", decode)
+    assert asyncio.run(media._pdf(b"document")) == "Page one\nRequest\nPlease send a quote."
