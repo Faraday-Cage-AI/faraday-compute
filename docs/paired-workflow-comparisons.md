@@ -1,11 +1,17 @@
 # Compare with a baseline
 
-Open **Data → select a dataset → Model results** for the saved scores on that
-version. Choose a model name to open the original report or a missed count to
+Open **Evaluations → Datasets**. Search by dataset name, project or version ID,
+then select **View results**. You can also open **Data → select a dataset →
+Model results**. Opening a version checks its files and permissions. It makes
+no model requests. Choose a model name to open the original report or a missed count to
 inspect its failed tasks. A renamed or disconnected endpoint still shows the
 model and revision in the original approval. The history includes comparisons
 made from that dataset's evaluation package. A separate upload with the same
 name has its own history.
+
+If a version has no saved comparisons, an operator can select **Check evals**
+to check the grader. **Compare models** saves a separate copy of the approved
+tasks and opens model selection. Review the request budget before starting.
 
 `GET /v1/environments/datasets/{dataset_id}/benchmarks?offset=0&limit=10`
 returns newest reports first. Follow `next_offset` until null. Only compare

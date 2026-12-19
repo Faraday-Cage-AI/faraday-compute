@@ -1,5 +1,38 @@
-import { openConnected } from "./helpers.ts";
+import { callApi, openConnected } from "./helpers.ts";
 import { expect, test } from "./fixtures.ts";
+
+test("opens the saved version from Evaluations and checks the grader without starting a model", async ({
+    page,
+    request,
+}) => {
+    const { dataset } = await callApi<{ dataset: { id: string } }>(
+        request,
+        "/v1/data/demo",
+        undefined,
+        "POST",
+    );
+    await openConnected(page, "/evals");
+    const writes: string[] = [];
+    page.on("request", (r) => {
+        if (r.method() === "POST") writes.push(new URL(r.url()).pathname);
+    });
+    await page.getByRole("tab", { name: /^Datasets/ }).click();
+    await page
+        .getByRole("searchbox", { name: "Search datasets" })
+        .fill(dataset.id);
+    const panel = page.getByRole("tabpanel");
+    await panel.getByRole("button", { name: /View results/ }).click();
+    await expect(panel.getByText(/No comparisons saved/)).toBeVisible();
+    expect(writes).toEqual([]);
+    await panel.getByRole("button", { name: "Check evals" }).click();
+    await expect(panel.getByText("Grader checked")).toBeVisible({
+        timeout: 15000,
+    });
+    await expect(
+        panel.getByRole("button", { name: "Compare models", exact: true }),
+    ).toBeVisible();
+    expect(writes).toEqual([`/v1/data/datasets/${dataset.id}/eval-check`]);
+});
 
 test("the evaluations page switches views and keeps each view's action", async ({
     page,
