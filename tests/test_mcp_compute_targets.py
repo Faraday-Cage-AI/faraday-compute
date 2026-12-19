@@ -222,3 +222,37 @@ def test_cluster_upload_to_lora_quote_without_gpu(settings, monkeypatch, allow):
 
     with operator(settings) as api:
         asyncio.run(exercise())
+
+
+def test_customer_preflight_separates_catalog_upload_capacity_and_permission():
+    from decimal import Decimal
+
+    from faraday_compute.mcp.compute import customer_preflight
+
+    allowance = dict(active_runs=0, max_active_runs=1, available_usd="0.15", history_full=False)
+    catalog = dict(
+        available=True,
+        execution="aws-sagemaker",
+        synthetic_only=False,
+        customer_uploads=True,
+        compute=dict(device="gpu", gpu_count=1),
+        compute_allowance=allowance,
+        idle_limit_seconds=90,
+    )
+    cap = Decimal("0.10")
+    ready = customer_preflight(catalog, cap)
+    assert ready["ready_for_training_quote"] and ready["approval_required"]
+    assert ready["idle_limit_seconds"] == 90 and not ready["inference_allowance_available"]
+    for changes in (
+        dict(available=False),
+        dict(synthetic_only=True),
+        dict(customer_uploads=False),
+        dict(execution="local-qualification"),
+        dict(compute=dict(device="cpu", gpu_count=0)),
+        dict(compute_allowance=dict(allowance, active_runs=1)),
+        dict(compute_allowance=dict(allowance, history_full=True)),
+        dict(compute_allowance=dict(allowance, available_usd="NaN")),
+    ):
+        result = customer_preflight(dict(catalog, **changes), cap)
+        assert result["blockers"] and not result["ready_for_training_quote"]
+    assert customer_preflight(catalog, None)["blockers"] == ["starts_disabled"]

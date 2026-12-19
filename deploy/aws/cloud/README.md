@@ -304,3 +304,19 @@ missing, the description differs, or the provider cannot confirm shutdown,
 the job remains unconfirmed. Preserve its budget reservation and reconcile
 the provider history before another launch. Never use an app name to stop
 a job or mark it released based on local process exit alone.
+
+### Stop recovery and customer placement
+
+The execution ledger records cancellation before contacting the provider.
+A delayed creation reply can attach the original handle to a cancelled job.
+A scheduled sweep will keep requesting shutdown while that resource is live.
+A terminal result still requires provider confirmation. A stop never releases
+a budget hold by itself.
+
+The Studio MCP tool `list_compute_targets` reports `customer_preflight` for
+each connected managed target. Resolve each blocker before uploading reviewed
+records. A free run slot and a positive balance only allow the operator to
+request a quote. Confirm the exact dataset, scope, amount, request allowance
+and deployment policy at submission. The private three-provider qualification
+gateway remains restricted to approved synthetic jobs. Its outage study
+cannot enable customer data or authorize a new rental.

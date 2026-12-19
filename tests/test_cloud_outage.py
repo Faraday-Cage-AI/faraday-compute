@@ -342,3 +342,172 @@ def test_training_prices_and_recipe_are_pinned():
     ):
         with pytest.raises(ValueError):
             ck.validate(bad)
+
+
+def test_idle_reaping_retries_management_outage_without_delaying_peers():
+    from deploy.aws.cloud import leases
+
+    p = make_pool(4)
+    online = threading.Event()
+    blocked = threading.Event()
+
+    def aws():
+        if not online.is_set():
+            blocked.set()
+            raise TimeoutError
+        return True
+
+    guards = dict(aws=aws, modal=lambda: True, shadeform=lambda: True)
+    with leases.Leases(p, guards, idle_s=0.05, maximum_s=4, retry_s=0.02, drain_s=2) as h:
+        assert blocked.wait(2)
+        with p.ready:
+            assert p.ready.wait_for(lambda: h.released == {"modal", "shadeform"}, timeout=2)
+        assert not p.rank()
+        online.set()
+    assert h.released == set(p.rows)
+    assert set(p.failures.values()) == {"Idle"}
+
+
+def test_idle_excludes_inflight_and_restarts_on_completion():
+    from deploy.aws.cloud import leases
+
+    p = make_pool(1)
+    guards = {n: lambda: True for n in p.rows}
+
+    def send(provider, key, *args):
+        with p.ready:
+            assert p.ready.wait_for(lambda: len(h.released) == 2, timeout=2)
+        assert provider == "aws" and provider not in h.released
+        return key
+
+    with leases.Leases(p, guards, idle_s=0.1, maximum_s=4, drain_s=2) as h:
+        assert request(p, "one", send)[1] == "one"
+        with p.ready:
+            assert p.ready.wait_for(lambda: len(h.released) == 3, timeout=2)
+    assert p.failures == dict.fromkeys(p.rows, "Idle")
+
+
+def test_hard_expiry_fences_a_late_valid_reply():
+    from deploy.aws.cloud import leases
+
+    p = make_pool(1)
+    guards = {n: lambda: True for n in p.rows}
+
+    def locked(provider, key, *args):
+        with p.ready:
+            assert p.ready.wait_for(lambda: len(h.released) == 3, timeout=2)
+        return key
+
+    with leases.Leases(p, guards, idle_s=0.1, maximum_s=0.25, drain_s=2) as h:
+        with pytest.raises(live.NoCapacity):
+            request(p, "one", locked)
+    assert p.failures["aws"] == "Expired"
+
+
+def test_release_failure_is_never_success():
+    from deploy.aws.cloud import leases
+
+    p = make_pool(1)
+    with pytest.raises(leases.ReleasePending):
+        with leases.Leases(
+            p, {n: lambda: 1 for n in p.rows}, idle_s=1, maximum_s=5, retry_s=0.01, drain_s=0.1
+        ) as h:
+            pass
+    assert not h.released and not p.rank()
+    for thread in h.workers:
+        thread.join(1)
+        assert not thread.is_alive()
+
+
+def test_verify_weights_even_when_worker_rechecksums_wrong_payload():
+    fixture = outage.identity()[0]
+    a, b = 8 * 2560 * 4, 8 * 1024 * 4
+    raw = b"a" * a + b"m" * (2 * a) + b"b" * b + b"n" * (2 * b)
+    state = dict(
+        recipe=ck.RECIPE,
+        step=4,
+        adapter=replica.ADAPTER,
+        training=fixture,
+        sha256=ck.digest(raw),
+        payload=base64.b64encode(raw).decode(),
+    )
+    part = dict(
+        provider="aws",
+        gpu=outage.traffic.DEVICES["aws"],
+        fixture=replica.FIXTURE,
+        adapter=replica.ADAPTER,
+        restored=replica.ADAPTER,
+        before="0" * 64,
+        after=ck.digest(b"a" * a + b"b" * b),
+        losses=[1.0] * 4,
+        checkpoint=state,
+    )
+    outage.verify_step(part, None, "aws", 0, fixture)
+    corrupted = b"z" + raw[1:]
+    state.update(sha256=ck.digest(corrupted), payload=base64.b64encode(corrupted).decode())
+    with pytest.raises(ValueError, match="Checkpoint weights"):
+        outage.verify_step(part, None, "aws", 0, fixture)
+
+
+def test_shadeform_disconnected_cleanup_and_lost_ack(monkeypatch):
+    clock = [0]
+    monkeypatch.setattr(controller.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(controller.time, "sleep", lambda n: clock.__setitem__(0, clock[0] + n))
+    actions = []
+    item = dict(id="expected", name="ours", status="active")
+
+    def find():
+        if clock[0] < 15:
+            raise TimeoutError
+        if clock[0] >= 30:
+            return []
+        return [item]
+
+    def delete():
+        actions.append("stop")
+        item["status"] = "deleting"
+        raise TimeoutError
+
+    controller.release_shade(find, delete, "expected", "ours")
+    assert actions == ["stop"] and clock[0] == 30
+    with pytest.raises(RuntimeError, match="identity"):
+        controller.release_shade(lambda: [dict(item, id="other")], delete, "expected", "ours")
+    with pytest.raises(RuntimeError, match="unconfirmed"):
+        controller.release_shade(lambda: [item], delete, "expected", "ours")
+    assert actions == ["stop"]
+
+
+@pytest.mark.parametrize("during_send", [True, False])
+def test_expiry_without_monitor_scheduling(during_send):
+    from deploy.aws.cloud import leases
+
+    p = make_pool(1)
+    now = [p.clock()]
+    p.clock = lambda: now[0]
+    sent = []
+
+    def send(name, key, _, timeout):
+        sent.append(name)
+        assert timeout <= 10
+        now[0] += 10
+        return key
+
+    with leases.Leases(p, {n: lambda: True for n in p.rows}, idle_s=5, maximum_s=10) as h:
+        if not during_send:
+            now[0] += 5
+        with pytest.raises(live.NoCapacity):
+            request(p, "a", send, ttl=30)
+    assert h.released == set(p.rows)
+    assert p.failures == dict.fromkeys(p.rows, "Expired" if during_send else "Idle")
+    assert sent == (["aws"] if during_send else [])
+
+
+def test_detect_per_client_stalls_even_after_one_reply():
+    from deploy.qualification.blackout import client_gaps
+
+    rows = [(0, 0, t, "modal", 1) for t in range(1, 9)]
+    rows.append((1, 0, 1, "modal", 1))
+    with pytest.raises(RuntimeError, match="stalled"):
+        client_gaps(rows, 2, 0, 9, 4)
+    rows.extend((1, 0, t, "modal", 1) for t in (4, 8))
+    assert client_gaps(rows, 2, 0, 9, 4) == [1000, 4000]

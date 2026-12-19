@@ -1,0 +1,35 @@
+name: Provider transport outage drill
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/provider-outages.yml"
+      - "deploy/aws/cloud/live.py"
+      - "deploy/aws/cloud/leases.py"
+      - "deploy/qualification/blackout.py"
+      - "deploy/qualification/socket_drill.py"
+permissions:
+  contents: read
+jobs:
+  blackouts:
+    name: Socket partitions (${{ matrix.first }} first)
+    timeout-minutes: 9
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        first: [aws, modal, shadeform]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Disconnect both data and management for 60 seconds per phase
+        run: |
+          set -euo pipefail
+          python3 -m deploy.qualification.socket_drill "${{ matrix.first }}" | tee receipt.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: socket-outages-${{ matrix.first }}
+          path: receipt.json
+          if-no-files-found: error
+          retention-days: 7

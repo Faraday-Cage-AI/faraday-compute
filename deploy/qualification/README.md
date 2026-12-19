@@ -92,3 +92,30 @@ If removal cannot be proved, stop. Never retry a provider creation request.
 Verify the final 96 decisions and checksums with `interrupted.verify`. This
 does not migrate the full weights, qualify a new base model or grant permission
 to run a customer job.
+
+### Loss of both provider connections
+
+Run `python -m deploy.qualification.socket_drill aws` from the repository root.
+The **Provider transport outage drill** workflow rotates the first loss across
+AWS, Modal and Shadeform. Six clients keep sending unique IDs. The runner drops
+all replies on separate data and management sockets for the first route, then
+the second, then the last. Each phase lasts 60 seconds. Require every client
+to make progress while a route remains, no duplicate attempts on a failed
+route, rejection with zero routes, and confirmed release after reconnect.
+The echo responses and timing measure routing only. No credentials, models or
+rented accelerators enter this test.
+
+For an isolated GPU exercise choose `provider-blackout` in the operator runner
+with the same preapproved plan, watchdogs, synthetic adapter and private
+receipts as `allocation-loss`. It calibrates the real workers first, then
+blocks both data and cleanup calls at the coordinator boundary for the selected
+provider. This leaves unrelated tenants and provider networking untouched.
+The study keeps the coordinator, clock and S3 journal online. Test loss of
+that shared dependency separately before claiming regional fault tolerance.
+
+The pool excludes idle workers, enforces an absolute lease even if a reply is
+pending, and retries cleanup on independent threads. Release callbacks must
+be idempotent and scoped to the original allocation. Keep provider-side TTLs
+and an independent deadline guard armed through control-plane failures. If the
+owner exits without an explicit absence check, retain the hold, block
+replacement, and reconcile the original allocation before another rental.
