@@ -12,7 +12,7 @@ from ..learning_models import Contract, Digest
 from ..managed_models import ManagedRunCreate, ManagedRunOptions
 from ..source_data import encode, sha
 from ..trace_redaction import redact
-from .operator import Problem, dollars, fields, money
+from .operator import OperatorConflict, Problem, dollars, fields, money
 
 
 class Compute(Contract):
@@ -84,7 +84,18 @@ async def prepare(op, options):
     pin = options.get("instance_type")
     if pin and pin not in catalog["instance_choices"]:
         raise Problem("Choose an advertised instance type from training_catalog or omit it.")
-    preview = await op.request("managed-runs/prepare", options)
+    try:
+        preview = await op.request("managed-runs/prepare", options)
+    except OperatorConflict as exc:
+        # A conflict can also mean capacity or permissions. Only report the catalog fact.
+        allowance = catalog.get("compute_allowance")
+        if not isinstance(allowance, dict) or allowance.get("available_usd") is None:
+            raise
+        available = dollars(money(allowance["available_usd"]))
+        raise OperatorConflict(
+            f"{exc} Available compute allowance at preview: USD {available}. "
+            "No reservation was made. Refresh training_catalog before requesting another quote."
+        ) from exc
     request = preview["request"]
     # Operators predating instance selection omit this field entirely.
     run = ManagedRunCreate.model_validate(
@@ -194,7 +205,10 @@ async def start_training(op, args):
 
 async def training_status(op, args):
     """Read the phase, stop reason, observed compute, evaluation gate and serving endpoint."""
-    return status(await op.request(f"managed-runs/{args.run_id}"))
+    run = await op.request(f"managed-runs/{args.run_id}")
+    if UUID(run["id"]) != args.run_id:
+        raise Problem("Unexpected training run. Check the workspace and run ID.")
+    return status(run)
 
 
 async def stop_training(op, args):

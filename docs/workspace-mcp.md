@@ -9,6 +9,57 @@ changing the Studio selection leaves the MCP process pinned to its original work
 For an IAM-only benchmark deployment with a frozen budget and workload, see
 [Private comparison MCP](private-comparison-mcp.md).
 
+## Use several Studio workspaces from one client
+
+Use `faraday-studio-mcp` for the Studio directory. It connects to one installation
+over stdio. It starts in read-only mode, with no local compute, credential tools,
+automatic retries of writes or cross-installation transfers. The existing
+`faraday-mcp` and Private Studio connections keep their single-workspace behavior.
+
+Install the MCP extra as below. Choose **one** host identity.
+
+- For company sign-in, set `FARADAY_URL` to the HTTPS Studio origin,
+  `FARADAY_MCP_AUTH=cloudflare`, and `FARADAY_MCP_EMAIL` to your company email.
+  Sign in outside chat with `cloudflared access login --quiet --app "$FARADAY_URL"`.
+  Set `FARADAY_CLOUDFLARED` to the trusted binary path if needed. This requires
+  an Access application that accepts CLI tokens. A browser-bound cookie will
+  not work. Keep browser binding enabled where required. When access expires
+  sign in again and restart the client. A failed login never selects an
+  installation credential.
+- An installation administrator can run the command on a trusted host with
+  `FARADAY_MCP_AUTH=operator`, `FARADAY_URL` and the existing
+  `FARADAY_API_TOKEN_FILE` configured. This identity can read **all** workspaces,
+  including member lists. Use only with a trusted operator client. Keep secrets
+  on the host and out of client config, arguments, prompts and recordings.
+
+Ask the client to run `list_workspaces`. Use the returned `id` as
+`workspace_id` on every subsequent call. Multiple chats can use different
+workspaces. The server checks the directory on each call. A missing workspace
+or pending invitation never routes to home.
+
+> In the home workspace, check list_compute_targets. Check my dataset with
+> check_dataset, then use quote_training. Stop before reserving compute.
+> If the quote is blocked, show the available allowance from training_catalog.
+> For an existing job use training_status and training_metrics with the same ID.
+
+The host can opt into workflow writes with `FARADAY_MCP_READ_ONLY=0`.
+Starts that require a hold also require `FARADAY_MCP_MAX_HOLD_USD`, a ceiling
+per action. Existing Studio budget and approval checks still apply. A host
+allowance alone never approves a quote. Restarting discards pending approvals.
+
+For directory changes the host must additionally set `FARADAY_MCP_ALLOW_ADMIN=1`.
+Use `list_workspace_members` to get an existing member ID as an administrator.
+Call `preview_workspace_change` with the workspace ID and one change, for example
+`{"action":"invite","email":"teammate@example.com","role":"viewer"}`.
+Other actions are `create` from home with a name, `accept` for the signed-in
+invitee, `set_role` with member ID and role, and `remove` with member ID.
+Review the exact workspace, target and change with the user before sending
+`apply_workspace_change` with the same workspace ID, preview ID, approval digest
+and `approved: true`. The preview expires in five minutes. Refresh the directory
+afterwards. If a response is lost, inspect membership before trying again.
+Approvals bind requests to previews. They do not authenticate a human.
+Enforce human confirmation for writes in the MCP client.
+
 ## Connect to the open Private Studio on a Mac
 
 This optional connection shares the running Studio operator, its home datasets and
