@@ -551,3 +551,37 @@ reservations or prove that a cloud resource was released. Generation deadlines a
 cooperative. A controller must enforce resource lifetime externally, mount the model
 read-only, reconcile crashes and record cleanup. The managed controller now performs
 those lifecycle steps; the portable worker is not a production autoscaling model server.
+
+### Worker recovery for LoRA SFT
+
+A model export contains the adapter and merged weights. Continuing optimization
+also needs the optimizer, scheduler, random state and exact data cursor.
+Keep these files private to the training job.
+
+A single worker can opt into periodic saves by passing a
+`training_recovery.Recovery` to `training.train` as a keyword argument. Only
+a bound text SFT run supports this. Use an empty, worker-owned location outside
+the model export. Give each attempt a new output path and a new recovery directory.
+
+```python
+from faraday_compute.training import train
+from faraday_compute.training_recovery import Recovery
+
+# The operator supplies both callbacks and paths. A first attempt has no prior point.
+plan = Recovery(private_dir, every_steps=25, publish=retain, restore=prior_point)
+result = train(approved_config, recovery=plan)
+```
+
+Use an interval shorter than the run. At each intermediate save, `retain(point)`
+must durably copy the files listed in `point.directory / "recovery.json"` and
+that manifest before recording `point.step` and `point.sha256` in a separate
+trusted store. The worker can rotate old directories. Use the last fully retained
+point if a copy was interrupted. Restore into a fresh attempt with a `Checkpoint`
+containing the private directory and the previously recorded step and digest.
+Only the export path can change in the approved configuration. Changing the
+training data, model, recipe, bound run or checked runtime invalidates the point.
+
+Never accept optimizer state or an expected receipt from an upload. The worker
+verifies a private copy before giving it to the trainer. The recovery interface
+does not grant compute, create a job, authorize a retry or alter billing. Studio,
+MCP and the managed SageMaker launcher do not schedule optimizer retries yet.
