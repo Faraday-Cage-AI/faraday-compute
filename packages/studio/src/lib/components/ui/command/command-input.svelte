@@ -12,15 +12,15 @@
     }: CommandPrimitive.InputProps = $props();
 </script>
 
-<div data-slot="command-input-wrapper" class="p-1 pb-0">
+<div data-slot="command-input-wrapper" class="min-w-0 flex-1">
     <InputGroup.Root
-        class="h-8! rounded-lg! border-input/30 bg-input/30 shadow-none! *:data-[slot=input-group-addon]:pl-2!"
+        class="h-16! border-none bg-transparent shadow-none! ring-0!"
     >
         <CommandPrimitive.Input
             {value}
             data-slot="command-input"
             class={cn(
-                "w-full text-sm outline-hidden disabled:cursor-not-allowed disabled:opacity-50",
+                "w-full text-[16px] outline-hidden disabled:cursor-not-allowed disabled:opacity-50 md:text-[1.16rem]",
                 className,
             )}
             {...restProps}
@@ -30,7 +30,7 @@
             {/snippet}
         </CommandPrimitive.Input>
         <InputGroup.Addon>
-            <SearchIcon class="size-4 shrink-0 opacity-50" />
+            <SearchIcon class="size-5 shrink-0" />
         </InputGroup.Addon>
     </InputGroup.Root>
 </div>

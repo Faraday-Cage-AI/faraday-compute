@@ -161,9 +161,18 @@
         <div
             class="flex flex-wrap items-center justify-between gap-3 border-b max-sm:pb-2"
         >
-            <Tabs.List variant="line" aria-label="Evaluation views">
+            <Tabs.List
+                variant="line"
+                aria-label="Evaluation views"
+                class="max-sm:w-full"
+            >
                 <Tabs.Trigger value="workflows">
-                    Workflow runs
+                    <span class="max-sm:sr-only">Workflow runs</span><span
+                        aria-hidden="true"
+                        class="sm:hidden"
+                    >
+                        Workflows
+                    </span>
                     <Badge variant="secondary" class="max-sm:sr-only">
                         {studio.environmentReports.length}
                     </Badge>
@@ -175,13 +184,23 @@
                     </Badge>
                 </Tabs.Trigger>
                 <Tabs.Trigger value="models">
-                    Model comparisons
+                    <span class="max-sm:sr-only">Model comparisons</span><span
+                        aria-hidden="true"
+                        class="sm:hidden"
+                    >
+                        Models
+                    </span>
                     <Badge variant="secondary" class="max-sm:sr-only">
                         {studio.reports.length}
                     </Badge>
                 </Tabs.Trigger>
                 <Tabs.Trigger value="plans">
-                    Job plans
+                    <span class="max-sm:sr-only">Job plans</span><span
+                        aria-hidden="true"
+                        class="sm:hidden"
+                    >
+                        Plans
+                    </span>
                     <Badge variant="secondary" class="max-sm:sr-only">
                         {evaluationPlans.length}
                     </Badge>

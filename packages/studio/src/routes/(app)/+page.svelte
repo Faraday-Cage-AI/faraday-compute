@@ -201,7 +201,9 @@
         role="status"
     >
         <FolderInputIcon class="mx-auto size-10 stroke-[1.25] text-primary" />
-        <p class="font-serif text-3xl">Drop a file to review</p>
+        <p class="text-3xl font-semibold tracking-tight">
+            Drop a file to review
+        </p>
         <p class="text-muted-foreground">
             CSV, TSV, JSON or JSONL · Up to 1 MiB
         </p>

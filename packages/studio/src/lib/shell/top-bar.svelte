@@ -68,14 +68,14 @@
     </div>
     <Button
         variant="ghost"
-        class="h-10 min-w-10 rounded-xl text-muted-foreground sm:w-52 sm:justify-start sm:border-border/85 sm:bg-muted sm:px-3 sm:hover:border-input sm:hover:bg-background sm:hover:shadow-xs lg:w-full"
+        class="h-10 min-w-10 rounded-xl text-muted-foreground sm:w-52 sm:justify-start sm:border-border sm:bg-card sm:px-3 sm:hover:border-input sm:hover:bg-card sm:hover:shadow-xs lg:w-full lg:max-w-[27rem] lg:justify-self-center"
         aria-keyshortcuts="Meta+K Control+K"
         onclick={onsearch}
     >
         <SearchIcon class="size-4" />
         <span class="font-normal max-sm:sr-only">Search workspace</span>
         <Kbd
-            class="ml-auto rounded-md bg-secondary px-1.5 font-sans text-xs max-sm:hidden"
+            class="ml-auto rounded-md bg-muted px-1.5 font-sans text-xs text-muted-foreground max-sm:hidden"
         >
             ⌘ K
         </Kbd>

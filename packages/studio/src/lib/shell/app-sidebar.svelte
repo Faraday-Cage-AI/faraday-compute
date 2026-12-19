@@ -68,13 +68,13 @@
 
 {#snippet menu(section: (typeof sections)[number])}
     <nav aria-label={section.navigation}>
-        <Sidebar.Menu class="gap-0.5">
+        <Sidebar.Menu class="gap-1">
             {#each pages.filter((item) => item.section === section.id) as item (item.id)}
                 {@const Icon = pageIcons[item.id]}
                 {@const count = counts[item.id]}
                 <Sidebar.MenuItem data-page={item.id}>
                     <Sidebar.MenuButton
-                        class="h-11 gap-3 rounded-lg px-3 text-[.97rem] md:h-9.5 data-active:bg-foreground/[.075] data-active:text-foreground [&_svg]:size-[1.08rem] [&_svg]:stroke-[1.65] data-active:[&_svg]:text-primary"
+                        class="h-12 gap-3 rounded-lg px-3 text-[1rem] md:h-10 data-active:text-foreground [&_svg]:size-[1.15rem] [&_svg]:stroke-[1.65] data-active:[&_svg]:text-primary"
                         isActive={item.id === current?.id}
                         tooltipContent={item.label}
                     >
@@ -96,7 +96,7 @@
                         <Sidebar.MenuBadge
                             data-count={item.id}
                             class={[
-                                "text-muted-foreground tabular-nums",
+                                "right-2 text-muted-foreground tabular-nums",
                                 count === 0 && "hidden",
                             ]}
                         >
@@ -116,12 +116,12 @@
     onMobileCloseAutoFocus={sheetClosed}
 >
     <Sidebar.Header
-        class="flex-row items-center gap-1 p-3 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:px-1"
+        class="flex-row items-center gap-1 p-3 pr-2 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:px-1"
     >
         <a
             href={resolve("/(app)")}
             aria-label="Faraday Compute"
-            class="flex min-w-0 flex-1 items-center gap-2 rounded-md p-1 text-[16px] font-semibold tracking-tight text-foreground outline-hidden group-data-[collapsible=icon]:flex-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+            class="flex min-w-0 flex-1 items-center gap-2 rounded-md p-0.5 text-[1.06rem] font-semibold tracking-tight text-foreground outline-hidden group-data-[collapsible=icon]:flex-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
         >
             <img
                 src={asset("faraday-logo.svg")}
