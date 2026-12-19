@@ -98,6 +98,28 @@ export interface TraceDetail {
 
 /** What `GET /v1/traces/{id}/impact` lists: managed work that uses the trace. */
 export interface TraceImpact {
+    trace_id: string;
+    expires_at: string;
+    trace_status: string;
+    decisions: { at: string; actor: string; action: string }[];
+    exports: { id: string; created_by: string | null; created_at: string }[];
+    managed_runs: {
+        id: string;
+        name: string;
+        phase: string;
+        requires_review: boolean;
+        submitted_by: string | null;
+        endpoint: string | null;
+        endpoint_enabled: boolean;
+        checkpoint_sha256: string | null;
+    }[];
+    download_authorizations: {
+        id: string;
+        kind: string;
+        filename: string;
+        actor: string;
+        authorized_at: string;
+    }[];
     source_usable: boolean;
     environments: {
         id: string;

@@ -1,6 +1,7 @@
 """Exercise AWS dispatch, recovery, isolation and cleanup without paid resources."""
 
 import copy
+import hashlib
 import io
 import json
 import runpy
@@ -681,6 +682,19 @@ def exported(fixture):
         (model / name).write_text("synthetic artifact contract fixture")
     (adapter / "adapter_config.json").write_text("{}")
     (adapter / "adapter_model.safetensors").write_text("synthetic adapter")
+    workflow = {}
+    if binding.method == "sft_env":
+        folder = runs.files.sources._folder("environments", run["source"]["id"])
+        examples = [
+            json.loads(line) for line in (folder / "train.grpo.jsonl").read_text().splitlines()
+        ]
+        workflow = {
+            "rows": len(examples),
+            "learning_kind": "workflow_supervision",
+            "environment_spec_sha256": examples[0]["environment_spec_sha256"],
+            "evidence_kind": examples[0]["evidence_kind"],
+            "chat_template_sha256": hashlib.sha256(b"synthetic chat template").hexdigest(),
+        }
     finalize(
         root,
         binding,
@@ -695,6 +709,7 @@ def exported(fixture):
             "exported": True,
             "model_path": str(model),
             "adapter_path": str(adapter),
+            **workflow,
         },
     )
     job = next(

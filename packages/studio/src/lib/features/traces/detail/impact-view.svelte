@@ -16,7 +16,10 @@
     import { Skeleton } from "#lib/components/ui/skeleton/index.js";
     import { openEnvironment } from "#lib/features/environments/open.ts";
     import { openPlan } from "#lib/features/plans/open.ts";
-    import { openLearningDraft } from "#lib/features/training/open.ts";
+    import {
+        openLearningDraft,
+        openManagedRun,
+    } from "#lib/features/training/open.ts";
     import { labelStatus, timestamp } from "#lib/format/index.ts";
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
     import { useStudio } from "#lib/state/context.ts";
@@ -42,6 +45,18 @@
     let inventoryError = $state("");
     let error = $state("");
     let mounted = true;
+    let currentReport: (() => boolean) | undefined;
+    const decision = $derived(impact?.decisions.at(-1));
+
+    function download() {
+        if (!impact || impact.trace_id !== id || !currentReport?.()) return;
+        studio.saveBlob(
+            new Blob([JSON.stringify(impact, null, 2)], {
+                type: "application/json",
+            }),
+            "trace-use-" + id + ".json",
+        );
+    }
 
     interface Row {
         id: string;
@@ -101,18 +116,32 @@
     async function load() {
         const current = readGuard(studio, detail.key, () => mounted);
         const trace = await readTrace(studio, id);
+        if (trace.id !== id)
+            throw new Error("Refresh this trace before reviewing it.");
         let inventory: TraceImpact | null = null;
         let failure = "";
         try {
-            inventory = await studio.api<TraceImpact>(
+            const report = await studio.api<TraceImpact>(
                 `/v1/traces/${encodeURIComponent(id)}/impact`,
             );
+            if (
+                report.trace_id !== id ||
+                !Array.isArray(report.managed_runs) ||
+                !Array.isArray(report.download_authorizations) ||
+                !Array.isArray(report.decisions) ||
+                !Array.isArray(report.exports)
+            )
+                throw new Error(
+                    "Refresh to load the current report for this trace.",
+                );
+            inventory = report;
         } catch (reason) {
             failure = errorMessage(reason);
         }
         if (!current()) return;
         record = trace;
         studio.selected = { type: "trace", id, record: trace };
+        currentReport = current;
         impact = inventory;
         inventoryError = failure;
         if (failure)
@@ -181,27 +210,40 @@
             </Alert.Description>
         </Alert.Root>
         <p class="text-sm">
-            You can still withdraw this trace. New linked use will be blocked;
-            inspect existing work and copies separately.
+            You can still withdraw this trace. Check existing work and copies
+            separately.
         </p>
         {@render actions("Retry inventory")}
     </div>
 {:else}
     <div class="flex flex-col gap-5">
-        <div><StatusBadge status={record.status} /></div>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <StatusBadge status={impact.trace_status} />
+            <Button variant="outline" size="sm" onclick={download}>
+                Download report
+            </Button>
+        </div>
+        <div
+            class="grid gap-1 text-xs [overflow-wrap:anywhere] text-muted-foreground"
+        >
+            {#if decision}
+                <p>{decision.actor} · {timestamp(decision.at)}</p>
+            {/if}
+            <p>Trace expiry · {timestamp(impact.expires_at)}</p>
+        </div>
         <p class="text-sm">
             {impact.source_usable
                 ? "Withdrawing this trace will block new use of the linked work below."
                 : "This trace is not eligible for new managed use."}
         </p>
-        <dl class="grid grid-cols-3 gap-2 text-sm">
-            {#each [[impact.environments.length, "environments"], [impact.learning_drafts.length, "learning drafts"], [impact.job_plans.length, "job plans"]] as [count, label] (label)}
-                <div class="flex flex-col rounded-md border p-2">
-                    <dt class="order-2 text-muted-foreground">{label}</dt>
-                    <dd class="order-1 text-lg font-medium">{count}</dd>
-                </div>
+        <ul class="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+            {#each [[impact.environments.length, "environment"], [impact.learning_drafts.length, "draft"], [impact.job_plans.length, "plan"]] as [count, label] (label)}
+                <li class="whitespace-nowrap">
+                    <strong>{count}</strong>
+                    {label}{count === 1 ? "" : "s"}
+                </li>
             {/each}
-        </dl>
+        </ul>
         {#if impact.truncated || impact.errors.length}
             <Alert.Root variant="destructive">
                 <TriangleAlertIcon />
@@ -211,6 +253,98 @@
                     review storage.
                 </Alert.Description>
             </Alert.Root>
+        {/if}
+        {#each [true, false] as active (active)}
+            {@const runs = impact.managed_runs.filter(
+                (run) => run.requires_review === active,
+            )}
+            {#if runs.length}
+                <section
+                    class="grid min-w-0 gap-2"
+                    aria-label={active ? "Active runs" : "Past runs"}
+                >
+                    <h3 class="text-sm font-medium">
+                        {active
+                            ? "Runs to review (" + runs.length + ")"
+                            : "Past runs (" + runs.length + ")"}
+                    </h3>
+                    {#each runs as run (run.id)}
+                        <div
+                            class="flex min-w-0 items-center justify-between gap-3 rounded-md border p-3 text-sm"
+                        >
+                            <div class="min-w-0 [overflow-wrap:anywhere]">
+                                <p class="font-medium">
+                                    {run.name} · {labelStatus(run.phase)}
+                                </p>
+
+                                {#if run.submitted_by}
+                                    <p class="text-xs text-muted-foreground">
+                                        Started by {run.submitted_by}
+                                    </p>
+                                {/if}
+                                {#if run.endpoint}
+                                    <p class="text-xs">
+                                        {run.endpoint} · {run.endpoint_enabled
+                                            ? "Enabled"
+                                            : "Disabled"}
+                                    </p>
+                                {/if}
+                                {#if run.checkpoint_sha256}
+                                    <p class="text-xs text-muted-foreground">
+                                        Checkpoint <code>
+                                            {run.checkpoint_sha256.slice(0, 12)}
+                                        </code>
+                                    </p>
+                                {/if}
+                            </div>
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                aria-label={"Open run " + run.name}
+                                onclick={() =>
+                                    openManagedRun(studio, { id: run.id })}
+                            >
+                                Open run
+                            </Button>
+                        </div>
+                    {/each}
+                </section>
+            {/if}
+        {/each}
+        {#if impact.download_authorizations.length}
+            <Collapsible.Root>
+                <Collapsible.Trigger
+                    class={cn(
+                        buttonVariants({ variant: "outline", size: "sm" }),
+                        "group/files",
+                    )}
+                >
+                    <ChevronRightIcon
+                        data-icon="inline-start"
+                        class="transition-transform group-data-[state=open]/files:rotate-90"
+                    />
+                    File authorizations ({impact.download_authorizations
+                        .length})
+                </Collapsible.Trigger>
+                <Collapsible.Content class="grid gap-2 pt-2 text-sm">
+                    <p>
+                        Check with these operators about external copies.
+                        Authorization alone cannot confirm delivery or deletion.
+                    </p>
+                    <ul class="grid gap-2 [overflow-wrap:anywhere]">
+                        {#each impact.download_authorizations as file, index (index)}
+                            <li>
+                                <p class="font-medium">{file.filename}</p>
+                                <p class="text-xs text-muted-foreground">
+                                    {file.actor} · {timestamp(
+                                        file.authorized_at,
+                                    )}
+                                </p>
+                            </li>
+                        {/each}
+                    </ul>
+                </Collapsible.Content>
+            </Collapsible.Root>
         {/if}
         {#each sections as section (section.title)}
             <section class="flex flex-col gap-2">
@@ -260,11 +394,26 @@
                         data-icon="inline-start"
                         class="transition-transform group-data-[state=open]/exports:rotate-90"
                     />
-                    {impact.export_ids.length} export receipts
+                    {impact.export_ids.length}
+                    {impact.export_ids.length === 1
+                        ? "export receipt"
+                        : "export receipts"}
                 </Collapsible.Trigger>
                 <Collapsible.Content class="flex flex-col gap-1">
                     {#each impact.export_ids as key (key)}
+                        {@const receipt = impact.exports.find(
+                            (item) => item.id === key,
+                        )}
                         <p class="font-mono text-xs break-all">{key}</p>
+                        {#if receipt}
+                            <p
+                                class="text-xs [overflow-wrap:anywhere] text-muted-foreground"
+                            >
+                                {receipt.created_by ?? "Unknown operator"} · {timestamp(
+                                    receipt.created_at,
+                                )}
+                            </p>
+                        {/if}
                     {/each}
                     <p class="text-xs text-muted-foreground">
                         A receipt does not prove that a download completed or
@@ -275,8 +424,8 @@
         {/if}
         {@render actions("Refresh inventory")}
         <p class="text-xs text-muted-foreground">
-            Checked {timestamp(impact.checked_at)}. This is the current managed
-            inventory, not a complete history of external copies.
+            Checked {timestamp(impact.checked_at)}. Earlier downloads may be
+            missing.
         </p>
     </div>
 {/if}
