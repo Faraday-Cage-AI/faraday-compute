@@ -108,22 +108,34 @@ function show(
         if (
             url ===
             "/v1/data/datasets/" + dataset.id + "/training-variants/preview"
-        )
+        ) {
+            const { recipe } = JSON.parse(String(options.body));
             return h.response(200, {
                 dataset: dataset.id,
-                recipe: JSON.parse(String(options.body)).recipe,
+                recipe,
                 training_rows: 37,
                 max_additions: 941,
                 variants: [
                     {
                         id: "e".repeat(64),
                         source_row: 2,
-                        original: "Order 1 has an active hold.",
-                        prompt: '{"request":"Order 1 has an active hold."}',
+                        ...(recipe === "reservation-v1"
+                            ? {
+                                  original:
+                                      "Stock 110 | QA A | Reserved 10 | Order 100",
+                                  original_answer: "ship",
+                                  prompt: "Stock 110 | QA A | Reserved 11 | Order 100",
+                              }
+                            : {
+                                  original: "Order 1 has an active hold.",
+                                  original_answer: "hold",
+                                  prompt: '{"request":"Order 1 has an active hold."}',
+                              }),
                         answer: "hold",
                     },
                 ],
             });
+        }
         if (url === "/v1/data/datasets/" + dataset.id + "/training-variants") {
             const child = {
                 ...dataset,
@@ -131,7 +143,7 @@ function show(
                 counts: { ...dataset.counts, train: 38 },
                 training_variants: {
                     source_dataset: dataset.id,
-                    recipe: "format-v1",
+                    recipe: JSON.parse(String(options.body)).recipe,
                     added: 1,
                 },
             };
@@ -848,4 +860,32 @@ it("recognizes a Harbor component, then reviews an ERP folder locally and clears
     await page.getByLabelText("Find a task").selectOptions("2");
     await expect.element(page.getByText(/Order brief 3/)).toBeVisible();
     expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("clears the previous selection before approving a changed shipment decision", async () => {
+    const { h } = show(true);
+    await button("Try a messy sample").click();
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    await button("Preview examples").click();
+    const row = page.getByRole("checkbox", { name: "Use variant of row 2" });
+    await row.click();
+    await page
+        .getByRole("combobox", { name: "Change", exact: true })
+        .selectOptions("reservation-v1");
+    await expect.element(page.getByText(/Reserved 11/)).toBeVisible();
+    await expect.element(page.getByText("Proposed answer")).toBeVisible();
+    await expect.element(page.getByText(/ship →/)).toBeVisible();
+    await expect.element(button("Approve 0 for training")).toBeDisabled();
+    await row.click();
+    await button("Approve 1 for training").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const mutations = writesOf(h.calls).filter((p) =>
+        p.path.endsWith("/training-variants"),
+    );
+    expect(mutations).toHaveLength(1);
+    expect(JSON.parse(String(mutations[0].options.body))).toMatchObject({
+        recipe: "reservation-v1",
+        selected: ["e".repeat(64)],
+    });
 });

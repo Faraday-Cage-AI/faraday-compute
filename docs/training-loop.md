@@ -174,10 +174,16 @@ for subtler ways the outcome could leak.
 | Recipe | How to review |
 | --- | --- |
 | Input format (`format-v1`) | Check the same values in a different layout. The answer stays the same. |
-| Reference numbers (`reference-v1`) | Confirm the changed order, case or ticket number has no bearing on the answer. |
+| Reference numbers (`reference-v1`) | Confirm the ID has no bearing on the answer. Use `Order #123`, `Order No. 123` or `Order ID 123` for order IDs. Bare `Order 123` can mean a quantity. |
+| Stock after reservations (`reservation-v1`) | For [raw shipment worksheets](lora-quality-protocol.md#try-the-same-order-format-in-studio), check that the proposed reservation flips the outcome under the printed QA and inventory rule. |
 | Decision boundaries (`boundary-v1`) | Check a proposed integer comparison and each changed decision against your actual policy. |
 
-The last recipe needs two short labels, at least three independent training
+Stock after reservations uses only training rows with the exact release instruction,
+a matching answer, grade A or B and enough physical stock. It sets Reserved to
+leave exactly enough units or one too few. It skips existing decisions, even
+with fields reordered, and quantities found in development or test worksheets.
+
+The decision boundary recipe needs two short labels, at least three independent training
 groups per label and a consistent set of fields. It proposes a rule only
 when one comparison fits every training example, including ties and cases on
 both sides. An apparent match can be coincidental. If there is no clear rule,
