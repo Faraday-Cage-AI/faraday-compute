@@ -14,6 +14,8 @@ import os
 import re
 import secrets
 import threading
+import time
+import weakref
 from contextlib import contextmanager, suppress
 from decimal import Decimal
 from functools import lru_cache
@@ -43,6 +45,12 @@ RUNTIME_ROLE = "faraday_runtime"
 SCHEMA = re.compile(r"control|home|ws_[0-9a-f]{16}|tmp_[0-9a-f]{16}")
 _MIGRATION_LOCK = 0x46415241_44415900  # Constant key shared by every migration runner.
 _IDLE_SCRATCH = 2
+# Over a remote link each round trip costs tens of milliseconds, so a connection used
+# within this many seconds is handed out without a liveness query. Older ones are
+# checked, because the server may have closed them (Neon suspends idle computes).
+_FRESH_SECONDS = 5.0
+_last_used: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+_session: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 _BEGIN = re.compile(
     r"\s*BEGIN(?:\s+(DEFERRED|IMMEDIATE|EXCLUSIVE))?(?:\s+TRANSACTION)?\s*;?\s*", re.I
@@ -175,6 +183,21 @@ def _configure(conn):
     conn.adapters.register_loader("numeric", _NumberLoader)
 
 
+def _check(conn):
+    if time.monotonic() - _last_used.get(conn, 0.0) > _FRESH_SECONDS:
+        ConnectionPool.check_connection(conn)
+
+
+def _returned(conn):
+    _last_used[conn] = time.monotonic()
+
+
+def _lock_query(schema):
+    return psycopg.sql.SQL("SELECT pg_advisory_xact_lock(hashtextextended({}, 0))").format(
+        psycopg.sql.Literal("faraday:" + schema)
+    )
+
+
 class Connection:
     """One checked-out connection bound to a single schema."""
 
@@ -192,14 +215,23 @@ class Connection:
 
     def _lock(self):
         if not self._locked:
-            self.raw.execute(
-                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", ("faraday:" + self.schema,)
-            )
+            self.raw.execute(_lock_query(self.schema))
             self._locked = True
+
+    def _begin_locked(self):
+        if self._transaction:
+            raise OperationalError("cannot start a transaction within a transaction")
+        # One round trip: without parameters, both statements go in a single simple query.
+        self.raw.execute(
+            psycopg.sql.SQL("BEGIN ISOLATION LEVEL READ COMMITTED; {}").format(
+                _lock_query(self.schema)
+            )
+        )
+        self._transaction = self._locked = True
 
     def _prepare_write(self):
         if not self._transaction:
-            self._begin("READ COMMITTED")
+            self._begin_locked()
         self._lock()
 
     def execute(self, query, params=None):
@@ -209,8 +241,7 @@ class Connection:
             if mode == "DEFERRED":
                 self._begin("REPEATABLE READ")
             else:
-                self._begin("READ COMMITTED")
-                self._lock()
+                self._begin_locked()
             return self.raw.cursor()
         if _WRITE.match(query) or _WITH_WRITE.match(query):
             self._prepare_write()
@@ -286,7 +317,8 @@ class Database:
             max_idle=60,
             kwargs={"autocommit": True, "prepare_threshold": None},
             configure=_configure,
-            check=ConnectionPool.check_connection,
+            check=_check,
+            reset=_returned,
             name="faraday",
             open=True,
         )
@@ -301,11 +333,15 @@ class Database:
         if not SCHEMA.fullmatch(schema):
             raise ValueError("Invalid database schema")
         with self.pool.connection() as raw:
-            raw.execute(
-                "SELECT set_config('search_path', %s, false), "
-                "set_config('lock_timeout', %s, false)",
-                (schema, f"{max(1, int(timeout * 1000))}ms"),
-            )
+            settings = (schema, f"{max(1, int(timeout * 1000))}ms")
+            # Session settings survive on the pooled connection; only a change needs a query.
+            if _session.get(raw) != settings:
+                raw.execute(
+                    "SELECT set_config('search_path', %s, false), "
+                    "set_config('lock_timeout', %s, false)",
+                    settings,
+                )
+                _session[raw] = settings
             db = Connection(raw, schema)
             try:
                 yield db
@@ -325,7 +361,8 @@ class Database:
                     max_size=int(os.getenv("FARADAY_DATABASE_LOCK_POOL_SIZE", "32")),
                     max_idle=60,
                     kwargs={"autocommit": True, "prepare_threshold": None},
-                    check=ConnectionPool.check_connection,
+                    check=_check,
+                    reset=_returned,
                     name="faraday-locks",
                     open=True,
                 )
