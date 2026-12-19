@@ -42,7 +42,7 @@ jobs:
           }
           check_tip
           [[ "$MODE" == Verify ]] && exit 0
-          [[ "$MODE" == Deploy ]]
+          [[ "$MODE" == Deploy ]] || { echo "::error::Unknown mode."; exit 1; }
           for file in ci.yml studio-cloud.yml; do
             for attempt in {1..48}; do
               status=$(gh api "$repo/actions/workflows/$file/runs?head_sha=$GITHUB_SHA&branch=main&per_page=50" \
