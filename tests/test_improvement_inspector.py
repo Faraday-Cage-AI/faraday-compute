@@ -8,7 +8,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from test_improvement import Candidates, plan
+from test_improvement import Candidates, approved_plan
+from test_improvement import workspace as workspace
 
 from faraday_compute.api import create_app
 from faraday_compute.improvement import scoring
@@ -23,7 +24,7 @@ from faraday_compute.store import Conflict
 from faraday_compute.training_drafts import TrainingDrafts
 
 
-def test_two_checkpoints_one_wrong_tool_and_withdrawal(settings, monkeypatch):
+def test_two_checkpoints_one_wrong_tool_and_withdrawal(settings, monkeypatch, workspace):
     monkeypatch.setattr(scoring, "prompt_ids", lambda *_: [42])
     private = dict(
         name="canary",
@@ -52,7 +53,11 @@ def test_two_checkpoints_one_wrong_tool_and_withdrawal(settings, monkeypatch):
             return replace(result, failures=(loss,)) if number == 2 else result
 
     run = optimize(
-        Run(plan=plan(method="sft_env", metric="replay", min_accuracy_pct=90, trials=2)),
+        Run(
+            plan=approved_plan(
+                workspace[1], method="sft_env", metric="replay", min_accuracy_pct=90, trials=2
+            )
+        ),
         Replay(["0000", "1100", "0111"]),
         lambda _: None,
     )

@@ -18,7 +18,7 @@ from botocore.exceptions import (
 from ..connectors import strict_json
 from ..source_data import encode
 from ..store import Conflict
-from .contracts import AWSRoute, Run, RunStatus
+from .contracts import AWSRoute, Request, Run, RunStatus
 from .worker import fail, write
 
 
@@ -99,8 +99,12 @@ def bind(directory, inputs):
 
 
 def route_for(directory, plan):
-    route = AWSRoute.model_validate_json((directory / "route.json").read_bytes())
-    if route.job != plan.aws or route.preset.draft_id != plan.draft_id:
+    path = directory / "route.json"
+    if path.is_symlink():
+        raise Conflict("AWS routing changed")
+    route = AWSRoute.model_validate_json(path.read_bytes())
+    request = Request.model_validate(plan.model_dump(include=set(Request.model_fields)))
+    if route.job != plan.aws or route.preset != request:
         raise Conflict("AWS routing changed")
     return route
 

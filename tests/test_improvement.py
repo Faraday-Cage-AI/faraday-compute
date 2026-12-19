@@ -14,7 +14,7 @@ from faraday_compute.environment_data import EnvironmentStore
 from faraday_compute.improvement.api import Improvements, environment, read, supervise
 from faraday_compute.improvement.contracts import Plan, Request, Run, Start
 from faraday_compute.improvement.demo import sources
-from faraday_compute.improvement.inputs import resolve, split_groups
+from faraday_compute.improvement.inputs import plan_digest, resolve, split_groups
 from faraday_compute.improvement.report import report
 from faraday_compute.improvement.search import Measurement, compare, optimize
 from faraday_compute.improvement.worker import write
@@ -50,6 +50,11 @@ def plan(**changes):
             **changes,
         )
     )
+
+
+def approved_plan(request, **changes):
+    fixture = plan(draft_id=request.draft_id, draft_digest=request.draft_digest, **changes)
+    return fixture.model_copy(update={"run_id": plan_digest(fixture)})
 
 
 def score(bits, ms=5):
@@ -341,11 +346,11 @@ def test_accuracy_gap_for_existing_runs_through_api_and_mcp(settings, workspace)
     from faraday_compute.mcp.operator import Operator
     from faraday_compute.mcp.server import call
 
-    drafts, _, _, _ = workspace
+    drafts, req, _, _ = workspace
     hit = "1" * 20 + "0" * 12
     c = Candidates(["0" * 32, hit, hit, hit])
     run = optimize(
-        Run(plan=plan(min_accuracy_pct=80, search_count=32, confirmation_count=16)),
+        Run(plan=approved_plan(req, min_accuracy_pct=80, search_count=32, confirmation_count=16)),
         c,
         lambda _: None,
     )

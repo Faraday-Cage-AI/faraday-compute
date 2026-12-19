@@ -89,9 +89,7 @@ def reserved_file(metric):
 
 
 def prepare(service, key, synthetic_only):
-    from .api import read
-
-    run = read(service.root / key)
+    run = service.receipt(key)
     p = run.plan
     if (
         run.state != "recommended"
@@ -278,12 +276,10 @@ class FinalTests:
         return None
 
     def history(self, key):
-        from .api import read
-
         report = self.status(key)
         if report:
             return {"test": report}
-        run = read(self.service.root / key)
+        run = self.service.receipt(key)
         source_id = run.plan.source_id
         reserved = self.reserved_digest(run.plan)
         with self.store.connection() as db:
