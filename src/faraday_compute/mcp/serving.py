@@ -6,7 +6,8 @@ from uuid import UUID, uuid4
 
 from pydantic import Field, StrictBool, TypeAdapter
 
-from ..learning_models import Digest
+from ..checkpoint_comparison import Comparison
+from ..learning_models import Contract, Digest
 from ..managed_models import ServeSavedModel
 from ..model_inventory import ModelFilters
 from ..source_data import encode, sha
@@ -25,6 +26,12 @@ class Inventory(ModelFilters):
     query: str = Field("", max_length=120)
     before: int | None = Field(None, strict=True, ge=1, le=2**63 - 1)
     limit: int = Field(20, strict=True, ge=1, le=50)
+
+
+class Compare(Contract):
+    baseline: UUID
+    candidate: UUID
+    latest: StrictBool = False
 
 
 class Serving(Run):
@@ -76,6 +83,26 @@ async def model_status(op, args):
     if UUID(result["id"]) != args.run_id:
         raise Problem("Model ID mismatch. Check the workspace.")
     return model_info(result)
+
+
+async def compare_models(op, args):
+    """Compare two saved training run IDs without new compute. Set latest to include rechecks.
+    Only report changes when difference is present. Costs estimate timed evaluation only.
+    """
+    if args.baseline == args.candidate:
+        raise Problem("Choose two different saved models.")
+    response = Comparison.model_validate(
+        await op.request(
+            f"trained-models/{args.baseline}/compare/{args.candidate}?latest={str(args.latest).lower()}"
+        )
+    )
+    if (
+        response.baseline.run_id != args.baseline.hex
+        or response.candidate.run_id != args.candidate.hex
+        or response.latest != args.latest
+    ):
+        raise Problem("Saved model comparison mismatch. Check the workspace.")
+    return response.model_dump(mode="json")
 
 
 async def training_metrics(op, args):

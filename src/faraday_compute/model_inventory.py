@@ -12,6 +12,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import TypeAdapter
 
+from .checkpoint_comparison import Comparison, compare_models
 from .learning_models import Contract, Digest, Name
 from .managed_serving import active_session, idle_deadline, idle_limit, warm_options
 from .models import TrainingMethod
@@ -309,5 +310,10 @@ def model_inventory_router(runs):
     @router.get("/{identifier}")
     def detail(identifier: UUID):
         return read(inventory.get, identifier.hex)
+
+    @router.get("/{identifier}/compare/{candidate}", response_model=Comparison)
+    def comparison(identifier: UUID, candidate: UUID, latest: bool = False):
+        """Read saved scores. Only matched evaluations have candidate-minus-baseline changes."""
+        return read(compare_models, runs, identifier.hex, candidate.hex, latest)
 
     return router

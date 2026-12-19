@@ -1,0 +1,276 @@
+"""Compare two immutable exports using existing evaluation receipts. No provider calls."""
+
+from decimal import Decimal
+from math import isfinite
+from typing import Annotated, Literal
+
+from pydantic import Field, StrictBool, StrictInt, model_validator
+
+from .inference_economics import inference_economics
+from .learning_models import Contract, Digest
+from .managed_models import ManagedEvaluation
+from .source_data import encode, sha
+from .store import Conflict, now
+
+RunID = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+
+
+class Scores(Contract):
+    passed: StrictInt = Field(ge=0)
+    total: StrictInt = Field(ge=1, le=1000)
+    errors: StrictInt = Field(ge=0)
+    p50_ms: float | None
+    p95_ms: float | None
+    estimated_usd_per_correct: (
+        Annotated[str, Field(pattern=r"^[0-9]+(\.[0-9]+)?$", max_length=64)] | None
+    )
+
+    @model_validator(mode="after")
+    def valid_counts(self):
+        if self.passed + self.errors > self.total or (
+            not self.passed and self.estimated_usd_per_correct is not None
+        ):
+            raise ValueError("Inconsistent evaluation totals")
+        return self
+
+
+class Observation(Contract):
+    run_id: RunID
+    evaluation_run_id: RunID
+    model_sha256: Digest
+    has_recheck: StrictBool
+    gate_passed: StrictBool | None
+    test_sha256: Digest | None
+    grader_sha256: Digest | None
+    metric: str
+    latency_unit: Literal["case", "model_request"]
+    settings_sha256: Digest
+    receipt_verified: StrictBool
+    scores: Scores | None
+
+
+class Differences(Contract):
+    accuracy_points: float
+    p50_ms: float | None
+    p95_ms: float | None
+    estimated_usd_per_correct: str | None
+
+
+class Comparison(Contract):
+    baseline: Observation
+    candidate: Observation
+    latest: StrictBool
+    reasons: list[str]
+    difference: Differences | None
+    checked_at: str
+
+    @model_validator(mode="after")
+    def consistent(self):
+        a, b = self.baseline, self.candidate
+        if a.run_id == b.run_id or any(
+            (side.evaluation_run_id != side.run_id) != (self.latest and side.has_recheck)
+            for side in (a, b)
+        ):
+            raise ValueError("Invalid evaluation selection")
+        reasons = list(_reasons(a, b))
+        expected = None if reasons else _difference(a.scores, b.scores)
+        if self.reasons != reasons or self.difference != expected:
+            raise ValueError("Inconsistent comparison evidence")
+        return self
+
+
+def _latest(runs, db, parent):
+    """Select by admission order, never by pass rate. A session is not another export."""
+    row = db.execute(
+        """SELECT id FROM managed_runs WHERE tenant=? AND CASE WHEN json_valid(body)
+           THEN json_extract(body, '$.serving_from.run_id')=?
+           AND json_type(body, '$.result.evaluation')='object' END
+           ORDER BY rowid DESC LIMIT 1""",
+        (parent["tenant"], parent["id"]),
+    ).fetchone()
+    if not row:
+        return None
+    child = runs.journal.get(row["id"], db)
+    link = child["serving_from"]
+    if (
+        link["parent_digest"] != parent["digest"]
+        or child["source"] != parent["source"]
+        or child["result"].get("artifact") != parent["result"]["artifact"]
+        or child["request"]["evaluation"] != parent["request"]["evaluation"]
+        or child["result"]["evaluation"].get("dataset_sha256")
+        != (parent["result"].get("evaluation") or {}).get("dataset_sha256")
+    ):
+        raise Conflict("Recheck does not match the saved model and test data")
+    return child
+
+
+def _duration(value):
+    if type(value) in (float, int) and 0 <= value <= 1e12 and isfinite(value):
+        return value
+    return None
+
+
+def _scores(runs, db, run, report):
+    passed, total, errors = (report.get(k) for k in ("passed", "total", "errors"))
+    if (
+        any(type(n) is not int or n < 0 for n in (passed, total, errors))
+        or not 0 < total <= run["request"]["evaluation"]["max_samples"]
+        or passed + errors > total
+    ):
+        return None
+    latency = report.get("latency_ms")
+    if not isinstance(latency, dict):
+        latency = {}
+    p50, p95 = (_duration(latency.get(k)) for k in ("p50", "p95"))
+    if p50 is not None and p95 is not None and p50 > p95:
+        p50 = p95 = None
+    cost = inference_economics(db, runs.public(run)) or {}
+    per_thousand = cost.get("graded", {}).get("usd_per_1000_passed")
+    return Scores(
+        passed=passed,
+        total=total,
+        errors=errors,
+        p50_ms=p50,
+        p95_ms=p95,
+        estimated_usd_per_correct=(
+            format(Decimal(per_thousand) / 1000, "f") if per_thousand is not None else None
+        ),
+    )
+
+
+def _observe(runs, db, identifier, latest):
+    parent = runs.journal.get(identifier, db)
+    if "serving_from" in parent or not parent["result"].get("artifact"):
+        raise Conflict("Choose the original saved model, not an inference session")
+    if parent["result"]["artifact"]["kind"] != "causal-lm":
+        raise Conflict("Choose two saved language models")
+    profile = runs.artifact_access(parent, db=db)
+    recheck = _latest(runs, db, parent)
+    run = recheck if latest and recheck else parent
+    if run is not parent:
+        profile = runs.artifact_access(run, db=db)
+    report = run["result"].get("evaluation", {})
+    if not isinstance(report, dict):
+        raise Conflict("Invalid evaluation record")
+    artifact = run["result"]["artifact"]
+    plan = run.get("workflow") or {}
+    settings = run["request"]["evaluation"]
+    config = ManagedEvaluation.model_validate(settings)
+    test = report.get("dataset_sha256")
+    gate = report.get("gate_passed")
+    scores = _scores(runs, db, run, report)
+    operation = runs.journal.operation(db, run["id"], "evaluation")
+    contract = {"dataset_sha256": test, "artifact_sha256": artifact["sha256"], **settings}
+    harbor = run["request"]["recipe"]["method"] in {"sft_env", "grpo_env"}
+    raw = report.get("raw_orders")
+    if raw is not None and not isinstance(raw, dict):
+        raise Conflict("Invalid raw order evaluation")
+    minimum = raw.get("min_score") if raw is not None else config.min_score
+    # Aggregate scores alone cannot identify the test inputs or the executable grader.
+    verified = (
+        scores is not None
+        and type(gate) is bool
+        and type(report.get("score")) in (int, float)
+        and report["score"] == scores.passed / scores.total
+        and (raw is not None or gate == (report["score"] >= config.min_score and not scores.errors))
+        and plan.get("harness_sha256") is not None
+        and report.get("model") == "managed-" + run["id"]
+        and test is not None
+        and plan.get("test_file_sha256") == test
+        and plan.get("engine") == ("harbor" if harbor else "text")
+        and plan.get("raw_order_check") is (raw is not None)
+        and plan.get("metric") == report.get("metric") == config.metric
+        and report.get("min_score") == config.min_score
+        and minimum is not None
+        and plan.get("minimum") == minimum
+        and operation is not None
+        and operation["state"] == "observed"
+        and operation["contract_sha256"] == sha(encode(contract))
+        and encode(operation["receipt"]) == encode(report)
+    )
+    return Observation(
+        run_id=identifier,
+        evaluation_run_id=run["id"],
+        model_sha256=artifact["model_sha256"],
+        has_recheck=recheck is not None,
+        gate_passed=gate if type(gate) is bool else None,
+        test_sha256=test,
+        grader_sha256=plan.get("harness_sha256"),
+        metric=config.metric,
+        latency_unit="model_request" if harbor else "case",
+        settings_sha256=sha(
+            encode(
+                [
+                    settings,
+                    minimum,
+                    raw is not None,
+                    harbor,
+                    profile.compute.aws.enable_thinking if profile.compute.aws else None,
+                    report.get("max_batch_used" if harbor else "batch_size", 1),
+                    report.get("execution_contract"),
+                ]
+            )
+        ),
+        receipt_verified=verified,
+        scores=scores,
+    )
+
+
+def _reasons(a, b):
+    if a.model_sha256 == b.model_sha256:
+        yield "same_weights"
+    if not a.scores or not b.scores:
+        yield "missing_scores"
+    elif a.scores.total != b.scores.total:
+        yield "different_counts"
+    if not a.test_sha256 or not b.test_sha256:
+        yield "missing_test"
+    elif a.test_sha256 != b.test_sha256:
+        yield "different_tests"
+    if (a.settings_sha256, a.metric, a.latency_unit) != (
+        b.settings_sha256,
+        b.metric,
+        b.latency_unit,
+    ):
+        yield "different_settings"
+    if not a.grader_sha256 or not b.grader_sha256:
+        yield "missing_grader"
+    elif a.grader_sha256 != b.grader_sha256:
+        yield "different_graders"
+    elif any(not s.receipt_verified or s.gate_passed is None for s in (a, b)):
+        yield "unverified_receipt"
+
+
+def _difference(a, b):
+    def change(key):
+        x, y = getattr(a, key), getattr(b, key)
+        if x is not None and y is not None:
+            return round(y - x, 6)
+        return None
+
+    left, right = a.estimated_usd_per_correct, b.estimated_usd_per_correct
+    return Differences(
+        accuracy_points=round(100 * (b.passed - a.passed) / a.total, 6),
+        p50_ms=change("p50_ms"),
+        p95_ms=change("p95_ms"),
+        estimated_usd_per_correct=(
+            format(Decimal(right) - Decimal(left), "f") if left and right else None
+        ),
+    )
+
+
+def compare_models(runs, baseline, candidate, latest=False):
+    if baseline == candidate:
+        raise ValueError("Choose two different saved models")
+    with runs.store.connection() as db:
+        db.execute("BEGIN")
+        a, b = (_observe(runs, db, key, latest) for key in (baseline, candidate))
+        reasons = list(_reasons(a, b))
+        return Comparison(
+            baseline=a,
+            candidate=b,
+            latest=latest,
+            reasons=reasons,
+            difference=None if reasons else _difference(a.scores, b.scores),
+            checked_at=now(),
+        ).model_dump(mode="json")

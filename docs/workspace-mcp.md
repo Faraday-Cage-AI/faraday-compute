@@ -995,6 +995,16 @@ and `approved: true`. The operator rechecks the sources. `environment_status`
 shows eligibility. `verify_environment` replays reference paths without making
 model requests. A successful replay verifies the task package, not model quality.
 
+## Compare saved scores
+
+Use `list_models` to choose two accessible language model exports. Call
+`compare_models` with their original training run IDs in `baseline` and
+`candidate`. Set `latest=true` to include rechecks. This is read-only.
+Report changes only when `difference` is present. Otherwise show the available
+totals and explain `reasons`. Never infer a zero cost from missing evidence.
+See [saved model comparisons](model-inventory.md#compare-two-saved-language-models)
+for latency units, receipt checks and the scope of the cost estimate.
+
 ## Serve or reuse a saved model
 
 - `training_metrics` reads the operator's bounded numeric history. Inspect

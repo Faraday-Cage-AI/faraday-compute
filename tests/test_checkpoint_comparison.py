@@ -1,0 +1,233 @@
+"""Checkpoint comparisons use the provider-free managed controller fixtures."""
+
+import asyncio
+from uuid import uuid4
+
+import pytest
+from test_managed_sagemaker import (
+    aws_managed as aws_managed,
+)
+from test_managed_sagemaker import (
+    evaluating,
+    exported,
+    review_session,
+)
+from test_managed_sagemaker import (
+    stopped_model as stopped_model,
+)
+from test_workspace_mcp import operator, stdio, tool
+
+from faraday_compute.checkpoint_comparison import compare_models
+from faraday_compute.managed_serving import SavedServing
+from faraday_compute.store import Conflict
+
+
+def second(aws_managed, monkeypatch, *, passing=True):
+    runs, backend, cloud, request = aws_managed
+    other = request.model_copy(update={"id": uuid4(), "name": "candidate"})
+    fixture = (runs, backend, cloud, other)
+    run, _ = evaluating(
+        fixture, monkeypatch, passing, prepared=exported(fixture, weights="candidate")
+    )
+    runs.controller.tick(run["id"])
+    cloud.calls.clear()
+    return run["id"]
+
+
+def test_two_receipts_on_same_tasks(aws_managed, stopped_model, monkeypatch, settings):
+    runs, cloud, baseline = stopped_model
+    candidate = second(aws_managed, monkeypatch, passing=False)
+    before = runs.list()
+    result = compare_models(runs, baseline, candidate)
+    assert result["reasons"] == []
+    assert result["baseline"]["receipt_verified"]
+    assert result["candidate"]["gate_passed"] is False
+    assert result["difference"]["accuracy_points"] == -100
+    assert result["difference"]["estimated_usd_per_correct"] is None
+    assert result["candidate"]["scores"]["estimated_usd_per_correct"] is None
+    assert result["difference"]["p50_ms"] is not None
+    assert "approved" not in str(result)
+    with pytest.raises(Conflict):
+        SavedServing(runs).quote(candidate, 900, 1)
+    with operator(settings) as api:
+        path = f"/v1/trained-models/{baseline}/compare/"
+        assert api.get(path + baseline).status_code == 422
+        assert api.get(path + uuid4().hex).status_code == 404
+        actual = api.get(path + candidate)
+        assert actual.status_code == 200, actual.text
+        assert actual.json()["difference"] == result["difference"]
+
+        async def check():
+            async with stdio(api, settings) as client:
+                reply = await tool(client, "compare_models", baseline=candidate, candidate=baseline)
+                assert reply["difference"]["accuracy_points"] == 100
+                assert reply["baseline"] == result["candidate"]
+
+        asyncio.run(check())
+    assert runs.list() == before and not cloud.calls
+
+
+def test_rechecked_model_is_explicit_and_does_not_replace_original(
+    aws_managed, stopped_model, monkeypatch
+):
+    runs, cloud, baseline = stopped_model
+    runs.rates = {
+        "serving": {"ml.g6.xlarge": "1.1267", "ml.g5.xlarge": "1.408"},
+        "training": {"ml.g5.xlarge": "1.408", "ml.g6.xlarge": "1.127"},
+    }
+    child = SavedServing(runs).submit(baseline, review_session(runs, baseline), "operator")["id"]
+    for _ in range(3):
+        runs.controller.tick(child)
+    assert runs.get(child)["phase"] == "candidate", (
+        runs.get(child)["phase"],
+        runs.get(child)["progress"].get("reason"),
+    )
+    endpoint = next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "endpoint")
+    cloud.objects[endpoint].update(
+        EndpointStatus="InService",
+        ProductionVariants=[
+            {"InstancePools": [{"InstanceType": "ml.g6.xlarge", "CurrentInstanceCount": 1}]}
+        ],
+    )
+    runs.controller.tick(child)
+    runs.controller.tick(child)
+    assert runs.get(child)["phase"] == "serving"
+    runs.stop(child, "tester")
+    runs.controller.tick(child)
+    cloud.objects.pop(endpoint)
+    for _ in range(5):
+        runs.controller.tick(child)
+    assert runs.get(child)["phase"] == "stopped"
+    candidate = second(aws_managed, monkeypatch)
+    original = compare_models(runs, baseline, candidate)
+    latest = compare_models(runs, baseline, candidate, latest=True)
+    assert original["baseline"]["has_recheck"]
+    assert original["baseline"]["evaluation_run_id"] == baseline
+    assert original["baseline"]["scores"]["estimated_usd_per_correct"] is None
+    assert latest["baseline"]["evaluation_run_id"] == child
+    assert latest["candidate"]["evaluation_run_id"] == candidate
+    assert latest["reasons"] == []
+    assert latest["difference"]["estimated_usd_per_correct"] is not None
+    assert compare_models(runs, baseline, candidate)["baseline"] == original["baseline"]
+    with pytest.raises(Conflict, match="original"):
+        compare_models(runs, child, candidate)
+    assert not cloud.calls
+
+
+def update_record(runs, identifier, edit):
+    import json
+
+    from faraday_compute.source_data import encode, sha
+
+    with runs.store.connection() as db:
+        raw = db.execute("SELECT body FROM managed_runs WHERE id=?", (identifier,)).fetchone()
+        body = json.loads(raw["body"])
+        body.pop("digest")
+        edit(body)
+        body["digest"] = sha(encode(body))
+        db.execute("UPDATE managed_runs SET body=? WHERE id=?", (json.dumps(body), identifier))
+
+
+def test_old_records_missing_proof_and_access_fail_closed(stopped_model, aws_managed, monkeypatch):
+    from faraday_compute.source_eligibility import SourceBlocked
+
+    runs, cloud, a = stopped_model
+    b = second(aws_managed, monkeypatch)
+    update_record(runs, b, lambda body: body.pop("workflow"))
+    original = compare_models(runs, a, b)
+    assert original["reasons"] == ["missing_grader"]
+    assert original["difference"] is None and original["candidate"]["scores"]["passed"] > 0
+
+    def withdrawn(*args, **kwargs):
+        raise SourceBlocked("Consent withdrawn")
+
+    monkeypatch.setattr(runs.drafts.eligibility, "require", withdrawn)
+    with pytest.raises(SourceBlocked):
+        compare_models(runs, a, b)
+    assert not cloud.calls
+
+
+@pytest.mark.parametrize(
+    "field,issue",
+    [
+        ("metric", "unverified_receipt"),
+        ("min_score", "unverified_receipt"),
+        ("dataset_sha256", "different_tests"),
+        ("passed", "missing_scores"),
+        ("gate_passed", "unverified_receipt"),
+    ],
+)
+def test_inconsistent_report_is_never_ranked(stopped_model, aws_managed, monkeypatch, field, issue):
+    runs, cloud, a = stopped_model
+    b = second(aws_managed, monkeypatch)
+    value = {
+        "metric": "contains",
+        "min_score": 0.7,
+        "passed": True,
+        "gate_passed": 1,
+        "dataset_sha256": "4" * 64,
+    }[field]
+    update_record(runs, b, lambda body: body["result"]["evaluation"].update({field: value}))
+    blocked = compare_models(runs, a, b)
+    assert blocked["difference"] is None and issue in blocked["reasons"]
+    assert not cloud.calls
+
+
+def test_cross_workspace_and_journal_integrity(stopped_model, aws_managed, monkeypatch):
+    runs, cloud, a = stopped_model
+    b = second(aws_managed, monkeypatch)
+    with runs.store.connection() as db:
+        db.execute(
+            "UPDATE managed_operations SET body='{}' WHERE name='evaluation' AND run_id=?", (b,)
+        )
+    with pytest.raises(Conflict, match="integrity"):
+        compare_models(runs, a, b)
+    with runs.store.connection() as db:
+        db.execute("UPDATE managed_runs SET tenant='elsewhere' WHERE id=?", (b,))
+    with pytest.raises(KeyError):
+        compare_models(runs, a, b)
+    assert not cloud.calls
+
+
+@pytest.mark.parametrize("issue", ["same_weights", "different_graders", "different_settings"])
+def test_never_rank_duplicates_and_unmatched_runs(stopped_model, aws_managed, monkeypatch, issue):
+    runs, cloud, a = stopped_model
+    b = second(aws_managed, monkeypatch)
+
+    def edit(body):
+        if issue == "same_weights":
+            body["result"]["artifact"]["model_sha256"] = runs.journal.get(a)["result"]["artifact"][
+                "model_sha256"
+            ]
+        elif issue == "different_graders":
+            body["workflow"]["harness_sha256"] = "f" * 64
+        else:
+            body["request"]["evaluation"]["max_tokens"] += 1
+
+    update_record(runs, b, edit)
+    r = compare_models(runs, a, b)
+    assert issue in r["reasons"] and r["difference"] is None
+    assert not cloud.calls
+
+
+def test_cli_and_invalid_remote_difference(stopped_model, aws_managed, monkeypatch, settings):
+    import json
+
+    from typer.testing import CliRunner
+
+    from faraday_compute.checkpoint_comparison import Comparison
+    from faraday_compute.cli import app
+
+    runs, cloud, a = stopped_model
+    b = second(aws_managed, monkeypatch)
+    monkeypatch.setenv("FARADAY_DATA_DIR", str(settings.data_dir))
+    monkeypatch.setenv("FARADAY_TENANT", settings.tenant)
+    reply = CliRunner().invoke(app, ["managed", "compare-models", a, b, "--latest"])
+    assert reply.exit_code == 0, (reply.output, reply.exception)
+    data = json.loads(reply.stdout)
+    assert data["latest"] and data["difference"]["accuracy_points"] == 0
+    assert data["difference"]["estimated_usd_per_correct"] is None
+    data["candidate"]["receipt_verified"] = False
+    with pytest.raises(ValueError, match="Inconsistent comparison evidence"):
+        Comparison.model_validate(data)
+    assert not cloud.calls

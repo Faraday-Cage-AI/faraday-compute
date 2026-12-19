@@ -148,6 +148,7 @@ async def capabilities(op, args):
             "serve": [
                 "list_models",
                 "model_status",
+                "compare_models",
                 "quote_serving",
                 "start_serving",
                 "training_status",
@@ -221,6 +222,7 @@ READS = {
     "find_open_models": (OpenModelSearch, find_open_models),
     "list_models": (serving.Inventory, serving.list_models),
     "model_status": (training.Run, serving.model_status),
+    "compare_models": (serving.Compare, serving.compare_models),
     "training_metrics": (training.Run, serving.training_metrics),
     "quote_serving": (serving.Serving, serving.quote_serving),
     "list_budgets": (Page, inference.list_budgets),

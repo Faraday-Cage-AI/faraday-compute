@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onDestroy, untrack } from "svelte";
     import SlidersHorizontalIcon from "@lucide/svelte/icons/sliders-horizontal";
+    import { openModelComparison } from "#lib/features/models/comparison.ts";
     import CheckpointFilters from "#lib/features/models/checkpoint-filters.svelte";
     import Refresh from "@lucide/svelte/icons/refresh-cw";
     import Search from "@lucide/svelte/icons/search";
@@ -174,6 +175,11 @@
 {/snippet}
 
 {#snippet actions()}
+    {#if models.some((m) => m.kind === "causal-lm" && m.access.allowed)}
+        <Button variant="outline" onclick={() => openModelComparison(studio)}>
+            Compare
+        </Button>
+    {/if}
     <a
         href={resolve("/(app)/inference")}
         class={buttonVariants({ variant: "outline" })}
