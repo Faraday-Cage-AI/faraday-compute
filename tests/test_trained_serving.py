@@ -222,6 +222,26 @@ def test_real_training_export_evaluation_and_inference(
             for word in ("five", "six")
         )
     )
+    original = TrainedModel.from_base(base, contract["base_model_sha256"], limits.model_copy())
+    assert torch.equal(
+        initial.transformer.h[0].attn.c_attn.weight,
+        original.model.transformer.h[0].attn.c_attn.weight,
+    )
+    with http_server(serving_app(original, TOKEN)) as url:
+        untuned = evaluate(
+            held_out,
+            hashlib.sha256(held_out.read_bytes()).hexdigest(),
+            url,
+            "candidate",
+            TOKEN,
+            min_score=1,
+            max_tokens=4,
+        )
+    assert original.used == untuned["total"] == 2
+    original.close()
+    with pytest.raises(ValueError, match="Base model SHA-256 mismatch"):
+        TrainedModel.from_base(base, "a" * 64, limits.model_copy())
+
     with http_server(app) as url:
         truncated = evaluate(
             held_out,
@@ -244,6 +264,8 @@ def test_real_training_export_evaluation_and_inference(
             min_score=1,
             max_tokens=4,  # Leave room for the learned EOS, not just the answer token.
         )
+        assert measured["dataset_sha256"] == untuned["dataset_sha256"]
+        assert measured["score"] > untuned["score"]
         assert measured["gate_passed"] and measured["score"] == 1, measured
         assert measured["total"] == 2 and measured["tokens"]["completion"] == 4
         # A completed optimizer must never be mistaken for a passing evaluation.

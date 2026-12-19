@@ -1,0 +1,275 @@
+<script lang="ts">
+    import { onDestroy, onMount } from "svelte";
+    import { Button } from "#lib/components/ui/button/index.js";
+    import { useStudio } from "#lib/state/context.ts";
+    import {
+        submitManagedRun,
+        sessionDuration,
+    } from "#lib/features/training/managed.ts";
+    import { openManagedRun } from "#lib/features/training/open.ts";
+    import { canServeTrainedModel } from "./status.ts";
+    import type { TrainedModel } from "./types.ts";
+
+    type Target = "base" | "checkpoint";
+    type Quote = {
+        run_id: string;
+        target: Target;
+        artifact_sha256: string;
+        base_sha256: string;
+        checkpoint_sha256: string;
+        test_sha256: string;
+        serving_seconds: number;
+        serving_requests: number;
+        max_serving_usd: string;
+        cleanup_seconds: number;
+        max_samples: number;
+        quote_sha256: string;
+    };
+    let {
+        model,
+        scored,
+        pair,
+    }: {
+        model: TrainedModel;
+        scored: boolean;
+        pair?: { side: "Baseline" | "Candidate"; close: () => void };
+    } = $props();
+    const studio = useStudio();
+    const epoch = studio.epoch;
+    const detail = studio.detail?.key;
+    let alive = true;
+    onDestroy(() => {
+        alive = false;
+    });
+    const current = () =>
+        alive &&
+        studio.connected &&
+        studio.epoch === epoch &&
+        studio.detail?.key === detail;
+    const catalog = $derived(studio.managed.catalog);
+    const available = $derived(catalog?.evaluation_only);
+    const session = $derived(model.serving_session ?? model.serving.session_id);
+    const path = $derived(`/v1/managed-runs/${model.id}/recheck`);
+    let busy = $state(false);
+    let error = $state("");
+    let quote = $state<Quote | null>(null);
+    const seconds = $derived(
+        Math.min(900, catalog?.time_limits?.serving_seconds || 86400),
+    );
+    const name = (t: Target) => (t === "base" ? "base model" : "checkpoint");
+
+    onMount(() => {
+        // The pair view mounts this panel only after a user selects one side.
+        if (pair && available?.checkpoint && !studio.managed.pending)
+            void review("checkpoint");
+    });
+
+    async function review(target: Target) {
+        if (!current() || busy) return;
+        busy = true;
+        quote = null;
+        error = "";
+        try {
+            const q = await studio.api<Quote>(
+                `${path}?target=${target}&serving_seconds=${seconds}`,
+            );
+            if (!current()) return;
+            const valid = (s: string) => /^[0-9a-f]{64}$/.test(s);
+            if (
+                q?.run_id !== model.id ||
+                q.target !== target ||
+                q.serving_seconds !== seconds ||
+                q.serving_requests !== 0 ||
+                !valid(q.base_sha256) ||
+                q.base_sha256 !== model.base_sha256 ||
+                !valid(q.checkpoint_sha256) ||
+                q.checkpoint_sha256 !== model.model_sha256 ||
+                !valid(q.artifact_sha256) ||
+                q.artifact_sha256 !== model.artifact_sha256 ||
+                !valid(q.test_sha256) ||
+                q.test_sha256 !== model.evaluation?.dataset_sha256 ||
+                !Number.isSafeInteger(q.cleanup_seconds) ||
+                q.cleanup_seconds < 0 ||
+                !Number.isSafeInteger(q.max_samples) ||
+                q.max_samples < 1 ||
+                !valid(q.quote_sha256) ||
+                typeof q.max_serving_usd !== "string" ||
+                !/^[0-9]{1,12}(\.[0-9]{1,6})?$/.test(q.max_serving_usd) ||
+                Number(q.max_serving_usd) <= 0
+            )
+                throw new Error("The estimate changed. Reopen this model.");
+            quote = q;
+        } catch (e) {
+            if (current())
+                error =
+                    e instanceof Error
+                        ? e.message
+                        : "Couldn’t verify the estimate.";
+        } finally {
+            busy = false;
+        }
+    }
+
+    async function start(q: Quote) {
+        if (!current() || busy || quote !== q || !available?.[q.target]) return;
+        busy = true;
+        error = "";
+        try {
+            const run = await submitManagedRun(
+                studio,
+                {
+                    id: crypto.randomUUID(),
+                    target: q.target,
+                    serving_seconds: q.serving_seconds,
+                    max_serving_usd: q.max_serving_usd,
+                    quote_sha256: q.quote_sha256,
+                },
+                path,
+            );
+            if (studio.epoch !== epoch || !studio.connected) return;
+            studio.modelInventory.loaded = false;
+            if (
+                !run ||
+                run.serving_from !== model.id ||
+                run.evaluation_only !== q.target ||
+                run.request?.serving_requests !== 0
+            ) {
+                studio.notify(
+                    "Check the submission in Training before trying again.",
+                    true,
+                );
+                return;
+            }
+            if (current()) openManagedRun(studio, run);
+        } catch (e) {
+            if (current())
+                error =
+                    e instanceof Error
+                        ? e.message
+                        : "Check the run in Training.";
+        } finally {
+            busy = false;
+            quote = null;
+        }
+    }
+</script>
+
+<section
+    class="grid gap-2 rounded-md border p-3 text-sm"
+    aria-label="Evaluation options"
+>
+    {#if pair}
+        <strong class="break-all">
+            {pair.side} · {model.name} · {model.id.slice(0, 8)}
+        </strong>
+    {:else if !scored}
+        <div class="flex flex-wrap items-baseline justify-between gap-1">
+            <strong>No base score yet</strong>
+            {#if model.evaluation?.total}
+                <span class="text-muted-foreground">
+                    Original checkpoint · {model.evaluation.passed} / {model
+                        .evaluation.total} correct
+                </span>
+            {/if}
+        </div>
+    {/if}
+    {#if session}
+        <p>Wait for the active run to finish before starting a check.</p>
+        <Button
+            size="sm"
+            variant="outline"
+            class="justify-self-start"
+            onclick={() => openManagedRun(studio, { id: session })}
+        >
+            View active run
+        </Button>
+    {:else if studio.managed.pending && !busy}
+        <p role="status">Check the previous submission in Training first.</p>
+    {:else if !canServeTrainedModel(model, catalog) || !model.evaluation?.dataset_sha256}
+        <p>
+            A new check needs a stopped, passing checkpoint with a recorded test
+            file and connected SageMaker compute.
+        </p>
+    {:else if !available?.base && !scored}
+        <p>
+            This workspace needs an approved worker to evaluate the original
+            base.
+        </p>
+    {:else if quote}
+        {@const q = quote}
+        <strong>
+            Check the {name(q.target)} · ${q.max_serving_usd} maximum hold
+        </strong>
+        <p class="text-muted-foreground">
+            {#if model.evaluation?.total && model.evaluation.total <= q.max_samples}
+                {model.evaluation.total} held-out {model.evaluation.total === 1
+                    ? "case"
+                    : "cases"}.
+            {:else}
+                Up to {q.max_samples} test cases.
+            {/if}
+            The GPU stops after grading or {sessionDuration(q.serving_seconds)},
+            whichever comes first. The hold covers an extra {sessionDuration(
+                q.cleanup_seconds,
+            )} for cleanup.
+        </p>
+        <div class="flex flex-wrap gap-2">
+            <Button size="sm" disabled={busy} onclick={() => start(q)}>
+                {busy ? "Starting…" : "Start evaluation"}
+            </Button>
+            <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onclick={() => {
+                    quote = null;
+                    pair?.close();
+                }}
+            >
+                Cancel
+            </Button>
+        </div>
+    {:else if pair}
+        {#if busy}<p role="status">Checking cost…</p>{/if}
+    {:else if available?.base || available?.checkpoint}
+        <p class="text-muted-foreground">
+            Use the same held-out cases. Each check has its own cost limit and
+            stops after grading.
+        </p>
+        <div class="flex flex-wrap gap-2">
+            {#if available?.base}
+                <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onclick={() => review("base")}
+                >
+                    Review base check
+                </Button>
+            {/if}
+            {#if available?.checkpoint && scored}
+                <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onclick={() => review("checkpoint")}
+                >
+                    Review checkpoint recheck
+                </Button>
+            {/if}
+        </div>
+    {:else}
+        <p>New evaluations are unavailable in this workspace.</p>
+    {/if}
+    {#if error}<p role="alert">{error}</p>{/if}
+    {#if pair && !quote}
+        <Button
+            size="sm"
+            variant="outline"
+            class="justify-self-start"
+            onclick={pair.close}
+        >
+            Back to comparison
+        </Button>
+    {/if}
+</section>

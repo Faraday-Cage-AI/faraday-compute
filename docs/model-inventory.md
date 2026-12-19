@@ -101,10 +101,49 @@ idle time and training. Cost is unavailable without a measured window, a rate
 or a correct answer. A dash marks unavailable values.
 
 When a grader or receipt is missing, check the latest rechecks first. For
-eligible models, **Review cost** opens the saved model’s inference quote. A new
-session requires separate approval and rechecks those weights before serving.
-If a session already exists, **View session** takes you there. A comparison
+eligible models, **Review evaluation** quotes a single checkpoint on the
+same test cases. The GPU stops after grading and accepts no customer traffic.
+Check the selected model and maximum hold before starting. After both checks
+finish, choose **Use latest rechecks**. Earlier operators without evaluation-only
+support show **Review cost** for a full inference session instead. If a session
+already exists, **View session** takes you there. A comparison
 cannot override a failed gate or restore withdrawn source access.
+
+## Check what training changed
+
+Choose **Models → Compare → Original base** and select a checkpoint. Studio
+uses the newest recorded evaluation of the original base for this training run.
+It selects the latest graded checkpoint by default. Switch to **Original
+checkpoint score** to see the score from training. A missing base score stays
+empty until an evaluation finishes. Reading results never starts a worker.
+
+```sh
+curl --fail --header "Authorization: Bearer $FARADAY_API_TOKEN" \
+  "$FARADAY_URL/v1/trained-models/$RUN/compare/base?latest=true"
+faraday managed compare-base "$RUN" --latest
+```
+
+The API, CLI and MCP default to the original checkpoint score. Use
+`latest=true` or `--latest` for a recheck. A base evaluation has its own run
+ID and cannot be downloaded or served as a trained export. A failed evaluation
+remains visible. Comparisons use the same evidence requirements as two saved
+models. The result is specific to this test set. Repeatedly selecting a model
+on these scores makes the set unsuitable for an independent final estimate.
+
+To fill a gap, open **Review base check** or **Review checkpoint recheck**.
+Review the exact maximum hold for that one check before selecting **Start
+evaluation**. The check uses the original held-out file and current grader.
+It stops after grading and accepts no customer requests. Opening an active
+run avoids duplicating work. Older checkpoints without a recorded grader
+may need both checks. Each one requires separate approval.
+
+The API uses `GET /v1/managed-runs/{id}/recheck?target=base&serving_seconds=900`.
+Use `target=checkpoint` for the saved weights. After approval, POST to the
+same path with a fresh UUID in `id` and the quoted `target`, `serving_seconds`,
+`quote_sha256` and `max_serving_usd`. Keep the UUID and body on a lost response.
+Read the child run to track the check and the original training ID to compare.
+The source must remain approved and the original training run must have stopped
+after a passing evaluation. See [worker setup](managed-aws.md#evaluate-the-original-base).
 
 ## Inference is separate
 

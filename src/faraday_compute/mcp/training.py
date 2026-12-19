@@ -304,7 +304,7 @@ async def quote_training(op, args):
 
 def summary(run):
     return {
-        **fields(run, "id phase created_at updated_at stop_requested serving_from"),
+        **fields(run, "id phase created_at updated_at stop_requested serving_from evaluation_only"),
         **fields(run["request"], "name model source instance_type"),
         "method": run["request"]["recipe"]["method"],
     }

@@ -8,12 +8,14 @@
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
     import { openSavedServing } from "#lib/features/training/serving.ts";
+    import Recheck from "./recheck.svelte";
     import { canServeTrainedModel } from "./status.ts";
     import {
         accuracy,
         ms,
         points,
         price,
+        readBase,
         readChoices,
         readComparison,
         readModel,
@@ -31,6 +33,8 @@
     let before = $state<number | null>(null);
     let baseline = $state("");
     let candidate = $state("");
+    const baseId = "base";
+    const againstBase = $derived(baseline === baseId);
     let latest = $state(false);
     let loading = $state(true);
     let pending = $state(false);
@@ -39,6 +43,7 @@
     let error = $state("");
     let result = $state<Comparison | null>(null);
     let request = 0;
+    let checking = $state<TrainedModel | null>(null);
     let alive = true;
     const current = () =>
         alive &&
@@ -68,6 +73,8 @@
                     [...choices, ...page.choices].map((m) => [m.id, m]),
                 ).values(),
             ];
+            if (!before && fixed && detail.params?.base === "true")
+                void compare(baseId, fixed, true);
             before = page.cursor;
             skipped += page.errors;
         } catch {
@@ -81,6 +88,7 @@
 
     async function compare(left: string, right: string, useLatest = false) {
         const sequence = ++request;
+        checking = null;
         baseline = left;
         candidate = right;
         latest = useLatest;
@@ -89,10 +97,12 @@
         error = "";
         const a = find(left),
             b = find(right);
-        if (!a || !b || left === right) return;
+        if ((!a && left !== baseId) || !b || left === right) return;
         pending = true;
         try {
-            const data = await readComparison(studio, a, b, useLatest);
+            const data = a
+                ? await readComparison(studio, a, b, useLatest)
+                : await readBase(studio, b, useLatest);
             if (current() && sequence === request) result = data;
         } catch {
             if (current() && sequence === request)
@@ -112,6 +122,8 @@
         const session = m.serving_session || m.serving.session_id;
         if (session || m.serving.available)
             openManagedRun(studio, { id: session || m.id });
+        else if (studio.managed.catalog?.evaluation_only?.checkpoint)
+            throw new Error("This session has ended. Reopen the comparison.");
         else if (canServeTrainedModel(m, studio.managed.catalog))
             openSavedServing(studio, { id: m.id });
         else
@@ -134,14 +146,15 @@
             disabled={!choices.length}
             onchange={(e) =>
                 first
-                    ? compare(e.currentTarget.value, candidate)
-                    : compare(baseline, e.currentTarget.value)}
+                    ? compare(e.currentTarget.value, candidate, latest)
+                    : compare(baseline, e.currentTarget.value, latest)}
         >
             <NativeSelect.Option value="">Select a model</NativeSelect.Option>
             {#each choices as model (model.id)}
                 <NativeSelect.Option
                     value={model.id}
-                    disabled={model.id === (first ? candidate : baseline)}
+                    disabled={model.id === (first ? candidate : baseline) ||
+                        (againstBase && !model.base_sha256)}
                 >
                     {model.name} · {model.base_model} · {model.id.slice(0, 8)}
                 </NativeSelect.Option>
@@ -182,20 +195,66 @@
 {/snippet}
 
 <div class="flex min-w-0 flex-col gap-4">
-    <div class="flex flex-col gap-2 sm:flex-row sm:items-end">
-        {@render selector("Baseline", true)}
-        <Button
-            aria-label="Swap models"
-            title="Swap models"
-            variant="outline"
-            size="icon"
-            class="self-center max-sm:rotate-90 sm:self-end"
-            disabled={!baseline || !candidate}
-            onclick={() => compare(candidate, baseline, latest)}
+    {#if choices.some((m) => m.base_sha256)}
+        <div
+            class="flex flex-wrap gap-1"
+            role="group"
+            aria-label="Comparison type"
         >
-            <ArrowLeftRight />
-        </Button>
-        {@render selector("Candidate", false)}
+            <Button
+                size="sm"
+                variant={againstBase ? "ghost" : "secondary"}
+                aria-pressed={!againstBase}
+                onclick={() => {
+                    if (againstBase) void compare(candidate, "");
+                }}
+            >
+                Two checkpoints
+            </Button>
+            <Button
+                size="sm"
+                variant={againstBase ? "secondary" : "ghost"}
+                aria-pressed={againstBase}
+                onclick={() => {
+                    if (!againstBase)
+                        void compare(
+                            baseId,
+                            candidate ||
+                                baseline ||
+                                choices.find((m) => m.base_sha256)?.id ||
+                                "",
+                            true,
+                        );
+                }}
+            >
+                Original base
+            </Button>
+        </div>
+    {/if}
+    <div class="flex flex-col gap-2 sm:flex-row sm:items-end">
+        {#if againstBase}
+            {@render selector("Checkpoint", false)}
+            <div class="grid flex-1 gap-1.5 text-sm">
+                <span class="font-medium">Original base</span>
+                <span class="min-h-9 py-2 break-all text-muted-foreground">
+                    {find(candidate)?.base_model ?? "Choose a checkpoint"}
+                </span>
+            </div>
+        {:else}
+            {@render selector("Baseline", true)}
+            <Button
+                aria-label="Swap models"
+                title="Swap models"
+                variant="outline"
+                size="icon"
+                class="self-center max-sm:rotate-90 sm:self-end"
+                disabled={!baseline || !candidate}
+                onclick={() => compare(candidate, baseline, latest)}
+            >
+                <ArrowLeftRight />
+            </Button>
+            {@render selector("Candidate", false)}
+        {/if}
     </div>
     {#if loading}
         <span role="status" class="text-sm text-muted-foreground">
@@ -212,9 +271,11 @@
         <Button class="self-start" size="sm" variant="outline" onclick={load}>
             Load more models
         </Button>
-    {:else if choices.length < 2}
+    {:else if choices.length < 2 && !againstBase}
         <p class="text-sm text-muted-foreground">
-            You need two saved language models with access to their source data.
+            {choices[0]?.base_sha256
+                ? "Choose Original base to compare your checkpoint with its starting weights."
+                : "You need two saved language models with access to their source data."}
         </p>
     {/if}
     {#if skipped}<p class="text-sm" role="alert">
@@ -239,7 +300,13 @@
         {@const rechecked = a.has_recheck || b.has_recheck}
         <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
             <strong>
-                {latest ? "Latest evaluations" : "Original evaluations"}
+                {againstBase
+                    ? latest
+                        ? "Latest base and checkpoint scores"
+                        : "Latest base and original checkpoint score"
+                    : latest
+                      ? "Latest evaluations"
+                      : "Original evaluations"}
             </strong>
             {#if rechecked}
                 <Button
@@ -247,7 +314,13 @@
                     variant="outline"
                     onclick={() => compare(baseline, candidate, !latest)}
                 >
-                    {latest ? "Show originals" : "Use latest rechecks"}
+                    {againstBase
+                        ? latest
+                            ? "Original checkpoint score"
+                            : "Latest checkpoint score"
+                        : latest
+                          ? "Show originals"
+                          : "Use latest rechecks"}
                 </Button>
             {/if}
         </div>
@@ -263,8 +336,9 @@
             </div>
         {:else}
             <p class="text-sm" role="status">
-                Same test cases, settings and grader. Change is candidate minus
-                baseline.
+                Same test cases, settings and grader. {againstBase
+                    ? "Change is checkpoint minus base."
+                    : "Change is candidate minus baseline."}
             </p>
         {/if}
         <table
@@ -273,10 +347,10 @@
             <caption class="sr-only">Saved evaluation results</caption>
             <thead>
                 <tr>
-                    <th scope="col">Metric</th><th scope="col">Baseline</th><th
-                        scope="col"
-                    >
-                        Candidate
+                    <th scope="col">Metric</th><th scope="col">
+                        {againstBase ? "Base" : "Baseline"}
+                    </th><th scope="col">
+                        {againstBase ? "Checkpoint" : "Candidate"}
                     </th>{#if diff}<th scope="col">Change</th>{/if}
                 </tr>
             </thead>
@@ -369,8 +443,15 @@
                     class="mt-2 text-xs leading-relaxed [overflow-wrap:anywhere]"
                 >
                     <strong>
-                        {i ? "Candidate" : "Baseline"} · {find(side.run_id)
-                            ?.name}
+                        {againstBase
+                            ? i
+                                ? "Checkpoint"
+                                : "Base"
+                            : i
+                              ? "Candidate"
+                              : "Baseline"} · {againstBase && !i
+                            ? find(candidate)?.base_model
+                            : find(side.run_id)?.name}
                     </strong>
                     <div>
                         {side.metric} · Latency per {side.latency_unit ===
@@ -391,7 +472,9 @@
                 These runs store totals. Individual answers aren’t available.
             </p>
         </details>
-        {#if !diff && result.reasons.every( (r) => ["missing_grader", "different_graders", "unverified_receipt"].includes(r) ) && (!rechecked || latest)}
+        {#if !againstBase && !diff && result.reasons.every( (r) => ["missing_grader", "different_graders", "unverified_receipt"].includes(r) ) && (!rechecked || latest)}
+            {@const checks =
+                studio.managed.catalog?.evaluation_only?.checkpoint}
             {@const eligible = [a, b].filter((s) => {
                 const m = find(s.run_id);
                 return (
@@ -400,30 +483,57 @@
                     (m.serving_session ||
                         m.serving.session_id ||
                         m.serving.available ||
-                        canServeTrainedModel(m, studio.managed.catalog))
+                        (canServeTrainedModel(m, studio.managed.catalog) &&
+                            (!checks ||
+                                (m.base_sha256 &&
+                                    m.evaluation?.dataset_sha256 &&
+                                    m.evaluation.dataset_sha256 ===
+                                        s.test_sha256))))
                 );
             })}
-            {#if eligible.length}
+            {#if checking && checks}
+                <Recheck
+                    model={checking}
+                    scored
+                    pair={{
+                        side:
+                            checking.id === baseline ? "Baseline" : "Candidate",
+                        close: () => (checking = null),
+                    }}
+                />
+            {:else if eligible.length}
                 <div class="flex flex-wrap gap-2 border-t pt-3">
                     <p class="w-full text-sm">
-                        A new inference session rechecks saved weights. Review
-                        each quote before starting.
+                        {checks
+                            ? "Recheck each eligible model on the same test cases. The GPU stops after grading."
+                            : "A new inference session rechecks saved weights. Review each quote before starting."}
                     </p>
                     {#each eligible as side (side.run_id)}
-                        {@const m = find(side.run_id)}
-                        <ActionButton
-                            variant="outline"
-                            size="sm"
-                            action={() => review(side)}
-                        >
-                            {m?.serving_session ||
-                            m?.serving.session_id ||
-                            m?.serving.available
-                                ? "View session"
-                                : "Review cost"} · {side.run_id === baseline
-                                ? "Baseline"
-                                : "Candidate"}
-                        </ActionButton>
+                        {@const m = find(side.run_id)!}
+                        {@const session =
+                            m.serving_session ||
+                            m.serving.session_id ||
+                            m.serving.available}
+                        {@const label =
+                            side.run_id === baseline ? "Baseline" : "Candidate"}
+                        {#if checks && !session}
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={!!studio.managed.pending}
+                                onclick={() => (checking = m)}
+                            >
+                                Review evaluation · {label}
+                            </Button>
+                        {:else}
+                            <ActionButton
+                                variant="outline"
+                                size="sm"
+                                action={() => review(side)}
+                            >
+                                {session ? "View session" : "Review cost"} · {label}
+                            </ActionButton>
+                        {/if}
                     {/each}
                 </div>
             {/if}
@@ -433,6 +543,11 @@
             Choose two models to check accuracy, latency and cost. Reading saved
             results uses no compute budget.
         </p>
+    {/if}
+    {#if againstBase && find(candidate) && !pending && !error}
+        {#key candidate}
+            <Recheck model={find(candidate)!} scored={!!result} />
+        {/key}
     {/if}
 </div>
 

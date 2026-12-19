@@ -301,7 +301,7 @@ class SageMakerBackend:
                 return {
                     "kind": "Inputs",
                     "run_id": contract["run_id"],
-                    "role": "training",
+                    "role": contract["role"],
                     "uid": uid,
                 }
             return self.storage.ensure_inputs(contract)

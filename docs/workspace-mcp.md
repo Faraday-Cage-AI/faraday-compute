@@ -560,6 +560,17 @@ The client offers to stop the session. If interrupted, check the printed run ID 
 Studio and stop it there. Quitting the client leaves the operator in control of the lease.
 Use a single frozen test comparison to report quality on unseen cases.
 
+For a saved model, call `compare_base` with its training `run_id`. Use
+`latest=true` to include a newer checkpoint score. If evidence is missing,
+`quote_recheck` takes that training ID, `target` (`base` or `checkpoint`) and
+a time limit in `serving_seconds`. Show the exact hold and test digest. A quote
+over the host cap is for inspection only. With approval of this exact quote,
+call `start_recheck` with the new quote's `run_id`, `approval_digest`,
+`approved=true` and `max_hold_usd`. Follow that ID with `training_status`.
+Keep the same compute target throughout. The check stops after grading.
+Call `compare_base` again with the original training ID. Report a change only
+when `comparison.difference` is present.
+
 
 ## Prepare an export with an agent
 

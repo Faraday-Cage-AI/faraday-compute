@@ -53,7 +53,9 @@ def workflow(
     config = request.model_dump(mode="json")
     compute = runs.profile.compute
     stages = {"data": _digest(source)}
-    if link:
+    if link and link.get("evaluation_only") == "base":
+        stages["training"] = _digest("untuned", model.sha256)
+    elif link:
         # The active worker image may have changed since training. A restart is
         # bound to the original artifact, never a reconstruction of that recipe.
         stages["training"] = (
@@ -160,6 +162,8 @@ def next_action(run):
     if phase == "artifact_ready":
         return "review_reward_model"
     if phase == "stopped":
+        if run.get("serving_from", {}).get("evaluation_only"):
+            return "compare_evaluations"
         if run["result"].get("evaluation", {}).get("gate_passed") is True:
             return "review_serving_quote"
         return "review_stopped_run"

@@ -17,7 +17,13 @@ from .managed_backend import KubernetesBackend, LocalQualification
 from .managed_files import read_file, write_once
 from .managed_models import ManagedRunCreate
 from .managed_orders import shipment_check
-from .managed_serving import SavedServing, ScheduledStartBlocked, idle_deadline, idle_limit
+from .managed_serving import (
+    SavedServing,
+    ScheduledStartBlocked,
+    idle_deadline,
+    idle_limit,
+    require_base_worker,
+)
 from .managed_store import TERMINAL
 from .managed_wait import PlacementMismatch, ProviderWait, ShutdownGuardLost
 from .managed_workflow import harness
@@ -159,6 +165,8 @@ class ManagedController:
         if run["stop_requested"]:
             raise _StopRequested("Run has a pending stop")
         self.runs.current_source(run, db)
+        if run.get("serving_from", {}).get("evaluation_only") == "base":
+            require_base_worker(self.runs.profile.compute.aws, run.get("serving_digest"))
         if run["phase"] == "serving":
             self.check_serving_receipt(run)
         if self._stop.is_set():

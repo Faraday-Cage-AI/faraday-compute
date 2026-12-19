@@ -2,13 +2,13 @@ import type { Studio } from "#lib/state/studio.svelte.ts";
 import type { TrainedModel } from "./types.ts";
 import { validateInventoryModel } from "./inventory.ts";
 
-export function openModelComparison(studio: Studio, id = "") {
+export function openModelComparison(studio: Studio, id = "", base = false) {
     studio.openDetail({
         key: `compare-models:${id}`,
         title: "Compare saved models",
         label: "Models",
         view: "compare-models",
-        params: { id },
+        params: base ? { id, base: "true" } : { id },
     });
 }
 
@@ -164,6 +164,15 @@ export async function readComparison(
     const result = (await studio.api(
         `/v1/trained-models/${a.id}/compare/${b.id}?latest=${latest}`,
     )) as Comparison;
+    return checkedComparison(result, a, b, latest);
+}
+
+function checkedComparison(
+    result: Comparison,
+    a: TrainedModel,
+    b: TrainedModel,
+    latest: boolean,
+) {
     if (
         a.id === b.id ||
         result?.latest !== latest ||
@@ -178,6 +187,44 @@ export async function readComparison(
             "Comparison response does not match the selected models.",
         );
     return result;
+}
+
+export async function readBase(
+    studio: Studio,
+    model: TrainedModel,
+    latest: boolean,
+) {
+    const reply = await studio.api<{
+        run_id: string;
+        base_sha256: string;
+        checkpoint_sha256: string;
+        test_sha256: string | null;
+        latest: boolean;
+        comparison: Comparison | null;
+    }>(`/v1/trained-models/${model.id}/compare/base?latest=${latest}`);
+    if (
+        reply?.run_id !== model.id ||
+        reply.latest !== latest ||
+        !/^[a-f0-9]{64}$/.test(reply.base_sha256) ||
+        reply.base_sha256 !== model.base_sha256 ||
+        reply.checkpoint_sha256 !== model.model_sha256 ||
+        reply.test_sha256 !== (model.evaluation?.dataset_sha256 ?? null)
+    )
+        throw new Error("The test file or model has changed.");
+    const result = reply.comparison;
+    if (result === null) return null;
+    if (
+        result.baseline?.has_recheck ||
+        result.baseline?.test_sha256 !== reply.test_sha256 ||
+        result.candidate?.test_sha256 !== reply.test_sha256
+    )
+        throw new Error("The saved base check is incomplete.");
+    const original = {
+        ...model,
+        id: result.baseline.run_id,
+        model_sha256: reply.base_sha256,
+    };
+    return checkedComparison(result, original, model, latest);
 }
 
 const signed = (value: number, digits: number) =>

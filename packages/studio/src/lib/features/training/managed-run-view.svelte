@@ -20,6 +20,7 @@
     import * as Collapsible from "#lib/components/ui/collapsible/index.js";
     import { Skeleton } from "#lib/components/ui/skeleton/index.js";
     import * as Table from "#lib/components/ui/table/index.js";
+    import { openModelComparison } from "#lib/features/models/comparison.ts";
     import { tryOwnedModel } from "#lib/features/models/open.ts";
     import { labelStatus, timestamp } from "#lib/format/index.ts";
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
@@ -190,6 +191,16 @@
                     >
                         View training run
                     </Button>
+                    {#if run.evaluation_only && evaluation}
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            onclick={() =>
+                                openModelComparison(studio, parent, true)}
+                        >
+                            Compare with base
+                        </Button>
+                    {/if}
                 {/if}
                 {#if run.learning_draft}
                     {@const draft = run.learning_draft}
