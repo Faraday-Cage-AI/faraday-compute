@@ -15,6 +15,7 @@ from .managed_models import (
     ManagedRunCreate,
     ManagedRunOptions,
 )
+from .managed_orders import shipment_check
 from .managed_sagemaker_models import reviewed_rates, serving_digest
 from .managed_serving import idle_deadline, idle_limit, warm_options
 from .managed_store import TERMINAL, ManagedStore
@@ -488,6 +489,7 @@ class ManagedRuns:
             if self.journal.existing(db, request.id.hex, sha(encode(body))):
                 raise Conflict("Run already submitted. Check the existing run ID")
             _, source, budget, _ = self._validate(db, request)
+            check = shipment_check(self, source, body)
             amount = request.max_training_usd + request.max_serving_usd
             self.journal.check_capacity(db, self.profile, amount)
             count = 0 if request.recipe.method == "reward" else request.serving_requests
@@ -497,6 +499,7 @@ class ManagedRuns:
             return {
                 "request": body,
                 "adapter": "lora",
+                **({"raw_order_review": {"min_score": check.minimum}} if check else {}),
                 **({"recommendation": recommendation} if recommendation else {}),
                 "training_file": source["file"],
                 **({"idle_seconds": idle} if idle else {}),
@@ -635,6 +638,8 @@ class ManagedRuns:
 
     def _admit(self, db, request, actor, *, draft=None, link=None, serving_from=None):
         model, source, _, reward = self._validate(db, request, serving_from)
+        if check := shipment_check(self, source, request.model_dump(mode="json")):
+            check.require_policy()
         if draft is not None and source != draft["source"]:
             raise Conflict(
                 "Source permissions or the approved data version changed; review the draft"

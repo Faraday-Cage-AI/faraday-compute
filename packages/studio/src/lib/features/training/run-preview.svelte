@@ -82,6 +82,7 @@
             const sent = body(form);
             const result = await studio.post<{
                 reserved?: boolean;
+                raw_order_review?: { min_score: number | null };
                 profile_sha256?: string;
                 request?: { id?: string; instance_type?: string };
                 training_file?: string;
@@ -96,10 +97,23 @@
             )
                 throw new Error("Check the run again.");
             trainingProfile(context.catalog, result);
+            if (result.raw_order_review?.min_score === null) {
+                status =
+                    "Training is blocked until the workspace operator sets a minimum score for raw orders. Nothing reserved.";
+                return;
+            }
             preview = JSON.stringify(sent, null, 2);
             status =
                 `${result.training_file} · ${managedMoney(result.compute_hold_usd)} compute · ` +
                 `up to ${managedMoney(result.inference_hold_usd)} in requests. Nothing reserved.`;
+            if (result.raw_order_review) {
+                status +=
+                    " Raw orders require at least " +
+                    Number(
+                        (result.raw_order_review.min_score * 100).toFixed(2),
+                    ) +
+                    "% with no unsafe shipments.";
+            }
         } catch (error) {
             if (active())
                 status = error instanceof Error ? error.message : String(error);

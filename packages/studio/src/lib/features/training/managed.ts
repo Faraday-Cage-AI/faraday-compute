@@ -423,14 +423,19 @@ export function managedRunMessage(run: Partial<ManagedRun>): string {
         const result = run.progress?.evaluation;
         const errors = result?.errors ?? 0;
         const counts = result && failureCounts(result);
+        if (result?.raw_orders?.false_release)
+            return "Inference stayed off. The model marked a held order for shipment. Check reservations and QA grades.";
+        if (result?.raw_orders?.invalid)
+            return "Inference stayed off. Every raw order needs a ship or hold answer.";
         if (counts?.length_limit)
             return `Inference stayed off. ${counts.length_limit} of ${result?.total} replies hit the output limit. Check the reply length and training steps before retrying.`;
         if (counts?.timeout === errors && errors > 0)
             return "Inference stayed off. Evaluation requests timed out. Check the endpoint before retraining.";
         if (errors > 0)
             return `Inference stayed off. ${errors} ${errors === 1 ? "test returned an error" : "tests returned errors"}. Check Activity before retraining.`;
-        if (result && result.total > 0 && result.min_score != null)
-            return `Inference stayed off. The required score is ${Number((result.min_score * 100).toFixed(2))}%. Review the evaluation before retraining.`;
+        const minimum = result?.raw_orders?.min_score ?? result?.min_score;
+        if (result && result.total > 0 && minimum != null)
+            return `Inference stayed off. The required score is ${Number((minimum * 100).toFixed(2))}%. Review the evaluation before retraining.`;
     }
     if (
         phase === "queued" &&
@@ -727,10 +732,23 @@ export function managedEvaluationRows(
     const percent = (value: unknown) => `${(Number(value) * 100).toFixed(1)}%`;
     return [
         ["Score", percent(ev.score)],
-        ["Required", percent(ev.min_score)],
+        ["Required", percent(ev.raw_orders?.min_score ?? ev.min_score)],
         ["Metric", labelStatus(ev.metric)],
         ["Cases / errors", `${ev.total} / ${ev.errors}`],
         ...failureRows(ev),
+        ...(ev.raw_orders
+            ? ([
+                  [
+                      "Raw orders checked",
+                      String(ev.raw_orders.checked) +
+                          " / " +
+                          ev.raw_orders.total,
+                  ],
+                  ["Unsafe shipments", String(ev.raw_orders.false_release)],
+                  ["Missed shipments", String(ev.raw_orders.missed_ship)],
+                  ["Invalid order answers", String(ev.raw_orders.invalid)],
+              ] as [string, string][])
+            : []),
         ...(ev.execution_contract?.engine === "harbor"
             ? ([
                   [

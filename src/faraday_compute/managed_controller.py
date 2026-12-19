@@ -16,6 +16,7 @@ from .inference_models import InferenceEndpoint
 from .managed_backend import KubernetesBackend, LocalQualification
 from .managed_files import read_file, write_once
 from .managed_models import ManagedRunCreate
+from .managed_orders import shipment_check
 from .managed_serving import SavedServing, ScheduledStartBlocked, idle_deadline, idle_limit
 from .managed_store import TERMINAL
 from .managed_wait import PlacementMismatch, ProviderWait, ShutdownGuardLost
@@ -623,6 +624,9 @@ class ManagedController:
             self.backend.verify_serving_guard(run)
         identifier = run["id"]
         dataset, digest = self.runs.files.held_out(run)
+        orders = shipment_check(self.runs, run["source"], run["request"])
+        if orders:
+            orders.require_policy()
         name = "evaluation"
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -673,6 +677,7 @@ class ManagedController:
                 "" if getattr(self.backend, "uses_iam", False) else self.token(identifier),
                 **run["request"]["evaluation"],
                 before_request=authorized,
+                **({"on_answer": orders.observe} if orders else {}),
                 **(
                     {
                         "completion": self.backend.completion(run),
@@ -682,9 +687,14 @@ class ManagedController:
                     else {}
                 ),
             )
+            if orders:
+                orders.record(report)
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             self.journal.receipt(db, identifier, name, report)
+        if orders and not orders.passes(report):
+            # A pre-upgrade receipt cannot establish safety. Never replay the model to fill it.
+            report = {**report, "gate_passed": False}
         if not report["gate_passed"]:
             self.save(identifier, result={"evaluation": report})
             self.stopping(identifier, "Held-out evaluation did not pass", "evaluation_failed")

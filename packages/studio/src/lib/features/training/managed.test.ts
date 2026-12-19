@@ -1032,3 +1032,34 @@ describe("managed run polling", () => {
         expect(writesOf(h.calls)).toHaveLength(3);
     });
 });
+
+it("reports unsafe releases apart from the numeric threshold", () => {
+    const evaluation = {
+        passed: 99,
+        total: 100,
+        score: 0.99,
+        min_score: 0.9,
+        gate_passed: false,
+        raw_orders: {
+            total: 100,
+            checked: 100,
+            min_score: 0.95,
+            invalid: 0,
+            missed_ship: 0,
+            false_release: 1,
+        },
+    };
+    const message = managedRunMessage({
+        phase: "evaluation_failed",
+        progress: { evaluation },
+    });
+    expect(message).toContain("marked a held order for shipment");
+    expect(managedEvaluationRows(evaluation)).toContainEqual([
+        "Unsafe shipments",
+        "1",
+    ]);
+    expect(managedEvaluationRows(evaluation)).toContainEqual([
+        "Required",
+        "95.0%",
+    ]);
+});

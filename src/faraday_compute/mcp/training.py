@@ -150,12 +150,15 @@ async def quote_training(op, args):
     run_id = uuid4()
     options["id"] = str(run_id)
     quote = await prepare(op, options)
+    if (review := quote.get("raw_order_review")) and review.get("min_score") is None:
+        raise Problem("The workspace needs an approved raw order minimum score. No GPU reserved.")
     op.remember("training", {**quote, "options": options}, run_id)
     return {
         **fields(
             quote,
             "profile project execution compute_rate compute base_model adapter recommendation "
             "training_file idle_seconds serving_weights save_after_evaluation counts data_origin "
+            "raw_order_review "
             "reserved run_id approval_digest compute_hold_usd inference_hold_usd total_hold_usd",
         ),
         "request": {k: v for k, v in quote["request"].items() if k != "feedback_ref"},
@@ -173,6 +176,10 @@ def summary(run):
 def evaluation_fields(report, *, timings=False):
     keys = "metric total passed errors score min_score gate_passed"
     result = fields(report, keys + (" latency_ms tokens" if timings else ""))
+    if isinstance(report.get("raw_orders"), dict):
+        result["raw_orders"] = fields(
+            report["raw_orders"], "total checked false_release missed_ship invalid min_score"
+        )
     if valid_failure_counts(report):
         result["failure_counts"] = report["failure_counts"]
     return result

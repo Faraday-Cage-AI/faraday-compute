@@ -316,6 +316,9 @@ class ManagedProfile(StrictModel):
     max_active_runs: int = Field(default=1, strict=True, ge=1, le=8)
     approval_ref: str = Field(min_length=1, max_length=1000)
     inference_budget: Name
+    raw_order_min_score: float | None = Field(
+        default=None, strict=True, gt=0, le=1, allow_inf_nan=False, exclude_if=lambda v: v is None
+    )
 
     @model_validator(mode="after")
     def distinct_models(self):
