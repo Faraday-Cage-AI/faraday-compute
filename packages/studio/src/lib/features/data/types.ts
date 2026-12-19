@@ -76,6 +76,7 @@ export interface ManifestSource {
 
 /** What `GET /v1/data/artifacts/{kind}/{id}` returns once the server verified it. */
 export interface ArtifactManifest {
+    withdrawal_supported?: boolean;
     training_variants?: TrainingVariants;
     id: string;
     kind: string;

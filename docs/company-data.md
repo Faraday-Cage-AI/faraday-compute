@@ -185,3 +185,12 @@ Files stay local. Studio sends the reviewed rows and approval details to the wor
 These exercises measure structured order reading and plan arithmetic. The original
 ERP-Bench score requires an agent operating Odoo and the benchmark's own verifier.
 Studio never starts Odoo or runs uploaded scripts.
+
+## Withdraw approval for a reviewed upload
+
+In Studio, open the original dataset under **Data → Datasets**. Expand **Data permissions & sources**, choose **Withdraw upload approval** and confirm. The confirmation applies to that exact source snapshot in this workspace, including versions with added training rows and evaluation environments built from it.
+
+Operators can also send `POST /v1/data/datasets/{dataset_id}/withdraw` with
+`{"snapshot_id":"<original snapshot ID>","confirm_withdrawal_and_stop":true}`. Read the snapshot ID from the original dataset manifest's `sources[0].id`. A repeated request keeps the first actor and timestamp.
+
+Studio retains the original files and history for audit. New managed training submissions, grader checks and downloads that depend on this snapshot are blocked. This includes submissions based on earlier quotes. At the next permission check, the controller starts stopping active managed runs that use the snapshot. This can discard training progress. Check the run's cleanup status. Withdrawal cannot recover prior compute charges, recall exported copies or identify a separate import as the same data.

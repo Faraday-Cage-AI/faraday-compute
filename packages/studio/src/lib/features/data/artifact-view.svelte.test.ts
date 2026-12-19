@@ -529,3 +529,59 @@ it("compares saves in the same group, resets on swap and hides stale deltas", as
     h.studio.disconnect(false);
     await expect.element(view()).not.toBeInTheDocument();
 });
+
+it("requires confirmation before withdrawing a reviewed upload and blocks new use", async () => {
+    const h = await show({
+        manifest: datasetManifest({
+            reviewed_upload: true,
+            withdrawal_supported: true,
+        }),
+    });
+    const action = "/v1/data/datasets/" + datasetId + "/withdraw";
+    h.route = async (path) =>
+        path === action
+            ? h.response(200, {
+                  id: datasetId,
+                  source_eligibility: {
+                      state: "blocked",
+                      usable: false,
+                      reason: "Upload approval withdrawn.",
+                  },
+              })
+            : h.normal(path);
+    const button = (name: string) =>
+        page.getByRole("button", { name, exact: true });
+    await button("Data permissions & sources").click();
+    await button("Withdraw upload approval").click();
+    await button("Keep approval").click();
+    expect(h.calls.some((c) => c.path === action)).toBe(false);
+    await button("Withdraw upload approval").click();
+    await expect
+        .element(page.getByText("Active managed runs using this source"))
+        .toBeVisible();
+    await button("Confirm withdrawal").click();
+    await expect.element(button("Evaluate this dataset")).toBeDisabled();
+    await expect.element(button("Train with these examples")).toBeDisabled();
+    await expect.element(download("train.sft.jsonl")).toBeDisabled();
+    await expect
+        .element(button("Withdraw upload approval"))
+        .not.toBeInTheDocument();
+    const posts = h.calls.filter((c) => c.path === action);
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(String(posts[0].options.body))).toEqual({
+        snapshot_id: snapshotId,
+        confirm_withdrawal_and_stop: true,
+    });
+});
+
+it("explains a blocked source without loading its preview", async () => {
+    const manifest = snapshotManifest();
+    manifest.source_eligibility = {
+        state: "blocked",
+        usable: false,
+        reason: "Withdrawn",
+    };
+    const h = await show({ kind: "snapshots", manifest });
+    await expect.element(page.getByText(/Preview unavailable/)).toBeVisible();
+    expect(h.calls.some((c) => c.path.endsWith("/preview"))).toBe(false);
+});
