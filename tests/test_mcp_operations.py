@@ -3,6 +3,7 @@
 import asyncio
 import json
 import runpy
+from decimal import Decimal
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -163,6 +164,17 @@ def test_serving_prefers_existing_and_rechecks_quote(existing):
         op = make_op(handler)
         opts = {"run_id": str(parent), "serving_seconds": 300, "serving_requests": 3}
         async with op.http:
+            if existing == "start":
+                for cap in (None, Decimal("0"), Decimal("0.35")):
+                    op.max_hold = cap
+                    blocked = (await call(op, "quote_serving", opts)).structured_content
+                    assert blocked["inspect_only"] and blocked["run_id"] is None
+                    assert "approval_digest" not in blocked and not op.pending and not writes
+                    if cap:
+                        assert blocked["host_limit"]["shortfall_usd"] == "0.010000"
+                    else:
+                        assert blocked["host_limit"]["status"] == "starts_disabled"
+                op.max_hold = Decimal("0.36")
             res = await call(op, "quote_serving", opts)
             assert not res.is_error
             plan = res.structured_content
@@ -531,3 +543,24 @@ def test_sequential_inference_respects_capacity_receipts_and_stops(settings, wir
 
     with operator(settings) as api:
         asyncio.run(exercise())
+
+
+def test_zero_ceiling_allows_only_zero_cost_private_previews():
+    from faraday_compute.mcp.operator import Problem, Start
+
+    async def exercise():
+        op = Operator("http://127.0.0.1", "c" * 48, "home", "0.00", private_studio=True)
+        async with op.http:
+            for cost in ("0.01", "0.00"):
+                run_id = uuid4()
+                plan = dict(approval_digest="d" * 64, run_id=str(run_id), total_hold_usd=cost)
+                op.remember("local_lora", plan, run_id)
+                args = Start.model_validate(approval(plan))
+                if cost == "0.00":
+                    assert op.approve("local_lora", args) == plan
+                    assert run_id not in op.pending
+                else:
+                    with pytest.raises(Problem, match="limit"):
+                        op.approve("local_lora", args)
+
+    asyncio.run(exercise())

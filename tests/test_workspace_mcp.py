@@ -8,6 +8,7 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import replace
+from decimal import Decimal
 from uuid import UUID
 
 import httpx
@@ -479,8 +480,22 @@ def test_instance_pin_is_catalog_only_and_rechecked_before_single_submission(set
             drop_pin = False
             quote = (await call(op, "quote_training", opts)).structured_content
             assert quote["request"]["instance_type"] == pin
+            assert quote["host_limit"] == {"status": "starts_disabled", "max_hold_usd": None}
+            assert quote["next_action"] == "review_host_limit"
+            assert quote["inspect_only"] and "approval_digest" not in quote and not op.pending
+            for cap, shortfall in (("0.01", "2.240000"), ("2.249999", "0.000001")):
+                op.max_hold = Decimal(cap)
+                blocked = (await call(op, "quote_training", opts)).structured_content
+                assert blocked["host_limit"]["status"] == "exceeds_limit"
+                assert blocked["host_limit"]["shortfall_usd"] == shortfall
+                assert blocked["inspect_only"] and not blocked["reserved"]
+                assert "approval_digest" not in blocked and not op.pending and not submitted
+            op.max_hold = Decimal("2.25")
+            quote = (await call(op, "quote_training", opts)).structured_content
+            assert quote["host_limit"]["status"] == "within_limit"
             args = approval(quote)
-            assert (await call(op, "start_training", args)).is_error  # Disabled by default.
+            op.max_hold = 0
+            assert (await call(op, "start_training", args)).is_error
             op.max_hold = 3
             assert (await call(op, "start_training", {**args, "instance_type": "auto"})).is_error
             changed = True

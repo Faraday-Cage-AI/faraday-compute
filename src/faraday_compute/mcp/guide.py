@@ -243,8 +243,8 @@ async def prepare(op, goal):
         )
     return (
         "Check data and preview LoRA training",
-        "Review the split and saved_model first. For new training, request a fresh quote without "
-        "inspect_only and confirm placement, serving and both holds.",
+        "Review the split, saved_model and host_limit. Only request a fresh quote without "
+        "inspect_only when both the workspace and host allow the full hold.",
         "training",
         [
             check,
@@ -372,7 +372,7 @@ async def next_step(op, args):
             for name, inputs in calls
         ],
         "per_action_hold_usd": str(op.max_hold) if op.max_hold is not None else None,
-        "starts_enabled": op.max_hold is not None,
+        "starts_enabled": bool(op.max_hold),
         "reserved": False,
         "model_requests": 0,
     }

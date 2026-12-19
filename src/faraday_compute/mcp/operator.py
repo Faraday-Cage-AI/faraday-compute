@@ -196,5 +196,21 @@ class Operator:
         return preview
 
 
+def host_limit(cap: Decimal | None, hold: str):
+    """Compare the entire quote to the MCP host ceiling without changing the Studio quote."""
+    amount = money(hold)
+    limit = money(cap) if cap is not None else None
+    if not limit:
+        return {
+            "status": "starts_disabled",
+            "max_hold_usd": None if limit is None else dollars(limit),
+        }
+    return {
+        "status": "within_limit" if amount <= limit else "exceeds_limit",
+        "max_hold_usd": dollars(limit),
+        "shortfall_usd": dollars(max(Decimal(0), amount - limit)),
+    }
+
+
 def dollars(amount: Decimal):
     return format(amount, ".6f")

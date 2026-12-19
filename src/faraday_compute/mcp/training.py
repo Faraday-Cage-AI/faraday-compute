@@ -13,7 +13,7 @@ from ..learning_models import Contract, Digest
 from ..managed_models import ManagedRunCreate, ManagedRunOptions
 from ..source_data import encode, sha
 from ..trace_redaction import redact
-from .operator import OperatorConflict, Problem, dollars, fields, money
+from .operator import OperatorConflict, Problem, dollars, fields, host_limit, money
 
 
 class Compute(Contract):
@@ -254,6 +254,7 @@ async def quote_training(op, args):
     quote_serving with its run_id, serving_seconds and serving_requests for action
     start. Never start training to reuse a model. Training approval always retrains.
     inspect_only returns a read-only plan even when compute or budget is busy.
+    Check host_limit before seeking approval. A blocked plan has no approval digest.
     """
     options = args.model_dump(mode="json", exclude_unset=True, exclude_none=True)
     if options.get("instance_type") == "auto":
@@ -265,14 +266,18 @@ async def quote_training(op, args):
     run_id = uuid4()
     options["id"] = str(run_id)
     quote = await prepare(op, options)
-    if args.inspect_only:
+    limit = host_limit(op.max_hold, quote["total_hold_usd"])
+    blocked = limit["status"] != "within_limit"
+    if args.inspect_only or blocked:
         quote.pop("approval_digest")
         if "launch_blocked" in quote:
             quote["launch_blocked"] = Blocker.model_validate(quote["launch_blocked"]).model_dump(
                 exclude_none=True
             )
         quote["inspect_only"] = True
-        if quote.get("next_action", "").startswith("approve_"):
+        if blocked and "launch_blocked" not in quote:
+            quote["next_action"] = "review_host_limit"
+        elif quote.get("next_action", "").startswith("approve_"):
             quote["next_action"] = "request_quote"
     else:
         if "launch_blocked" in quote:
@@ -291,6 +296,7 @@ async def quote_training(op, args):
             "inspect_only "
             "reserved run_id approval_digest compute_hold_usd inference_hold_usd total_hold_usd",
         ),
+        "host_limit": limit,
         "request": {k: v for k, v in quote["request"].items() if k != "feedback_ref"},
     }
 

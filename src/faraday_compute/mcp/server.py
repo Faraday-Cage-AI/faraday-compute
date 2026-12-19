@@ -176,7 +176,7 @@ async def capabilities(op, args):
             "browse": ["list_compute_targets", "workspace", "list_runs"],
         },
         "per_action_hold_usd": str(op.max_hold) if op.max_hold is not None else None,
-        "starts_enabled": op.max_hold is not None,
+        "starts_enabled": bool(op.max_hold),
         "scope": "Check workspace availability, permissions and quotas before starting.",
     }
 

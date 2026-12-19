@@ -47,6 +47,18 @@ Starts that require a hold also require `FARADAY_MCP_MAX_HOLD_USD`, a ceiling
 per action. Existing Studio budget and approval checks still apply. A host
 allowance alone never approves a quote. Restarting discards pending approvals.
 
+`starts_enabled` reports whether the host has a positive spending ceiling.
+An explicit zero ceiling still permits approved free local trials. Check the target's
+`managed_training_available` and `customer_preflight` separately. For
+`quote_training` or a new session in `quote_serving`, check `host_limit`.
+It compares the **combined** compute and request hold to this connection's
+ceiling. A $2.25 hold on a $0.01 connection shows a $2.24 shortfall even
+if Studio has enough budget. `starts_disabled` and `exceeds_limit` return
+an inspection without an approval digest. Keep the selected workspace and
+target, review the limit with the operator, then get a fresh quote. Never
+increase limits or switch accounts automatically. `within_limit` still
+requires workspace capacity and explicit approval of the exact quote.
+
 For directory changes the host must additionally set `FARADAY_MCP_ALLOW_ADMIN=1`.
 Use `list_workspace_members` to get an existing member ID as an administrator.
 Call `preview_workspace_change` with the workspace ID and one change, for example
