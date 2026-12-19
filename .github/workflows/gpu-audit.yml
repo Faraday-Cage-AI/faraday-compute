@@ -1,0 +1,74 @@
+name: GPU inventory
+on:
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: gpu-inventory
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    environment: studio-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      id-token: write
+    steps:
+      # No checkout, inputs, artifacts or action dependencies in the privileged job.
+      - name: Verify provider inventory and pilot headroom
+        shell: bash
+        env:
+          AWS_ROLE_ARN: ${{ secrets.GPU_AUDIT_ROLE }}
+          AUDIT_FUNCTION: ${{ secrets.GPU_AUDIT_FUNCTION }}
+          AWS_EC2_METADATA_DISABLED: 'true'
+          AWS_REGION: us-east-1
+          AWS_MAX_ATTEMPTS: '1'
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${AWS_ROLE_ARN:?Missing audit role}" "${AUDIT_FUNCTION:?Missing pinned version}"
+          [[ "$AUDIT_FUNCTION" =~ :[1-9][0-9]*$ ]] || exit 1
+          export HOME
+          HOME="$(mktemp -d "$RUNNER_TEMP/inventory.XXXXXXXX")"
+          trap 'rm -rf -- "$HOME"' EXIT
+          export AWS_WEB_IDENTITY_TOKEN_FILE="$HOME/identity"
+          export AWS_ROLE_SESSION_NAME="inventory-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          python3 -I - <<'PY'
+          import json, os, urllib.request
+          req = urllib.request.Request(
+              os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&audience=sts.amazonaws.com",
+              headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]},
+          )
+          with urllib.request.urlopen(req, timeout=20) as response:
+              token = json.load(response)["value"]
+          with open(os.environ["AWS_WEB_IDENTITY_TOKEN_FILE"], "x") as token_file:
+              token_file.write(token)
+          PY
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          aws lambda invoke --function-name "$AUDIT_FUNCTION" --cli-read-timeout 210 \
+            --cli-binary-format raw-in-base64-out --payload '{"action":"inventory"}' \
+            "$HOME/result" >"$HOME/metadata" 2>"$HOME/errors" ||
+            { echo "::error::AWS did not confirm the audit invocation."; exit 1; }
+          # Never write balances, counts, provider responses or infrastructure IDs to public logs.
+          python3 -I - <<'PY'
+          import json, os, pathlib, sys
+          home = pathlib.Path.home()
+          meta = json.loads((home/"metadata").read_bytes())
+          if (meta.get("FunctionError") or meta.get("StatusCode") != 200 or
+                  meta.get("ExecutedVersion") != os.environ["AUDIT_FUNCTION"].rsplit(":", 1)[1]):
+              sys.exit("::error::AWS did not confirm the pinned checker.")
+          r = json.loads((home/"result").read_bytes())
+          if r.get("status") == "busy":
+              sys.exit("::error::Compute is still present. Review active work before retrying.")
+          keys = ("aws", "modal", "shadeform", "regions", "remaining_cents")
+          if (r.get("status") != "idle" or any(type(r.get(k)) is not int for k in keys)
+                  or r["regions"] < 1 or any(r[k] != 0 for k in keys[:3])):
+              sys.exit("::error::Inventory incomplete. Review the private audit before retrying.")
+          if r["remaining_cents"] <= 0:
+              sys.exit("::error::Pilot headroom needs review.")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
+              print("AWS, Modal and Shadeform inventory clear. Pilot balance positive.", file=report)
+              print("This check does not reserve capacity or approve a launch.", file=report)
+          PY
