@@ -1,0 +1,96 @@
+"""Expire warm workers even with no new traffic. Provider hard limits still apply."""
+
+import threading
+import time
+
+from . import live
+
+
+class ReleasePending(RuntimeError):
+    """Do not admit a replacement or refund a hold until the provider confirms release."""
+
+
+class Leases:
+    """Own exactly one non-reusable pool and the release callbacks for its allocations.
+
+    Each callback must be idempotent, bound to the original allocation ID and return
+    literal True only after checking absence. Never grant a retry a new lease.
+    """
+
+    def __init__(self, pool, release, *, idle_s, maximum_s, retry_s=2, drain_s=120):
+        if (
+            not isinstance(pool, live.ConcurrentPool)
+            or not pool.rows
+            or set(pool.rows) != set(release)
+            or not all(callable(fn) for fn in release.values())
+            or not all(live.positive(n) for n in (idle_s, maximum_s, retry_s, drain_s))
+            or idle_s > maximum_s
+        ):
+            raise ValueError("Invalid warm allocation limits")
+        self.pool = pool
+        self.release = dict(release)
+        self.idle = idle_s
+        self.deadline = pool.clock() + maximum_s
+        self.retry = retry_s
+        self.drain = drain_s
+        self.released = set()
+        self.workers = []
+
+    def retire(self, name, reason="Withdrawn"):
+        with self.pool.ready:
+            if name not in self.release:
+                raise ValueError("Unknown provider")
+            self.pool.failures.setdefault(name, reason)
+            self.pool.ready.notify_all()
+
+    def _monitor(self, name):
+        pool = self.pool
+        with pool.ready:
+            while name not in pool.failures:
+                now = pool.clock()
+                if now >= self.deadline:
+                    self.retire_locked(name, "Expired")
+                    break
+                until = self.deadline
+                if name not in pool.busy:
+                    until = min(until, pool.last_used[name] + self.idle)
+                    if now >= until:
+                        self.retire_locked(name, "Idle")
+                        break
+                pool.ready.wait(until - now)
+        # A provider outage must not prevent cleanup or inference on any peer.
+        delay = self.retry
+        while True:
+            try:
+                if self.release[name]() is True:
+                    with pool.ready:
+                        self.released.add(name)
+                        pool.ready.notify_all()
+                    return
+            except Exception:
+                # Never log provider responses or infer release from an exception.
+                pass
+            time.sleep(delay)
+            delay = min(30, delay * 2)
+
+    def retire_locked(self, name, reason):
+        self.pool.failures.setdefault(name, reason)
+        self.pool.ready.notify_all()
+
+    def __enter__(self):
+        if self.workers:
+            raise RuntimeError("Cannot reuse retired workers")
+        for name in self.release:
+            worker = threading.Thread(target=self._monitor, args=(name,), daemon=True)
+            worker.start()
+            self.workers.append(worker)
+        return self
+
+    def __exit__(self, *args):
+        for name in self.release:
+            self.retire(name, "Closed")
+        with self.pool.ready:
+            if not self.pool.ready.wait_for(
+                lambda: len(self.released) == len(self.release), self.drain
+            ):
+                raise ReleasePending("Check allocation status before another launch")

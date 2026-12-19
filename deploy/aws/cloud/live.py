@@ -332,6 +332,7 @@ class ConcurrentPool(WarmPool):
         self.active = set()
         self.busy = set()
         self.waiting = []
+        self.last_used = dict.fromkeys(self.rows, self.clock())
 
     def _lease(self, key, deadline):
         with self.ready:
@@ -388,12 +389,20 @@ class ConcurrentPool(WarmPool):
                     if not verify(row, answer, request_id, indices):
                         failure = "Integrity"
                         raise BadReply(provider)
-                    failure = None
-                    return row, answer, attempted
+                    with self.ready:
+                        if provider in self.failures:
+                            # Withdrawal and result acceptance serialize on the same lock.
+                            continue
+                        if self.clock() >= deadline:
+                            failure = "Deadline"
+                            raise NoCapacity("Late verification")
+                        failure = None
+                        return row, answer, attempted
                 finally:
                     with self.ready:
                         if failure:
-                            self.failures[provider] = failure
+                            self.failures.setdefault(provider, failure)
+                        self.last_used[provider] = self.clock()
                         self.busy.remove(provider)
                         self.ready.notify_all()
         finally:
