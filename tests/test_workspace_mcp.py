@@ -633,3 +633,37 @@ def test_evaluation_projections_keep_only_verified_counts():
     for invalid in ({"private": 2}, {"timeout": 2.0}, {"timeout": 1}, ["private"]):
         report["failure_counts"] = invalid
         assert all("failure_counts" not in projection for projection in exposed())
+
+
+def test_stdio_can_reach_datasets_beyond_the_mixed_inventory_limit(settings):
+    store = SourceStore(settings.data_dir / settings.tenant / "sources")
+    ids = {
+        store._write("datasets", {"counts": {"train": i}}, {"train.sft.jsonl": b"{}"})["id"]
+        for i in range(203)
+    }
+    for i in range(201):
+        store._write("snapshots", {"record_count": i}, {"records.jsonl": b"{}"})
+
+    async def exercise():
+        async with stdio(api, settings) as client:
+            preview = await tool(client, "preview_synthetic", **RECIPE, pairs=True, count=16)
+            saved = await tool(client, "save_data", **REVIEW, preview_id=preview["preview_id"])
+            ids.add(saved["dataset"]["id"])
+            ids.add(saved["evaluation"]["environment_id"])
+            seen = []
+            after = 0
+            pin = None
+            while after is not None:
+                result = await tool(client, "workspace", offset=after, limit=50, inventory=pin)
+                pin = result["inventory"]
+                assert result["operator_truncated"] and result["integrity_errors"] == 0
+                seen.extend(row["id"] for row in result["items"])
+                after = result["next_offset"]
+                assert after is None or after == len(seen) <= len(ids)
+            assert len(seen) == len(ids) and set(seen) == ids
+            assert seen[-1] == saved["evaluation"]["environment_id"]
+            store._write("snapshots", {"record_count": 404}, {"records.jsonl": b"{}"})
+            await refused(client, "workspace", offset=50, inventory=pin)
+
+    with operator(settings) as api:
+        asyncio.run(exercise())

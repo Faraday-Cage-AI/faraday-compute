@@ -217,6 +217,11 @@ predictions. Scoring changes neither the selection nor the development
 counts used to approve a switch. Refresh the review after every switch.
 
 Call `workspace` to check the ID, tenant, name, available datasets and environments.
+For large workspaces pass `next_offset` as `offset` and repeat the first page's
+`inventory` until `next_offset` is null. Restart the list if the saved data changes.
+Datasets come before environments. An integrity failure counts toward the page
+size, so follow the offset even when a page is empty. `operator_truncated` still
+flags incomplete checks on the operator's mixed source list or environment list.
 Call [`find_open_models`](open-models.md) with a family like `Inkling` or an exact
 `owner/model` ID to see setup options, registered endpoints and approved training snapshots.
 Use `training_catalog` and `list_endpoints` to inspect compute and inference separately.

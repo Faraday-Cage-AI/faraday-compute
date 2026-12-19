@@ -31,6 +31,13 @@ from .operator import Page, Problem, fields
 SUMMARY = "id kind name project counts group_counts evidence_kind metric dataset_id"
 
 
+class WorkspacePage(Page):
+    inventory: Digest | None = Field(
+        default=None,
+        description="Pass the first inventory with next_offset to detect changes to saved data.",
+    )
+
+
 class Paste(StrictModel):
     content: str = Field(min_length=1, max_length=1048576)
     format: Literal["csv", "tsv", "json", "jsonl"]
@@ -339,19 +346,54 @@ async def workspace(op, args):
     envs = await op.request("environments")
     if data["tenant"] != op.tenant:
         raise Problem("Unexpected workspace.")
-    items = [fields(d, SUMMARY) for d in data["artifacts"] if d["kind"] == "datasets"]
+    pinned = getattr(args, "inventory", None)
+    if pinned is not None and data.get("inventory") != pinned:
+        raise Problem("Saved data changed. List the workspace again.")
+    # Older operators expose one mixed page. On current operators, avoid
+    # walking (and re-hashing) every preceding page just to find one dataset.
+    paged = data["truncated"] and "inventory" in data
+    offset = args.offset
+    errors = len(data["errors"])
+    if paged:
+        revision = TypeAdapter(Digest).validate_python(data["inventory"])
+        page = await op.request(
+            f"data/workspace?kind=datasets&inventory={revision}&offset={offset}&limit={args.limit}"
+        )
+        if (
+            page["tenant"] != op.tenant
+            or page.get("inventory") != revision
+            or page.get("offset") != offset
+            or page.get("workspace_role") != data.get("workspace_role")
+            or any(item.get("kind") != "datasets" for item in page["artifacts"])
+        ):
+            raise Problem("Saved data changed. List the workspace again.")
+        # Failed integrity checks occupy their original slots, even on empty pages.
+        errors += sum(e not in data["errors"] for e in page["errors"])
+        datasets = page["artifacts"]
+    else:
+        datasets = [d for d in data["artifacts"] if d["kind"] == "datasets"]
+    items = [fields(d, SUMMARY) for d in datasets]
+    environments = []
     for e in envs["items"]:
-        items.append(
+        environments.append(
             {
                 **fields(e, SUMMARY),
                 "has_tools": bool(e["tool_names"]),
                 "eligibility": fields(e["source_eligibility"], "state usable expires_at"),
             }
         )
+    if paged:
+        count = page["total"]
+        start = max(0, offset - count)
+        end = offset + args.limit
+        items.extend(environments[start : max(0, end - count)])
+        result = {"items": items, "next_offset": end if end < count + len(environments) else None}
+    else:
+        result = args.select(items + environments)
     return {
-        **fields(data, "tenant workspace_name workspace_role synthetic_only eval_suites"),
+        **fields(data, "tenant workspace_name workspace_role synthetic_only eval_suites inventory"),
         "operator_truncated": data["truncated"] or envs["truncated"],
-        "integrity_errors": len(data["errors"]) + len(envs["errors"]),
+        "integrity_errors": errors + len(envs["errors"]),
         "max_hold_usd": str(op.max_hold) if op.max_hold is not None else None,
-        **args.select(items),
+        **result,
     }
