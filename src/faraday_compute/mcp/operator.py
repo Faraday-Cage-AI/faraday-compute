@@ -73,6 +73,7 @@ class Operator:
             raise ValueError("Use a trusted HTTPS origin or loopback HTTP")
         if not re.fullmatch(r"[!-~]{32,4096}", token):
             raise ValueError("Missing or invalid operator token")
+        self._credential = token
         self.private_studio = private_studio
         self.target = "default"
         self.targets = {self.target: self}
@@ -107,10 +108,7 @@ class Operator:
             ) from None
 
     def contains_token(self, encoded):
-        return any(
-            encode(op.http.headers["Authorization"].removeprefix("Bearer "))[1:-1] in encoded
-            for op in self.targets.values()
-        )
+        return any(encode(op._credential)[1:-1] in encoded for op in self.targets.values())
 
     async def check_session(self):
         session = await self.request("session")
@@ -125,7 +123,7 @@ class Operator:
             raise Problem("Unexpected operator identity or workspace. Check the connection.")
         self.tenant = tenant
 
-    async def request(self, route, payload=None, *, key=None, profile_sha256=None):
+    async def request(self, route, payload=None, *, key=None, profile_sha256=None, method=None):
         # Routes are constants, optionally extended with validated UUIDs, digests or slugs.
         headers = {"Idempotency-Key": str(key)} if key else {}
         if profile_sha256 is not None:
@@ -133,7 +131,7 @@ class Operator:
                 profile_sha256
             )
         async with self.http.stream(
-            "GET" if payload is None else "POST", route, json=payload, headers=headers
+            method or ("GET" if payload is None else "POST"), route, json=payload, headers=headers
         ) as response:
             if not response.is_success:
                 # Error pages, validation details and provider failures can include private inputs.
