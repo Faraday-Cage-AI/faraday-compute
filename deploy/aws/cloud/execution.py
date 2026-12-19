@@ -204,18 +204,26 @@ def preview(workload, jobs, now):
     runtime = {}
     cache = {}
     for item in work["options"]:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            report["excluded"].append(dict(profile="Unknown profile", reason="Incomplete evidence"))
+            continue
         key = item["id"]
         if key in options:
             raise ValueError("Duplicate profile")
         options[key] = item
         binding = ticket["profiles"].get(key)
         rejection = "Missing approved worker"
-        if binding and item["provider"] in config["providers"]:
+        if binding and item.get("provider") in config["providers"]:
             rejection = "Evidence, worker or budget mismatch"
             try:
                 bind(work, item, binding)
                 if binding["hold_cents"] > left:
                     rejection = "Over available budget"
+                elif excluded := routing.select(dict(work, options=[item]), {item["provider"]})[
+                    "rejected"
+                ]:
+                    # Eliminate mismatched measurements before checking live capacity.
+                    rejection = excluded[0]["reason"]
                 else:
                     rejection = "Provider check failed"
                     details = providers.preflight(
