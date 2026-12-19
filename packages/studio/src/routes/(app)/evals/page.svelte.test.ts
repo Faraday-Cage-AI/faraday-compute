@@ -124,6 +124,9 @@ it("finds an exact dataset version, loads only that version and makes no model r
                         rows: ["small", "large"].map((endpoint, i) => ({
                             endpoint,
                             model: endpoint,
+                            revision: i
+                                ? "ab".repeat(20) + "+" + "cd".repeat(32)
+                                : "v1",
                             complete: true,
                             passed: 2 + i,
                             planned_cases: 3,
@@ -134,7 +137,7 @@ it("finds an exact dataset version, loads only that version and makes no model r
                             recorded_usd: null,
                             usd_per_correct: null,
                             tokens: null,
-                            warmup_trials: 0,
+                            warmup_trials: 1,
                         })),
                     },
                 ],
@@ -151,6 +154,13 @@ it("finds an exact dataset version, loads only that version and makes no model r
     await expect.element(scores).toBeVisible();
     expect(scores.element().textContent).toContain("66.7%");
     expect(scores.element().textContent).toContain("100.0%");
+    expect(scores.element().textContent).toContain("abababab + cdcdcdcd");
+    expect(scores.element().textContent).not.toContain("Unknown est.");
+    await expect
+        .element(
+            panel().getByText(/rates\. Tokens and charges include warm-ups/),
+        )
+        .toBeVisible();
     await expect.element(datasetButton(/^Compare models$/)).toBeVisible();
     h.studio.workspace = {
         ...h.studio.workspace!,

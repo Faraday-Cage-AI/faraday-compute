@@ -6,7 +6,7 @@
     import * as NativeSelect from "#lib/components/ui/native-select/index.js";
     import { labelStatus, short } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
-    import type { DatasetRun } from "./dataset-history.ts";
+    import { displayRevision, type DatasetRun } from "./dataset-history.ts";
 
     let { dataset, runs }: { dataset: string; runs: DatasetRun[] } = $props();
     const studio = useStudio();
@@ -24,10 +24,7 @@
                           endpoint: row.endpoint,
                           label: [
                               modelLabel(row.model || row.endpoint),
-                              row.revision &&
-                              /^[a-f0-9]{32,64}$/i.test(row.revision)
-                                  ? short(row.revision)
-                                  : row.revision,
+                              row.revision && displayRevision(row.revision),
                               row.model && row.endpoint !== row.model
                                   ? modelLabel(row.endpoint)
                                   : "",
