@@ -3,12 +3,14 @@
 import fcntl
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from threading import Thread
 from typing import Annotated, Literal
 from uuid import UUID
@@ -23,7 +25,7 @@ from ..store import Conflict, now
 from . import dispatch
 from .contracts import CaseReference, Request, ReviewPlan, Run, RunStatus, Start
 from .final import FinalTests, TestApproval
-from .inputs import profiles, resolve
+from .inputs import plan_digest, profiles, resolve
 from .inspector import Selection, inspect_case
 from .options import SourceQuery, options, selected_profile
 from .predict import CheckpointApproval, CheckpointPredictions, PredictionRequest
@@ -72,7 +74,10 @@ def environment():
 
 
 def read(directory):
-    run = Run.model_validate_json((directory / "progress.json").read_bytes())
+    path = directory / "progress.json"
+    if any(p.is_symlink() for p in (directory.parent.parent, directory.parent, directory, path)):
+        raise KeyError(directory.name)
+    run = Run.model_validate_json(path.read_bytes())
     if run.plan.run_id != directory.name:
         raise Conflict("Invalid improvement record")
     return run
@@ -108,11 +113,27 @@ class Improvements:
         self.data = self.settings.data_dir.resolve()
         self.root = self.data / self.settings.tenant / "improvements"
 
+    def receipt(self, key):
+        if not re.fullmatch("[a-f0-9]{64}", key):
+            raise KeyError(key)
+        run = read(self.root / key)
+        plan = run.plan
+        if plan_digest(plan) != key or not self.drafts.owns_revision(
+            plan.draft_id, plan.draft_digest
+        ):
+            raise KeyError(key)
+        return run
+
     def lock(self, *, aws=False):
+        if self.root.is_symlink() or self.root.parent.is_symlink():
+            raise Conflict("Invalid improvement directory")
         self.root.mkdir(mode=0o700, exist_ok=True, parents=True)
         # The local subprocess keeps its lock for the whole training run.
         # Cloud requests only serialize the short submission and status writes.
-        lock = (self.root / (".aws.lock" if aws else ".lock")).open("a+b")
+        path = self.root / (".aws.lock" if aws else ".lock")
+        if path.is_symlink():
+            raise Conflict("Invalid improvement lock")
+        lock = path.open("a+b")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
@@ -124,7 +145,7 @@ class Improvements:
 
     def status(self, key):
         directory = self.root / key
-        run = read(directory)
+        run = self.receipt(key)
         if run.state == "running":
             try:
                 lock = self.lock(aws=run.plan.aws is not None)
@@ -132,10 +153,10 @@ class Improvements:
                 return run
             with lock:
                 if run.plan.aws:
-                    return dispatch.refresh(directory, read(directory))
+                    return dispatch.refresh(directory, self.receipt(key), self.settings.tenant)
                 # A worker and its supervisor both retain the lock. If neither
                 # holds it, a persisted 'running' row is an interrupted run.
-                run = read(directory)
+                run = self.receipt(key)
                 if run.state == "running":
                     fail(directory, run, "worker_error")
         return run
@@ -205,24 +226,27 @@ class Improvements:
             lock = self.lock(aws=plan.aws is not None)
         try:
             if directory.exists():
-                return read(directory)
+                return self.receipt(plan.run_id)
             with preflight():
                 if self.plan(body.request, synthetic_only) != plan:
                     raise Conflict("The improvement plan changed")
             directory.mkdir(mode=0o700)
             run = Run(plan=plan)
+            approval = {"at": now(), "actor": actor}
             if plan.aws:
-                dispatch.bind(directory, inputs)
+                approval["route_sha256"] = dispatch.bind(directory, inputs)
                 run.phase = "checking"
             write(directory, run)
-            (directory / "approval.json").write_bytes(encode({"at": now(), "actor": actor}))
-            (self.root / f"{plan.draft_id}.latest").write_text(plan.run_id)
+            (directory / "approval.json").write_bytes(encode(approval))
+            with NamedTemporaryFile(dir=self.root, delete=False) as pointer:
+                pointer.write(plan.run_id.encode())
+            os.replace(pointer.name, self.root / f"{plan.draft_id}.latest")
             if plan.aws:
                 # An ephemeral operator must persist approval and the recovery route
                 # before the irreversible Invoke. Local operators already did so above.
                 if persist_intent is not None:
                     persist_intent()
-                return dispatch.submit(directory, run)
+                return dispatch.submit(directory, run, self.settings.tenant)
             exe = os.environ.get("FARADAY_IMPROVEMENT_PYTHON", sys.executable)
             process = subprocess.Popen(
                 [
@@ -249,7 +273,7 @@ class Improvements:
             return run
         except OSError:
             if (directory / "progress.json").exists():
-                fail(directory, read(directory), "worker_error")
+                fail(directory, self.receipt(plan.run_id), "worker_error")
             raise Conflict(
                 "Check local worker storage and the configured training Python"
             ) from None
@@ -260,7 +284,7 @@ class Improvements:
     def history(self, draft):
         """Index only this exact revision. Reading the list never contacts a worker."""
         records = []
-        if self.root.exists():
+        if self.root.exists() and not self.root.is_symlink() and not self.root.parent.is_symlink():
             for directory in self.root.iterdir():
                 if len(directory.name) != 64 or directory.is_symlink() or not directory.is_dir():
                     continue
@@ -268,7 +292,9 @@ class Improvements:
                     run = read(directory)
                     plan = run.plan
                     if (
-                        str(plan.draft_id) != str(draft["id"])
+                        (directory / "approval.json").is_symlink()
+                        or plan_digest(plan) != directory.name
+                        or str(plan.draft_id) != str(draft["id"])
                         or plan.draft_digest != draft["digest"]
                         or plan.source_id != draft["source"]["id"]
                     ):
@@ -290,6 +316,28 @@ class Improvements:
         records.sort(key=lambda r: r["at"], reverse=True)
         return {"runs": records[:30], "has_older_runs": len(records) > 30}
 
+    def latest(self, draft):
+        path = self.root / f"{draft['id']}.latest"
+        if self.root.parent.is_symlink() or self.root.is_symlink() or path.is_symlink():
+            return None
+        try:
+            with path.open("rb") as stream:
+                key = stream.read(65).decode("ascii")
+            if not re.fullmatch("[a-f0-9]{64}", key):
+                return None
+            # catalog() already read this tenant's current draft. Never refresh AWS here.
+            plan = read(self.root / key).plan
+            if (
+                str(plan.draft_id) == str(draft["id"])
+                and plan.draft_digest == draft["digest"]
+                and plan.source_id == draft["source"]["id"]
+                and plan_digest(plan) == key
+            ):
+                return key
+        except (OSError, KeyError, ValueError):
+            pass
+        return None
+
     def catalog(self, synthetic_only, draft_id=None, *, history=False):
         choices = profiles(self.settings.tenant)
         if not choices:
@@ -306,13 +354,12 @@ class Improvements:
                 continue
             spec, source = draft["spec"], draft["source"]
             route = profile.aws
-            path = self.root / f"{draft['id']}.latest"
             details = self.history(draft) if history and draft_id is not None else {}
             if details:
                 # The latest pointer can still belong to the previous draft revision.
                 latest = details["runs"][0]["run_id"] if details["runs"] else None
             else:
-                latest = path.read_text() if path.exists() else None
+                latest = self.latest(draft)
             items.append(
                 dict(
                     draft_id=draft["id"],
@@ -386,7 +433,7 @@ def improvement_router(drafts):
         )
         # Read the saved receipt only. An inspection never polls a worker.
         return inspect_case(
-            service, read(service.root / run_id), selected, request.app.state.synthetic_only
+            service, service.receipt(run_id), selected, request.app.state.synthetic_only
         )
 
     finals = FinalTests(service)

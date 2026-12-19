@@ -22,6 +22,7 @@
         timeout_seconds: number;
         evidence_kind: "synthetic" | "customer";
         min_accuracy_pct: number;
+        min_latency_reduction_pct?: number;
         max_p95_ms: number | null;
     }
     interface Score {
@@ -29,6 +30,7 @@
         total: number;
         p50_ms: number;
         p95_ms: number;
+        elapsed_ms: number;
     }
     const labels = {
         improved: "Checkpoint improved",
@@ -201,7 +203,15 @@
             report.candidate.correct -
             report.baseline.correct +
             report.regressions}
-        <strong role="status">{labels[report.decision]}</strong>
+        <strong role="status">
+            {#if report.plan.min_latency_reduction_pct && report.baseline.correct === report.candidate.correct && (report.decision === "improved" || report.decision === "no_gain")}
+                {report.decision === "improved"
+                    ? "Faster at equal accuracy"
+                    : "Time target missed"}
+            {:else}
+                {labels[report.decision]}
+            {/if}
+        </strong>
         <table class="w-full text-right tabular-nums">
             <thead class="text-muted-foreground">
                 <tr>
@@ -213,6 +223,9 @@
                     <th class="font-normal">p50 ms</th><th class="font-normal">
                         p95 ms
                     </th>
+                    {#if report.plan.min_latency_reduction_pct}
+                        <th class="font-normal">Total ms</th>
+                    {/if}
                 </tr>
             </thead>
             <tbody>
@@ -224,6 +237,9 @@
                         <td>{score.correct}/{score.total}</td><td>
                             {score.p50_ms.toFixed(1)}
                         </td><td>{score.p95_ms.toFixed(1)}</td>
+                        {#if report.plan.min_latency_reduction_pct}
+                            <td>{score.elapsed_ms.toFixed(1)}</td>
+                        {/if}
                     </tr>
                 {/each}
             </tbody>
@@ -233,6 +249,12 @@
                 report.candidate.correct -
                 report.regressions} missed by both
         </p>
+        {#if report.plan.min_latency_reduction_pct}
+            <p>
+                On a tie, p95 and total time must each fall by at least {report
+                    .plan.min_latency_reduction_pct}%.
+            </p>
+        {/if}
         <p class="text-muted-foreground">Times exclude model loading.</p>
         {#if report.decision === "improved" && !viewer}
             <CheckpointPrediction
@@ -288,6 +310,10 @@
                 · Minimum {preview.plan.min_accuracy_pct}% correct{/if}
             {#if preview.plan.max_p95_ms}
                 · p95 ≤ {preview.plan.max_p95_ms} ms{/if}
+            {#if preview.plan.min_latency_reduction_pct}
+                · On a tie, cut p95 and total time by ≥ {preview.plan
+                    .min_latency_reduction_pct}%
+            {/if}
         </p>
         <div class="flex flex-wrap gap-2">
             <ActionButton size="sm" action={start}>Run final test</ActionButton>

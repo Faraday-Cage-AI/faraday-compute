@@ -77,6 +77,8 @@ async def improvement_drafts(op, args):
 
 async def preview_improvement(op, args: Request):
     """Preview LoRA trials without starting compute. Show the exact plan, AWS hold and limits.
+    Optional min_latency_reduction_pct (1-99) allows ties only with no lost cases
+    and at least this reduction in both p95 and total evaluation time. Show it before approval.
     Use aws_preset when listed. Show required_count if present. All required
     cases must pass separately at confirmation. Final test cases stay reserved.
     Optional order_balance="v1" adds Stock minus Reserved minus Order to structured

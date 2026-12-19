@@ -35,6 +35,7 @@
             trials: number;
             patience: number;
             min_accuracy_pct: number;
+            min_latency_reduction_pct?: number;
             max_p95_ms: number | null;
         };
     }
@@ -73,6 +74,7 @@
         timeout_seconds: number;
         patience: number;
         min_accuracy_pct: number;
+        min_latency_reduction_pct?: number;
         max_p95_ms: number | null;
         metric: string;
         base_model_sha256: string;
@@ -84,6 +86,7 @@
         correct: number;
         p50_ms: number;
         p95_ms: number;
+        elapsed_ms: number;
     }
     interface Run extends Review {
         order_coverage?: OrderCoverage;
@@ -161,6 +164,7 @@
     let trials = $state(3);
     let minimum = $state<number | undefined>();
     let ceiling = $state<number | undefined>();
+    let reduction = $state<number | undefined>();
     let problem = $state("");
     let loadError = $state("");
     let loading = $state(true);
@@ -265,6 +269,7 @@
             orderBalance = item.aws_preset?.order_balance === "v1";
             trials = item.aws_preset?.trials ?? Math.min(3, item.trial_limit);
             minimum = item.aws_preset?.min_accuracy_pct;
+            reduction = item.aws_preset?.min_latency_reduction_pct;
             ceiling = item.aws_preset?.max_p95_ms ?? undefined;
             if (item.latest_run_id) follow(await readRun(item.latest_run_id));
         } catch {
@@ -295,6 +300,9 @@
             patience: option?.aws_preset?.patience ?? Math.min(3, trials),
             min_accuracy_pct: minimum ?? 0,
             max_p95_ms: ceiling ?? null,
+            ...(reduction == null
+                ? {}
+                : { min_latency_reduction_pct: reduction }),
         };
     }
 
@@ -364,6 +372,10 @@
                 (Number.isInteger(minimum) &&
                     minimum >= 0 &&
                     minimum <= 100)) &&
+            (reduction == null ||
+                (Number.isInteger(reduction) &&
+                    reduction >= 1 &&
+                    reduction <= 99)) &&
             (ceiling == null ||
                 (Number.isInteger(ceiling) &&
                     ceiling >= 1 &&
@@ -653,12 +665,16 @@
                     <span class="break-all">{run.plan.aws.job_name}</span>
                 </p>
             {/if}
-            {#if (run.plan.min_accuracy_pct && !run.accuracy_gap) || run.plan.max_p95_ms}
+            {#if (run.plan.min_accuracy_pct && !run.accuracy_gap) || run.plan.max_p95_ms || run.plan.min_latency_reduction_pct}
                 <p class="text-xs text-muted-foreground">
                     Run limits{#if run.plan.min_accuracy_pct && !run.accuracy_gap}
                         · Accuracy ≥ {run.plan
                             .min_accuracy_pct}%{/if}{#if run.plan.max_p95_ms}
                         · p95 ≤ {run.plan.max_p95_ms} ms{/if}
+                    {#if run.plan.min_latency_reduction_pct}
+                        · On a tie, cut p95 and total time by ≥ {run.plan
+                            .min_latency_reduction_pct}%
+                    {/if}
                 </p>
             {/if}
             {#if run.history.length}
@@ -668,6 +684,9 @@
                             <Table.Head>Trial</Table.Head>
                             <Table.Head>Correct</Table.Head>
                             <Table.Head>p50 / p95</Table.Head>
+                            {#if run.plan.min_latency_reduction_pct}
+                                <Table.Head>Total ms</Table.Head>
+                            {/if}
                             <Table.Head>Result</Table.Head>
                         </Table.Row>
                     </Table.Header>
@@ -727,6 +746,13 @@
                                           " ms"
                                         : "—"}
                                 </Table.Cell>
+                                {#if run.plan.min_latency_reduction_pct}
+                                    <Table.Cell>
+                                        {t.score
+                                            ? t.score.elapsed_ms.toFixed(1)
+                                            : "—"}
+                                    </Table.Cell>
+                                {/if}
                                 <Table.Cell>
                                     {labels[t.decision]}{t.regressions
                                         ? " · " + t.regressions
@@ -742,6 +768,13 @@
                     Confirmation · {fraction(run.confirmation.baseline)} → {fraction(
                         run.confirmation.candidate,
                     )} correct
+                    {#if run.plan.min_latency_reduction_pct && run.confirmation.baseline.correct === run.confirmation.candidate.correct}
+                        · p95 {run.confirmation.baseline.p95_ms.toFixed(1)} → {run.confirmation.candidate.p95_ms.toFixed(
+                            1,
+                        )} ms · Total {run.confirmation.baseline.elapsed_ms.toFixed(
+                            1,
+                        )} → {run.confirmation.candidate.elapsed_ms.toFixed(1)} ms
+                    {/if}
                     {#if run.confirmation.regressions}
                         {@const challenger = run.confirmation.challenger}
                         ·
@@ -864,6 +897,10 @@
                         )}/{preview.confirmation_count} in confirmation){/if}
                     {#if preview.max_p95_ms}
                         · p95 ≤ {preview.max_p95_ms} ms{/if}
+                    {#if preview.min_latency_reduction_pct}
+                        · On a tie, cut p95 and total time by ≥ {preview.min_latency_reduction_pct}%
+                        with no lost cases
+                    {/if}
                 </p>
                 <div class="flex items-center gap-2">
                     <ActionButton
@@ -949,6 +986,18 @@
                                 max={3600000}
                                 placeholder="Optional"
                                 bind:value={ceiling}
+                                disabled={reviewing}
+                            />
+                        </label>
+                        <label class="flex flex-col gap-1 text-xs">
+                            Time reduction on a tie (%)
+                            <input
+                                type="number"
+                                class="h-8 w-28 rounded-md border bg-background px-2"
+                                min={1}
+                                max={99}
+                                placeholder="Optional"
+                                bind:value={reduction}
                                 disabled={reviewing}
                             />
                         </label>

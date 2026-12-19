@@ -7,8 +7,22 @@ runs the whole search on the configured worker. The default is local. An operato
 also prepare a [single AWS training job](aws-auto-improve.md) for synthetic SFT. Closing Studio leaves the worker running.
 Reopen the draft to see its latest run.
 
-A candidate must solve more development cases without breaking a previous success.
-A separate confirmation check can still reject it. A passing result saves a checkpoint
+By default a candidate must solve more development cases without losing a previous
+success. To keep looking for a faster checkpoint even after a perfect score, set
+**Time reduction on a tie (%)**. For example, 15 requires both p95 and total
+evaluation time to drop at least 15% on an accuracy tie. Both scores must include
+a correct answer and no previously correct case may fail. The same rules apply
+again at confirmation and on the reserved final test. A higher score still wins
+under the existing accuracy and p95 limits. These timings measure the evaluation
+worker and do not establish a saving on a hosting bill.
+
+Use `min_latency_reduction_pct` (1–99) in the API or MCP preview. Omit the field
+to keep existing approvals unchanged. AWS requires an exact matching preset.
+Studio checks each saved run against the original draft revision in the active
+workspace before reading results or contacting AWS. A private dispatcher can
+belong to only one workspace.
+
+A separate confirmation check can still reject a candidate. A passing result saves a checkpoint
 for review. Deployment and final test evaluation are separate decisions.
 
 Studio shows how many correct answers each split needs before you start.
@@ -137,7 +151,7 @@ gradient. Intervals are distinct from optimizer step counts.
    fit provides the baseline and consumes a trial. Each fit starts from the same
    pinned weights with a fixed seed. The search varies learning rate, LoRA rank
    and, for RL, the KL penalty around the best settings so far. Failed reward
-   checks consume trials. Search stops on a perfect score, exhausted settings,
+   checks consume trials. Search stops on a perfect score by default, exhausted settings,
    patience, trial budget or wall-clock deadline.
 3. Every case counts, including malformed and truncated completions. Any lost
    correct case or p95 violation vetoes the proposed step. An intermediate gain

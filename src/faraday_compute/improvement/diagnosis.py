@@ -81,6 +81,11 @@ def diagnosis(run: Run, compute_usd):
     if not reason:
         return None
     proposal = _next_change(reason, losses)
+    if reason == "no_gain" and plan.min_latency_reduction_pct:
+        proposal = (
+            f"Keep the earlier checkpoint. A tie needs at least {plan.min_latency_reduction_pct}% "
+            "lower p95 and total evaluation time without losing any correct answer."
+        )
     change = _smaller_step(run, trial) if reason == "regression" else None
     if reason == "worker_error" and plan.aws:
         proposal = "Verify the SageMaker job and its charges before preparing a new plan."

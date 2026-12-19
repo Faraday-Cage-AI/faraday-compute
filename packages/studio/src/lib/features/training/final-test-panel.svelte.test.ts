@@ -122,3 +122,29 @@ it("keeps untested data read only for viewers", async () => {
         .toBeVisible();
     expect(button("Review final test").query()).toBeNull();
 });
+
+it("shows why lower p95 alone did not win a tie", async () => {
+    const h = connectHarness(createHarness());
+    h.route = async (path) => {
+        if (path !== base) return h.normal(path);
+        return h.response(200, {
+            test: {
+                ...complete,
+                plan: { ...plan, min_latency_reduction_pct: 20 },
+                decision: "no_gain",
+                regressions: 0,
+                baseline: {
+                    ...complete.baseline,
+                    correct: 46,
+                    elapsed_ms: 540,
+                },
+                candidate: { ...complete.candidate, elapsed_ms: 512 },
+            },
+        });
+    };
+    await render(FinalTestPanel, { props, context: studioContext(h.studio) });
+    await expect.element(page.getByText("Time target missed")).toBeVisible();
+    await expect.element(page.getByText("Total ms")).toBeVisible();
+    await expect.element(page.getByText("540.0")).toBeVisible();
+    await expect.element(page.getByText("512.0")).toBeVisible();
+});

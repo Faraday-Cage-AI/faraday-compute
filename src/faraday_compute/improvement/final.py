@@ -17,7 +17,7 @@ from ..store import Conflict, now
 from ..workflow_evaluations import WorkflowEvaluations
 from .contracts import Request, Score
 from .inputs import _rows
-from .search import compare
+from .search import compare, gained
 
 
 class TestPlan(StrictModel):
@@ -33,6 +33,9 @@ class TestPlan(StrictModel):
     cases: int = Field(gt=0, strict=True)
     timeout_seconds: int = Field(gt=0, strict=True)
     min_accuracy_pct: int = Field(ge=0, le=100, strict=True)
+    min_latency_reduction_pct: int | None = Field(
+        default=None, strict=True, ge=1, le=99, exclude_if=lambda v: v is None
+    )
     max_p95_ms: int | None = Field(gt=0, strict=True)
 
     def digest(self):
@@ -71,7 +74,7 @@ class TestReport(StrictModel):
             raise ValueError("Inconsistent paired scores")
         if lost:
             verdict = "regression"
-        elif candidate.correct <= base.correct:
+        elif not gained(base, candidate, self.plan.min_latency_reduction_pct):
             verdict = "no_gain"
         elif self.plan.max_p95_ms is not None and candidate.p95_ms > self.plan.max_p95_ms:
             verdict = "too_slow"
@@ -89,9 +92,7 @@ def reserved_file(metric):
 
 
 def prepare(service, key, synthetic_only):
-    from .api import read
-
-    run = read(service.root / key)
+    run = service.receipt(key)
     p = run.plan
     if (
         run.state != "recommended"
@@ -125,6 +126,7 @@ def prepare(service, key, synthetic_only):
         cases=manifest["counts"]["test"],
         timeout_seconds=p.timeout_seconds,
         min_accuracy_pct=p.min_accuracy_pct,
+        min_latency_reduction_pct=p.min_latency_reduction_pct,
         max_p95_ms=p.max_p95_ms,
     )
     return plan, inputs, manifest, filename
@@ -207,7 +209,7 @@ def evaluate(service, plan):
     candidate = score(merged, inputs.profile, plan.metric, rows)
     verify_checkpoint(service, plan, inputs)
     current()
-    decision, lost = compare(reference, candidate, plan.max_p95_ms)
+    decision, lost = compare(reference, candidate, plan.max_p95_ms, plan.min_latency_reduction_pct)
     if (
         decision == "improved"
         and 100 * candidate.score.correct < plan.min_accuracy_pct * plan.cases
@@ -278,12 +280,10 @@ class FinalTests:
         return None
 
     def history(self, key):
-        from .api import read
-
         report = self.status(key)
         if report:
             return {"test": report}
-        run = read(self.service.root / key)
+        run = self.service.receipt(key)
         source_id = run.plan.source_id
         reserved = self.reserved_digest(run.plan)
         with self.store.connection() as db:
