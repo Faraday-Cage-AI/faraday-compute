@@ -160,3 +160,116 @@ def test_greedy_token_measurement_drops_eos_and_preserves_scores():
     assert observer.sample(3).index == 3
     assert observer.sample(0) is None
     assert all(value.numel() == 1 for value in observer.values)
+
+
+def _recovery_worker(root, name, config, point):
+    """Use a fresh process and record the samples actually reaching the optimizer."""
+    import random
+    from unittest.mock import patch
+
+    import torch
+    from transformers import set_seed
+    from trl import SFTTrainer
+
+    from faraday_compute.training import train
+    from faraday_compute.training_recovery import Recovery
+
+    torch.set_num_threads(1)
+    set_seed(42)
+    output = root / name
+    original = SFTTrainer.training_step
+
+    def observe(self, model, inputs, *args, **kwargs):
+        row = [self.state.global_step, inputs["input_ids"].tolist(), random.random()]
+        with (root / (name + ".jsonl")).open("a") as log:
+            print(json.dumps(row), file=log)
+        return original(self, model, inputs, *args, **kwargs)
+
+    def publish(value):
+        (root / (name + ".receipt")).write_text(json.dumps([value.step, value.sha256]))
+        if name == "interrupted":
+            raise SystemExit(42)
+
+    plan = None if name == "control" else Recovery(root / (name + "-private"), 2, publish, point)
+    with patch.object(SFTTrainer, "training_step", observe):
+        result = train({**config, "output_path": str(output)}, recovery=plan)
+    assert result["steps"] == config["max_steps"]
+
+
+def test_lora_sft_recovers_mid_epoch_in_fresh_process(tmp_path, offline_model_kernels):
+    import multiprocessing
+    from uuid import uuid4
+
+    pytest.importorskip("trl")
+    import torch
+    from safetensors.torch import load_file
+
+    from faraday_compute.improvement.demo import tiny_model
+    from faraday_compute.source_data import jsonl, sha
+    from faraday_compute.training_artifact import MANIFEST, binding_for, verify
+    from faraday_compute.training_recovery import Checkpoint
+
+    root = tmp_path.resolve()
+    model = root / "base"
+    data = root / "data.jsonl"
+    rows = [
+        {
+            "prompt": " ".join("full" if d == "1" else "low" for d in f"{i:04b}") + " ",
+            "completion": ("ship" if i % 2 else "hold") + " <eos>",
+        }
+        for i in range(12)
+    ]
+    data.write_bytes(jsonl(rows))
+    config = dict(
+        tenant="test",
+        method="sft",
+        base_model_path=str(model),
+        base_model_sha256=tiny_model(model),
+        dataset_path=str(data),
+        dataset_sha256=sha(data.read_bytes()),
+        max_steps=5,
+        max_length=32,
+        batch_size=1,
+        gradient_accumulation_steps=2,
+        learning_rate=0.0002,
+        lora_rank=2,
+        enable_thinking=False,
+    )
+    binding = binding_for(uuid4().hex, config)
+    config["artifact_binding"] = binding.model_dump(mode="json")
+
+    def run(name, point=None):
+        worker = multiprocessing.get_context("spawn").Process(
+            target=_recovery_worker, args=(root, name, config, point)
+        )
+        worker.start()
+        worker.join(150)
+        if worker.is_alive():
+            worker.terminate()
+            worker.join(15)
+            pytest.fail("Training subprocess did not exit")
+        assert worker.exitcode == (42 if name == "interrupted" else 0)
+        return [json.loads(r) for r in (root / (name + ".jsonl")).read_text().splitlines()]
+
+    control = run("control")
+    initial = run("interrupted")
+    assert [i[0] for i in initial] == [0, 0, 1, 1]
+    assert not (root / "interrupted" / MANIFEST).exists()
+    step, digest = json.loads((root / "interrupted.receipt").read_text())
+    assert step == 2
+    point = Checkpoint(root / "interrupted-private" / "checkpoint-2", step, digest)
+    remaining = run("resumed", point)
+    assert [i[0] for i in remaining] == [2, 2, 3, 3, 4, 4]
+    assert len({json.dumps(i[1]) for i in control}) == 10
+    assert initial + remaining == control
+    for folder in (root / "control", root / "resumed"):
+        record = json.loads((folder / MANIFEST).read_text())
+        verify(folder, binding, record["sha256"])
+        assert not list(folder.rglob("*.pt")) and not list(folder.rglob("*.pth"))
+        assert not list(folder.rglob("checkpoint-*"))
+    for filename in ("adapter/adapter_model.safetensors", "merged/model.safetensors"):
+        expected = load_file(root / "control" / filename)
+        resumed = load_file(root / "resumed" / filename)
+        assert resumed.keys() == expected.keys()
+        for key in expected:
+            torch.testing.assert_close(resumed[key], expected[key], rtol=0, atol=0)

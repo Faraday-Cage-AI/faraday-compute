@@ -31,8 +31,8 @@ from .workflow_training import (
 )
 
 
-def train(config: dict) -> dict:
-    require_local_compute()
+def verify_training_inputs(config: dict, *, recovery=None):
+    """Validate the run binding and base snapshot without loading an ML runtime."""
     if config.get("method") not in ("sft", "sft_env", "dpo", "reward", "grpo", "grpo_env"):
         raise ValueError("Training method must be sft, sft_env, dpo, reward, grpo or grpo_env")
     recipe = config.get("order_balance")
@@ -48,12 +48,23 @@ def train(config: dict) -> dict:
             raise ValueError(
                 "Training configuration does not match its authorized artifact binding"
             )
+    if recovery is not None:
+        from .training_recovery import validate
+
+        validate(recovery, binding, Path(config["output_path"]))
     # Verify pinned inputs before importing the training runtime or allocating model memory.
     model_snapshot = (
         inspect_model(Path(config["base_model_path"]), config["base_model_sha256"])
         if config.get("base_model_sha256")
         else None
     )
+    return binding, model_snapshot
+
+
+def train(config: dict, *, recovery=None) -> dict:
+    require_local_compute()
+    binding, model_snapshot = verify_training_inputs(config, recovery=recovery)
+    recipe = config.get("order_balance")
     for key, value in {
         "HF_HUB_OFFLINE": "1",
         "HF_DATASETS_OFFLINE": "1",
@@ -243,6 +254,15 @@ def train(config: dict) -> dict:
         bf16=torch.cuda.is_available() and torch.cuda.is_bf16_supported(),
         use_cpu=not torch.cuda.is_available(),
     )
+    if recovery is not None:
+        recovery.directory.mkdir(mode=0o700, exist_ok=False)
+        common.update(
+            output_dir=str(recovery.directory),
+            save_strategy="steps",
+            save_steps=recovery.every_steps,
+            save_total_limit=2,
+            save_only_model=False,
+        )
     adapter = LoraConfig(
         r=config["lora_rank"],
         lora_alpha=config["lora_rank"] * 2,
@@ -359,7 +379,12 @@ def train(config: dict) -> dict:
         )
     if not managed_workflow:
         trainer.add_callback(trainer_callback(MetricsWriter(output, config, binding)))
-        result = trainer.train()
+        if recovery is not None:
+            from .training_recovery import train_with_recovery
+
+            result = train_with_recovery(trainer, binding, recovery)
+        else:
+            result = trainer.train()
     if result.global_step < 1 or not math.isfinite(result.training_loss):
         raise ValueError("Training produced no valid optimization result; no model exported")
     if method == "grpo_env" and not managed_workflow and trainer.chat_template is not None:
