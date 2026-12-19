@@ -1,6 +1,7 @@
 """Freeze AWS create requests and independent cleanup before paid dispatch."""
 
 import json
+import re
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -30,7 +31,41 @@ def instance_order(aws, run, stage):
     return sorted(allowed, key=lambda name: Decimal(rates[name]))
 
 
+def check_run(backend, run):
+    if (
+        run.get("tenant") != backend.runs.profile.tenant
+        or run.get("tenant") != backend.runs.settings.tenant
+        or not re.fullmatch(r"[0-9a-f]{32}", run.get("id", ""))
+    ):
+        raise Conflict("AWS run is outside this workspace")
+
+
+def check_receipt(identifier, role, receipt):
+    if (
+        role not in ("training", "candidate")
+        or receipt.get("run_id") != identifier
+        or receipt.get("role") != role
+    ):
+        raise Conflict("AWS receipt is outside this run")
+
+
+def check_resource(backend, receipt):
+    """Match the exact durable intent before uploading, polling or deleting anything."""
+    identifier, role, kind = receipt["run_id"], receipt["role"], receipt["kind"]
+    check_receipt(identifier, role, receipt)
+    try:
+        with backend.runs.store.connection() as db:
+            db.execute("BEGIN")
+            operation = backend.runs.journal.operation(db, identifier, f"{role}/{kind}")
+    except KeyError:
+        raise Conflict("AWS operation is outside this workspace") from None
+    contract = {k: v for k, v in receipt.items() if k not in {"uid", "uncertain"}}
+    if not operation or contract != operation["contract"]:
+        raise Conflict("AWS operation differs from its approved contract")
+
+
 def job_name(backend, run, role):
+    check_run(backend, run)
     suffix = "t" if role == "training" else "s"
     return f"{backend.aws.prefix}-{run['id']}-{suffix}"
 

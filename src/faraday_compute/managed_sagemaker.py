@@ -9,7 +9,14 @@ import botocore.session
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError, ParamValidationError
 
-from .managed_sagemaker_contracts import job_name, schedule, serving_contracts, training_contracts
+from .managed_sagemaker_contracts import (
+    check_receipt,
+    check_resource,
+    job_name,
+    schedule,
+    serving_contracts,
+    training_contracts,
+)
 from .managed_sagemaker_models import L4_TYPES
 from .managed_sagemaker_storage import SageMakerStorage
 from .managed_wait import PlacementMismatch, ProviderWait, ShutdownGuardLost
@@ -198,6 +205,7 @@ class SageMakerBackend:
         raise Conflict("Unknown managed AWS resource")
 
     def read(self, contract):
+        check_resource(self, contract)
         client, resource, arguments, _ = self.resource(contract)
         try:
             return getattr(client, ("get_" if resource == "schedule" else "describe_") + resource)(
@@ -296,6 +304,8 @@ class SageMakerBackend:
         self._guard_checks[identifier] = time.monotonic()
 
     def ensure(self, contract, *, allow_create, uid=None):
+        if contract["kind"] in {"Inputs", "Archive"}:
+            check_resource(self, contract)
         if contract["kind"] == "Inputs":
             if uid == sha(encode(contract)):
                 return {
@@ -365,6 +375,7 @@ class SageMakerBackend:
         return self.owned(contract, current)
 
     def observe(self, identifier, role, receipt):
+        check_receipt(identifier, role, receipt)
         current = self.read(receipt)
         if current is None:
             return {"phase": "absent"}
@@ -422,6 +433,7 @@ class SageMakerBackend:
         }
 
     def discover(self, contract, identifier, role):
+        check_receipt(identifier, role, contract)
         if contract["kind"] in {"Inputs", "Archive"}:
             return contract
         current = self.read(contract)
@@ -432,6 +444,7 @@ class SageMakerBackend:
         return {**contract, "uncertain": True} if contract["kind"] == "Job" else None
 
     def remove(self, identifier, role, receipt):
+        check_receipt(identifier, role, receipt)
         if role == "candidate":
             self._guard_checks.pop(identifier, None)
         if receipt["kind"] in {"Inputs", "Archive"}:

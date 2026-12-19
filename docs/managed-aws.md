@@ -874,8 +874,18 @@ identity credentials. Personal SSO and static keys are rejected for provisioning
 `managed_sagemaker_policy.policies(profile)` produces separate scoped workload,
 execution and cleanup documents plus service trust documents. It installs nothing.
 The workload receives no role-management permissions; `iam:PassRole` is limited to
-those two service roles. Install the policies before deployment and verify stable
-read access before accepting runs.
+those two service roles. Keep workload, execution and cleanup roles distinct.
+Use a dedicated resource prefix and roles per workspace. Limit S3 listings to the
+tenant path including its trailing slash. A bare prefix can match a sibling name.
+Permit ownership tags only when creating resources. Require the workspace tag on
+invocation, deletion and stop requests, including the independent cleanup role.
+
+Before installing revised policies, verify the tenant tag on running resources.
+Test reads, writes and listings with two synthetic workspaces whose names share a
+prefix. Verify both positive access and explicit access failures. Check that the
+scheduled role can stop its own tagged job. Policy generation changes no live
+permissions. Each AWS operation also needs its original workspace journal entry
+before staging, status polling or shutdown.
 
 Build `deploy/sagemaker-training.Dockerfile` and `deploy/sagemaker.Dockerfile` on the
 same reviewed training runtime. The training entrypoint verifies its configuration
