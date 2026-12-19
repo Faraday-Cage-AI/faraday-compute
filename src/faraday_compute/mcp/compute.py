@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 import httpx
@@ -99,6 +100,57 @@ def schema(op, name, model):
     return result
 
 
+def customer_preflight(catalog, cap):
+    """Report managed GPU blockers before an upload. No quote or authority to launch."""
+    compute = catalog.get("compute") or {}
+    allowance = catalog.get("compute_allowance") or {}
+    inference = catalog.get("inference_allowance") or {}
+    if not all(isinstance(row, dict) for row in (compute, allowance, inference)):
+        raise ValueError("Invalid capacity record")
+    active = allowance.get("active_runs")
+    limit = allowance.get("max_active_runs")
+    try:
+        available = Decimal(str(allowance.get("available_usd", "0")))
+    except InvalidOperation:
+        available = Decimal(0)
+    blocked = []
+    if catalog.get("available") is not True:
+        blocked.append("managed_worker_unavailable")
+    if (
+        catalog.get("execution") not in {"aws-sagemaker", "kubernetes"}
+        or catalog.get("synthetic_only") is not False
+        or catalog.get("customer_uploads") is not True
+    ):
+        blocked.append("customer_data_unavailable")
+    if (
+        compute.get("device") != "gpu"
+        or type(compute.get("gpu_count")) is not int
+        or compute["gpu_count"] < 1
+    ):
+        blocked.append("no_gpu_profile")
+    if cap is None or cap <= 0:
+        blocked.append("starts_disabled")
+    if not available.is_finite() or available <= 0:
+        blocked.append("no_compute_allowance")
+    if (
+        type(active) is not int
+        or type(limit) is not int
+        or not 0 <= active < limit
+        or allowance.get("history_full") is not False
+    ):
+        blocked.append("no_run_slot")
+    remaining = inference.get("remaining_requests")
+    serving = inference.get("enabled") is True and type(remaining) is int and remaining > 0
+    idle = catalog.get("idle_limit_seconds")
+    return dict(
+        blockers=blocked,
+        ready_for_training_quote=not blocked,
+        inference_allowance_available=serving,
+        idle_limit_seconds=idle if type(idle) is int and idle > 0 else None,
+        approval_required=True,
+    )
+
+
 async def describe(op):
     base = {
         "compute_target": op.target,
@@ -131,6 +183,7 @@ async def describe(op):
                 "connected": True,
                 "training_available": catalog["available"] is True or bool(local),
                 "managed_training_available": catalog["available"] is True,
+                "customer_preflight": customer_preflight(catalog, op.max_hold),
                 **local,
                 **fields(
                     catalog,
@@ -145,6 +198,7 @@ async def describe(op):
 
 async def list_compute_targets(op, args):
     """List approved destinations, training methods and placement options. No model calls.
+    Check customer_preflight before a customer upload. A successful check still requires a quote.
     Choose one compute_target for each workflow. Discovery never copies data.
     Connection and catalog checks do not guarantee capacity.
     """

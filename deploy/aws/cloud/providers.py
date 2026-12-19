@@ -241,21 +241,29 @@ def inspect(job, stop=False):
             return "stopping"
         return state
     if provider == "modal":
-        data = post(
-            job["host"],
-            "/",
-            modal_headers(job["host"]),
-            dict(action="stop" if stop else "status", job_id=job["job_id"], id=handle),
-        )
-        if data["id"] != handle or data["state"] not in (
-            "running",
-            "stopping",
-            "completed",
-            "stopped",
-            "failed",
-        ):
-            raise ValueError("Unexpected Modal status")
-        return data["state"]
+        headers = modal_headers(job["host"])
+
+        def check(action):
+            data = post(
+                job["host"],
+                "/",
+                headers,
+                dict(action=action, job_id=job["job_id"], id=handle),
+            )
+            if data["id"] != handle or data["state"] not in (
+                "running",
+                "stopping",
+                "completed",
+                "stopped",
+                "failed",
+            ):
+                raise ValueError("Unexpected Modal status")
+            return data["state"]
+
+        # A lost stop acknowledgment is ambiguous. Observe the original call before
+        # sending another stop. A stop acknowledgment alone is never a release.
+        current = check("status")
+        return check("stop") if stop and current == "running" else current
     if provider != "shadeform":
         raise ValueError("Invalid provider")
     path = "/v1/instances/" + handle

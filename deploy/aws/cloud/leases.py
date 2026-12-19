@@ -1,7 +1,6 @@
 """Expire warm workers even with no new traffic. Provider hard limits still apply."""
 
 import threading
-import time
 
 from . import live
 
@@ -35,13 +34,13 @@ class Leases:
         self.drain = drain_s
         self.released = set()
         self.workers = []
+        self.done = threading.Event()
 
     def retire(self, name, reason="Withdrawn"):
         with self.pool.ready:
             if name not in self.release:
                 raise ValueError("Unknown provider")
-            self.pool.failures.setdefault(name, reason)
-            self.pool.ready.notify_all()
+            self._retire_locked(name, reason)
 
     def _monitor(self, name):
         pool = self.pool
@@ -49,18 +48,18 @@ class Leases:
             while name not in pool.failures:
                 now = pool.clock()
                 if now >= self.deadline:
-                    self.retire_locked(name, "Expired")
+                    self._retire_locked(name, "Expired")
                     break
                 until = self.deadline
                 if name not in pool.busy:
                     until = min(until, pool.last_used[name] + self.idle)
                     if now >= until:
-                        self.retire_locked(name, "Idle")
+                        self._retire_locked(name, "Idle")
                         break
                 pool.ready.wait(until - now)
         # A provider outage must not prevent cleanup or inference on any peer.
         delay = self.retry
-        while True:
+        while not self.done.is_set():
             try:
                 if self.release[name]() is True:
                     with pool.ready:
@@ -70,10 +69,10 @@ class Leases:
             except Exception:
                 # Never log provider responses or infer release from an exception.
                 pass
-            time.sleep(delay)
+            self.done.wait(delay)
             delay = min(30, delay * 2)
 
-    def retire_locked(self, name, reason):
+    def _retire_locked(self, name, reason):
         self.pool.failures.setdefault(name, reason)
         self.pool.ready.notify_all()
 
@@ -93,4 +92,5 @@ class Leases:
             if not self.pool.ready.wait_for(
                 lambda: len(self.released) == len(self.release), self.drain
             ):
+                self.done.set()
                 raise ReleasePending("Check allocation status before another launch")

@@ -68,9 +68,18 @@ def verify_step(part, parent, provider, pos, fixture, *, recipe=ck.RECIPE):
         or any(not math.isfinite(v) or v < 0 for v in part["losses"])
     ):
         raise ValueError("Training lineage mismatch")
-    ck.unpack(
+    payload = ck.unpack(
         part["checkpoint"], adapter=replica.ADAPTER, fixture=fixture, step=n + stride, recipe=recipe
     )
+
+    # This fixed Qwen3-4B recipe writes each FP32 projection followed by
+    # its two Adam moments. Bind the reported update to the saved tensors.
+    a, b = 8 * 2560 * 4, 8 * 1024 * 4
+    if (
+        len(payload) != 3 * (a + b)
+        or ck.digest(payload[:a] + payload[3 * a : 3 * a + b]) != part["after"]
+    ):
+        raise ValueError("Checkpoint weights disagree with the reported update")
 
 
 def run(send, train, destroy, persist, reload, progress, *, seconds=45):

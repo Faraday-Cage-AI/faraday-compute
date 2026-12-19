@@ -10,6 +10,7 @@ import select
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -28,7 +29,15 @@ from botocore.exceptions import (
 )
 
 from deploy.aws.cloud import controller, live
-from deploy.qualification import continuation, interrupted, outage, traffic, verify
+from deploy.qualification import (
+    blackout,
+    continuation,
+    interrupted,
+    outage,
+    replica,
+    traffic,
+    verify,
+)
 
 HERE = Path(__file__).parent
 
@@ -504,6 +513,71 @@ def retire_endpoint(detail, delete, summary):
     summary["aws_deleted"] = False
 
 
+def provider_blackout(send, cuts, progress):
+    """Partition both lanes at the isolated coordinator. Never change provider networking."""
+    _, truth = outage.identity()
+    policy = live.Requirements(
+        replica.ADAPTER, replica.FIXTURE, 16, 96, 90, 3, 1000, synthetic=True
+    )
+    rows = []
+    for name, rate in outage.RATES.items():
+        row, _ = traffic.calibrate(name, send, truth, rate, outage.OVERHEAD)
+        rows.append(row)
+        progress("calibrated", provider=name, correct=row.correct, p95=row.p95_ms)
+    pool = live.ConcurrentPool(policy, rows, limit=4)
+    ranking = [row.provider for row in pool.rank()]
+    blocked = {p: threading.Event() for p in cuts}
+
+    def isolate(p):
+        blocked[p].set()
+
+    def exchange(p, key, unit, remaining):
+        if blocked[p].is_set():
+            raise live.Unavailable
+        reply = send(p, key, unit, remaining)
+        if blocked[p].is_set():
+            raise live.Unavailable
+        return reply
+
+    def release(p):
+        if blocked[p].is_set():
+            raise live.Unavailable
+        return cuts[p]()
+
+    progress("blackout", providers=ranking)
+    report = blackout.run(
+        pool,
+        exchange,
+        traffic.valid,
+        {p: lambda p=p: release(p) for p in cuts},
+        isolate,
+        lambda p: blocked[p].clear(),
+        seconds=60,
+        clients=4,
+        attempt_s=3,
+        ttl=12,
+        drain_s=200,
+    )
+    if report["retried"] != 2 or report["released"] != sorted(cuts):
+        raise RuntimeError("Missing failover or shutdown confirmation")
+    return dict(
+        report,
+        ranking=ranking,
+        kind="coordinator_partition",
+        synthetic_only=True,
+        calibration=[
+            dict(
+                provider=r.provider,
+                sku=r.device,
+                correct=r.correct,
+                unsafe=r.unsafe,
+                p95_ms=r.p95_ms,
+            )
+            for r in rows
+        ],
+    )
+
+
 def exercise(folder, plan, secret, progress, write):
     """The caller already holds the full ceiling and a unique, conditional run claim."""
     name = plan["name"]
@@ -512,7 +586,11 @@ def exercise(folder, plan, secret, progress, write):
         progress("dependencies")
         setup = prepare_modal(folder, secret("modal-datta-deploy"))
         key = secret("shadeform")["key"]
-        cuts = {} if plan.get("exercise") in ("allocation-loss", "training-loss") else None
+        cuts = (
+            {}
+            if plan.get("exercise") in ("allocation-loss", "training-loss", "provider-blackout")
+            else None
+        )
         with ExitStack() as stack:
             progress("armed")
             ready = stack.enter_context(endpoint(name, plan["guard"], summary, progress, cuts))
@@ -554,7 +632,13 @@ def exercise(folder, plan, secret, progress, write):
             def kill(provider):
                 return call(provider, {"drill": "terminate"}, 20)
 
-            if cuts is None:
+            if plan.get("exercise") == "provider-blackout":
+                record = provider_blackout(send, cuts, progress)
+                write("blackout.json", record)
+                summary.update(
+                    result=record, ranking=record["ranking"], faults=record["blocked_cleanup"]
+                )
+            elif cuts is None:
                 record = traffic.run(send, kill, outage.RATES, progress)
                 write("traffic.json", record)
                 summary["result"] = traffic.verify(record)

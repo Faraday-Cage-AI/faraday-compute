@@ -363,6 +363,31 @@ timeout 930 python3 shade_node.py > job.log 2>&1
     return base64.b64encode(content.encode()).decode()
 
 
+def release_shade(find, delete, iid, name):
+    """Retry reads through a management outage. Never delete a different rental."""
+    until = time.monotonic() + 150
+    requested = False
+    while time.monotonic() < until:
+        try:
+            rows = find()
+        except (OSError, ValueError, http.client.HTTPException):
+            time.sleep(5)
+            continue
+        if not rows:
+            return
+        if len(rows) != 1 or rows[0].get("id") != iid or rows[0].get("name") != name:
+            raise RuntimeError("Unexpected Shadeform identity")
+        if not requested and rows[0].get("status") not in ("deleting", "deleted"):
+            try:
+                delete()
+                requested = True
+            except (OSError, ValueError, http.client.HTTPException):
+                # Check the exact rental again before any subsequent stop.
+                pass
+        time.sleep(5)
+    raise RuntimeError("Shadeform shutdown unconfirmed")
+
+
 def shade_run(dispatch):
     key = dispatch.credential()["key"]
     route = dispatch.route
@@ -452,17 +477,7 @@ def shade_run(dispatch):
             dispatch.status(label)
             time.sleep(8)
     finally:
-        try:
-            shade(base + "/delete", key, {})
-        except Exception:
-            if find():
-                raise
-        for _ in range(30):
-            if not find():
-                break
-            time.sleep(5)
-        else:
-            raise RuntimeError("Deletion unconfirmed")
+        release_shade(find, lambda: shade(base + "/delete", key, {}), iid, name)
     if cancelled:
         raise Cancelled
     if not data or cost is None:

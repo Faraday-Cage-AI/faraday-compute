@@ -1046,3 +1046,21 @@ def test_cancel_cannot_lose_late_create_handle(env, monkeypatch):
     monkeypatch.setattr(env.p, "inspect", inspect)
     env.call("sweep")
     assert seen == [("original", True)]
+
+
+def test_modal_probe_after_lost_stop(env, monkeypatch):
+    monkeypatch.setattr(env.p, "modal_headers", lambda host: {})
+    calls = []
+
+    def post(host, path, headers, body):
+        calls.append(body["action"])
+        if body["action"] == "stop":
+            raise TimeoutError
+        return dict(id="fc-test", state="running" if len(calls) == 1 else "stopped")
+
+    monkeypatch.setattr(env.p, "post", post)
+    job = dict(job_id="batch", handle="fc-test", provider="modal", host=HOST)
+    with pytest.raises(TimeoutError):
+        env.p.inspect(job, stop=True)
+    assert env.p.inspect(job, stop=True) == "stopped"
+    assert calls == ["status", "stop", "status"]
