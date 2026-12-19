@@ -1,6 +1,6 @@
 // A Harbor task describes an environment. Only derive questions that can be
 // answered from the visible order brief and (for audits) proposed quantities.
-import { hashGroup } from "./upload.ts";
+import { hashGroup, type ParsedUpload } from "./upload.ts";
 
 export type ErpTask = {
     id: number;
@@ -188,4 +188,19 @@ export function exerciseRows(tasks: ErpTask[], exercise: Exercise) {
             };
         },
     );
+}
+
+// The 1 MiB file reader protects raw tables. These already-validated records
+// have independent limits on the archive, task count and each task field.
+export function projectExercises(
+    tasks: ErpTask[],
+    mode: Exercise,
+): ParsedUpload {
+    return {
+        columns: ["group", "prompt", "answer"],
+        inputs: exerciseRows(tasks, mode).map((data, i) => ({
+            row: i + 1,
+            data,
+        })),
+    };
 }

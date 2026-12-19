@@ -19,7 +19,7 @@
     } from "./synthetic.ts";
     import ErpReview from "./erp-review.svelte";
     import {
-        exerciseRows,
+        projectExercises,
         type Exercise,
         type ErpDataset,
     } from "./erp-bench.ts";
@@ -467,7 +467,7 @@
         }
     }
     function load(
-        content: string,
+        content: string | ParsedUpload,
         file: string,
         practice = false,
         recipe?: Recipe | PracticeRecipe,
@@ -512,7 +512,10 @@
                   ? "practice-reviewer"
                   : "");
         try {
-            const next = parseUpload(content, file);
+            const next =
+                typeof content === "string"
+                    ? parseUpload(content, file)
+                    : content;
             mapping = suggest(next.columns);
             if (practice && file === "stock.csv") {
                 name = "stock-decisions";
@@ -543,7 +546,7 @@
     }
     function projectTasks(data: ErpDataset, mode: Exercise) {
         const file = mode === "orders" ? "erp-orders" : "erp-plan-audit";
-        load(JSON.stringify(exerciseRows(data.tasks, mode)), file + ".json");
+        load(projectExercises(data.tasks, mode), file);
         if (!parsed) return;
         erp = data;
         exercise = mode;
@@ -680,6 +683,16 @@
                 heading?.focus();
                 return;
             }
+            const body = JSON.stringify(
+                evalOnly
+                    ? { ...payload, approve_retained_copy: true }
+                    : payload,
+            );
+            if (new TextEncoder().encode(body).length > 2 * 1024 * 1024) {
+                problem =
+                    "Reviewed rows exceed 2 MiB. Exclude some rows before saving. Nothing was sent.";
+                return;
+            }
             const result = await studio.api<{
                 dataset: DataArtifact;
                 evaluation?: EvalCheck;
@@ -688,11 +701,7 @@
                 {
                     method: "POST",
                     timeoutMs: 90000,
-                    body: JSON.stringify(
-                        evalOnly
-                            ? { ...payload, approve_retained_copy: true }
-                            : payload,
-                    ),
+                    body,
                 },
             );
             if (studio.epoch !== epoch) return;

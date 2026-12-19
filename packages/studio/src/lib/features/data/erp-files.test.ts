@@ -4,7 +4,7 @@ import {
     TextReader,
     ZipWriter,
 } from "@zip.js/zip.js/index-native.js";
-import { exerciseRows, identifyTasks } from "./erp-bench.ts";
+import { exerciseRows, identifyTasks, projectExercises } from "./erp-bench.ts";
 import { readErpDataset } from "./erp-files.ts";
 import { cleanUpload, parseUpload, projectRows, suggest } from "./upload.ts";
 
@@ -208,4 +208,23 @@ it("rejects oversized compressed data and ignores unrelated large scripts", asyn
             expect((await readErpDataset(archive)).tasks).toHaveLength(1);
         else await expect(readErpDataset(archive)).rejects.toThrow("160 KiB");
     }
+});
+
+it("reviews larger validated task projections without lifting the raw-file cap", async () => {
+    const { tasks } = await readErpDataset(task());
+    const rows = Array.from({ length: 400 }, (_, id) => ({
+        ...tasks[0],
+        id,
+        pattern: "pattern_" + (id % 10),
+        instruction: "A".repeat(2700) + brief,
+    }));
+    const view = projectExercises(rows, "audit");
+    const raw = JSON.stringify(view.inputs.map((item) => item.data));
+    expect(() => parseUpload(raw, "table.json")).toThrow("1 MiB");
+    const review = cleanUpload(view, suggest(view.columns), new Set())!;
+    expect(review.rows).toHaveLength(400);
+    expect(
+        new TextEncoder().encode(JSON.stringify(await projectRows(review.rows)))
+            .length,
+    ).toBeLessThan(2 * 1024 * 1024);
 });
