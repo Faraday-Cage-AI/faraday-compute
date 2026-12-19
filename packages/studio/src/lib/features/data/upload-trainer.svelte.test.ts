@@ -114,7 +114,8 @@ function show(
             url ===
             "/v1/data/datasets/" + dataset.id + "/training-variants/preview"
         ) {
-            const { recipe } = JSON.parse(String(options.body));
+            const { recipe: requested } = JSON.parse(String(options.body));
+            const recipe = requested === "auto" ? "format-v1" : requested;
             return h.response(200, {
                 dataset: dataset.id,
                 recipe,
@@ -623,6 +624,7 @@ it("reviews generated inputs and replaces the original quote before launch", asy
         "/v1/data/datasets/" + "f".repeat(64) + "/eval-check",
         "/v1/managed-runs/prepare?include_blocked=true",
     ]);
+    expect(JSON.parse(String(posts[3].options.body)).recipe).toBe("auto");
     expect(JSON.parse(String(posts[4].options.body))).toEqual({
         selected: ["e".repeat(64)],
         recipe: "format-v1",
@@ -1009,4 +1011,75 @@ it("shows the plan at capacity and requires a separate start after rechecking", 
             "X-Faraday-Workflow-SHA256",
         ),
     ).toBe(plan.version_sha256);
+});
+
+it("lets a model suggest unfamiliar fields from counts and checks the projection before upload", async () => {
+    const { h } = show();
+    h.studio.endpoints = [
+        endpoint(
+            "field-planner",
+            {},
+            {
+                enabled: true,
+                digest: "c".repeat(64),
+                budget: {
+                    can_dispatch: true,
+                    digest: "b".repeat(64),
+                    config: { reserve_per_request_usd: "0.01" },
+                },
+            },
+        ),
+    ];
+    vi.spyOn(h.studio, "refreshWorkspace").mockResolvedValue(undefined);
+    const original = h.route!;
+    h.route = async (url, options) => {
+        if (url === "/v1/data/column-plan") {
+            const sent = JSON.parse(String(options.body));
+            return h.response(200, {
+                request_id: sent.request_id,
+                model_requests: 1,
+                mapping: {
+                    group: "Lot",
+                    prompt: "Product",
+                    answer: "Disposition",
+                },
+                extras: ["OnHand", "Demand"],
+            });
+        }
+        return original(url, options);
+    };
+    const file = [
+        "Lot,Product,OnHand,Demand,Disposition,password",
+        "5681,private-widget,60,58,ship,private-canary",
+        "5682,private-mount,70,78,hold,private-canary",
+        "5683,private-panel,80,80,ship,private-canary",
+        "5683,private-panel,80,80,ship,private-canary",
+    ].join("\n");
+    await page.getByLabelText(/CSV, TSV/).upload(new File([file], "raw.csv"));
+    await page.getByText("Suggest columns with a model").click();
+    await page
+        .getByLabelText("Column suggestion model")
+        .selectOptions("field-planner");
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await button("Suggest fields · 1 request").click();
+    await expect.element(page.getByText(/3 usable · 1 excluded/)).toBeVisible();
+    const requests = writesOf(h.calls);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].path).toBe("/v1/data/column-plan");
+    const serialized = String(requests[0].options.body);
+    expect(serialized).not.toMatch(/private|ship|hold|5681|raw.csv|password/);
+    expect(JSON.parse(serialized)).toMatchObject({
+        approve_one_request: true,
+        columns: [
+            { name: "Lot", present: 4, distinct: 3 },
+            { name: "Product" },
+            { name: "OnHand" },
+            { name: "Demand" },
+            { name: "Disposition" },
+        ],
+    });
+    await button("Use suggested fields").click();
+    await expect.element(page.getByText("3 ready")).toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(1);
+    await expect.element(button("Save and check evals")).toBeDisabled();
 });

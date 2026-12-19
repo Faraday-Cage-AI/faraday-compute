@@ -389,15 +389,22 @@ def test_checkpoint_filters_search_source_and_digests_before_paging(managed, out
         ("evaluation", "failed"),
     ):
         assert not inventory.list(filters=ModelFilters(**{key: value}))["items"]
-    for gate, expected in [(False, "failed"), (None, "unscored"), (1, "unscored")]:
+    for gate, expected in [
+        (False, "failed"),
+        (None, "unscored"),
+        (1, "unscored"),
+        ("false", "unscored"),
+    ]:
         with runs.store.connection() as db:
             current = runs.journal.get(second, db)
             runs.journal.save(
                 db, current, result={"evaluation": None if gate is None else {"gate_passed": gate}}
             )
-        assert [
-            m["id"] for m in inventory.list(filters=ModelFilters(evaluation=expected))["items"]
-        ] == [second]
+        matches = inventory.list(filters=ModelFilters(evaluation=expected))["items"]
+        assert [item["id"] for item in matches] == [second]
+        assert (matches[0]["evaluation"] or {}).get("gate_passed") is (
+            False if expected == "failed" else None
+        )
         older_page = inventory.list(filters=passed, limit=1)
         assert [m["id"] for m in older_page["items"]] == [first]
         assert older_page["next_cursor"] is None

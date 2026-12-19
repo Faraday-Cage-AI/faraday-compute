@@ -173,6 +173,13 @@ class ModelInventory:
         except OSError:
             pass
         training = run["result"].get("training", {})
+        evaluation = run["result"].get("evaluation")
+        # Match the SQL gate exactly, even for untyped historical records.
+        if isinstance(evaluation, dict):
+            if not isinstance(evaluation.get("gate_passed"), bool):
+                evaluation = {k: v for k, v in evaluation.items() if k != "gate_passed"}
+        else:
+            evaluation = None
         session_id = active_session(db, run)
         active = self.runs.journal.get(session_id, db) if session_id else run
         if session_id and (
@@ -199,7 +206,7 @@ class ModelInventory:
             },
             "source": {key: run["source"][key] for key in ("id", "kind", "name", "evidence_kind")},
             "access": access,
-            "evaluation": run["result"].get("evaluation"),
+            "evaluation": evaluation,
             "original_startup_ms": run["result"].get("endpoint_startup_ms"),
             "serving": self.serving(db, active, access["allowed"]),
             **({"serving_session": session_id} if session_id else {}),

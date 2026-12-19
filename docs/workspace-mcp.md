@@ -84,7 +84,7 @@ the run again. Closing Studio stops the link and can interrupt a running trial.
    that its fixed, owner-controlled launcher is installed and executable.
 3. Copy **Ask your agent** to check the selected dataset. The prompt includes
    the dataset ID and workspace, with no row text. For a new dataset, call
-   `list_compute_targets` and `next_step` or start with `preview_paste`.
+   `list_compute_targets` and `next_step` or start with `inspect_data` for an approved export.
 4. Check `local_lora_status` and `quote_local_lora` for the saved dataset.
    Review any replacement and the exact training recipe before starting.
    After training, check `active_model` before predicting, grading or switching.
@@ -105,8 +105,9 @@ use a shorter private directory when setting up a new installation.
 
 ### Preview a messy file
 
-Use `preview_paste` with `clean: true` and explicit column names for an
-approved, sanitized CSV, TSV, JSON or JSONL export. The default is strict.
+Use [`inspect_data`](#prepare-an-export-with-an-agent) to check an approved,
+sanitized CSV, TSV, JSON or JSONL export. Call `preview_paste` with `clean: true`
+and override any ambiguous column names. The default is strict.
 For example, map `group_column` to `group` if that is your group header.
 The optional cleanup mode skips incomplete records and keeps the first of
 identical examples. If a normalized prompt has different answers, rejected
@@ -547,6 +548,54 @@ The client offers to stop the session. If interrupted, check the printed run ID 
 Studio and stop it there. Quitting the client leaves the operator in control of the lease.
 Use a single frozen test comparison to report quality on unseen cases.
 
+
+## Prepare an export with an agent
+
+Try this request with a sanitized sample in a trusted client.
+
+> Inspect the export. Group related records, identify the input and reviewed
+> answer, and show me excluded rows and the training method. Stop if there is
+> no reliable answer. Wait for approval before saving. Then preview ten
+> training examples and show me what changed.
+
+Call `inspect_data` with the following synthetic sample. The MCP client receives
+the paste. The tool returns column names and counts, a proposed mapping where
+possible, and no cell values. The operator receives no rows during this step.
+
+```json
+{
+  "evidence_kind": "synthetic",
+  "content": "Case ID;Question;Approved Answer\nA;Route a broken unit;repair\nB;Request a quote;sales\nC;Check delivery;support\nC;Check delivery;support"
+}
+```
+
+Pass the same arguments with `clean: true` to `preview_paste`. This sample
+keeps three answers, reports duplicate record 4 and suggests SFT. Review the
+mapping and excluded records. For unfamiliar fields, set `group_column`,
+`prompt_column`, `answer_column` and any `extra_columns` known at prediction
+time. Use `independent_questions: true` only for unrelated examples without a
+group identifier. Never use a unique row ID to split related conversations.
+
+- One answer per input suggests SFT. Omitting `rejected_column` in cleanup
+  mode detects preference pairs. DPO needs three usable groups and is suggested
+  when at least half the usable answers have pairs. Set `rejected_column` to a
+  specific field to require pairs, or to `null` to use answers only.
+- Text chat exports can use `messages`, or paired `chosen` and `rejected`
+  conversations with identical context. The final assistant message is the
+  answer. Review tool calls as traces. Use transcripts, captions or OCR text
+  for media. This workflow trains on text.
+- Check `training_catalog` before `quote_training` with `method: "auto"`.
+  Human review of pairs for reward training requires separate confirmation.
+  A recommendation never launches a job.
+
+In the full workspace MCP, after [review and save](#preview-review-and-save),
+call `preview_training_variants` with the saved SFT `dataset_id`, `recipe: "auto"`
+and `limit: 10` (1–20). Allow `include_customer_examples: true` only on a client
+approved to see those inputs and labels. Inspect each original and proposed
+answer. After approval, pass the returned `preview_id`, `selected` candidate
+IDs, `approved_by` and `approved_for_training: true` to `save_training_variants`.
+This creates a new dataset and verifies both development and test file hashes.
+Use the new ID when quoting training. Keep the original for comparison.
 
 ## Preview, review and save
 

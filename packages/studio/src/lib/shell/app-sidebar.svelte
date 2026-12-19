@@ -15,7 +15,7 @@
     import type { PageId } from "#lib/state/types.ts";
     import { cn } from "#lib/utils.js";
     import { focusMain } from "./focus.ts";
-    import { pageIcons } from "./page-icons.ts";
+    import PageIcon from "./page-icon.svelte";
 
     let { onsignout }: { onsignout: () => void } = $props();
 
@@ -68,13 +68,12 @@
 
 {#snippet menu(section: (typeof sections)[number])}
     <nav aria-label={section.navigation}>
-        <Sidebar.Menu class="gap-1">
+        <Sidebar.Menu class="gap-0.5">
             {#each pages.filter((item) => item.section === section.id) as item (item.id)}
-                {@const Icon = pageIcons[item.id]}
                 {@const count = counts[item.id]}
                 <Sidebar.MenuItem data-page={item.id}>
                     <Sidebar.MenuButton
-                        class="h-12 gap-3 rounded-lg px-3 text-[1rem] md:h-10 data-active:text-foreground [&_svg]:size-[1.15rem] [&_svg]:stroke-[1.65] data-active:[&_svg]:text-primary"
+                        class="h-13 gap-3 rounded-md px-3 text-base md:h-9.5 md:text-[.96rem] data-active:text-foreground [&_svg]:size-[1.2rem] data-active:[&_svg]:text-primary"
                         isActive={item.id === current?.id}
                         tooltipContent={item.label}
                     >
@@ -87,7 +86,7 @@
                                     ? "page"
                                     : undefined}
                             >
-                                <Icon />
+                                <PageIcon name={item.id} />
                                 <span>{item.label}</span>
                             </a>
                         {/snippet}
@@ -110,13 +109,12 @@
 {/snippet}
 
 <Sidebar.Root
-    variant="floating"
-    class="md:p-3 md:pr-1 md:**:data-[slot=sidebar-inner]:rounded-2xl md:**:data-[slot=sidebar-inner]:shadow-none"
+    variant="sidebar"
     collapsible="icon"
     onMobileCloseAutoFocus={sheetClosed}
 >
     <Sidebar.Header
-        class="flex-row items-center gap-1 p-3 pr-2 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:px-1"
+        class="min-h-14 flex-row items-center gap-1 border-b border-border/70 p-2 pl-4 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:px-1"
     >
         <a
             href={resolve("/(app)")}
@@ -166,12 +164,14 @@
         {/if}
     </Sidebar.Header>
 
-    <Sidebar.Content>
+    <Sidebar.Content
+        class="gap-3 pt-2 group-data-[collapsible=icon]:overflow-y-auto"
+    >
         {#each sections.filter((section) => section.id !== "resources") as section (section.id)}
-            <Sidebar.Group class="py-1.5">
+            <Sidebar.Group class="py-0.5">
                 {#if section.label}
                     <Sidebar.GroupLabel
-                        class="mb-1 px-3 text-[.84rem] font-medium text-muted-foreground group-data-[collapsible=icon]:mb-0"
+                        class="mb-0.5 px-3 text-xs font-medium text-muted-foreground group-data-[collapsible=icon]:mb-0"
                     >
                         {section.label}
                     </Sidebar.GroupLabel>

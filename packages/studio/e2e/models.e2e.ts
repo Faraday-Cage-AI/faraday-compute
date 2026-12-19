@@ -24,6 +24,37 @@ test("the models page explains an empty inventory and offers search", async ({
             .getByRole("link", { name: "Inference" }),
     ).toHaveAttribute("href", "/studio/inference");
 
+    // Centre the stack in its frame even after its entrance animation.
+    const drawing = page.locator('svg[data-field="model"]');
+    await expect(drawing).toHaveAttribute("aria-hidden", "true");
+    expect(
+        await drawing.evaluate(async (svg) => {
+            await Promise.all(
+                svg
+                    .getAnimations({ subtree: true })
+                    .map((animation) => animation.finished),
+            );
+            const frame = svg.getBoundingClientRect();
+            return Array.from(svg.querySelectorAll("rect")).every((layer) => {
+                const r = layer.getBoundingClientRect();
+                return (
+                    r.width > 0 &&
+                    r.height > 0 &&
+                    r.left >= frame.left &&
+                    r.right <= frame.right &&
+                    r.top >= frame.top &&
+                    r.bottom <= frame.bottom
+                );
+            });
+        }),
+    ).toBe(true);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    expect(
+        await drawing.evaluate(
+            (svg) => svg.getAnimations({ subtree: true }).length,
+        ),
+    ).toBe(0);
+
     const search = page.getByRole("searchbox", { name: "Find a model" });
     await expect(search).toBeVisible();
     await search.fill("no-such-model");

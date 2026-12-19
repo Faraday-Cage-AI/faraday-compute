@@ -45,7 +45,10 @@ export function isManagedMethod(method: unknown): method is ManagedMethod {
 /** "Inference session" for a serving session, else the method's label or its name. */
 export function managedMethodLabel(run: Partial<ManagedRun>): string {
     if (run.serving_from) return "Inference session";
-    const method = run.request?.recipe?.method;
+    return recipeLabel(run.request?.recipe?.method);
+}
+
+export function recipeLabel(method: unknown): string {
     if (method === "grpo_env") return "Harbor RL · LoRA";
     if (method === "sft_env") return "Workflow SFT · LoRA";
     return isManagedMethod(method)

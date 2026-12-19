@@ -40,7 +40,7 @@
     import RecentRuns from "#lib/features/overview/recent-runs.svelte";
     import DraftsPanel from "#lib/features/training/drafts-panel.svelte";
     import { trainingRecordItems } from "#lib/features/training/records.ts";
-    import { pageIcons } from "#lib/shell/page-icons.ts";
+    import PageIcon from "#lib/shell/page-icon.svelte";
     import { useStudio } from "#lib/state/context.ts";
 
     const studio = useStudio();
@@ -228,7 +228,8 @@
 
 {#snippet viewTraining()}
     <Button variant="ghost" size="sm" href={resolve("/(app)/training")}>
-        <pageIcons.training
+        <PageIcon
+            name="training"
             class="text-muted-foreground"
             data-icon="inline-start"
         />View training
@@ -441,7 +442,8 @@
                                     aria-label="Open inference"
                                     class="group flex items-center gap-2 after:absolute after:inset-0 hover:text-primary"
                                 >
-                                    <pageIcons.inference
+                                    <PageIcon
+                                        name="inference"
                                         class="size-4 text-muted-foreground"
                                     />Inference
                                     <ChevronRight
@@ -464,7 +466,8 @@
                                     aria-label="Pending reviews"
                                     class="group flex items-center gap-2 after:absolute after:inset-0 hover:text-primary"
                                 >
-                                    <pageIcons.reviews
+                                    <PageIcon
+                                        name="reviews"
                                         class="size-4 text-muted-foreground"
                                     />Pending reviews
                                     <ChevronRight
@@ -507,8 +510,10 @@
                             size="sm"
                             href={resolve("/(app)/evals")}
                         >
-                            <pageIcons.evals data-icon="inline-start" />Compare
-                            models
+                            <PageIcon
+                                name="evals"
+                                data-icon="inline-start"
+                            />Compare models
                         </Button>
                     </div>
                 </Panel>

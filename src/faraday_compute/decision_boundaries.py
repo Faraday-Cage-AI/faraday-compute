@@ -20,7 +20,9 @@ def flat_record(prompt):
     if (
         not isinstance(record, dict)
         or not record
-        or not all(isinstance(v, str) for v in record.values())
+        or not all(type(v) in (str, int) for v in record.values())
+        # Keep numeric IDs and operands exact. A JSON -0 would become 0 on re-encoding.
+        or re.search(r":\s*-0\s*[,}]", prompt)
     ):
         return None
     # A JSON string in a prompt can contain an escaped, unpaired surrogate
@@ -46,7 +48,8 @@ class Boundary:
         new_value = first_above if answer == self.below else first_above - 1
         if new_value < 0 or new_value > 999_999_999:
             return None
-        prompt = encode({**record, self.left: str(new_value)}).decode()
+        value = new_value if type(record[self.left]) is int else str(new_value)
+        prompt = encode({**record, self.left: value}).decode()
         return prompt, self.above if answer == self.below else self.below
 
 
@@ -66,7 +69,8 @@ def find_boundary(records, labels, groups):
         for k in records[0]
         if re.fullmatch(r"[\w .-]{1,80}", k)
         and not IDENTIFIER.search(k)
-        and all(INTEGER.fullmatch(r[k]) for r in records)
+        and len({type(r[k]) for r in records}) == 1
+        and all(INTEGER.fullmatch(str(r[k])) for r in records)
         and len({r[k] for r in records}) >= 2
     )
     if not 2 <= len(fields) <= 8:

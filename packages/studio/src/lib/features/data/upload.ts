@@ -1,5 +1,6 @@
 import Papa from "papaparse";
 import { caseFold } from "unicode-case-folding";
+import { parseRecord, sameJsonAnswer, trainingRecord } from "./upload-json.ts";
 
 export const independent = "__faraday_independent_questions__";
 export const roles = ["prompt", "answer", "group"] as const;
@@ -31,6 +32,10 @@ const aliases = {
         "description",
         "query",
         "subject",
+        "transcript",
+        "ocr text",
+        "caption",
+        "document text",
     ],
     answer: [
         "chosen",
@@ -59,6 +64,8 @@ const aliases = {
     group: [
         "group",
         "group id",
+        "conversation id",
+        "thread id",
         "order id",
         "order number",
         "ticket id",
@@ -66,18 +73,34 @@ const aliases = {
         "account id",
         "customer id",
         "case id",
+        "document id",
+        "recording id",
+        "image id",
+        "video id",
         "reference",
         "id",
     ],
 };
 const normalized = (s: string) => s.toLowerCase().replace(/[\s._#-]/g, "");
+const reserved = new Set(
+    [...aliases.group, ...aliases.answer, ...aliases.rejected].map(normalized),
+);
+// An automatic proposal cannot use a known identifier or target as a feature.
+export const reservedInput = (name: string) => reserved.has(normalized(name));
+
+const trainingFields = new Set(
+    [...aliases.prompt, ...aliases.answer, ...aliases.rejected].map(normalized),
+);
+const trainingField = (column: string) =>
+    trainingFields.has(normalized(column));
+
 export function suggest(columns: string[]): Mapping {
     function pick(role: keyof Mapping) {
         for (const alias of aliases[role]) {
-            const col = columns.find(
+            const matches = columns.filter(
                 (c) => normalized(c) === normalized(alias),
             );
-            if (col) return col;
+            if (matches.length) return matches.length === 1 ? matches[0] : "";
         }
         return "";
     }
@@ -87,26 +110,6 @@ export function suggest(columns: string[]): Mapping {
         group: pick("group"),
         ...(pick("rejected") ? { rejected: pick("rejected") } : {}),
     };
-}
-
-const objectRow = (v: unknown): Record<string, unknown> | null =>
-    v !== null && typeof v === "object" && !Array.isArray(v)
-        ? (v as Record<string, unknown>)
-        : null;
-
-// Preserve numeric IDs and answers exactly as exported. On older browsers
-// without reviver source text, skip unsafe numbers instead of rounding them.
-function parseRecord(text: string): unknown {
-    return JSON.parse(
-        text,
-        (_key, value: unknown, context?: { source?: string }) => {
-            if (typeof value !== "number") return value;
-            return (
-                context?.source ??
-                (Number.isSafeInteger(value) ? String(value) : null)
-            );
-        },
-    );
 }
 
 export function parseUpload(raw: string, name: string): ParsedUpload {
@@ -119,28 +122,34 @@ export function parseUpload(raw: string, name: string): ParsedUpload {
     let inputs: InputRow[] = [];
     const file = name.toLowerCase();
     if (/\.(?:json|jsonl|ndjson)$/.test(file)) {
-        if (file.endsWith(".json") || text.startsWith("[")) {
+        if (file.endsWith(".json") || text.trimStart().startsWith("[")) {
             let parsed: unknown;
             try {
                 parsed = parseRecord(text);
-            } catch {
+            } catch (error) {
+                if (!(error instanceof SyntaxError)) throw error;
+                // Syntax errors can carry raw data, so only surface a fixed message.
+            }
+            if (!Array.isArray(parsed))
                 throw new Error(
                     "Use a JSON array of records or one record per line in a JSONL file.",
                 );
-            }
-            if (!Array.isArray(parsed))
-                throw new Error("Choose a JSON array of records.");
             inputs = parsed.map((v: unknown, i: number) => ({
                 row: i + 1,
-                data: objectRow(v),
+                data: trainingRecord(v, i + 1, trainingField),
             }));
         } else {
             text.split(/\r?\n/).forEach((line, i) => {
                 if (!line.trim()) return;
                 let data: InputRow["data"] = null;
                 try {
-                    data = objectRow(parseRecord(line));
-                } catch {
+                    data = trainingRecord(
+                        parseRecord(line),
+                        i + 1,
+                        trainingField,
+                    );
+                } catch (error) {
+                    if (!(error instanceof SyntaxError)) throw error;
                     /* Count the line as malformed. */
                 }
                 inputs.push({ row: i + 1, data });
@@ -179,22 +188,50 @@ export function parseUpload(raw: string, name: string): ParsedUpload {
     if (
         columns.length < 2 ||
         columns.length > 100 ||
-        columns.some((c) => !c.trim() || c === independent || c.length > 120) ||
+        columns.some(
+            (c) =>
+                !c.trim() ||
+                c === independent ||
+                c.length > 120 ||
+                contact.test(c) ||
+                sensitive.test(c) ||
+                control.test(c),
+        ) ||
         new Set(columns.map((c) => c.trim().toLowerCase())).size !==
             columns.length
     )
         throw new Error(
             "Use 2 to 100 distinct column names, including a question and an approved answer.",
         );
+    const target = suggest(columns).answer;
+    if (target) {
+        const other = columns.filter(
+            (c) =>
+                c !== target &&
+                aliases.answer.some((a) => normalized(a) === normalized(c)),
+        );
+        if (
+            other.length &&
+            inputs.some(
+                ({ data }) =>
+                    data &&
+                    missing(field(data[target])) &&
+                    other.some((c) => !missing(field(data[c]))),
+            )
+        )
+            throw new Error(
+                "Mixed answer columns. Put all approved answers in one column before importing.",
+            );
+    }
     return { columns, inputs };
 }
 
 const contact = /@[^\s@]{1,128}\.[a-z]{2,}|\+\d[\d ().-]{8,}\d/i;
 const control =
     // eslint-disable-next-line no-control-regex -- refuse embedded control characters before upload
-    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u0085\u2028\u2029]/u;
+    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u0085\u2028\u2029\ud800-\udfff]/u;
 const sensitive =
-    /(?:\[REDACTED\]|-----BEGIN [A-Z ]*PRIVATE KEY-----|Bearer\s+\S+|(?:password|passwd|api[_-]?key|secret|access[_-]?token)["']?\s*[=:]\s*\S+|\b(?:sk-|gh[pousr]_|AKIA|fc[ti]_|eyJ)[\w.-]{10,})/i;
+    /(?:\[REDACTED\]|-----BEGIN [A-Z ]*PRIVATE KEY-----|Bearer\s+\S+|(?:password|passwd|api[_ -]?key|secret|(?:access|refresh|auth)[_ -]?token|authorization|cookie|credential)["']?\s*[=:]\s*\S+|\b(?:sk-|gh[pousr]_|AKIA|fc[ti]_|eyJ)[\w.-]{10,})/i;
 export const field = (v: unknown) =>
     typeof v === "string"
         ? v.replace(/\r\n?/g, "\n").trim()
@@ -274,6 +311,7 @@ export function cleanUpload(
         return null;
     const skipped: { row: number; reason: string }[] = [];
     const candidates = new Map<string, Example[]>();
+    const invalidPairs = new Map<number, string>();
     const skip = (row: number, reason: string) => skipped.push({ row, reason });
     for (const { row, data } of parsed.inputs) {
         if (!data) {
@@ -300,38 +338,42 @@ export function cleanUpload(
                 mapping.group === independent
                     ? key(prompt)
                     : read(mapping.group);
-        const fields =
-            rejected === undefined
-                ? [prompt, answer]
-                : [prompt, answer, rejected];
-        if ([...fields, ...inputs, group].some(missing)) {
+        const fields = [prompt, answer, ...inputs, group];
+        if (fields.some(missing)) {
             skip(row, "Missing value");
             continue;
         }
         if (
             prompt.length > 4000 ||
             answer.length > 1000 ||
-            (rejected !== undefined && rejected.length > 1000) ||
             (mapping.group !== independent && group.length > 1000)
         ) {
             skip(row, "Field too long");
             continue;
         }
-        if (
-            [...fields, ...inputs].some(
-                (v) => contact.test(v) || sensitive.test(v),
-            )
-        ) {
+        if (fields.some((v) => contact.test(v) || sensitive.test(v))) {
             skip(row, "Possible contact or secret");
             continue;
         }
-        if ([...fields, ...inputs].some((v) => control.test(v))) {
+        if (fields.some((v) => control.test(v))) {
             skip(row, "Unsupported character");
             continue;
         }
-        if (rejected !== undefined && key(answer) === key(rejected)) {
-            skip(row, "Answers are identical");
-            continue;
+        // A missing alternative must not hide a conflicting approved label.
+        // Compare all usable approvals before discarding invalid pairs.
+        if (rejected !== undefined) {
+            if (missing(rejected)) invalidPairs.set(row, "Missing value");
+            else if (rejected.length > 1000)
+                invalidPairs.set(row, "Field too long");
+            else if (contact.test(rejected) || sensitive.test(rejected))
+                invalidPairs.set(row, "Possible contact or secret");
+            else if (control.test(rejected))
+                invalidPairs.set(row, "Unsupported character");
+            else if (
+                key(answer) === key(rejected) ||
+                sameJsonAnswer(answer, rejected)
+            )
+                invalidPairs.set(row, "Answers are identical");
         }
         const bucket = candidates.get(key(prompt)) ?? [];
         bucket.push({
@@ -345,24 +387,32 @@ export function cleanUpload(
     }
     const rows: Example[] = [];
     for (const bucket of candidates.values()) {
-        const first = bucket[0];
+        const eligible = bucket.filter((r) => !invalidPairs.has(r.row));
+        const first = eligible[0];
         if (
             bucket.some(
                 (r) =>
-                    r.answer !== first.answer ||
-                    r.group !== first.group ||
-                    r.rejected !== first.rejected,
-            )
+                    r.answer !== bucket[0].answer ||
+                    r.group !== bucket[0].group,
+            ) ||
+            eligible.some((r) => r.rejected !== first.rejected)
         ) {
             for (const r of bucket) skip(r.row, "Conflicting answer or group");
-        } else {
-            // Apply exclusions after deduplication so a duplicate can never
-            // silently reintroduce an example the reviewer just removed.
-            if (excluded.has(first.row)) skip(first.row, "Excluded by you");
-            else rows.push(first);
-            for (const r of bucket.slice(1)) skip(r.row, "Duplicate question");
+            continue;
         }
+        for (const r of bucket) {
+            const reason = invalidPairs.get(r.row);
+            if (reason) skip(r.row, reason);
+        }
+        if (!first) continue;
+        // Apply exclusions after deduplication so a duplicate can never
+        // silently reintroduce an example the reviewer just removed.
+        if (excluded.has(first.row)) skip(first.row, "Excluded by you");
+        else rows.push(first);
+        for (const r of eligible.slice(1)) skip(r.row, "Duplicate question");
     }
+    // The first valid pair can come later than a missing alternative.
+    rows.sort((a, b) => a.row - b.row);
     skipped.sort((a, b) => a.row - b.row);
     // Additional fields can leak a renamed copy of the answer into the model input.
     // Compare the final, retained rows only. Never inspect an unselected column.

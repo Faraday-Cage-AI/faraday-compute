@@ -243,7 +243,6 @@
                         source={{ ...manifest, project: policy?.project }}
                         reviewer={studio.session?.email || "operator-token"}
                         disabled={blocked}
-                        initial="format-v1"
                         bind:reviewing
                         useDataset={async (d) => {
                             if (!current()) return;
