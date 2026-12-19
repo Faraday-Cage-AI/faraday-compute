@@ -44,6 +44,8 @@ export function isManagedMethod(method: unknown): method is ManagedMethod {
 
 /** "Inference session" for a serving session, else the method's label or its name. */
 export function managedMethodLabel(run: Partial<ManagedRun>): string {
+    if (run.evaluation_only === "base") return "Base model check";
+    if (run.evaluation_only === "checkpoint") return "Checkpoint recheck";
     if (run.serving_from) return "Inference session";
     return recipeLabel(run.request?.recipe?.method);
 }
@@ -438,6 +440,10 @@ function failureRows(result: ManagedEvaluationResult): [string, string][] {
 /** The sentence under the run's status, explaining what happens now. */
 export function managedRunMessage(run: Partial<ManagedRun>): string {
     const phase = run.phase ?? "";
+    if (run.evaluation_only && phase === "stopped" && run.progress?.evaluation)
+        return "Evaluation saved. The GPU has stopped.";
+    if (run.evaluation_only && phase === "evaluating")
+        return "Scoring the original test cases. The GPU stops after grading.";
     if (phase === "evaluation_failed") {
         const result = run.progress?.evaluation;
         const errors = result?.errors ?? 0;
@@ -584,13 +590,15 @@ export function managedStages(
     return [
         {
             label: "Training",
-            value: run.serving_from
-                ? "Reused"
-                : t
-                  ? `${t.steps} steps`
-                  : Number.isInteger(reported)
-                    ? `${reported} steps reported`
-                    : "Awaiting result",
+            value: run.evaluation_only
+                ? "Skipped"
+                : run.serving_from
+                  ? "Reused"
+                  : t
+                    ? `${t.steps} steps`
+                    : Number.isInteger(reported)
+                      ? `${reported} steps reported`
+                      : "Awaiting result",
             done: Boolean(t || run.serving_from),
         },
         {
@@ -971,6 +979,7 @@ export function submitManagedRun(
     // Saved-model serving uses its own server-verified quote digest.
     if (
         !path.endsWith("/serve") &&
+        !path.endsWith("/recheck") &&
         profile !== trainingProfile(studio.managed.catalog)
     )
         return Promise.reject(new Error(changedProfile));

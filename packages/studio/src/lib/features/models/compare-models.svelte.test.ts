@@ -199,3 +199,142 @@ it.each(["receipt", "grader", "accuracy"])(
         expect(writesOf(h.calls)).toHaveLength(0);
     },
 );
+
+const checkpoint = {
+    ...a,
+    base_sha256: b.model_sha256,
+    evaluation: { ...a.evaluation!, dataset_sha256: "7".repeat(64) },
+};
+const basePath = `${prefix}base?latest=true`;
+const checkPath = `/v1/managed-runs/${a.id}/recheck`;
+const checkButton = page.getByRole("button", { name: "Review base check" });
+const startButton = page.getByRole("button", { name: "Start evaluation" });
+function baseReply(scored: boolean) {
+    const scores = report();
+    const pair = {
+        ...scores,
+        baseline: scores.candidate,
+        candidate: scores.baseline,
+        latest: true,
+        difference: { ...scores.difference!, accuracy_points: 25 },
+    };
+    return {
+        run_id: a.id,
+        base_sha256: b.model_sha256,
+        checkpoint_sha256: a.model_sha256,
+        test_sha256: "7".repeat(64),
+        latest: true,
+        comparison: scored ? pair : null,
+    };
+}
+function baseScreen(scored = false, approved = true, mismatch = false) {
+    const h = show((url) => {
+        if (url === root + "?kind=causal-lm&limit=50")
+            return response(200, {
+                items: [checkpoint],
+                errors: [],
+                filters: { kind: "causal-lm" },
+                next_cursor: null,
+            });
+        if (url === basePath) return response(200, baseReply(scored));
+        if (url === checkPath + "?target=base&serving_seconds=900")
+            return response(200, {
+                run_id: a.id,
+                base_sha256: b.model_sha256,
+                checkpoint_sha256: a.model_sha256,
+                test_sha256: (mismatch ? "9" : "7").repeat(64),
+                artifact_sha256: a.artifact_sha256,
+                quote_sha256: "4".repeat(64),
+                serving_seconds: 900,
+                serving_requests: 0,
+                cleanup_seconds: 1800,
+                target: "base",
+                max_samples: 4,
+                max_serving_usd: "1.136250",
+            });
+        if (url === checkPath) {
+            const posted = JSON.parse(
+                String(writesOf(h.calls)[0].options.body),
+            );
+            return response(202, {
+                id: posted.id.replaceAll("-", ""),
+                revision: 1,
+                progress: {},
+                compute: [],
+                serving_from: a.id,
+                phase: "queued",
+                evaluation_only: "base",
+                request: { serving_requests: 0 },
+            });
+        }
+        return undefined;
+    });
+    h.studio.managed.catalog = sagemakerCatalog({
+        evaluation_only: { base: approved, checkpoint: true },
+    });
+    return h;
+}
+
+const selectBase = () =>
+    page.getByRole("button", { name: "Original base" }).click();
+
+it("compares one checkpoint with its untuned base without buying a recheck", async () => {
+    const h = baseScreen(true);
+    await selectBase();
+    await expect.element(page.getByText("+25 pp")).toBeVisible();
+    await expect
+        .element(page.getByRole("columnheader", { name: "Base" }))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    expect(h.calls.some((x) => x.path.includes("/recheck"))).toBe(false);
+});
+
+it("shows an absent score and requires a separate confirmation of the exact hold", async () => {
+    const h = baseScreen();
+    await selectBase();
+    await expect.element(page.getByText("No base score yet")).toBeVisible();
+    await checkButton.click();
+    await expect
+        .element(page.getByText("$1.136250 maximum hold", { exact: false }))
+        .toBeVisible();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await checkButton.click();
+    await startButton.click();
+    await expect.poll(() => h.studio.detail?.key).toMatch(/^managed-run:/);
+    const writes = writesOf(h.calls);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].path).toBe(checkPath);
+    expect(JSON.parse(String(writes[0].options.body))).toEqual({
+        id: expect.any(String),
+        target: "base",
+        serving_seconds: 900,
+        quote_sha256: "4".repeat(64),
+        max_serving_usd: "1.136250",
+    });
+});
+
+it("blocks an estimate that names a different test file", async () => {
+    const h = baseScreen(false, true, true);
+    await selectBase();
+    await checkButton.click();
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("The estimate changed.");
+    await expect.element(startButton).not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("explains an unavailable worker without showing a paid action", async () => {
+    const h = baseScreen(false, false);
+    await selectBase();
+    await expect
+        .element(
+            page.getByText("This workspace needs an approved worker", {
+                exact: false,
+            }),
+        )
+        .toBeVisible();
+    await expect.element(checkButton).not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});

@@ -8,7 +8,7 @@ from uuid import UUID
 import typer
 import yaml
 
-from .checkpoint_comparison import compare_models
+from .checkpoint_comparison import compare_base, compare_models
 from .cli_support import handled, output
 from .config import Settings
 from .managed_models import ManagedProfile
@@ -118,6 +118,13 @@ def models(
 def model(identifier: UUID):
     """Inspect a saved model, its evaluation and current inference availability."""
     output(ModelInventory(ManagedRuns(Settings.from_env())).get(identifier.hex))
+
+
+@managed.command("compare-base")
+@handled
+def base_comparison(identifier: UUID, latest: bool = False):
+    """Read the latest base check against this checkpoint. No compute is started."""
+    output(compare_base(ManagedRuns(Settings.from_env()), identifier.hex, latest))
 
 
 @managed.command("compare-models")

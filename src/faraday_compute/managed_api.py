@@ -6,6 +6,7 @@ import re
 import sqlite3
 import stat
 from pathlib import Path
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -13,6 +14,7 @@ from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
 from .managed_models import (
+    EvaluateSavedModel,
     ManagedDraftRunCreate,
     ManagedRunCreate,
     ManagedRunOptions,
@@ -134,6 +136,20 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
 
     @router.post("/{identifier}/serve", status_code=202)
     def serve(identifier: UUID, body: ServeSavedModel, request: Request):
+        return call(saved.submit, identifier.hex, body, actor(request))
+
+    @router.get("/{identifier}/recheck")
+    def quote_evaluation(
+        identifier: UUID,
+        target: Literal["base", "checkpoint"],
+        serving_seconds: int = Query(900, ge=1, le=86400),
+    ):
+        """Review one held-out evaluation. No compute is reserved."""
+        return call(saved.quote_evaluation, identifier.hex, target, serving_seconds)
+
+    @router.post("/{identifier}/recheck", status_code=202)
+    def recheck(identifier: UUID, body: EvaluateSavedModel, request: Request):
+        """Run the exact reviewed evaluation and stop before publication."""
         return call(saved.submit, identifier.hex, body, actor(request))
 
     @router.get("/{identifier}/events")

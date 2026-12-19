@@ -146,7 +146,8 @@ def training_contracts(backend, run, deadline):
 def serving_contracts(backend, run, deadline):
     aws = backend.aws
     name = job_name(backend, run, "candidate")
-    archive = backend.storage.serving_archive(run)
+    base = run.get("serving_from", {}).get("evaluation_only") == "base"
+    archive = backend.storage.base_inputs(run) if base else backend.storage.serving_archive(run)
     limits = json.loads(read_file(backend.runs.files.folder(run["id"]) / "control/limits.json"))
     limits["generation_timeout_seconds"] = min(limits["generation_timeout_seconds"], 25)
     if aws.enable_thinking is not None:
@@ -169,8 +170,20 @@ def serving_contracts(backend, run, deadline):
     image = aws.serving_image
     if "serving_digest" in run:
         image = image.split("@", 1)[0] + "@" + run["serving_digest"]
-    uri = backend.storage.uri(archive["key"])
-    source = {"ModelDataUrl": uri}
+    uri = backend.storage.uri(backend.storage.model_prefix(run) if base else archive["key"])
+    source = (
+        {
+            "ModelDataSource": {
+                "S3DataSource": {
+                    "S3Uri": uri,
+                    "S3DataType": "S3Prefix",
+                    "CompressionType": "None",
+                }
+            }
+        }
+        if base
+        else {"ModelDataUrl": uri}
+    )
     if "output_etag" in archive:
         source = {
             "ModelDataSource": {
@@ -191,6 +204,7 @@ def serving_contracts(backend, run, deadline):
             **source,
             "Environment": {
                 "FARADAY_ARTIFACT_SHA256": run["result"]["artifact"]["sha256"],
+                **({"FARADAY_EVALUATION_BASE_SHA256": run["model"]["sha256"]} if base else {}),
                 "FARADAY_SERVING_LIMITS": json.dumps(limits, separators=(",", ":")),
                 "HF_HUB_OFFLINE": "1",
                 "HF_DATASETS_OFFLINE": "1",

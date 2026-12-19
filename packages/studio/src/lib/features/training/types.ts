@@ -80,6 +80,7 @@ export interface ManagedCatalog {
     local_lora?: boolean;
     local_dataset_lora?: boolean;
     save_after_evaluation?: boolean;
+    evaluation_only?: { base: boolean; checkpoint: boolean };
     idle_limit_seconds?: number;
     short_answers?: boolean;
     models: unknown[];
@@ -314,6 +315,7 @@ export interface ManagedRun extends WarmSchedule {
     };
     /** Set on inference sessions: the run whose saved weights this session serves. */
     serving_from?: string;
+    evaluation_only?: "base" | "checkpoint";
     progress?: ManagedProgress;
     [key: string]: unknown;
 }

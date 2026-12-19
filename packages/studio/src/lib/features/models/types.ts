@@ -15,6 +15,7 @@ export interface TrainedModelServing {
     session_id?: string | null;
     /** Such as "queued", "staging", "candidate" or "evaluating" while the session starts. */
     session_phase?: string | null;
+    evaluation_only?: "base" | "checkpoint";
     prewarm_at?: number;
     ready_at?: number;
     l4_only?: boolean;
@@ -56,6 +57,7 @@ export interface TrainedModel {
     /** The training run's phase, such as "stopped" or "serving". */
     phase?: string;
     base_model?: string;
+    base_sha256?: string;
     method?: string;
     kind?: "causal-lm" | "reward-model";
     artifact_sha256?: string;

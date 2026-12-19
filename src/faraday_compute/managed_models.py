@@ -116,6 +116,16 @@ def check_feedback(method, reward, origin, reference):
         raise ValueError("Feedback provenance is read from the verified reward model")
 
 
+class EvaluateSavedModel(StrictModel):
+    """A bounded, evaluation-only lease. This request cannot publish an endpoint."""
+
+    id: UUID
+    target: Literal["base", "checkpoint"]
+    quote_sha256: Digest
+    serving_seconds: int = Field(strict=True, ge=1, le=86400)
+    max_serving_usd: USD
+
+
 class ServeSavedModel(StrictModel):
     id: UUID
     quote_sha256: Digest

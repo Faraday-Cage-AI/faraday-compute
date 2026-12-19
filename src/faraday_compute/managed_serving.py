@@ -1,11 +1,12 @@
 """Start a fresh serving lease for an already evaluated SageMaker artifact."""
 
 import math
+import os
 import time
 from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
 
-from .managed_models import ManagedRunCreate, ServeSavedModel
+from .managed_models import EvaluateSavedModel, ManagedRunCreate, ServeSavedModel
 from .managed_orders import shipment_check
 from .managed_sagemaker_models import L4_TYPES
 from .managed_sagemaker_storage import training_output_key
@@ -45,11 +46,39 @@ def warm_schedule(result, ready_at, seconds, idle):
     return {"ready_at": ready_at, "prewarm_at": ready_at - lead}
 
 
+def base_worker_approved(aws, override):
+    # An older serving image only understands training archives. Qualify a specific
+    # digest before issuing a spendable quote or staging a previously queued check.
+    image_digest = override or aws.serving_image.rsplit("@", 1)[1]
+    return os.getenv("FARADAY_SAGEMAKER_BASE_EVAL_DIGEST") == image_digest
+
+
+def require_base_worker(aws, override):
+    if not aws or not base_worker_approved(aws, override):
+        raise Conflict("The workspace needs a worker approved for base model evaluation")
+
+
+def base_identity(parent):
+    digest = parent["model"]["sha256"]
+    return {"kind": "base-model", "sha256": digest, "model_sha256": digest}
+
+
 class SavedServing:
     def __init__(self, runs):
         self.runs = runs
 
-    def _review(self, db, identifier, seconds, requests, idle=0, ready_at=None, l4_only=False):
+    def _review(
+        self,
+        db,
+        identifier,
+        seconds,
+        requests,
+        idle=0,
+        ready_at=None,
+        l4_only=False,
+        *,
+        target=None,
+    ):
         runs, parent = self.runs, self.runs.journal.get(identifier, db)
         profile = runs.profile
         if (
@@ -93,6 +122,15 @@ class SavedServing:
             )
         ):
             raise Conflict("The current workspace cannot serve these saved weights")
+        if target:
+            if target not in {"base", "checkpoint"} or requests or idle or ready_at or l4_only:
+                raise Conflict("Evaluation leases cannot serve traffic")
+            if target == "base":
+                require_base_worker(aws, runs.serving_digest)
+            if not result["evaluation"].get("dataset_sha256"):
+                raise Conflict("No pinned test set is available for this model")
+            if parent["model"]["sha256"] == result["artifact"]["model_sha256"]:
+                raise Conflict("This checkpoint already has the original weights")
         if (
             seconds > aws.max_serving_seconds
             or requests + request["evaluation"]["max_samples"] > 10000
@@ -102,7 +140,7 @@ class SavedServing:
             raise Conflict("Choose at least 10 idle seconds and less than the session limit")
         if idle > aws.idle_ceiling:
             raise Conflict(f"Choose an idle limit of at most {aws.idle_ceiling} seconds")
-        if not idle and ready_at is None:
+        if not target and not idle and ready_at is None:
             idle = aws.session_idle(seconds)
         if selected := request.get("instance_type"):
             if selected not in aws.instance_types or (l4_only and selected not in L4_TYPES):
@@ -171,6 +209,16 @@ class SavedServing:
             "cleanup_seconds": aws.cleanup_seconds,
             "inference_reserve_per_request_usd": str(per_request),
         }
+        if target:
+            review.update(
+                target=target,
+                base_sha256=parent["model"]["sha256"],
+                checkpoint_sha256=result["artifact"]["model_sha256"],
+                test_sha256=result["evaluation"]["dataset_sha256"],
+                metric=request["evaluation"]["metric"],
+                max_samples=request["evaluation"]["max_samples"],
+                max_concurrency=0,
+            )
         review.update(warm_schedule(result, ready_at, seconds, idle))
         if l4_only:
             review["l4_only"] = True
@@ -188,6 +236,8 @@ class SavedServing:
     @staticmethod
     def _warm_offer(info, identifier, ready_at=None, l4_only=False):
         state = info["serving"]
+        if state.get("evaluation_only"):
+            raise Conflict("An evaluation is in progress. Check the run before starting inference.")
         if info.get("serving_session") or state.get("session_id"):
             # A stopped or failed session can still own the slot while
             # cleanup runs. Its missing hardware is not a GPU mismatch.
@@ -324,11 +374,20 @@ class SavedServing:
                 }
             return quote
 
-    def submit(self, identifier, body: ServeSavedModel, actor):
+    def quote_evaluation(self, identifier, target, seconds):
+        with self.runs.store.connection() as db:
+            db.execute("BEGIN")
+            return self._review(db, identifier, seconds, 0, target=target)[2]
+
+    def submit(self, identifier, body: ServeSavedModel | EvaluateSavedModel, actor):
         runs = self.runs
+        target = body.target if isinstance(body, EvaluateSavedModel) else None
+        requests = 0 if target else body.serving_requests
         # Preserve idempotency for pre-idle-timeout requests.
         request_body = body.model_dump(mode="json", exclude_defaults=True)
-        digest = sha(encode({"serve": identifier, "request": request_body}))
+        digest = sha(
+            encode({"evaluate" if target else "serve": identifier, "request": request_body})
+        )
         with runs.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             existing = runs.journal.existing(db, body.id.hex, digest)
@@ -338,10 +397,11 @@ class SavedServing:
                 db,
                 identifier,
                 body.serving_seconds,
-                body.serving_requests,
-                body.idle_seconds,
-                body.ready_at,
-                body.l4_only,
+                requests,
+                0 if target else body.idle_seconds,
+                None if target else body.ready_at,
+                False if target else body.l4_only,
+                target=target,
             )
             if body.quote_sha256 != quote["quote_sha256"] or body.max_serving_usd != Decimal(
                 quote["max_serving_usd"]
@@ -353,7 +413,7 @@ class SavedServing:
                     "id": body.id,
                     "max_training_usd": 0,
                     "serving_seconds": body.serving_seconds,
-                    "serving_requests": body.serving_requests,
+                    "serving_requests": requests,
                     "max_serving_usd": body.max_serving_usd,
                 }
             )
@@ -365,6 +425,8 @@ class SavedServing:
                 "archive_bytes": archive["bytes"],
                 **warm_options(quote),
             }
+            if target:
+                link["evaluation_only"] = target
             if quote.get("idle_seconds"):
                 link["idle_seconds"] = quote["idle_seconds"]
             if "output_etag" in archive:
@@ -386,13 +448,18 @@ class SavedServing:
         if parent["result"]["evaluation"]["dataset_sha256"] != digest:
             raise Conflict("Held-out evaluation set changed")
         backend = runs.controller.backend
-        backend.storage.check_saved_archive(run)
+        target = link.get("evaluation_only")
+        if target:
+            if run["request"]["serving_requests"] or run["model"] != parent["model"]:
+                raise Conflict("The evaluation target changed")
+        if target != "base":
+            backend.storage.check_saved_archive(run)
         runs.controller.check(run["id"])
         plain_path(runs.files.folder(run["id"]) / "control").mkdir(
             mode=0o700, parents=True, exist_ok=True
         )
         return {
-            "artifact": parent["result"]["artifact"],
+            "artifact": base_identity(parent) if target == "base" else parent["result"]["artifact"],
             "candidate_url": backend.candidate_url(run),
             "lease_expires_at": int(time.time()) + run["request"]["serving_seconds"],
         }

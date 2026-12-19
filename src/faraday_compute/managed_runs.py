@@ -16,7 +16,13 @@ from .managed_models import (
     ManagedRunOptions,
 )
 from .managed_sagemaker_models import reviewed_rates, serving_digest
-from .managed_serving import SavedServing, idle_deadline, idle_limit, warm_options
+from .managed_serving import (
+    SavedServing,
+    base_worker_approved,
+    idle_deadline,
+    idle_limit,
+    warm_options,
+)
 from .managed_store import TERMINAL, CapacityBlocked, ManagedStore
 from .managed_workflow import check_version, compare, next_action, review_split, workflow
 from .source_data import encode, sha
@@ -170,6 +176,10 @@ class ManagedRuns:
                 {
                     "idle_limit_seconds": self.profile.compute.aws.idle_ceiling,
                     "save_after_evaluation": True,
+                    "evaluation_only": {
+                        "checkpoint": True,
+                        "base": base_worker_approved(self.profile.compute.aws, self.serving_digest),
+                    },
                 }
                 if self.profile.compute.aws
                 else {}
@@ -284,6 +294,11 @@ class ManagedRuns:
                 else {}
             )
             | ({"serving_from": run["serving_from"]["run_id"]} if "serving_from" in run else {})
+            | (
+                {"evaluation_only": run["serving_from"]["evaluation_only"]}
+                if run.get("serving_from", {}).get("evaluation_only")
+                else {}
+            )
             | warm_options(run.get("serving_from", {}))
             | ({"idle_seconds": idle_limit(run)} if idle_limit(run) else {})
             | {
@@ -941,6 +956,8 @@ class ManagedRuns:
 
     def export(self, identifier):
         run = self.journal.get(identifier)
+        if run.get("serving_from", {}).get("evaluation_only") == "base":
+            raise Conflict("Base checks do not produce an export")
         if "artifact" not in run["result"]:
             raise Conflict("This run has no verified exported model yet")
         profile = self.artifact_access(run, verify_files=True)

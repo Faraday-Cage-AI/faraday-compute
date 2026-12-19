@@ -305,6 +305,8 @@ class ManagedStore:
         if serving_from:
             if request.max_training_usd or learning_draft:
                 raise Conflict("Saved models only reserve serving compute")
+            if serving_from.get("evaluation_only") and request.serving_requests:
+                raise Conflict("Evaluation leases must stop after grading")
             body["serving_from"] = serving_from
         elif profile.compute.aws and request.recipe.method != "reward" and request.serving_requests:
             # Persist once at admission. Operator restarts must never reset the idle timer.
@@ -352,6 +354,8 @@ class ManagedStore:
         target = phase or body["phase"]
         if target != body["phase"] and target not in TRANSITIONS.get(body["phase"], set()):
             raise Conflict("Invalid managed run transition")
+        if target == "serving" and body.get("serving_from", {}).get("evaluation_only"):
+            raise Conflict("Evaluation leases cannot publish an endpoint")
         if body["phase"] == "staging" and target in {"candidate", "training"}:
             if (target == "candidate") != ("serving_from" in body):
                 raise Conflict("Run does not authorize this compute stage")

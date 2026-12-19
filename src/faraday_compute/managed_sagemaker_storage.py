@@ -131,14 +131,36 @@ class SageMakerStorage:
     def prefix(self, run):
         return f"{self.aws.prefix}/{run['tenant']}/runs/{run['id']}"
 
+    def model_prefix(self, run):
+        return f"{self.aws.prefix}/{run['tenant']}/models/{run['model']['sha256']}/"
+
     def channels(self, run):
         prefix = self.prefix(run)
         channels = {"control": f"{prefix}/control/", "data": f"{prefix}/data/"}
-        channels["model"] = f"{self.aws.prefix}/{run['tenant']}/models/{run['model']['sha256']}/"
+        channels["model"] = self.model_prefix(run)
         if run["request"].get("reward_model"):
             _, reward = self.runs.files.reward_input(run)
             channels["reward"] = f"{self.aws.prefix}/{run['tenant']}/models/{reward['sha256']}/"
         return channels
+
+    def base_inputs(self, run):
+        """Recheck the original model snapshot before constructing a model-only channel."""
+        digest = run["model"]["sha256"]
+        if (
+            run["serving_from"].get("evaluation_only") != "base"
+            or run["request"]["serving_requests"]
+            or run["result"]["artifact"]["sha256"] != digest
+        ):
+            raise Conflict("Only the reviewed base may run on this evaluation lease")
+        root = self.runs.files.model_folder(run["model"])
+        snapshot = inspect_model(root, digest)
+        prefix = self.model_prefix(run)
+        files = []
+        for name, item in snapshot["files"].items():
+            if item["bytes"] > 5 * 1024**3:
+                raise Conflict("AWS input shards must not exceed 5 GiB")
+            files.append({"path": str(root / name), "key": prefix + name, **item})
+        return {"kind": "Inputs", "run_id": run["id"], "role": "candidate", "files": files}
 
     def inputs(self, run):
         folder = self.runs.files.folder(run["id"])
@@ -252,7 +274,7 @@ class SageMakerStorage:
         return {
             "kind": "Inputs",
             "run_id": contract["run_id"],
-            "role": "training",
+            "role": contract["role"],
             "uid": sha(encode(contract)),
         }
 

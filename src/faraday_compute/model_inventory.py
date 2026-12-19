@@ -12,7 +12,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import TypeAdapter
 
-from .checkpoint_comparison import Comparison, compare_models
+from .checkpoint_comparison import BaseCheck, Comparison, compare_base, compare_models
 from .learning_models import Contract, Digest, Name
 from .managed_serving import active_session, idle_deadline, idle_limit, warm_options
 from .models import TrainingMethod
@@ -71,6 +71,8 @@ class ModelInventory:
         ):
             result.update(session_phase=run["phase"], session_id=run["id"])
             result.update(warm_options(run.get("serving_from", {})))
+            if target := run.get("serving_from", {}).get("evaluation_only"):
+                result.update(evaluation_only=target)
         if not endpoint:
             return result
         if not source_usable:
@@ -145,7 +147,7 @@ class ModelInventory:
 
     def describe(self, run, db):
         artifact = run["result"].get("artifact")
-        if not artifact:
+        if not artifact or run.get("serving_from", {}).get("evaluation_only") == "base":
             raise KeyError("No exported model is recorded for this run")
         # Journal integrity precedes this method. Validate the exported identity
         # too, without rehashing gigabytes of weights on every inventory read.
@@ -196,6 +198,7 @@ class ModelInventory:
             "revision": run["revision"],
             "phase": run["phase"],
             "base_model": run["request"]["model"],
+            "base_sha256": run["model"]["sha256"],
             "method": run["request"]["recipe"]["method"],
             "kind": artifact["kind"],
             "artifact_sha256": artifact["sha256"],
@@ -310,6 +313,11 @@ def model_inventory_router(runs):
     @router.get("/{identifier}")
     def detail(identifier: UUID):
         return read(inventory.get, identifier.hex)
+
+    @router.get("/{identifier}/compare/base", response_model=BaseCheck)
+    def base_check(identifier: UUID, latest: bool = False):
+        """Read the latest graded base and either the original or the rechecked policy."""
+        return read(compare_base, runs, identifier.hex, latest)
 
     @router.get("/{identifier}/compare/{candidate}", response_model=Comparison)
     def comparison(identifier: UUID, candidate: UUID, latest: bool = False):

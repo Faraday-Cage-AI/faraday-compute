@@ -943,6 +943,25 @@ a registry, repository or digest. New quotes bind that selection and new
 runs pin it before dispatch. Remove the setting to return future runs to the
 profile image. Existing sessions retain the image selected at admission.
 
+### Evaluate the original base
+
+A checkpoint recheck reuses the saved serving archive. A base check requires a
+worker built with base snapshot support. Set `FARADAY_SAGEMAKER_BASE_EVAL_DIGEST`
+on the operator to the exact approved serving image digest, including `sha256:`.
+The value must match the active serving digest above or the profile image if
+no override is set. Unset it to block new base checks. An operator update alone
+cannot qualify the GPU image. Verify the image with a synthetic checkpoint
+and an approved budget before offering it to users.
+
+The worker uses the [uncompressed SageMaker model format](https://docs.aws.amazon.com/sagemaker/latest/dg/large-model-inference-uncompressed.html)
+under the original project’s model prefix. Only the pinned base files are
+staged. The operator verifies the source and local snapshot before provisioning.
+The isolated worker checks the complete downloaded snapshot before and after
+loading. Test cases stay with the evaluator. Both checks reserve only the
+serving lease and cleanup allowance. They use the scheduled shutdown guard
+and end without publishing an inference endpoint. Billing reconciliation is
+still required. The timed cost per correct case excludes startup and cleanup.
+
 ### Prefer lower hourly prices
 
 Set `FARADAY_SAGEMAKER_RATES` on the operator to a reviewed local JSON file.

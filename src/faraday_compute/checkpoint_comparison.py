@@ -10,6 +10,7 @@ from pydantic import Field, StrictBool, StrictInt, TypeAdapter, model_validator
 from .inference_economics import inference_economics
 from .learning_models import Contract, Digest
 from .managed_models import ManagedEvaluation
+from .managed_serving import base_identity
 from .models import Image
 from .source_data import encode, sha
 from .store import Conflict, now
@@ -82,23 +83,52 @@ class Comparison(Contract):
         return self
 
 
-def _latest(runs, db, parent):
+class BaseCheck(Contract):
+    run_id: RunID
+    base_sha256: Digest
+    checkpoint_sha256: Digest
+    test_sha256: Digest | None
+    latest: StrictBool
+    comparison: Comparison | None
+
+    @model_validator(mode="after")
+    def matching(self):
+        if self.comparison:
+            a, b = self.comparison.baseline, self.comparison.candidate
+            if (
+                a.model_sha256 != self.base_sha256
+                or a.has_recheck
+                or a.test_sha256 != self.test_sha256
+                or b.run_id != self.run_id
+                or b.model_sha256 != self.checkpoint_sha256
+                or b.test_sha256 != self.test_sha256
+                or self.comparison.latest != self.latest
+            ):
+                raise ValueError("Model identities or split differ from the requested base check")
+        return self
+
+
+def _latest(runs, db, parent, *, base=False):
     """Select by admission order, never by pass rate. A session is not another export."""
     row = db.execute(
         """SELECT id FROM managed_runs WHERE tenant=? AND CASE WHEN json_valid(body)
            THEN json_extract(body, '$.serving_from.run_id')=?
+           AND (json_extract(body, '$.serving_from.evaluation_only') IS 'base')=?
            AND json_type(body, '$.result.evaluation')='object' END
            ORDER BY rowid DESC LIMIT 1""",
-        (parent["tenant"], parent["id"]),
+        (parent["tenant"], parent["id"], base),
     ).fetchone()
     if not row:
         return None
     child = runs.journal.get(row["id"], db)
     link = child["serving_from"]
+    artifact = base_identity(parent) if base else parent["result"]["artifact"]
     if (
         link["parent_digest"] != parent["digest"]
         or child["source"] != parent["source"]
-        or child["result"].get("artifact") != parent["result"]["artifact"]
+        or child["result"].get("artifact") != artifact
+        or child["model"] != parent["model"]
+        or (base and child["request"]["serving_requests"])
         or child["request"]["evaluation"] != parent["request"]["evaluation"]
         or child["result"]["evaluation"].get("dataset_sha256")
         != (parent["result"].get("evaluation") or {}).get("dataset_sha256")
@@ -159,6 +189,21 @@ def _worker(runs, db, run, backend):
             env = container["Environment"]
             if env["FARADAY_ARTIFACT_SHA256"] != run["result"]["artifact"]["sha256"]:
                 return None
+            is_base = run.get("serving_from", {}).get("evaluation_only") == "base"
+            if env.get("FARADAY_EVALUATION_BASE_SHA256") != (
+                run["model"]["sha256"] if is_base else None
+            ):
+                return None
+            if is_base:
+                source = container["ModelDataSource"]["S3DataSource"]
+                if (
+                    source["S3DataType"] != "S3Prefix"
+                    or source["CompressionType"] != "None"
+                    or not source["S3Uri"].endswith(
+                        f"/{run['tenant']}/models/{run['model']['sha256']}/"
+                    )
+                ):
+                    return None
             text = env["FARADAY_SERVING_LIMITS"]
         elif backend == "kubernetes":
             job = observed("Job")["spec"]["template"]["spec"]
@@ -196,6 +241,10 @@ def _observe(runs, db, identifier, latest):
     run = recheck if latest and recheck else parent
     if run is not parent:
         profile = runs.artifact_access(run, db=db)
+    return _observation(runs, db, run, profile, identifier, recheck is not None)
+
+
+def _observation(runs, db, run, profile, identifier, has_recheck):
     report = run["result"].get("evaluation", {})
     if not isinstance(report, dict):
         raise Conflict("Invalid evaluation record")
@@ -241,7 +290,7 @@ def _observe(runs, db, identifier, latest):
         run_id=identifier,
         evaluation_run_id=run["id"],
         model_sha256=artifact["model_sha256"],
-        has_recheck=recheck is not None,
+        has_recheck=has_recheck,
         gate_passed=gate if type(gate) is bool else None,
         test_sha256=test,
         grader_sha256=plan.get("harness_sha256"),
@@ -314,12 +363,38 @@ def compare_models(runs, baseline, candidate, latest=False):
     with runs.store.connection() as db:
         db.execute("BEGIN")
         a, b = (_observe(runs, db, key, latest) for key in (baseline, candidate))
-        reasons = list(_reasons(a, b))
-        return Comparison(
-            baseline=a,
-            candidate=b,
+        return _compare(a, b, latest).model_dump(mode="json")
+
+
+def _compare(a, b, latest):
+    reasons = list(_reasons(a, b))
+    return Comparison(
+        baseline=a,
+        candidate=b,
+        latest=latest,
+        reasons=reasons,
+        difference=None if reasons else _difference(a.scores, b.scores),
+        checked_at=now(),
+    )
+
+
+def compare_base(runs, identifier, latest=False):
+    """Always use the most recently admitted graded base. Preserve the original checkpoint."""
+    with runs.store.connection() as db:
+        db.execute("BEGIN")
+        candidate = _observe(runs, db, identifier, latest)
+        parent = runs.journal.get(identifier, db)
+        base = _latest(runs, db, parent, base=True)
+        comparison = None
+        if base:
+            profile = runs.artifact_access(base, db=db)
+            baseline = _observation(runs, db, base, profile, base["id"], False)
+            comparison = _compare(baseline, candidate, latest)
+        return BaseCheck(
+            run_id=identifier,
+            base_sha256=parent["model"]["sha256"],
+            checkpoint_sha256=candidate.model_sha256,
+            test_sha256=candidate.test_sha256,
             latest=latest,
-            reasons=reasons,
-            difference=None if reasons else _difference(a.scores, b.scores),
-            checked_at=now(),
+            comparison=comparison,
         ).model_dump(mode="json")
