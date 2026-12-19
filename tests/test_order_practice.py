@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from collections import defaultdict
 from itertools import product
 from string import ascii_uppercase
@@ -14,7 +15,7 @@ from test_inference_monitor import live as live
 from test_synthetic_suites import client, suite
 from test_workspace_mcp import REVIEW, operator, refused, stdio, tool
 
-from faraday_compute.cpu_trial import _fit_labels
+from faraday_compute.cpu_trial import _fit_labels, wording_pattern
 from faraday_compute.environment_data import EnvironmentStore
 from faraday_compute.inference import InferenceService
 from faraday_compute.local_lora.orders import HEADER, require_order
@@ -137,6 +138,66 @@ def test_saved_order_groups_never_cross_a_split(settings, monkeypatch):
         assert trial["baseline"]["correct"] == 72
         assert not trial["retained"] and trial["provider_requests"] == 0
         assert api.get("/v1/inference/requests").json() == []
+
+
+def test_order_notes_keep_facts_and_separate_templates(settings):
+    with client(settings) as api:
+        spec = SPEC | {"varied_wording": True}
+        for extra in ({"task": "shipment"}, {"varied_wording": "true"}, {"count": 13}):
+            assert api.post(PATH, json=spec | extra).status_code == 422
+        old = api.post(PATH, json=SPEC).json()
+        assert old == api.post(PATH, json=SPEC | {"varied_wording": False}).json()
+        assert "varied_wording" not in old["recipe"]
+        sample = api.post(PATH, json=spec).json()
+        assert sample["version"] == "order-notes-v1" and sample["model_requests"] == 0
+        assert sample["rows"] == (
+            api.post(PATH, json=spec | {"count": 164}).json()["rows"]
+            + api.post(PATH, json=spec | {"offset": 164, "count": 316}).json()["rows"]
+        )
+        assert not api.get("/v1/data/workspace").json()["artifacts"]
+        saved = api.post("/v1/data/eval-suites", json=suite(sample["rows"]))
+        assert saved.status_code == 201, saved.text
+        dataset = saved.json()["dataset"]
+        report = saved.json()["evaluation"]
+        assert report["group_counts"] == {"train": 72, "dev": 24, "test": 24}
+        assert report["controls"]["new_wording"] == report["controls"]["checked"] == 96
+        assert report["controls"]["constant_hits"] == 72
+        assert report["model_requests"] == 0
+        folder = settings.data_dir / settings.tenant / "sources" / "datasets" / dataset["id"]
+        groups = defaultdict(set)
+        for row in map(json.loads, (folder / "lineage.jsonl").read_text().splitlines()):
+            groups[row["group"]].add(row["split"])
+        templates = defaultdict(set)
+        for note, original in zip(sample["rows"], old["rows"], strict=True):
+            order = require_order(original["prompt"])
+            assert note == dict(original, prompt=note["prompt"])
+            assert note["prompt"].startswith(HEADER)
+            text = note["prompt"].removeprefix(HEADER)
+            assert sorted(map(int, re.findall(r"\d+", text))) == sorted(
+                (order.stock, order.order, order.reserved)
+            )
+            assert re.search(rf"\b{order.qa}\b", text.removeprefix("A "))
+            (split,) = groups[note["group"]]
+            templates[split].add(wording_pattern(re.sub(r"\b[A-Z]\b", "_", text)))
+        assert {k: len(v) for k, v in templates.items()} == {"train": 6, "dev": 3, "test": 3}
+        assert len(set.union(*templates.values())) == 12
+        assert api.get("/v1/inference/requests").json() == []
+
+
+def test_note_previews_keep_four_variants_together_over_stdio(settings):
+    async def exercise(api):
+        async with stdio(api, settings) as c:
+            spec = SPEC | {"varied_wording": True, "count": 12}
+            preview = await tool(c, "preview_record_practice", **spec)
+            assert preview["version"] == "order-notes-v1" and preview["next_offset"] == 8
+            await refused(c, "review_data", preview_id=preview["preview_id"], offset=6)
+            rest = await tool(c, "review_data", preview_id=preview["preview_id"], offset=8)
+            assert rest["next_offset"] is None
+            assert preview["rows"] + rest["rows"] == api.post(PATH, json=spec).json()["rows"]
+            assert not api.get("/v1/data/workspace").json()["artifacts"]
+
+    with operator(settings) as api:
+        asyncio.run(exercise(api))
 
 
 def test_cpu_learns_each_grade_from_labels_and_abstains_without_support():

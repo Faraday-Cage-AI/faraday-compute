@@ -52,6 +52,31 @@ rows before saving, then [try a CPU comparison](cpu-trials.md#what-gets-trained)
 Use the original single-order generator for preference pairs or a custom
 edge percentage.
 
+### Check whether the model understands a new phrasing
+
+Under **Test four versions of each order**, choose **Use different wording for evaluation**.
+This writes order notes in plain English. For the same seed, the quantities, grades,
+correct decisions and group IDs match the worksheets. The release rule stays visible.
+Each order has four versions written in the same style, so phrasing alone cannot
+tell the model which one ships.
+
+Use this recipe with MCP `preview_record_practice` or `POST /v1/data/record-practice`.
+
+```json
+{"task":"order_release","count":480,"seed":42,"varied_wording":true}
+```
+
+The generator uses six sentence patterns for training, three for development and
+three for the final test. With the original groups and default split, all 96 development
+examples use patterns absent from training. Check the wording count again after edits.
+The grader checks the development answers and leaves the final test unscored.
+Guessing `hold` every time scores 75%. Compare models on the same saved version,
+including the cases where a shipment should go ahead.
+
+Use a text model for these notes. The stock worksheet parser and its specialized
+classifier require the default worksheet format. The wording check measures template
+overlap. It cannot establish how well a model performs on real customer orders.
+
 ## Control the amount
 
 | Control | Effect |

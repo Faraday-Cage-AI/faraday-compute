@@ -45,15 +45,19 @@ class RecordPractice(Contract):
                 "if": {"properties": {"offset": {"const": 0}}},
                 "then": {"properties": {"count": {"minimum": 12}}},
             },
+            "else": {"properties": {"varied_wording": {"const": False}}},
         }
     )
     task: Skill
     seed: int = Field(ge=0, le=2147483647, strict=True)
     count: int = Field(default=60, ge=1, le=1000, strict=True)
     offset: int = Field(default=0, ge=0, le=999, strict=True)
+    varied_wording: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
 
     @model_validator(mode="after")
     def bounds(self):
+        if self.varied_wording and self.task != "order_release":
+            raise ValueError("Separate wording is available for grouped order decisions only")
         if self.task == "order_release" and (
             self.offset % 4 or self.count % 4 or (not self.offset and self.count < 12)
         ):

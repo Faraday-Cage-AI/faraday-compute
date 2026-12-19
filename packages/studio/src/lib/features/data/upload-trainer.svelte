@@ -463,13 +463,16 @@
         selected = "";
         gpu = "";
         choice = "";
-        name = generatedFile
-            ? "synthetic-tasks"
-            : practice
-              ? quick
-                  ? "order-review"
-                  : "ticket-routing"
-              : "company-examples";
+        if (recipe) {
+            name =
+                "varied_wording" in recipe && recipe.varied_wording
+                    ? "order-notes"
+                    : "synthetic-tasks";
+        } else if (practice) {
+            name = quick ? "order-review" : "ticket-routing";
+        } else {
+            name = "company-examples";
+        }
         origin = practice ? "synthetic" : "customer";
         rights = generatedFile
             ? "Faraday synthetic generator " + file
