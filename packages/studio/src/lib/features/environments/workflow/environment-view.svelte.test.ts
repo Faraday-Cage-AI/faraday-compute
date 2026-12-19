@@ -447,6 +447,7 @@ it("reviews Harbor LoRA without spending and submits only the reviewed ID", asyn
             expect(body.dataset).toBe("orders");
             return response(200, {
                 reserved: false,
+                profile_sha256: "a".repeat(64),
                 request: {
                     id: body.id,
                     source: { kind: "environments", id: body.dataset },
@@ -466,6 +467,9 @@ it("reviews Harbor LoRA without spending and submits only the reviewed ID", asyn
             });
         }
         if (url === "/v1/managed-runs") {
+            expect(
+                new Headers(init.headers).get("X-Faraday-Profile-SHA256"),
+            ).toBe("a".repeat(64));
             sent.push(body);
             return response(202, {
                 id: body.id.replaceAll("-", ""),
@@ -476,6 +480,7 @@ it("reviews Harbor LoRA without spending and submits only the reviewed ID", asyn
     });
     h.studio.managed.catalog = {
         available: true,
+        compute: { profile_sha256: "a".repeat(64) },
         project: "inventory",
         models: [],
         synthetic_only: true,

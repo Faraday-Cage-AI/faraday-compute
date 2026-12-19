@@ -16,7 +16,7 @@
         type FormValues,
     } from "#lib/forms/index.ts";
     import { useStudio } from "#lib/state/context.ts";
-    import { managedMoney } from "./managed.ts";
+    import { managedMoney, trainingProfile } from "./managed.ts";
     import type { RunFormContext } from "./run-form.ts";
     import { managedRunRequest } from "./run-request.ts";
 
@@ -82,6 +82,7 @@
             const sent = body(form);
             const result = await studio.post<{
                 reserved?: boolean;
+                profile_sha256?: string;
                 request?: { id?: string; instance_type?: string };
                 training_file?: string;
                 compute_hold_usd?: string;
@@ -94,6 +95,7 @@
                 result.request.instance_type !== sent.instance_type
             )
                 throw new Error("Check the run again.");
+            trainingProfile(context.catalog, result);
             preview = JSON.stringify(sent, null, 2);
             status =
                 `${result.training_file} · ${managedMoney(result.compute_hold_usd)} compute · ` +

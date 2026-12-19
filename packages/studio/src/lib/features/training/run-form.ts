@@ -16,6 +16,7 @@ import {
     managedMethodLabels,
     managedMoney,
     submitManagedRun,
+    trainingProfile,
     type ManagedMethod,
 } from "./managed.ts";
 import { gpuOptions } from "./gpu.ts";
@@ -598,6 +599,7 @@ export function openManagedRunForm(
         return false;
     }
     const epoch = studio.epoch;
+    const profile = trainingProfile(catalog);
     const id = crypto.randomUUID();
     const reward =
         options.rewardRunId && !draft
@@ -690,6 +692,7 @@ export function openManagedRunForm(
                 studio,
                 managedRunRequest(submitted, id, draft),
                 path,
+                profile,
             );
             if (epoch !== studio.epoch || !studio.connected) return;
             if (run) openManagedRun(studio, run);

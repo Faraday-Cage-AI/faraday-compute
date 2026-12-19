@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import statistics
 import sys
 import time
@@ -748,7 +749,12 @@ def execute(client, args):
     path = RUNS + "/" + UUID(body["id"]).hex
     if args.action == "submit":
         # Send the saved UUID and limits unchanged, including after a lost response.
-        return checked(client.post(RUNS, json=body))
+        pin = plan["preview"].get("profile_sha256")
+        if not isinstance(pin, str) or not re.fullmatch(r"[0-9a-f]{64}", pin):
+            raise ValueError(
+                "This plan has no compute profile. Review a fresh quote before starting."
+            )
+        return checked(client.post(RUNS, json=body, headers={"X-Faraday-Profile-SHA256": pin}))
     if args.action == "stop":
         return checked(client.post(path + "/stop"))
     return checked(client.get(path + ("/metrics" if args.action == "metrics" else "")))

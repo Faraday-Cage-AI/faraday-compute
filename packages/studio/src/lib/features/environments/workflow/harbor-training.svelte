@@ -4,6 +4,7 @@
     import {
         managedMoney,
         submitManagedRun,
+        trainingProfile,
     } from "#lib/features/training/managed.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
     import AfterEvaluation from "#lib/features/training/after-evaluation.svelte";
@@ -12,6 +13,7 @@
     import { workflowChoice } from "./workflow-choice.ts";
 
     interface Quote {
+        profile_sha256?: string;
         request: ManagedSubmission & {
             source: { id: string };
             model: string;
@@ -111,7 +113,9 @@
                 proposal.request.recipe.method !== choice.method
             )
                 throw new Error("The run changed. Review it again.");
-            if (epoch === studio.epoch) quote = proposal;
+            if (epoch !== studio.epoch) return;
+            trainingProfile(catalog, proposal);
+            quote = proposal;
         } catch (error) {
             issue =
                 error instanceof Error
@@ -126,11 +130,17 @@
         busy = true;
         issue = "";
         try {
-            const run = await submitManagedRun(studio, quote.request);
+            const run = await submitManagedRun(
+                studio,
+                quote.request,
+                undefined,
+                quote.profile_sha256,
+            );
             quote = null;
             if (run && epoch === studio.epoch) openManagedRun(studio, run);
             else issue = "Check Training for this run before trying again.";
         } catch (error) {
+            quote = null;
             issue =
                 error instanceof Error
                     ? error.message

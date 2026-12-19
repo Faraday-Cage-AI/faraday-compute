@@ -825,17 +825,36 @@ const statusOf = (error: unknown): number | undefined => {
 
 const runIdentity = (id: string) => id.replaceAll("-", "").toLowerCase();
 
+const changedProfile =
+    "Compute settings changed. Refresh Studio and review the run again.";
+
+/** A catalog refresh must never silently replace the reviewed model snapshot. */
+export function trainingProfile(
+    catalog: ManagedCatalog | null,
+    quote?: { profile_sha256?: string },
+): string | undefined {
+    const pin = catalog?.compute?.profile_sha256;
+    if (
+        (pin !== undefined &&
+            (typeof pin !== "string" || !/^[a-f0-9]{64}$/.test(pin))) ||
+        (quote && pin !== quote.profile_sha256)
+    )
+        throw new Error(changedProfile);
+    return pin;
+}
+
 async function send(
     studio: Studio,
     retry: boolean,
     body?: ManagedSubmission,
     path = "/v1/managed-runs",
+    profile?: string,
 ): Promise<ManagedRun | null> {
     const epoch = studio.epoch;
     const pending: ManagedPending | null = retry
         ? studio.managed.pending
         : body
-          ? { id: body.id, body: JSON.stringify(body), path, epoch }
+          ? { id: body.id, body: JSON.stringify(body), path, epoch, profile }
           : null;
     if (
         !pending ||
@@ -848,6 +867,9 @@ async function send(
         const run = await studio.api<ManagedRun | null>(pending.path, {
             method: "POST",
             body: pending.body,
+            ...(pending.profile
+                ? { headers: { "X-Faraday-Profile-SHA256": pending.profile } }
+                : {}),
         });
         if (epoch !== studio.epoch || !studio.connected) return null;
         if (run?.id !== runIdentity(pending.id))
@@ -885,8 +907,15 @@ export function submitManagedRun(
     studio: Studio,
     body: ManagedSubmission,
     path = "/v1/managed-runs",
+    profile?: string,
 ): Promise<ManagedRun | null> {
-    return send(studio, false, body, path);
+    // Saved-model serving uses its own server-verified quote digest.
+    if (
+        !path.endsWith("/serve") &&
+        profile !== trainingProfile(studio.managed.catalog)
+    )
+        return Promise.reject(new Error(changedProfile));
+    return send(studio, false, body, path, profile);
 }
 
 /**

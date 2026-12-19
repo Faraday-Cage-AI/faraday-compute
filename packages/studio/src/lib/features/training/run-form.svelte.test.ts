@@ -23,7 +23,9 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
+const pin = "d".repeat(64);
 const catalog = sagemakerCatalog({
+    compute: { profile_sha256: pin },
     models: [{ name: "tiny", kind: "causal-lm", methods: ["sft"] }],
     compute_rate: {
         hourly_usd: "1.515",
@@ -70,6 +72,7 @@ it("test_preview_copies_the_same_request_and_invalidates_on_change", async () =>
     ) =>
         h.response(200, {
             request: body,
+            profile_sha256: pin,
             training_file: "train.sft.jsonl",
             compute_hold_usd: "3",
             inference_hold_usd: "0.05",
@@ -151,6 +154,11 @@ it("test_preview_copies_the_same_request_and_invalidates_on_change", async () =>
     // Starting the run sends the same run ID the checks used.
     await form().getByRole("button", { name: "Start run" }).click();
     await expect.element(form()).not.toBeInTheDocument();
+    expect(
+        new Headers(writesOf(h.calls).at(-1)?.options.headers).get(
+            "X-Faraday-Profile-SHA256",
+        ),
+    ).toBe(pin);
     const [started] = bodies(h, "/v1/managed-runs");
     expect(started).toMatchObject({ id, recipe: { lora_rank: 4 } });
     expect(h.studio.detail).toMatchObject({
@@ -205,6 +213,9 @@ it("shows the reviewed draft and starts its run only once the draft is confirmed
     expect(posts.map((c) => c.path)).toEqual([
         `/v1/managed-runs/drafts/${draft.id}`,
     ]);
+    expect(
+        new Headers(posts[0].options.headers).get("X-Faraday-Profile-SHA256"),
+    ).toBe(pin);
     const body = JSON.parse(String(posts[0].options.body));
     for (const name of ["name", "source", "model"])
         expect(body).not.toHaveProperty(name);
