@@ -17,6 +17,13 @@
         type PracticeRecipe,
         type PracticeSet,
     } from "./synthetic.ts";
+    import ErpReview from "./erp-review.svelte";
+    import {
+        projectExercises,
+        type Exercise,
+        type ErpDataset,
+    } from "./erp-bench.ts";
+    import { readErpDataset, type UploadSource } from "./erp-files.ts";
     import UploadStart from "./upload-start.svelte";
     import { tick, untrack } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
@@ -95,6 +102,7 @@
         idle_seconds?: number;
     }
     let {
+        initialFolder,
         close,
         generate = false,
         stock,
@@ -104,6 +112,7 @@
         initialRepair,
         initialPaste = false,
     }: {
+        initialFolder?: FileSystemDirectoryEntry;
         close: () => void;
         generate?: boolean;
         stock?: Generated;
@@ -135,6 +144,9 @@
     let setup = $state<BenchmarkSetup | null>(null);
     let edits = $state.raw<InputRow[]>([]);
     let reviewingVariants = $state(false);
+    let erp = $state.raw<ErpDataset>();
+    let exercise = $state<Exercise>("orders");
+    let readingTasks = $state(false);
     let fileName = $state("");
     let name = $state("");
     let origin = $state<"customer" | "synthetic">("customer");
@@ -257,6 +269,11 @@
     }
     function applyEdit(patch: Record<string, string>) {
         if (!parsed || !editing || busy) return;
+        if (erp && origin === "synthetic") {
+            origin = "customer";
+            saveSample = false;
+            rights = "";
+        }
         const row = editing.row;
         edits = [...edits, editing];
         parsed = {
@@ -286,6 +303,13 @@
             ),
         };
         edits = edits.slice(0, -1);
+        if (erp?.published && !edits.length) {
+            origin = "synthetic";
+            saveSample = true;
+            rights =
+                "agentic-labs/erp-bench 1.0.0 · " +
+                (exercise === "orders" ? "erp-orders" : "erp-plan-audit");
+        }
         invalidate();
     }
     async function useVariants(updated: DataArtifact) {
@@ -443,12 +467,13 @@
         }
     }
     function load(
-        content: string,
+        content: string | ParsedUpload,
         file: string,
         practice = false,
         recipe?: Recipe | PracticeRecipe,
     ) {
         parsed = null;
+        erp = undefined;
         edits = [];
         generator = recipe;
         const generatedFile = !!recipe;
@@ -487,7 +512,10 @@
                   ? "practice-reviewer"
                   : "");
         try {
-            const next = parseUpload(content, file);
+            const next =
+                typeof content === "string"
+                    ? parseUpload(content, file)
+                    : content;
             mapping = suggest(next.columns);
             if (practice && file === "stock.csv") {
                 name = "stock-decisions";
@@ -516,24 +544,83 @@
             ? err.message
             : "Check the workspace connection and try again.";
     }
+    function projectTasks(data: ErpDataset, mode: Exercise) {
+        const file = mode === "orders" ? "erp-orders" : "erp-plan-audit";
+        load(projectExercises(data.tasks, mode), file);
+        if (!parsed) return;
+        erp = data;
+        exercise = mode;
+        fileName =
+            mode === "orders"
+                ? "ERP-Bench · Read orders"
+                : "ERP-Bench · Plan audit";
+        name = file;
+        if (data.published) {
+            origin = "synthetic";
+            saveSample = true;
+            rights = "agentic-labs/erp-bench 1.0.0 · " + file;
+        }
+    }
+    async function showTask(index: number) {
+        const spot = review?.rows.findIndex((r) => r.row === index + 1) ?? -1;
+        if (spot < 0) {
+            problem = "This task is excluded. Check excluded rows.";
+            return;
+        }
+        problem = "";
+        offset = Math.floor(spot / pageSize) * pageSize;
+        await tick();
+        const details = heading
+            ?.closest("section")
+            ?.querySelector<HTMLDetailsElement>(
+                '[data-erp-row="' + (index + 1) + '"]',
+            );
+        if (details) {
+            details.open = true;
+            details.querySelector("summary")?.focus();
+            details.scrollIntoView({ block: "nearest" });
+        }
+    }
     async function pick(e: Event & { currentTarget: HTMLInputElement }) {
         const input = e.currentTarget;
-        const file = input.files?.[0];
-        if (!file) return;
+        if (!input.files?.length) return;
+        const source = input.webkitdirectory
+            ? Array.from(input.files)
+            : input.files[0];
         input.value = "";
-        await readFile(file);
+        await readFile(source);
     }
-    async function readFile(file: File) {
+    async function readFile(file: UploadSource) {
+        if (busy || studio.epoch !== epoch) return;
         busy = true;
+        problem = "";
         try {
+            if (Array.isArray(file) && !file.length)
+                throw new Error("Drop one file or ERP-Bench folder at a time.");
+            if (!(file instanceof File) || /\.zip$/i.test(file.name)) {
+                readingTasks = true;
+                const data = await readErpDataset(file);
+                if (studio.epoch === epoch) projectTasks(data, "orders");
+                return;
+            }
             if (file.size > 1048576) throw new Error("Use a file up to 1 MiB.");
             const contents = await file.text();
+            if (
+                /^(instruction\.md|task\.toml|scenario_data\.json|optimal_plan\.json)$/i.test(
+                    file.name,
+                ) &&
+                !contents.trimStart().startsWith("[")
+            )
+                throw new Error(
+                    "This looks like one part of a Harbor task. Choose the complete ERP-Bench folder or ZIP.",
+                );
             if (studio.epoch !== epoch) return;
             load(contents, file.name);
         } catch (err) {
-            problem = message(err);
+            if (studio.epoch === epoch) problem = message(err);
         } finally {
             busy = false;
+            readingTasks = false;
         }
     }
     function remove(row: number) {
@@ -596,6 +683,16 @@
                 heading?.focus();
                 return;
             }
+            const body = JSON.stringify(
+                evalOnly
+                    ? { ...payload, approve_retained_copy: true }
+                    : payload,
+            );
+            if (new TextEncoder().encode(body).length > 2 * 1024 * 1024) {
+                problem =
+                    "Reviewed rows exceed 2 MiB. Exclude some rows before saving. Nothing was sent.";
+                return;
+            }
             const result = await studio.api<{
                 dataset: DataArtifact;
                 evaluation?: EvalCheck;
@@ -604,11 +701,7 @@
                 {
                     method: "POST",
                     timeoutMs: 90000,
-                    body: JSON.stringify(
-                        evalOnly
-                            ? { ...payload, approve_retained_copy: true }
-                            : payload,
-                    ),
+                    body,
                 },
             );
             if (studio.epoch !== epoch) return;
@@ -790,7 +883,8 @@
     }
     // A quick start enters the same review, split and approval flow as the generator.
     untrack(() => {
-        if (initialFile) void readFile(initialFile);
+        if (initialFolder) void readFile(initialFolder);
+        else if (initialFile) void readFile(initialFile);
         else if (initialOrders) {
             load(practiceOrders(), "orders.csv", true);
             if (
@@ -921,7 +1015,11 @@
             </Button>
         </div>
     {:else if !parsed && !dataset}
+        {#if readingTasks}<p class="my-3 text-sm" role="status">
+                Reading ERP-Bench tasks in this browser…
+            </p>{/if}
         <UploadStart
+            {readFile}
             initialPaste={pasting}
             {generate}
             {busy}
@@ -991,102 +1089,120 @@
                         (standalone ||
                             compatible("dpo").length > 0 ||
                             compatible("reward").length > 0)}
-                    <h3 class="mb-4 hidden font-medium @min-[66rem]:block">
-                        Columns
-                    </h3>
-                    <fieldset
-                        disabled={busy}
-                        class={[
-                            "grid min-w-0 grid-cols-2 items-end gap-x-3 gap-y-2 @min-[66rem]:!grid-cols-1 @min-[66rem]:gap-y-4 @min-[66rem]:[&_select]:bg-background",
-                            canReject
-                                ? "@min-[48rem]:grid-cols-4"
-                                : "@min-[36rem]:grid-cols-3",
-                        ]}
-                    >
-                        <legend class="sr-only">File columns</legend>
-                        {#each roles as role (role)}
-                            <label class="min-w-0 text-sm font-medium">
-                                {labels[role]}
-                                <select
-                                    class="mt-1 block h-10 w-full min-w-0 truncate rounded-lg border bg-muted/50 px-2 text-sm font-normal focus-visible:ring-2 focus-visible:ring-ring sm:h-9"
-                                    value={mapping[role]}
-                                    onchange={(e) => {
-                                        mapping[role] = e.currentTarget.value;
-                                        resetFields();
-                                    }}
-                                >
-                                    <option value="">Select column</option>
-                                    {#if role === "group"}<option
-                                            value={independent}
-                                        >
-                                            Each question is independent
-                                        </option>{/if}
-                                    {#each parsed.columns as column (column)}<option
-                                            value={column}
-                                            disabled={privateHeader(column)}
-                                        >
-                                            {column}
-                                        </option>{/each}
-                                </select>
-                            </label>
-                        {/each}
+                    {#if erp}
+                        {@const source = erp}
+                        <ErpReview
+                            tasks={source.tasks}
+                            mode={exercise}
+                            disabled={busy ||
+                                !!editing ||
+                                !!edits.length ||
+                                !!excluded.size}
+                            change={(mode) => projectTasks(source, mode)}
+                            jump={showTask}
+                        />
+                    {:else}
+                        <h3 class="mb-4 hidden font-medium @min-[66rem]:block">
+                            Columns
+                        </h3>
+                        <fieldset
+                            disabled={busy}
+                            class={[
+                                "grid min-w-0 grid-cols-2 items-end gap-x-3 gap-y-2 @min-[66rem]:!grid-cols-1 @min-[66rem]:gap-y-4 @min-[66rem]:[&_select]:bg-background",
+                                canReject
+                                    ? "@min-[48rem]:grid-cols-4"
+                                    : "@min-[36rem]:grid-cols-3",
+                            ]}
+                        >
+                            <legend class="sr-only">File columns</legend>
+                            {#each roles as role (role)}
+                                <label class="min-w-0 text-sm font-medium">
+                                    {labels[role]}
+                                    <select
+                                        class="mt-1 block h-10 w-full min-w-0 truncate rounded-lg border bg-muted/50 px-2 text-sm font-normal focus-visible:ring-2 focus-visible:ring-ring sm:h-9"
+                                        value={mapping[role]}
+                                        onchange={(e) => {
+                                            mapping[role] =
+                                                e.currentTarget.value;
+                                            resetFields();
+                                        }}
+                                    >
+                                        <option value="">Select column</option>
+                                        {#if role === "group"}<option
+                                                value={independent}
+                                            >
+                                                Each question is independent
+                                            </option>{/if}
+                                        {#each parsed.columns as column (column)}<option
+                                                value={column}
+                                                disabled={privateHeader(column)}
+                                            >
+                                                {column}
+                                            </option>{/each}
+                                    </select>
+                                </label>
+                            {/each}
+                            {#if canReject}
+                                <label class="min-w-0 text-sm font-medium">
+                                    Rejected answer <span
+                                        class="max-sm:sr-only"
+                                    >
+                                        · optional
+                                    </span>
+                                    <select
+                                        class="mt-1 block h-10 w-full min-w-0 truncate rounded-lg border bg-muted/50 px-2 text-sm font-normal focus-visible:ring-2 focus-visible:ring-ring sm:h-9"
+                                        disabled={busy}
+                                        value={mapping.rejected ?? ""}
+                                        onchange={(e) => {
+                                            mapping.rejected =
+                                                e.currentTarget.value;
+                                            selected = "";
+                                            choice = "";
+                                            resetFields();
+                                        }}
+                                    >
+                                        <option value="">None</option>
+                                        {#each parsed.columns as col (col)}<option
+                                                value={col}
+                                                disabled={privateHeader(col)}
+                                            >
+                                                {col}
+                                            </option>{/each}
+                                    </select>
+                                </label>
+                            {/if}
+                        </fieldset>
                         {#if canReject}
-                            <label class="min-w-0 text-sm font-medium">
-                                Rejected answer <span class="max-sm:sr-only">
-                                    · optional
-                                </span>
-                                <select
-                                    class="mt-1 block h-10 w-full min-w-0 truncate rounded-lg border bg-muted/50 px-2 text-sm font-normal focus-visible:ring-2 focus-visible:ring-ring sm:h-9"
-                                    disabled={busy}
-                                    value={mapping.rejected ?? ""}
-                                    onchange={(e) => {
-                                        mapping.rejected =
-                                            e.currentTarget.value;
-                                        selected = "";
-                                        choice = "";
-                                        resetFields();
-                                    }}
-                                >
-                                    <option value="">None</option>
-                                    {#each parsed.columns as col (col)}<option
-                                            value={col}
-                                            disabled={privateHeader(col)}
-                                        >
-                                            {col}
-                                        </option>{/each}
-                                </select>
-                            </label>
-                        {/if}
-                    </fieldset>
-                    {#if canReject}
-                        {#if coverage && coverage.pairs < coverage.examples}
-                            <p class="mt-1 text-xs text-muted-foreground">
-                                {coverage.examples} approved answers · {coverage.pairs}
-                                usable pairs.
-                                {#if coverage.preferAnswers}
-                                    SFT keeps more of your examples. Choose the
-                                    rejected answer column to use pairs instead.
-                                {:else}
-                                    Choose approved answers only to keep
-                                    examples without a usable pair.
-                                {/if}
+                            {#if coverage && coverage.pairs < coverage.examples}
+                                <p class="mt-1 text-xs text-muted-foreground">
+                                    {coverage.examples} approved answers · {coverage.pairs}
+                                    usable pairs.
+                                    {#if coverage.preferAnswers}
+                                        SFT keeps more of your examples. Choose
+                                        the rejected answer column to use pairs
+                                        instead.
+                                    {:else}
+                                        Choose approved answers only to keep
+                                        examples without a usable pair.
+                                    {/if}
+                                </p>
+                            {/if}
+                        {:else if catalog?.customer_sft_only && origin === "customer"}
+                            <p class="mt-2 text-sm text-muted-foreground">
+                                This workspace permits supervised training only
+                                for company data. Rejected answers stay local.
                             </p>
                         {/if}
-                    {:else if catalog?.customer_sft_only && origin === "customer"}
-                        <p class="mt-2 text-sm text-muted-foreground">
-                            This workspace permits supervised training only for
-                            company data. Rejected answers stay local.
-                        </p>
+                        <InputColumns
+                            available={extraColumns(parsed, mapping)}
+                            selected={extras}
+                            disabled={busy || !!editing}
+                            change={(values) => {
+                                extras = values;
+                                invalidate();
+                            }}
+                        />
                     {/if}
-                    <InputColumns
-                        available={extraColumns(parsed, mapping)}
-                        selected={extras}
-                        disabled={busy || !!editing}
-                        change={(values) => {
-                            extras = values;
-                            invalidate();
-                        }}
-                    />
                 {/if}
             </div>
             <div class="min-w-0">
@@ -1219,7 +1335,7 @@
                     {#if editing}
                         <RowRepair
                             row={editing}
-                            columns={generated
+                            columns={generated || erp
                                 ? usedColumns.filter((c) => c !== mapping.group)
                                 : usedColumns}
                             apply={applyEdit}
@@ -1295,6 +1411,40 @@
                                                         </span>
                                                     </td>
                                                 {/each}
+                                            {:else if erp}
+                                                {@const task =
+                                                    erp.tasks[r.row - 1]}
+                                                <td
+                                                    class="max-w-80 py-3 pr-3 wrap-anywhere max-sm:max-w-none max-sm:p-0"
+                                                >
+                                                    <details
+                                                        data-erp-row={r.row}
+                                                    >
+                                                        <summary
+                                                            class="cursor-pointer rounded font-medium text-primary focus-visible:ring-2"
+                                                        >
+                                                            Task {task.id} · {task.difficulty}
+                                                            <span
+                                                                class="mt-1 block text-xs font-normal text-muted-foreground"
+                                                            >
+                                                                {task.pattern
+                                                                    .replace(
+                                                                        /^\d+_/,
+                                                                        "",
+                                                                    )
+                                                                    .replaceAll(
+                                                                        "_",
+                                                                        " ",
+                                                                    )}
+                                                            </span>
+                                                        </summary>
+                                                        <p
+                                                            class="mt-2 whitespace-pre-wrap"
+                                                        >
+                                                            {r.prompt}
+                                                        </p>
+                                                    </details>
+                                                </td>
                                             {:else}
                                                 <td
                                                     class="max-w-80 py-2 pr-3 wrap-anywhere whitespace-pre-wrap max-sm:max-w-none max-sm:p-0"

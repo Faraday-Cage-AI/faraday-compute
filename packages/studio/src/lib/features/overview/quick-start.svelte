@@ -208,7 +208,7 @@
                     type="file"
                     data-quick="picker"
                     aria-label="Choose a training file"
-                    accept=".csv,.tsv,.json,.jsonl,.ndjson"
+                    accept=".csv,.tsv,.json,.jsonl,.ndjson,.zip"
                     class="absolute inset-0 h-full w-full cursor-pointer opacity-0"
                     onchange={(event) => {
                         const file = event.currentTarget.files?.[0];
