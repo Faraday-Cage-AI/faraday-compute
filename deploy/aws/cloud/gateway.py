@@ -191,6 +191,7 @@ def roster(probe=None, windows=1, idle=0):
         providers=resources,
         training=rows,
         routes=routing.routes(resources, windows, idle),
+        warm_comparison=routing.warm_comparison(),
         launch_enabled=False,
         synthetic_only=True,
     )
@@ -326,7 +327,12 @@ def authorized(path, method, actor, headers, event, body):
         return response(
             200,
             views.cloud(
-                actor, state["providers"], state["training"], state["routes"], jobs("list_jobs", {})
+                actor,
+                state["providers"],
+                state["training"],
+                state["routes"],
+                jobs("list_jobs", {}),
+                state.get("warm_comparison"),
             ),
             HTML,
         )

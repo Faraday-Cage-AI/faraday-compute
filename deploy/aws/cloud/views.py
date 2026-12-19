@@ -66,7 +66,23 @@ def recommendations(routes, book):
     <p>Each workload keeps its model and traffic level. Studio checks accuracy, false releases and p95 latency before comparing cost. It uses the conservative end of repeated measurements and excludes results over seven days old. Each training recipe is separate. These synthetic tests exclude storage and network charges.</p></details>"""
 
 
-def cloud(actor, providers, history, routes, book):
+def warm_table(comparison):
+    if not comparison:
+        return ""
+    rows = []
+    for row in comparison["options"]:
+        rows.append(
+            f"""<li><strong>{escape(row["provider"])} · {escape(row["gpu"])}</strong>
+            <span>{row["correct"]}/96 correct · {row["p95_ms"]:.0f} ms p95</span>
+            <strong>${row["usd_per_1000_correct"]:.5f}</strong></li>"""
+        )
+    return f"""<h2>Warm inference on Qwen3 4B LoRA</h2>
+    <p>Cost per 1,000 correct answers, lowest first. Each GPU repeated the same 96 synthetic orders in batches of 16.</p>
+    <ul>{"".join(rows)}</ul><p>Includes the active GPU and controller. Excludes startup, standby, transfer and storage.
+    This completed test has no running replicas.</p>"""
+
+
+def cloud(actor, providers, history, routes, book, warm=None):
     cards = []
     for key, display in [("aws", "AWS"), ("modal", "Modal"), ("shadeform", "Shadeform")]:
         row = providers[key]
@@ -99,6 +115,7 @@ def cloud(actor, providers, history, routes, book):
     <a class="button" href="/studio/training">Open Studio →</a></div>
     {job_panel(book)}
     <h2>Connections</h2><section class="grid">{"".join(cards)}</section>
+    {warm_table(warm)}
     {recommendations(routes, book)}
     <div class="line"><h2>Training</h2><a href="/reports/benchmark">Benchmark report ↗</a></div>
     <ul>{rows or "<li>No saved runs</li>"}</ul><footer><a href="/studio/data">Data</a> <a href="/studio/training">Training</a> <a href="/studio/evals">Evaluations</a></footer>""",
@@ -167,11 +184,18 @@ def job_line(row):
                 text += f" · ${attempt['compute_usd']:.4f} estimated"
             detail += "<li>" + escape(text) + "</li>"
         detail += "</ul>"
+    reservation = f"${row['hold_cents'] / 100:.2f} reserved"
+    if rec := row.get("reconciliation"):
+        reservation = (
+            f"${rec['metered_cents'] / 100:.2f} usage rounded up · "
+            f"${rec['buffer_cents'] / 100:.2f} contingency · "
+            f"original hold ${row['hold_cents'] / 100:.2f}"
+        )
     buttons = action("get_job", "Check status", **fields)
     if row["state"] not in ("stopped", "completed", "failed", "stopping"):
         buttons += action("stop_job", "Request stop", **fields)
     return f"""<li><div><strong>{escape(provider)} · {escape(row.get("selected_sku", sku))} · {status}</strong>{detail}
-    <br><span>{escape(profile)} · ${row["hold_cents"] / 100:.2f} reserved</span>
+    <br><span>{escape(profile)} · {escape(reservation)}</span>
     <br><code>{escape(row["job_id"])}</code></div>{buttons}</li>"""
 
 

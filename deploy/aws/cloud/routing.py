@@ -150,11 +150,28 @@ def select(workload, connected, *, windows=1, idle=0, today=None, public_fixture
     return result
 
 
-def study():
+def catalog():
     raw = os.environ.get("STUDY", "")
     if not raw:
         return []
     return json.loads(zlib.decompress(base64.b64decode(raw, validate=True)))
+
+
+def study():
+    # Measurements from a retired pool never become approval tickets.
+    return [r for r in catalog() if r.get("operation") != "warm_comparison"]
+
+
+def warm_comparison():
+    from .live import comparison
+
+    records = [row for row in catalog() if row.get("operation") == "warm_comparison"]
+    if len(records) != 1:
+        return None
+    try:
+        return comparison(records[0])
+    except (KeyError, TypeError, ValueError, ArithmeticError):
+        return None
 
 
 def routes(providers, windows=1, idle=0):
