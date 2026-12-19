@@ -38,6 +38,11 @@
     } from "#lib/features/models/session.ts";
     import { openNewPlan } from "#lib/features/plans/new-plan.ts";
     import PlanTable from "#lib/features/plans/plan-table.svelte";
+    import { exportPoll, watchExports } from "#lib/features/models/exports.ts";
+    import {
+        managedRunTitle,
+        managedStatusLabel,
+    } from "#lib/features/training/managed.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
     import { openManagedRunForm } from "#lib/features/training/run-form.ts";
     import { openSavedServing } from "#lib/features/training/serving.ts";
@@ -96,7 +101,23 @@
         untrack(() => watchModelSessions(studio));
     });
 
-    onDestroy(() => studio.polls.stop(modelSessionPoll));
+    $effect(() => {
+        void [
+            studio.page,
+            studio.workspace,
+            studio.detail,
+            studio.form,
+            studio.openForms,
+            visible,
+            inventory.awaiting.length,
+        ];
+        untrack(() => watchExports(studio));
+    });
+
+    onDestroy(() => {
+        studio.polls.stop(modelSessionPoll);
+        studio.polls.stop(exportPoll);
+    });
 
     // A replaced row can swap its quick action button; keep keyboard focus on that row.
     let focused: { id: string; action: string } | null = null;
@@ -208,6 +229,27 @@
         <h2 id="{searchId}-heading" class="sr-only">Trained models</h2>
         <CheckpointFilters {expanded} id="{searchId}-filters" />
         <div role="status" class="flex flex-col gap-2 empty:hidden">
+            {#each inventory.awaiting as id (id)}
+                {@const run = studio.managed.items.find(
+                    (item) => item.id === id,
+                )}
+                <div class="flex flex-wrap items-center gap-2 text-sm">
+                    <Button
+                        variant="link"
+                        size="sm"
+                        onclick={() => openManagedRun(studio, run ?? { id })}
+                    >
+                        {run ? managedRunTitle(run) : "Run " + id.slice(0, 8)}
+                    </Button>
+                    <span class="text-muted-foreground">
+                        {inventory.trainingError
+                            ? "Checking training again…"
+                            : run
+                              ? managedStatusLabel(run)
+                              : "Checking training…"}
+                    </span>
+                </div>
+            {/each}
             {#if inventory.sessionError}
                 <Alert.Root variant="destructive">
                     <TriangleAlertIcon />

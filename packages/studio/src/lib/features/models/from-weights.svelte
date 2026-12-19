@@ -42,6 +42,9 @@
         studio.connected &&
         studio.epoch === epoch &&
         studio.detail?.key === key;
+    const catalog = $derived(studio.managed.catalog);
+    const instances = $derived(catalog?.compute_rate?.instance_types ?? []);
+    let instance = $state("");
     let steps = $state<number | undefined>(undefined);
     const count = $derived(steps ?? model.training?.steps ?? 64);
     let busy = $state(false);
@@ -74,6 +77,8 @@
             r.source?.id !== model.source.id ||
             r.source?.kind !== "datasets" ||
             r.model !== model.base_model ||
+            (r.instance_type ?? "") !== instance ||
+            (instance && !instances.includes(instance)) ||
             r.recipe.method !== "sft" ||
             r.recipe.max_steps !== count ||
             r.serving_requests !== 0 ||
@@ -116,6 +121,7 @@
                     id,
                     name: "sft-" + model.id.slice(0, 8),
                     start_from: model.id,
+                    ...(instance ? { instance_type: instance } : {}),
                     dataset: model.source.id,
                     method: "sft",
                     model: model.base_model,
@@ -198,6 +204,12 @@
             <strong>
                 {count} new steps · {managedMoney(q.compute_hold_usd)} maximum hold
             </strong>
+            <div class="break-words">
+                SageMaker · {catalog?.profile || q.profile_sha256.slice(0, 8)} · {q
+                    .request.instance_type ||
+                    instances.join(" or ") ||
+                    "Workspace GPU"}
+            </div>
             <div class="text-muted-foreground">
                 Training {managedMoney(q.request.max_training_usd)} · Evaluation {managedMoney(
                     q.request.max_serving_usd,
@@ -257,6 +269,21 @@
                     }}
                 />
             </label>
+            {#if instances.length > 1}
+                <label class="grid min-w-0 gap-1">
+                    GPU
+                    <select
+                        class="h-9 rounded-md border border-input bg-background px-2 text-sm"
+                        bind:value={instance}
+                        disabled={busy}
+                    >
+                        <option value="">Automatic</option>
+                        {#each instances as item (item)}
+                            <option value={item}>{item}</option>
+                        {/each}
+                    </select>
+                </label>
+            {/if}
             <Button disabled={disabled || !valid} onclick={review}>
                 {busy ? "Checking…" : "Review cost"}
             </Button>

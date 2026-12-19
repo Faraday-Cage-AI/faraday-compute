@@ -1,3 +1,4 @@
+import { watchExports, exportPoll } from "./exports.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runTimer, writesOf } from "#lib/features/training/testing/fixtures.ts";
 import {
@@ -333,4 +334,63 @@ it("explains invalid registered names before querying the operator", async () =>
     );
     expect(h.studio.modelInventory.loading).toBe(false);
     expect(h.calls).toHaveLength(before);
+});
+
+describe("training from saved weights", () => {
+    const id = "b".repeat(32);
+    const run = (phase: string, revision = 2) => ({
+        id,
+        phase,
+        revision,
+        progress: {},
+        compute: [],
+        request: { weights_from: { run_id: "a".repeat(32) } },
+    });
+    it("updates the filtered list when training stops without creating a second job", async () => {
+        const h = onModels();
+        const { studio } = h,
+            s = studio.modelInventory;
+        s.query = "Model b";
+        s.awaiting = [id];
+        let stopped = false;
+        h.route = async (path) =>
+            path.startsWith("/v1/managed-runs/")
+                ? response(
+                      200,
+                      run(stopped ? "stopped" : "training", stopped ? 3 : 2),
+                  )
+                : response(200, page([model("b")], s.query));
+        watchExports(studio);
+        await runTimer(h.timers, 250);
+        expect(s.awaiting).toEqual([id]);
+        expect(studio.managed.items[0].phase).toBe("training");
+        stopped = true;
+        await runTimer(h.timers, modelSessionDelay);
+        expect(s.awaiting).toEqual([]);
+        expect(s.items[0].id).toBe(id);
+        expect(h.calls.at(-1)?.path).toBe(
+            "/v1/trained-models?limit=50&query=Model%20b",
+        );
+        expect(writesOf(h.calls)).toEqual([]);
+        expect(studio.polls.has(exportPoll)).toBe(false);
+    });
+    it("discards another run's response and stops reading when the workspace changes", async () => {
+        const h = onModels(),
+            { studio } = h;
+        studio.modelInventory.awaiting = [id];
+        h.route = async () =>
+            response(200, { ...run("stopped"), id: "f".repeat(32) });
+        watchExports(studio);
+        await runTimer(h.timers, 250);
+        expect(studio.modelInventory.trainingError).toBe(true);
+        expect(studio.modelInventory.awaiting).toEqual([id]);
+        h.route = async () => {
+            studio.disconnect(false);
+            return response(200, run("stopped"));
+        };
+        await runTimer(h.timers, modelSessionRetryDelay);
+        expect(studio.modelInventory.items).toEqual([]);
+        expect(studio.modelInventory.awaiting).toEqual([]);
+        expect(studio.polls.has(exportPoll)).toBe(false);
+    });
 });

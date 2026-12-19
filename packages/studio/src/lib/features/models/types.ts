@@ -86,6 +86,9 @@ export type ModelFilters = Partial<
 >;
 
 export interface ModelInventory {
+    /** New runs from this workspace whose results have yet to reach the list. */
+    awaiting: string[];
+    trainingError: boolean;
     filters: ModelFilters;
     items: TrainedModel[];
     errors: unknown[];

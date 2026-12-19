@@ -31,6 +31,7 @@
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { cn } from "#lib/utils.js";
+    import { canReuseExport } from "./status.ts";
     import { validateInventoryModel } from "./inventory.ts";
     import { openModelComparison } from "./comparison.ts";
     import FromWeights from "./from-weights.svelte";
@@ -110,7 +111,7 @@
     {@const session = m.serving_session || m.serving.session_id}
     {@const canServe = canServeTrainedModel(m, catalog)}
     {@const canTrain =
-        canServe &&
+        canReuseExport(m, catalog) &&
         catalog?.start_from_weights &&
         m.method === "sft" &&
         m.source.kind === "datasets" &&

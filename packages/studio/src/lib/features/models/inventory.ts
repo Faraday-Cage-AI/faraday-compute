@@ -13,6 +13,8 @@ export const modelSessionRetryDelay = 12000;
 
 export function newModelInventory(): ModelInventory {
     return {
+        awaiting: [],
+        trainingError: false,
         items: [],
         errors: [],
         next_cursor: null,

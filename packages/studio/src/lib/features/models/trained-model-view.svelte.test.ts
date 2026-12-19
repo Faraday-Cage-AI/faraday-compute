@@ -370,6 +370,11 @@ async function openWeights(
             h.studio.managed.catalog = sagemakerCatalog({
                 compute: { profile_sha256: profile },
                 start_from_weights: true,
+                profile: "pilot",
+                compute_rate: {
+                    instance_types: ["ml.g5.xlarge", "ml.g6.xlarge"],
+                    hourly_usd: "1.54",
+                },
             });
             const route = h.route;
             h.route = async (url, options) => {
@@ -410,6 +415,11 @@ it("evaluates the fresh optimizer on the original split, only after a pinned rev
         .element(page.getByText("4 new steps · $2.4725 maximum hold"))
         .toBeVisible();
     expect(writesOf(h.calls).map((c) => c.path)).toEqual([reviewPath]);
+    await expect
+        .element(
+            page.getByText("SageMaker · pilot · ml.g5.xlarge or ml.g6.xlarge"),
+        )
+        .toBeVisible();
     const draft = JSON.parse(String(writesOf(h.calls)[0].options.body));
     expect(draft).toMatchObject({
         start_from: id,
@@ -431,6 +441,40 @@ it("evaluates the fresh optimizer on the original split, only after a pinned rev
         .poll(() => h.studio.detail?.params?.id)
         .toBe(draft.id.replaceAll("-", ""));
     expect(writesOf(h.calls)).toHaveLength(2);
+    expect(h.studio.modelInventory.awaiting).toEqual([
+        draft.id.replaceAll("-", ""),
+    ]);
+});
+it("keeps training available during a separate inference session", async () => {
+    const model = eligible();
+    model.serving_session = "9".repeat(32);
+    model.serving.available = true;
+    const { h } = await show({
+        record: model,
+        setup(h) {
+            h.studio.managed.catalog = sagemakerCatalog({
+                start_from_weights: true,
+            });
+        },
+    });
+    await expect.element(chooseButton("View session")).toBeVisible();
+    await chooseButton("Start from weights").click();
+    await expect.element(chooseButton("Review cost")).toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+it("pins an explicit GPU and refuses a quote with another placement", async () => {
+    const h = await openWeights();
+    await page
+        .getByRole("combobox", { name: "GPU" })
+        .selectOptions("ml.g6.xlarge");
+    await chooseButton("Review cost").click();
+    await expect
+        .element(page.getByText(/estimate doesn’t match/))
+        .toBeVisible();
+    expect(
+        JSON.parse(String(writesOf(h.calls)[0].options.body)).instance_type,
+    ).toBe("ml.g6.xlarge");
+    expect(writesOf(h.calls)).toHaveLength(1);
 });
 it("invalidates a quote on edit and never launches on cancel", async () => {
     const h = await openWeights();
