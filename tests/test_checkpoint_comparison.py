@@ -231,3 +231,84 @@ def test_cli_and_invalid_remote_difference(stopped_model, aws_managed, monkeypat
     with pytest.raises(ValueError, match="Inconsistent comparison evidence"):
         Comparison.model_validate(data)
     assert not cloud.calls
+
+
+@pytest.mark.parametrize("change", ["serving_precision", "serving_attention", "serving_digest"])
+def test_launch_configuration_is_pinned(stopped_model, aws_managed, monkeypatch, change):
+    runs, cloud, a = stopped_model
+    if change == "serving_digest":
+        runs.serving_digest = "sha256:" + "c" * 64
+    else:
+        runs.profile.name = "other-profile"
+        if change == "serving_precision":
+            runs.profile.compute.aws.serving_precision = "int4"
+        else:
+            runs.profile.compute.aws.serving_attention = "sdpa"
+    b = second(aws_managed, monkeypatch)
+    r = compare_models(runs, a, b)
+    assert r["baseline"]["receipt_verified"] and r["candidate"]["receipt_verified"]
+    assert r["difference"] is None and r["reasons"] == ["different_settings"]
+    assert not cloud.calls
+
+
+def test_evaluation_without_recorded_workers_cannot_be_ranked(
+    stopped_model, aws_managed, monkeypatch
+):
+    runs, cloud, a = stopped_model
+    b = second(aws_managed, monkeypatch)
+    with runs.store.connection() as db:
+        db.execute("DELETE FROM managed_operations WHERE name='candidate/Model'")
+    r = compare_models(runs, a, b)
+    assert r["difference"] is None and r["reasons"] == ["unverified_receipt"]
+    assert not cloud.calls
+
+
+def test_kubernetes_launch_uses_recorded_job_and_controls(settings):
+    from types import SimpleNamespace
+
+    from test_managed_kube import setup
+
+    from faraday_compute.checkpoint_comparison import _worker
+
+    backend, _, run = setup(settings)
+    limits = dict(
+        model="managed-" + run["id"],
+        expires_at=1800000000,
+        max_input_tokens=1024,
+        max_output_tokens=160,
+        generation_timeout_seconds=10,
+    )
+
+    def identify():
+        resources = backend.resources(run, "candidate", {"limits.json": limits}, 60, token="x" * 48)
+        run["result"]["candidate_operations"] = resources
+
+        def operation(_db, run_id, name):
+            assert run_id == run["id"]
+            doc = next(r for r in resources if "candidate/" + r["kind"] == name)
+            return {"contract": doc, "state": "observed", "receipt": {"uid": "test"}}
+
+        runs = SimpleNamespace(journal=SimpleNamespace(operation=operation))
+        return _worker(runs, None, run, "kubernetes")
+
+    original = identify()
+    assert original
+    limits["expires_at"] += 100
+    assert identify() == original
+    limits["max_input_tokens"] += 100
+    assert identify() != original
+    del limits["max_input_tokens"]
+    assert identify() is None
+
+
+def test_damaged_worker_journal_is_an_integrity_error(stopped_model, aws_managed, monkeypatch):
+    runs, cloud, a = stopped_model
+    b = second(aws_managed, monkeypatch)
+    with runs.store.connection() as db:
+        db.execute(
+            "UPDATE managed_operations SET body='{}' WHERE run_id=? AND name='candidate/Model'",
+            (b,),
+        )
+    with pytest.raises(Conflict, match="integrity"):
+        compare_models(runs, a, b)
+    assert not cloud.calls

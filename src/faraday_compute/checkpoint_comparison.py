@@ -1,16 +1,19 @@
 """Compare two immutable exports using existing evaluation receipts. No provider calls."""
 
+import json
 from decimal import Decimal
 from math import isfinite
 from typing import Annotated, Literal
 
-from pydantic import Field, StrictBool, StrictInt, model_validator
+from pydantic import Field, StrictBool, StrictInt, TypeAdapter, model_validator
 
 from .inference_economics import inference_economics
 from .learning_models import Contract, Digest
 from .managed_models import ManagedEvaluation
+from .models import Image
 from .source_data import encode, sha
 from .store import Conflict, now
+from .trained_serving import ServingLimits
 
 RunID = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 
@@ -138,6 +141,50 @@ def _scores(runs, db, run, report):
     )
 
 
+def _worker(runs, db, run, backend):
+    """Use the actual launch, including any serving image override, never today's defaults."""
+
+    def observed(kind):
+        op = runs.journal.operation(db, run["id"], f"candidate/{kind}")
+        if not op or op["state"] != "observed" or op["receipt"] is None:
+            raise ValueError("Missing worker receipt")
+        if op["contract"] not in run["result"]["candidate_operations"]:
+            raise ValueError("Mismatched worker contract")
+        return op["contract"]
+
+    try:
+        if backend == "aws-sagemaker":
+            container = observed("Model")["request"]["PrimaryContainer"]
+            image = container["Image"]
+            env = container["Environment"]
+            if env["FARADAY_ARTIFACT_SHA256"] != run["result"]["artifact"]["sha256"]:
+                return None
+            text = env["FARADAY_SERVING_LIMITS"]
+        elif backend == "kubernetes":
+            job = observed("Job")["spec"]["template"]["spec"]
+            (container,) = job["containers"]
+            image = container["image"]
+            text = observed("ConfigMap")["data"]["limits.json"]
+        else:
+            return None
+        image = TypeAdapter(Image).validate_python(image)
+        raw = json.loads(text)
+        limits = ServingLimits.model_validate(raw, strict=True)
+        if limits.model != "managed-" + run["id"] or not {
+            "max_input_tokens",
+            "max_output_tokens",
+            "generation_timeout_seconds",
+        }.issubset(raw):
+            return None
+    except Conflict:
+        raise
+    except (ValueError, TypeError, KeyError):
+        return None
+    # Session identity, expiry and admission caps are unrelated to generation.
+    generation = limits.model_dump(exclude={"model", "expires_at", "max_requests"})
+    return sha(encode([backend, image, generation]))
+
+
 def _observe(runs, db, identifier, latest):
     parent = runs.journal.get(identifier, db)
     if "serving_from" in parent or not parent["result"].get("artifact"):
@@ -160,6 +207,7 @@ def _observe(runs, db, identifier, latest):
     gate = report.get("gate_passed")
     scores = _scores(runs, db, run, report)
     operation = runs.journal.operation(db, run["id"], "evaluation")
+    worker = _worker(runs, db, run, profile.compute.backend)
     contract = {"dataset_sha256": test, "artifact_sha256": artifact["sha256"], **settings}
     harbor = run["request"]["recipe"]["method"] in {"sft_env", "grpo_env"}
     raw = report.get("raw_orders")
@@ -169,6 +217,7 @@ def _observe(runs, db, identifier, latest):
     # Aggregate scores alone cannot identify the test inputs or the executable grader.
     verified = (
         scores is not None
+        and worker is not None
         and type(gate) is bool
         and type(report.get("score")) in (int, float)
         and report["score"] == scores.passed / scores.total
@@ -205,7 +254,7 @@ def _observe(runs, db, identifier, latest):
                     minimum,
                     raw is not None,
                     harbor,
-                    profile.compute.aws.enable_thinking if profile.compute.aws else None,
+                    worker,
                     report.get("max_batch_used" if harbor else "batch_size", 1),
                     report.get("execution_contract"),
                 ]

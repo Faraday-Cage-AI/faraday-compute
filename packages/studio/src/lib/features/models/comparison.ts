@@ -46,7 +46,10 @@ const issues = new Map([
     ["different_counts", "The runs evaluated different numbers of cases."],
     ["missing_test", "A test file could not be verified."],
     ["different_tests", "The test files differ."],
-    ["different_settings", "The evaluation settings differ."],
+    [
+        "different_settings",
+        "The evaluation settings or serving workers differ.",
+    ],
     ["missing_grader", "A grader version was never recorded."],
     ["different_graders", "The grader versions differ."],
     [

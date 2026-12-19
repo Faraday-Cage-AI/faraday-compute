@@ -89,6 +89,8 @@ The change column shows candidate minus baseline. Accuracy uses percentage
 points. The API returns `difference: null` and explains why in `reasons` unless
 the models have distinct weights, matching test file digests, sample counts,
 evaluation settings and grader versions, and verified evaluation receipts.
+The worker image, precision, attention mode, generation limits and batching
+come from the recorded launch. Missing worker evidence prevents ranking.
 Older runs can show totals without enough evidence to rank them. These
 managed reports retain aggregates only. They contain no case answers.
 
