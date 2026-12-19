@@ -19,6 +19,7 @@ from .managed_sagemaker_models import reviewed_rates, serving_digest
 from .managed_serving import SavedServing, idle_deadline, idle_limit, warm_options
 from .managed_store import TERMINAL, CapacityBlocked, ManagedStore
 from .managed_workflow import check_version, compare, next_action, review_split, workflow
+from .reviewed_uploads import require_company_text
 from .source_data import encode, sha
 from .store import Conflict, Store
 from .training_draft_models import TrainingDraftSpec
@@ -110,13 +111,42 @@ class ManagedRuns:
             p["project"] != self.profile.project for p in source["policies"]
         ):
             raise Conflict("The data project does not match the managed compute profile")
+        method = request.recipe.method
+        self.require_source_policy(source, method)
         aws = self.profile.compute.aws
-        if aws and aws.customer_sft_only and source["evidence_kind"] != "synthetic":
-            if request.recipe.method != "sft" or request.source.kind != "datasets":
-                raise Conflict(
-                    "This profile accepts company data for supervised text training only"
-                )
+        if (
+            aws
+            and aws.customer_preferences
+            and source["evidence_kind"] == "customer"
+            and method == "reward"
+            and request.feedback_origin != "human"
+        ):
+            raise Conflict("Company reward training requires confirmed human feedback")
         return source
+
+    def require_source_policy(self, source, method):
+        """Enforce the active policy for drafts, admission, dispatch and saved-model restart."""
+        if source["evidence_kind"] == "synthetic":
+            return
+        compute = self.profile.compute
+        aws = compute.aws
+        if compute.backend == "local-qualification" or (aws and aws.synthetic_only):
+            raise Conflict("This qualification profile accepts synthetic data only")
+        if not aws:
+            return
+        if aws.customer_sft_only and (method != "sft" or source["kind"] != "datasets"):
+            raise Conflict("This profile accepts company data for supervised text training only")
+        if aws.customer_preferences:
+            if (
+                source["evidence_kind"] != "customer"
+                or source["kind"] != "datasets"
+                or source.get("trace_source")
+                or method not in {"sft", "dpo", "reward", "grpo"}
+            ):
+                raise Conflict(
+                    "Use reviewed text for company training. Harbor and tools are synthetic only."
+                )
+            require_company_text(self.drafts.artifacts, source["id"], method)
 
     def current_source(self, run, db=None):
         source = self.source(ManagedRunCreate.model_validate(run["request"]), db)
@@ -179,6 +209,9 @@ class ManagedRuns:
             "inference_allowance": requests,
             "customer_sft_only": bool(
                 self.profile.compute.aws and self.profile.compute.aws.customer_sft_only
+            ),
+            "customer_preferences": bool(
+                self.profile.compute.aws and self.profile.compute.aws.customer_preferences
             ),
             "auto_recipe": True,
             "synthetic_only": self.profile.compute.backend == "local-qualification"
@@ -607,6 +640,9 @@ class ManagedRuns:
             return None
         registered = next((m for m in self.profile.models if m.name == request.reward_model), None)
         if registered and registered.kind == "reward-model":
+            aws = self.profile.compute.aws
+            if aws and aws.customer_preferences and source["evidence_kind"] == "customer":
+                raise Conflict("Choose a completed human feedback run for this company dataset")
             return None
         invalid = "Choose a completed reward model from the same dataset and base model"
         if (
@@ -664,11 +700,6 @@ class ManagedRuns:
         ):
             raise Conflict("Save after evaluation requires a SageMaker policy training run")
         source = self.source(request, db)
-        if (
-            self.profile.compute.backend == "local-qualification"
-            or (self.profile.compute.aws and self.profile.compute.aws.synthetic_only)
-        ) and source["evidence_kind"] != "synthetic":
-            raise Conflict("This qualification profile accepts synthetic data only")
         if request.feedback_origin == "human" and source["evidence_kind"] == "synthetic":
             raise Conflict("Synthetic data cannot establish human feedback")
         reward = self.reward_binding(db, request, source, model)
@@ -758,9 +789,8 @@ class ManagedRuns:
                         p["project"] != self.profile.project for p in source["policies"]
                     ):
                         raise Conflict("The data project does not match managed compute")
-                    if self.profile and self.profile.compute.backend == "local-qualification":
-                        if source["evidence_kind"] != "synthetic":
-                            raise Conflict("Local qualification accepts synthetic data only")
+                    if self.profile:
+                        self.require_source_policy(source, spec.method)
                 except (OSError, KeyError):
                     blockers.append("Restore or replace the unavailable data version")
                 except ValueError as error:

@@ -60,6 +60,13 @@ def _script_hashes(page: bytes) -> list[str]:
     ]
 
 
+MEDIA_WORKERS = {"/media/v1/ocr-worker.js", "/media/v1/speech-worker.js"}
+MEDIA_POLICY = (
+    "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; "
+    "connect-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'"
+)
+
+
 class StudioFiles(StaticFiles):
     def __init__(self, directory: Path) -> None:
         super().__init__(directory=directory, check_dir=False)
@@ -81,7 +88,7 @@ class StudioFiles(StaticFiles):
         )
         return {
             "Cache-Control": IMMUTABLE if immutable else "no-cache",
-            "Content-Security-Policy": self.csp,
+            "Content-Security-Policy": MEDIA_POLICY if path in MEDIA_WORKERS else self.csp,
         }
 
     async def get_response(self, path: str, scope: Scope) -> Response:

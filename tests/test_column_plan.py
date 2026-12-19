@@ -105,3 +105,23 @@ def test_decline_ambiguous_or_unsafe_suggestion(patch):
         Selection.model_validate(dict(group=0, prompt=1, answer=2) | patch).resolve(
             [Column(**c) for c in COLUMNS]
         )
+
+
+@pytest.mark.parametrize("cap, expected", [(128, 128), (512, 512), (4096, 768)])
+def test_column_advisor_keeps_one_call_within_endpoint_limits(settings, wire, cap, expected):
+    service = InferenceService(settings)
+    endpoint = service.register(config(wire, limits={"max_output_tokens": cap}))
+    service.close()
+    wire["finish_reason"] = "length"
+    spec = dict(
+        model="test-model",
+        request_id=str(uuid4()),
+        approve_one_request=True,
+        columns=COLUMNS,
+        endpoint_digest=endpoint["digest"],
+        budget_digest=endpoint["budget"]["digest"],
+    )
+    with client(settings) as api:
+        assert api.post(URL, json=spec).status_code == 422
+        assert len(wire["requests"]) == 1
+        assert wire["requests"][0][1]["max_tokens"] == expected

@@ -101,6 +101,25 @@ def partition(body):
     raise ValueError("Add more independent groups for the training and test split")
 
 
+def require_company_text(store, identifier, method):
+    """Check the reviewed upload boundary even for direct runs and saved models."""
+    data = store.metadata("datasets", identifier)
+    if method == "sft" and (variant := data.get("training_variants")):
+        # Approved training-only variants inherit their original upload's consent.
+        parent = store.metadata("datasets", variant["source_dataset"])
+        if parent["sources"] != data["sources"]:
+            raise Conflict("The reviewed source changed")
+        data = parent
+    if (
+        data.get("reviewed_upload") is not True
+        or data["evidence_kind"] != "customer"
+        or data.get("trace_source")
+        or len(data["sources"]) != 1
+        or (method != "sft" and "train.dpo.jsonl" not in data["files"])
+    ):
+        raise Conflict("Use a reviewed company text upload with the required examples")
+
+
 def save_reviewed(body: ReviewedUpload, settings, profile, store):
     if not profile or body.project != profile.project or settings.tenant != profile.tenant:
         raise Conflict("Connect the matching compute project before saving this upload")

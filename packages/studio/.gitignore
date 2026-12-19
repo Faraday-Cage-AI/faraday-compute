@@ -7,3 +7,6 @@ __screenshots__/
 /.vitest-attachments/
 # Legacy Studio screenshots used for the parity checklist; regenerate them from origin/main.
 /reference/
+
+# Generated offline readers and model files
+/static/media/

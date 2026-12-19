@@ -188,7 +188,8 @@ async def describe(op):
                 **fields(
                     catalog,
                     "execution profile project synthetic_only customer_sft_only "
-                    "customer_uploads compute instance_choices training_options",
+                    "customer_preferences customer_uploads compute "
+                    "instance_choices training_options",
                 ),
             }
     except (Problem, httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError):

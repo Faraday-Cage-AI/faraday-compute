@@ -251,3 +251,14 @@ def test_headers_preserve_stream_chunks_cookie_headers_and_rejections(settings, 
             assert response.status_code == 413
             assert response.headers["x-content-type-options"] == "nosniff"
             assert response.headers["cache-control"] == "no-store"
+
+
+def test_webassembly_only_allowed_for_dedicated_media_workers(tmp_path):
+    (tmp_path / "200.html").write_text(PAGE)
+    files = StudioFiles(tmp_path)
+    for path in ("/media/v1/ocr-worker.js", "/media/v1/speech-worker.js"):
+        policy = files.headers(path, 200)["Content-Security-Policy"]
+        assert "'wasm-unsafe-eval'" in policy and "'unsafe-eval'" not in policy
+        assert "connect-src 'self' blob:" in policy
+    for path in ("/data", "/200.html", "/media/v1/pdf.worker.mjs", "/media/v1/index.js"):
+        assert "wasm" not in files.headers(path, 200)["Content-Security-Policy"]

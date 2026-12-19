@@ -32,6 +32,7 @@ from . import (
     inference,
     intake,
     local_lora,
+    media,
     prompts,
     regrade,
     revisions,
@@ -92,6 +93,7 @@ async def capabilities(op, args):
                 "preview_record_practice",
                 "inspect_data",
                 "preview_paste",
+                "preview_media",
                 "review_data",
                 "save_data",
                 "check_dataset",
@@ -263,6 +265,9 @@ READS = {
     "compare_results": (benchmarks.Compare, benchmarks.compare_results),
     "list_runs": (benchmarks.History, benchmarks.list_runs),
 }
+if media.configured():
+    READS["preview_media"] = (media.Preview, media.preview_media)
+
 WRITES = {
     "start_local_lora": (Start, local_lora.start_local_lora),
     "stop_local_lora": (local_lora.StopTrial, local_lora.stop_local_lora),
@@ -344,6 +349,8 @@ LOCAL_TOOLS = frozenset(
 
 def exposed_tools(op):
     names = PRIVATE_TOOLS if op.private_studio else frozenset(TOOLS)
+    if not media.allowed(op):
+        names = names - {"preview_media"}
     return names - LOCAL_TOOLS if cloud_only() else names
 
 
@@ -354,6 +361,8 @@ def failure(message):
 
 
 async def call(op, name, arguments):
+    if name == "preview_media" and not media.allowed(op):
+        return failure("Unknown Faraday tool.")
     if name not in TOOLS or (op.private_studio and name not in PRIVATE_TOOLS):
         return failure("Unknown Faraday tool.")
     if name in LOCAL_TOOLS and cloud_only():

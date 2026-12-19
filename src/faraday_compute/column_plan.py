@@ -121,7 +121,9 @@ def suggest_columns(service, request: PlanRequest):
         ChatRequest.model_validate(
             {
                 "model": request.model,
-                "max_tokens": min(192, endpoint["config"]["limits"]["max_output_tokens"]),
+                # Reasoning endpoints count internal tokens before the JSON response.
+                # Never retry a truncated suggestion or exceed the approved endpoint cap.
+                "max_tokens": min(768, endpoint["config"]["limits"]["max_output_tokens"]),
                 "messages": [
                     {
                         "role": "user",
