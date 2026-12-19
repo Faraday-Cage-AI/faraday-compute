@@ -243,7 +243,10 @@ test("workspace search switches to MCP and back with focus and selection intact"
     await dialog.getByRole("button", { name: "Clear search" }).click();
     await expect(input).toBeFocused();
     await input.pressSequentially("evals");
-    await expect(dialog.getByRole("option")).toHaveCount(1);
+    // A saved dataset such as order-evals can also match. Pages come first.
+    await expect(dialog.getByRole("option").first()).toHaveAccessibleName(
+        "Evaluations",
+    );
     await input.press("Enter");
     await expect(page).toHaveURL(url("/evals"));
     await expect(page.getByRole("main")).toBeFocused();
