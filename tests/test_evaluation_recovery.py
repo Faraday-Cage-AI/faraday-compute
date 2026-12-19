@@ -386,11 +386,15 @@ def test_paired_regrade_uses_shared_trials_not_equal_counts(settings, wire):
             e for e in entries if e["endpoint"] == "second" and e["task_id"] != first["task_id"]
         )
         missing = {first["task_id"], second["task_id"]}
+        # Captures are delivered asynchronously. Expiring a queued trace would
+        # update zero rows and silently compare a different set of trials.
+        assert service.inference.traces.client.flush(5)
         with service.store.connection() as db:
-            db.execute(
+            expired = db.execute(
                 "UPDATE traces SET expires_at='2000-01-01' WHERE trace_id IN (?,?)",
                 (first["id"], second["id"]),
             )
+            assert expired.rowcount == 2
         with operator(settings) as api:
             path = f"/v1/environments/reports/{run['id']}/regrades"
             card = api.get(path + "?grader=label-v1").json()
@@ -404,10 +408,11 @@ def test_paired_regrade_uses_shared_trials_not_equal_counts(settings, wire):
                     if c["task_id"] not in missing and c["model"] == row["model"]
                 )
             with service.store.connection() as db:
-                db.execute(
+                expired = db.execute(
                     "UPDATE traces SET expires_at='2000-01-01' WHERE trace_id=?",
                     (next(e["id"] for e in entries if e["task_id"] not in missing),),
                 )
+                assert expired.rowcount == 1
             assert (
                 api.post(
                     path,
