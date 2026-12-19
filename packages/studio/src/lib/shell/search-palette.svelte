@@ -4,8 +4,9 @@
     import CornerDownLeft from "@lucide/svelte/icons/corner-down-left";
     import Terminal from "@lucide/svelte/icons/terminal";
     import File from "@lucide/svelte/icons/file-text";
+    import type { PageId } from "#lib/state/types.ts";
     import { pageForRoute } from "#lib/navigation.ts";
-    import { pageIcons } from "./page-icons.ts";
+    import PageIcon from "./page-icon.svelte";
     import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
     import {
         matchingTasks,
@@ -37,12 +38,11 @@
         input?.focus();
     }
 
-    function iconFor(item: SearchResult) {
+    function iconFor(item: SearchResult): PageId | undefined {
         const page = item.route && pageForRoute(item.route);
-        if (page) return pageIcons[page.id];
-        if (item.action === "artifact") return pageIcons.data;
-        if (item.action === "correction") return pageIcons.reviews;
-        return File;
+        if (page) return page.id;
+        if (item.action === "artifact") return "data";
+        if (item.action === "correction") return "reviews";
     }
 
     const shortcuts = $derived(
@@ -219,15 +219,22 @@
                 {#each groups as group (group.action)}
                     <Command.Group heading={group.heading}>
                         {#each group.items as item (`${item.action}:${item.kind ?? ""}:${item.id}`)}
-                            {@const Icon = iconFor(item)}
+                            {@const icon = iconFor(item)}
                             <Command.Item
                                 value={`${item.action}:${item.kind ?? ""}:${item.id}`}
                                 onSelect={() => select(item)}
                             >
-                                <Icon
-                                    aria-hidden="true"
-                                    class="size-4.5 text-muted-foreground"
-                                />
+                                {#if icon}
+                                    <PageIcon
+                                        name={icon}
+                                        class="size-4.5 text-muted-foreground"
+                                    />
+                                {:else}
+                                    <File
+                                        aria-hidden="true"
+                                        class="size-4.5 text-muted-foreground"
+                                    />
+                                {/if}
                                 <span class="min-w-0 flex-1 truncate">
                                     {item.name}
                                 </span>

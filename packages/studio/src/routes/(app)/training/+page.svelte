@@ -1,6 +1,6 @@
 <script lang="ts">
     import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
-    import TrainingFiles from "#lib/components/studio/training-files.svelte";
+    import FieldDrawing from "#lib/components/studio/field-drawing.svelte";
     import { tick, untrack } from "svelte";
     import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
     import PlusIcon from "@lucide/svelte/icons/plus";
@@ -372,23 +372,25 @@
                 {:else if !managed.error && !pending}
                     <section
                         aria-labelledby="no-runs"
-                        class="studio-appear mx-auto flex w-full max-w-lg flex-col items-center gap-3 py-10 text-center sm:py-16"
+                        class="mx-auto flex w-full max-w-lg flex-col items-center gap-2 py-10 text-center sm:py-16"
                     >
-                        <TrainingFiles compact />
+                        <FieldDrawing kind="training" />
                         <h2
                             id="no-runs"
-                            class="text-2xl font-semibold tracking-[-.025em]"
+                            class="text-xl leading-snug font-medium tracking-tight"
                         >
                             No training runs yet
                         </h2>
                         {#if studio.workspace?.workspace_role !== "viewer"}
-                            <p class="max-w-sm text-base text-muted-foreground">
+                            <p
+                                class="max-w-sm text-sm leading-relaxed text-muted-foreground"
+                            >
                                 {managed.catalog?.available
                                     ? "Choose a dataset or review a sample file."
                                     : "You can review a file before connecting compute."}
                             </p>
                             <Button
-                                class="mt-2 rounded-lg px-5"
+                                class="mt-2 min-h-9 rounded-md px-4"
                                 variant="outline"
                                 onclick={(event) =>
                                     void openUpload(event.currentTarget, true)}
