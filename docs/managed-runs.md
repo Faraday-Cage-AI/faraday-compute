@@ -329,8 +329,9 @@ may require operator reconciliation; no unrelated PID is signaled during recover
 In **Training**, expand the compute budget to see available funds, active holds,
 finished holds by stage and recorded charges. Select a finished run to check its
 compute details. The API catalog and MCP `training_catalog` expose the same
-`compute_allowance` for the active profile. `held_usd` is the sum of
-`active_held_usd` and `finished_holds.total_usd`. The latter counts each run once
+`compute_allowance` for the active profile. The separate `compute_holds` object
+explains that balance. Its `active_usd` plus `finished.total_usd` equals
+`compute_allowance.held_usd`. The finished breakdown counts each run once
 and includes up to ten run IDs for inspection. Totals cover the entire profile.
 The general run history can include earlier profiles.
 

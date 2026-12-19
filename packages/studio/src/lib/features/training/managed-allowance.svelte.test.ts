@@ -13,9 +13,11 @@ const catalog = sagemakerCatalog({
         max_active_runs: 1,
         limit_usd: "10",
         recorded_charges_usd: "0",
-        active_held_usd: "0",
         held_usd: "9.59",
-        finished_holds: {
+    },
+    compute_holds: {
+        active_usd: "0",
+        finished: {
             training_usd: "5.100000",
             serving_usd: "4.490000",
             total_usd: "9.590000",

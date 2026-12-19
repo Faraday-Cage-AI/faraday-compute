@@ -18,20 +18,28 @@ def finish(runs, identifier):
 def test_catalog_distinguishes_reserved_budget_from_charges(aws_managed):
     runs, _, cloud, request = aws_managed
 
-    def allowance():
-        return runs.catalog()["compute_allowance"]
-
     identifier = runs.submit(request, "test")["id"]
-    assert allowance()["active_held_usd"] == "4.000000"
-    assert allowance()["finished_holds"]["run_count"] == 0
+    current = runs.catalog()
+    assert current["compute_holds"]["active_usd"] == "4.000000"
+    assert current["compute_holds"]["finished"]["run_count"] == 0
     with pytest.raises(Conflict, match="cleanup"):
         runs.journal.reconcile(identifier, "training", Decimal(0), "fixture", 0, "test")
     finish(runs, identifier)
-    current = allowance()
+    catalog = runs.catalog()
+    current = catalog["compute_allowance"]
     assert current["active_runs"] == 0
-    assert current["active_held_usd"] == current["recorded_charges_usd"] == "0.000000"
-    assert current["available_usd"] == "6.000000"
-    assert current["finished_holds"] == {
+    # The full admission snapshot must compare equal to older releases.
+    assert current == {
+        "history_full": False,
+        "active_runs": 0,
+        "max_active_runs": runs.profile.max_active_runs,
+        "available_usd": "6.000000",
+        "held_usd": "4.000000",
+        "recorded_charges_usd": "0.000000",
+        "limit_usd": "10.000000",
+    }
+    assert catalog["compute_holds"]["active_usd"] == "0.000000"
+    assert catalog["compute_holds"]["finished"] == {
         "total_usd": "4.000000",
         "training_usd": "2.000000",
         "serving_usd": "2.000000",
@@ -40,17 +48,21 @@ def test_catalog_distinguishes_reserved_budget_from_charges(aws_managed):
     }
     # A partial reconciliation must leave the other stage's full hold intact.
     runs.journal.reconcile(identifier, "training", Decimal("0.250001"), "fixture", 0, "test")
-    current = allowance()
+    catalog = runs.catalog()
+    current = catalog["compute_allowance"]
     assert current["available_usd"] == "7.749999"
-    assert current["finished_holds"]["training_usd"] == "0.000000"
-    assert current["finished_holds"]["items"] == [{"run_id": identifier, "held_usd": "2.000000"}]
-    assert current["finished_holds"]["total_usd"] == current["held_usd"] == "2.000000"
+    assert catalog["compute_holds"]["finished"]["training_usd"] == "0.000000"
+    assert catalog["compute_holds"]["finished"]["items"] == [
+        {"run_id": identifier, "held_usd": "2.000000"}
+    ]
+    assert catalog["compute_holds"]["finished"]["total_usd"] == current["held_usd"] == "2.000000"
     runs.journal.reconcile(identifier, "serving", Decimal(0), "fixture", 0, "test")
-    current = allowance()
+    catalog = runs.catalog()
+    current = catalog["compute_allowance"]
     assert current["available_usd"] == "9.749999" and current["recorded_charges_usd"] == "0.250001"
     assert current["held_usd"] == "0.000000"
-    assert current["finished_holds"]["items"] == []
-    assert current["finished_holds"]["run_count"] == 0
+    assert catalog["compute_holds"]["finished"]["items"] == []
+    assert catalog["compute_holds"]["finished"]["run_count"] == 0
     assert not cloud.calls
 
 
@@ -67,10 +79,13 @@ def test_hold_summary_counts_all_runs_but_bounds_the_list_to_one_profile(aws_man
         finish(runs, identifier)
         ids.append(identifier)
     runs.submit(request.model_copy(update={"id": uuid4()}), "test")
-    current = runs.catalog()["compute_allowance"]
-    assert current["active_held_usd"] == "4.000000" and current["held_usd"] == "52.000000"
+    catalog = runs.catalog()
+    current = catalog["compute_allowance"]
+    assert (
+        catalog["compute_holds"]["active_usd"] == "4.000000" and current["held_usd"] == "52.000000"
+    )
     assert current["available_usd"] == "48.000000"
-    finished = current["finished_holds"]
+    finished = catalog["compute_holds"]["finished"]
     assert finished["run_count"] == 12 and finished["total_usd"] == "48.000000"
     assert [item["run_id"] for item in finished["items"]] == ids[:10]
     assert not cloud.calls

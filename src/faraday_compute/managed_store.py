@@ -165,6 +165,11 @@ class ManagedStore:
         return items, len(rows) > 100
 
     def capacity(self, db, profile):
+        allowance, _ = self.capacity_with_holds(db, profile)
+        return allowance
+
+    def capacity_with_holds(self, db, profile):
+        """Read admission totals and the separate receipt breakdown in one snapshot."""
         history = db.execute(
             "SELECT phase FROM managed_runs WHERE tenant=? AND profile=?",
             (self.tenant, profile.name),
@@ -187,9 +192,20 @@ class ManagedStore:
                 key = row["id"]
                 finished[key] = finished.get(key, 0) + row["held_micro"]
         pending = sum(by_stage.values())
-        return {
-            "active_held_usd": dollars(held - pending),
-            "finished_holds": {
+        # Release checks compare the complete allowance before and after a rollout.
+        # Keep display details out of that record even when the balance is unchanged.
+        allowance = {
+            "history_full": len(history) >= 10000,
+            "active_runs": sum(r["phase"] not in TERMINAL for r in history),
+            "max_active_runs": profile.max_active_runs,
+            "held_usd": dollars(held),
+            "recorded_charges_usd": dollars(charged),
+            "limit_usd": dollars(micro(profile.max_reserved_usd)),
+            "available_usd": dollars(max(0, micro(profile.max_reserved_usd) - held - charged)),
+        }
+        return allowance, {
+            "active_usd": dollars(held - pending),
+            "finished": {
                 "total_usd": dollars(pending),
                 "training_usd": dollars(by_stage["training"]),
                 "serving_usd": dollars(by_stage["serving"]),
@@ -199,13 +215,6 @@ class ManagedStore:
                     for key in list(finished)[:10]
                 ],
             },
-            "history_full": len(history) >= 10000,
-            "active_runs": sum(r["phase"] not in TERMINAL for r in history),
-            "max_active_runs": profile.max_active_runs,
-            "held_usd": dollars(held),
-            "recorded_charges_usd": dollars(charged),
-            "limit_usd": dollars(micro(profile.max_reserved_usd)),
-            "available_usd": dollars(max(0, micro(profile.max_reserved_usd) - held - charged)),
         }
 
     def check_capacity(self, db, profile, amount):
