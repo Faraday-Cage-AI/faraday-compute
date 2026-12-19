@@ -8,6 +8,7 @@
     import { Button } from "#lib/components/ui/button/index.js";
     import { short } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
+    import { heldEstimate } from "./held-estimate.ts";
     import { openManagedRun } from "./open.ts";
     import { managedAllowance, managedMoney } from "./managed.ts";
     import type { ManagedCatalog } from "./types.ts";
@@ -23,6 +24,7 @@
     const breakdown = $derived(catalog?.compute_holds);
     const holds = $derived(breakdown?.finished);
 
+    const estimate = $derived(heldEstimate(holds, studio.managed.items));
     const allowance = $derived(managedAllowance(catalog));
 </script>
 
@@ -76,8 +78,27 @@
                 <dd>{managedMoney(cost.available_usd)}</dd>
             </dl>
             {#if holds.run_count}
+                {#if estimate}
+                    <div class="mt-2 border-t pt-2">
+                        <div class="flex justify-between gap-3 font-medium">
+                            <span>Estimated GPU cost for these holds</span>
+                            <span class="tabular-nums">{estimate.total}</span>
+                        </div>
+                        <p class="mt-1 text-muted-foreground">
+                            {#if estimate.training}Training {estimate.training}{/if}
+                            {#if estimate.training && estimate.serving}
+                                ·
+                            {/if}
+                            {#if estimate.serving}Serving {estimate.serving}{/if}
+                        </p>
+                        <p class="mt-1 leading-relaxed text-muted-foreground">
+                            Based on runtime and hourly rates. The final bill
+                            may differ.
+                        </p>
+                    </div>
+                {/if}
                 <p class="mt-2 leading-relaxed text-muted-foreground">
-                    Holds reserve budget until an operator verifies cleanup and
+                    Holds stay in place until an operator verifies cleanup and
                     records the final charges.
                 </p>
                 {#if showRuns}

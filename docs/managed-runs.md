@@ -385,6 +385,12 @@ explains that balance. Its `active_usd` plus `finished.total_usd` equals
 and includes up to ten run IDs for inspection. Totals cover the entire profile.
 The general run history can include earlier profiles.
 
+Studio shows an estimated GPU cost for the finished holds when the loaded
+receipts match every held run and stage. It sums the runtime estimates for
+those stages only. A missing receipt, missing estimate or mismatched total
+hides the estimate. It excludes storage, shared overhead and credits.
+The estimate never changes the available balance.
+
 Training and serving reserve separate compute allowances before admission. Unknown
 charges retain their holds. After confirmed cleanup, an operator records measured
 charges with `faraday managed reconcile-charge RUN_ID training --charge-usd AMOUNT

@@ -62,3 +62,40 @@ it("keeps review inside the new run dialog with no nested run links", async () =
         .element(view.getByRole("button", { name: "Open run " + run }))
         .not.toBeInTheDocument();
 });
+
+it("shows the complete GPU estimate separately from the balance and hides it on a stale receipt", async () => {
+    const h = connectHarness(createHarness());
+    const view = await render(ManagedAllowance, {
+        props: { catalog, showRuns: true },
+        context: studioContext(h.studio),
+    });
+    await view.getByText("$9.59 held for 1 finished run").click();
+    const estimate = view.getByText("Estimated GPU cost for these holds");
+    await expect.element(estimate).not.toBeInTheDocument();
+    h.studio.managed.items = [
+        {
+            id: run,
+            phase: "stopped",
+            compute: [
+                { stage: "training", held_usd: "5.1" },
+                { stage: "serving", held_usd: "4.49" },
+            ],
+            compute_estimates: {
+                training: { estimated_usd: "0.600747" },
+                serving: { estimated_usd: "0.633899" },
+            },
+        },
+    ];
+    await expect.element(estimate).toBeVisible();
+    await expect.element(view.getByText("$1.234646")).toBeVisible();
+    await expect
+        .element(view.getByText("Training $0.600747 · Serving $0.633899"))
+        .toBeVisible();
+    await expect.element(view.getByText("$0.41 available")).toBeVisible();
+    h.studio.managed.items[0].compute = [];
+    await expect.element(estimate).not.toBeInTheDocument();
+    await expect
+        .element(view.getByText("$9.59 held for 1 finished run"))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
