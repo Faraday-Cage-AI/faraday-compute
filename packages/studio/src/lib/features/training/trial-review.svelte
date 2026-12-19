@@ -24,6 +24,8 @@
 </script>
 
 <script lang="ts">
+    import CaseComparison from "./case-comparison.svelte";
+
     type Verdict = {
         regressions: number;
         losses?: Loss[];
@@ -33,6 +35,7 @@
         run,
     }: {
         run: Review & {
+            plan: { run_id: string };
             history: Trial[];
             confirmation: (Verdict & { challenger: number }) | null;
         };
@@ -66,6 +69,7 @@
             .filter((r) => r.regressions > 0)
             .map((r) => ({
                 stage: "search",
+                trial: r.number,
                 title:
                     "Trial " +
                     r.number +
@@ -79,6 +83,7 @@
             ? [
                   {
                       stage: "confirmation",
+                      trial: run.confirmation.challenger,
                       title:
                           "Confirmation · Trial " + run.confirmation.challenger,
                       row: run.confirmation as Verdict,
@@ -95,6 +100,15 @@
         ),
     );
     const advice = $derived(run.diagnosis);
+    const groups = $state<Record<string, HTMLDetailsElement>>({});
+    const expanded = $state<Record<string, boolean>>({});
+    export function reveal(stage: string, trial: number) {
+        const group = groups[stage + trial];
+        if (!group) return;
+        group.open = true;
+        group.querySelector("summary")?.focus({ preventScroll: true });
+        group.scrollIntoView({ block: "center" });
+    }
 </script>
 
 {#if problems.length || advice}
@@ -123,6 +137,11 @@
         {/if}
         {#each problems as item (item.title)}
             <details
+                bind:this={groups[item.stage + item.trial]}
+                ontoggle={(event) => {
+                    expanded[item.stage + item.trial] =
+                        event.currentTarget.open;
+                }}
                 class="min-w-0 rounded-md border bg-background p-2.5 text-xs"
             >
                 <summary class="cursor-pointer font-medium">
@@ -147,6 +166,17 @@
                                     >
                                         {caseId}
                                     </code>
+                                    {#if expanded[item.stage + item.trial]}
+                                        <CaseComparison
+                                            runId={run.plan.run_id}
+                                            {caseId}
+                                            stage={item.stage}
+                                            trial={item.trial}
+                                            position={loss.position}
+                                            reason={reason[loss.reason] ??
+                                                "Lost pass"}
+                                        />
+                                    {/if}
                                 {/if}
                             </li>
                         {/each}

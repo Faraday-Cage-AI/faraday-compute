@@ -782,6 +782,15 @@ For an earlier experiment, call `improvement_drafts` with `draft_id` to get
 the 30 most recent runs of that revision. Open the selected `run_id` with
 `improvement_status`. Report any `diagnosis` with its proposed change,
 estimate basis and stop condition. Match `case_refs` by both stage and position.
+For a recorded loss, call `inspect_improvement_case` on the same target. Send
+`run_id`, the trial number as `trial`, and the matching `stage`, `position` and
+`case_id` from `case_refs`. Use the challenger number for confirmation. This
+read checks the source again and makes no model calls. Compare `reference`
+and `candidate` on that split. A zero `failure.selected_call` means an unlisted
+tool. Missing token evidence means no probability was recorded. Never infer
+the contents of a masked step. The operator endpoint is
+`GET /v1/improvements/{run_id}/case?stage=search&trial=2&position=1&case_id={case_id}`.
+
 If `status_issue` is `aws_unconfirmed` or `aws_access_required`, the worker
 may still be running. Recheck the same ID and never repeat the start call.
 

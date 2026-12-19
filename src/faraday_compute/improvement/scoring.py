@@ -7,8 +7,31 @@ from ..environment_runtime import ReplaySession, parse_action
 from ..evaluator import score_answer
 from ..text_training import prompt_tokens
 from ..workflow_policy import prompt_ids
-from .contracts import LostCase
+from .contracts import LostCase, TokenPoint
 from .search import Measurement
+
+
+class GreedyConfidence:
+    """Observe the greedy decoder without retaining vocabulary logits or decoded text."""
+
+    def __init__(self):
+        self.values = []
+
+    def __call__(self, input_ids, scores):
+        # One row, one beam. Keep only a detached scalar per generated token.
+        logits = scores[0].detach().float()
+        self.values.append((logits.max() - logits.logsumexp(dim=0)).exp())
+        return scores
+
+    def sample(self, count):
+        import torch
+
+        if not count or count > len(self.values):
+            return None
+        value, index = torch.stack(self.values[:count]).min(dim=0)
+        if not math.isfinite(value.item()):
+            return None
+        return TokenPoint(index=index.item() + 1, probability=round(value.item(), 6))
 
 
 def decoder(path, profile, metric):
@@ -39,10 +62,11 @@ def decoder(path, profile, metric):
         profile.max_length, getattr(model.config, "max_position_embeddings", profile.max_length)
     )
 
-    def generate(prompt, *, usage=None):
+    def generate(prompt, *, usage=None, evidence=None):
         if not prompt or len(prompt) + profile.max_completion_length > limit:
             raise ValueError("A development example exceeds the reviewed context limit")
         ids = torch.tensor([prompt], device=model.device)
+        observer = GreedyConfidence() if evidence is not None else None
         answer = model.generate(
             input_ids=ids,
             attention_mask=torch.ones_like(ids),
@@ -52,7 +76,12 @@ def decoder(path, profile, metric):
             pad_token_id=tokenizer.pad_token_id,
             eos_token_id=tokenizer.eos_token_id,
             use_cache=True,
+            **({"logits_processor": [observer]} if observer else {}),
         )[0, len(prompt) :].tolist()
+        if observer:
+            # Ignore EOS. A later failed action must never inherit the prior action's score.
+            count = len(answer) - int(bool(answer) and answer[-1] == tokenizer.eos_token_id)
+            evidence["token"] = observer.sample(count)
         if usage is not None:
             usage["input_tokens"] += len(prompt)
             usage["output_tokens"] += len(answer)
@@ -83,11 +112,12 @@ def text_ids(tokenizer, method, prompt):
     return tokenizer(prompt)["input_ids"]
 
 
-def replay_verdict(row, generate, tokenizer):
+def replay_verdict(row, generate, tokenizer, *, evidence=None, collect_token=False):
     """Return only the first failed action, without echoing its arguments or result."""
     session = ReplaySession(row)
     for step in range(1, 2 + len(row["calls"])):
-        answer = generate(prompt_ids(tokenizer, session.messages))
+        ids = prompt_ids(tokenizer, session.messages)
+        answer = generate(ids, evidence=evidence) if collect_token else generate(ids)
         if answer is None:
             return "truncated", step
         try:
@@ -99,7 +129,13 @@ def replay_verdict(row, generate, tokenizer):
             if session.position >= len(row["calls"]):
                 return "extra_tool", step
             expected = row["calls"][session.position]["name"]
-            return ("wrong_tool" if action["tool"] != expected else "wrong_arguments"), step
+            if action["tool"] == expected:
+                return "wrong_arguments", step
+            if evidence is not None:
+                evidence["selected_call"] = next(
+                    (i for i, c in enumerate(row["calls"], 1) if c["name"] == action["tool"]), 0
+                )
+            return "wrong_tool", step
         if session.status != "running":
             return (None if session.status == "passed" else session.status), step
     return "step_limit", step
@@ -110,12 +146,18 @@ def score(path, profile, metric, rows, *, required_count=0, explain=False):
 
     tokenizer, generate, reward = decoder(path, profile, metric)
 
-    def check(row):
+    def check(row, evidence):
         if metric == "preference":
             win = reward(row["input"], row["expected"]) > reward(row["input"], row["rejected"])
             return (None if win else "preference"), None
         if metric == "replay":
-            return replay_verdict(row, generate, tokenizer)
+            return replay_verdict(
+                row,
+                generate,
+                tokenizer,
+                evidence=evidence,
+                collect_token=evidence is not None and profile.record_token_probability,
+            )
         ids = text_ids(tokenizer, profile.method, row["input"])
         answer = generate(ids)
         if answer is None:
@@ -127,11 +169,12 @@ def score(path, profile, metric, rows, *, required_count=0, explain=False):
     with torch.inference_mode():
         for i, row in enumerate(rows, 1):
             started = time.perf_counter()
-            reason, step = check(row)
+            evidence = {} if explain and i <= count else None
+            reason, step = check(row, evidence)
             passed.append(reason is None)
             latencies.append((time.perf_counter() - started) * 1000)
-            if explain and reason and i <= count:
-                failures.append(LostCase(position=i, reason=reason, step=step))
+            if reason and evidence is not None:
+                failures.append(LostCase(position=i, reason=reason, step=step, **evidence))
     # Share the model load, never the denominators or timing windows.
     regular = Measurement.collect(passed[:count], latencies[:count])
     required = Measurement.collect(passed[count:], latencies[count:]) if required_count else None

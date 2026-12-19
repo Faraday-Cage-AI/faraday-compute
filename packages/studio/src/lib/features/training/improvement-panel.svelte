@@ -140,6 +140,7 @@
         onAvailable?: (digest: string) => void;
     } = $props();
     const studio = useStudio();
+    let trialReview = $state<TrialReview>();
     const root = "/v1/improvements";
     const poll = "training.improvement";
     const statusUrl = (id: string) => root + "/" + id + "?explain=true";
@@ -675,7 +676,48 @@
                             <Table.Row>
                                 <Table.Cell>{t.number || "Base"}</Table.Cell>
                                 <Table.Cell>
-                                    {t.score ? fraction(t.score) : "—"}
+                                    {#if t.score}
+                                        {@const pct =
+                                            (100 * t.score.correct) /
+                                            t.score.total}
+                                        {@const correct = fraction(t.score)}
+                                        {#snippet bar()}
+                                            {correct}
+                                            <span
+                                                class="mt-1 block h-1 w-full min-w-12 overflow-hidden rounded bg-muted"
+                                                aria-hidden="true"
+                                            >
+                                                <span
+                                                    class="block h-full rounded"
+                                                    class:bg-primary={!t.regressions}
+                                                    class:bg-destructive={!!t.regressions}
+                                                    style:width={pct + "%"}
+                                                ></span>
+                                            </span>
+                                        {/snippet}
+                                        {#if t.regressions}
+                                            <button
+                                                type="button"
+                                                class="w-full cursor-pointer rounded py-1 text-left text-primary underline underline-offset-2"
+                                                aria-label={"Inspect trial " +
+                                                    t.number +
+                                                    ", " +
+                                                    fraction(t.score) +
+                                                    " correct"}
+                                                onclick={() =>
+                                                    trialReview?.reveal(
+                                                        "search",
+                                                        t.number,
+                                                    )}
+                                            >
+                                                {@render bar()}
+                                            </button>
+                                        {:else}
+                                            {@render bar()}
+                                        {/if}
+                                    {:else}
+                                        —
+                                    {/if}
                                 </Table.Cell>
                                 <Table.Cell>
                                     {t.score
@@ -701,7 +743,17 @@
                         run.confirmation.candidate,
                     )} correct
                     {#if run.confirmation.regressions}
-                        · {run.confirmation.regressions} lost{/if}
+                        {@const challenger = run.confirmation.challenger}
+                        ·
+                        <button
+                            type="button"
+                            class="cursor-pointer text-primary underline underline-offset-2"
+                            aria-label="Inspect confirmation losses"
+                            onclick={() =>
+                                trialReview?.reveal("confirmation", challenger)}
+                        >
+                            {run.confirmation.regressions} lost
+                        </button>{/if}
                 </p>
                 {#if run.confirmation.required}
                     {@const score = run.confirmation.required}
@@ -714,7 +766,7 @@
                 {/if}
             {/if}
             {#key run.plan.run_id}
-                <TrialReview {run} />
+                <TrialReview {run} bind:this={trialReview} />
             {/key}
             {#if !archived && !opening && run.state === "recommended" && run.artifact_sha256 && !run.plan.aws && run.plan.method !== "reward"}
                 {#key run.plan.run_id}
