@@ -74,7 +74,7 @@ def exercise(first, seconds, clients=6):
         for i, name in enumerate(order)
     ]
     pool = live.ConcurrentPool(
-        live.Requirements("echo", "transport", 1, 1, 1, 0, 10), rows, limit=clients
+        live.Requirements("echo", "transport", 1, 1, 1, 0, 10, synthetic=True), rows, limit=clients
     )
     with ExitStack() as stack:
         data, control = {}, {}

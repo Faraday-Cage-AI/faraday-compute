@@ -70,6 +70,60 @@ class Measurement:
 
 
 @dataclass(frozen=True)
+class Scope:
+    """Construct only from the authenticated installation and approved run."""
+
+    workspace: str
+    project: str
+    budget: str
+    checkpoint_sha256: str
+
+    def __post_init__(self):
+        if not all(
+            isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", v)
+            for v in (self.workspace, self.project, self.budget)
+        ) or not re.fullmatch("[a-f0-9]{64}", self.checkpoint_sha256):
+            raise ValueError("Invalid workspace binding")
+
+
+@dataclass(frozen=True)
+class Allocation:
+    """An operator-verified, dedicated rental. Never parse this grant from a request."""
+
+    scope: Scope
+    provider: str
+    resource_id: str
+    evidence_sha256: str
+    expires_at: int
+
+    def __post_init__(self):
+        if (
+            type(self.scope) is not Scope
+            or self.provider not in ("aws", "modal", "shadeform")
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,511}", self.resource_id)
+            or not re.fullmatch("[a-f0-9]{64}", self.evidence_sha256)
+            or type(self.expires_at) is not int
+            or self.expires_at <= 0
+        ):
+            raise ValueError("Invalid allocation grant")
+
+
+@dataclass(frozen=True, kw_only=True)
+class DedicatedMeasurement(Measurement):
+    # Separate type keeps historical synthetic calibration receipts byte compatible.
+    allocation: Allocation
+
+
+@dataclass(frozen=True)
+class DedicatedReply:
+    """The trusted transport attaches its actual peer identity, never an echoed model field."""
+
+    allocation: Allocation
+    request_id: str
+    value: object
+
+
+@dataclass(frozen=True)
 class Requirements:
     model: str
     fixture: str
@@ -80,10 +134,45 @@ class Requirements:
     max_p95_ms: float
     synthetic: bool = False
     max_age_s: int = 3600
+    allocations: tuple[Allocation, ...] = ()
+
+    def __post_init__(self):
+        grants = self.allocations
+        if (
+            type(self.synthetic) is not bool
+            or type(grants) is not tuple
+            or not all(type(g) is Allocation for g in grants)
+            or (grants and self.synthetic)
+            or len({g.provider for g in grants}) != len(grants)
+            or len({g.scope for g in grants}) > 1
+        ):
+            raise ValueError("Use one workspace and one dedicated allocation per provider")
+
+    def owns(self, row):
+        if self.synthetic:
+            return type(row) is Measurement
+        return (
+            type(row) is DedicatedMeasurement
+            and type(row.allocation) is Allocation
+            and row.allocation in self.allocations
+            and row.allocation.provider == row.provider
+        )
+
+    def authorize(self, scope):
+        if self.synthetic:
+            allowed = scope is None
+        else:
+            allowed = (
+                self.allocations and type(scope) is Scope and scope == self.allocations[0].scope
+            )
+        if not allowed:
+            raise NoCapacity("No eligible workspace allocation")
 
     def accepts(self, row, now):
         return (
-            bool(self.model and self.fixture and row.device)
+            self.owns(row)
+            and (self.synthetic or now < row.allocation.expires_at)
+            and bool(self.model and self.fixture and row.device)
             and row.provider in ("aws", "modal", "shadeform")
             and row.model == self.model
             and row.fixture == self.fixture
@@ -118,28 +207,82 @@ class WarmPool:
         self.policy = policy
         self.wall = wall
         self.clock = clock
+        # Serialize a single stream without blocking withdrawal during network I/O.
         self.lock = threading.Lock()
+        self.ready = threading.Condition()
         self.rows = {r.provider: r for r in measurements}
         if len(self.rows) != len(measurements):
             raise ValueError("Ambiguous replica identity")
+        if any(not policy.owns(r) for r in self.rows.values()):
+            raise ValueError("Unapproved pool membership")
         self.failures = {}
 
-    def rank(self):
-        now = self.wall()
-        return sorted(
-            (
-                r
-                for key, r in self.rows.items()
-                if key not in self.failures and self.policy.accepts(r, now)
-            ),
-            key=lambda r: (r.per_correct(), r.p95_ms, r.provider),
-        )
+    def recalibrate(self, row):
+        """Accept a newer operator measurement for the same rental. Never grant a new lease."""
+        with self.ready:
+            prior = self.rows.get(row.provider)
+            if (
+                not prior
+                or row.provider in self.failures
+                or not self.policy.owns(row)
+                or (row.device, row.model, row.fixture, row.samples, row.batch_size)
+                != (prior.device, prior.model, prior.fixture, prior.samples, prior.batch_size)
+                or type(row.measured_at) is not int
+                or not prior.measured_at < row.measured_at <= self.wall()
+            ):
+                raise ValueError("Stale or unrelated calibration")
+            if not self.policy.accepts(row, self.wall()):
+                self.failures[row.provider] = "Calibration"
+            else:
+                self.rows = {**self.rows, row.provider: row}
+            self.ready.notify_all()
+            return [r.provider for r in self.rank()]
 
-    def dispatch(self, request_id, indices, send, *, deadline, verify, attempt_s=None):
+    def _exchange(self, row, send, request_id, indices, remaining):
+        if self.policy.synthetic:
+            return send(row.provider, request_id, indices, remaining)
+        remaining = min(remaining, row.allocation.expires_at - self.wall())
+        if remaining <= 0:
+            raise Unavailable("Allocation expired")
+        result = send(row.allocation, request_id, indices, remaining)
+        if (
+            type(result) is not DedicatedReply
+            or type(result.allocation) is not Allocation
+            or type(result.request_id) is not str
+            or result.allocation != row.allocation
+            or result.request_id != request_id
+        ):
+            raise BadReply(row.provider)
+        return result.value
+
+    def _withdraw(self, provider, reason):
+        with self.ready:
+            self.failures.setdefault(provider, reason)
+            self.ready.notify_all()
+
+    def rank(self):
+        with self.ready:
+            now = self.wall()
+            return sorted(
+                (
+                    r
+                    for key, r in self.rows.items()
+                    if key not in self.failures and self.policy.accepts(r, now)
+                ),
+                key=lambda r: (r.per_correct(), r.p95_ms, r.provider),
+            )
+
+    def dispatch(self, request_id, indices, send, *, deadline, verify, attempt_s=None, scope=None):
         """Replay a pure read once per distinct provider with the original logical ID."""
+        self.policy.authorize(scope)
         if attempt_s is not None and not positive(attempt_s):
             raise ValueError("Invalid attempt limit")
-        if not request_id or len(indices) != self.policy.batch_size or not positive(deadline):
+        if (
+            type(request_id) is not str
+            or not request_id
+            or len(indices) != self.policy.batch_size
+            or not positive(deadline)
+        ):
             raise ValueError("Invalid request")
         if not self.lock.acquire(blocking=False):
             raise NoCapacity("Backpressure")
@@ -151,25 +294,39 @@ class WarmPool:
                 remaining = deadline - self.clock()
                 if remaining <= 0:
                     break
-                if not self.policy.accepts(row, self.wall()):
-                    continue
-                attempted.append(row.provider)
+                with self.ready:
+                    row = self.rows[row.provider]
+                    if row.provider in self.failures or not self.policy.accepts(row, self.wall()):
+                        continue
+                    attempted.append(row.provider)
                 try:
                     # Keep time for failover while alternatives exist. The final
                     # replica may use the full remainder of the same deadline.
                     if attempt_s is not None and pos + 1 < len(ranked):
                         remaining = min(remaining, attempt_s)
-                    answer = send(row.provider, request_id, indices, remaining)
+                    answer = self._exchange(row, send, request_id, indices, remaining)
+                except BadReply:
+                    self._withdraw(row.provider, "Integrity")
+                    raise
                 except (Unavailable, TimeoutError) as error:
-                    self.failures[row.provider] = type(error).__name__
+                    self._withdraw(row.provider, type(error).__name__)
                     continue
                 if self.clock() >= deadline:
-                    self.failures[row.provider] = "Deadline"
+                    self._withdraw(row.provider, "Deadline")
                     break
                 if not verify(row, answer, request_id, indices):
-                    self.failures[row.provider] = "Integrity"
+                    self._withdraw(row.provider, "Integrity")
                     raise BadReply(row.provider)
-                return row, answer, attempted
+                with self.ready:
+                    if row.provider in self.failures:
+                        continue
+                    if not self.policy.accepts(self.rows[row.provider], self.wall()):
+                        self._withdraw(row.provider, "Expired")
+                        continue
+                    if self.clock() >= deadline:
+                        self._withdraw(row.provider, "Deadline")
+                        break
+                    return row, answer, attempted
             raise NoCapacity("No eligible worker before deadline")
         finally:
             self.lock.release()
@@ -328,7 +485,6 @@ class ConcurrentPool(WarmPool):
         if type(limit) is not int or not 1 <= limit <= 1024:
             raise ValueError("Invalid queue bound")
         self.limit = limit
-        self.ready = threading.Condition(self.lock)
         self.active = set()
         self.busy = set()
         self.waiting = []
@@ -341,7 +497,9 @@ class ConcurrentPool(WarmPool):
         for name in self.rows:
             if name in self.failures:
                 continue
-            if now >= self.expires_at:
+            if now >= self.expires_at or (
+                not self.policy.synthetic and self.wall() >= self.rows[name].allocation.expires_at
+            ):
                 self.failures[name] = "Expired"
             elif name not in self.busy and now >= self.last_used[name] + self.idle_s:
                 self.failures[name] = "Idle"
@@ -371,7 +529,8 @@ class ConcurrentPool(WarmPool):
                 self.waiting.remove(key)
                 self.ready.notify_all()
 
-    def dispatch(self, request_id, indices, send, *, deadline, verify, attempt_s=None):
+    def dispatch(self, request_id, indices, send, *, deadline, verify, attempt_s=None, scope=None):
+        self.policy.authorize(scope)
         indices = tuple(indices)
         if (
             not isinstance(request_id, str)
@@ -396,7 +555,10 @@ class ConcurrentPool(WarmPool):
                     if attempt_s is not None and count > 1:
                         remaining = min(remaining, attempt_s)
                     try:
-                        answer = send(provider, request_id, indices, remaining)
+                        answer = self._exchange(row, send, request_id, indices, remaining)
+                    except BadReply:
+                        failure = "Integrity"
+                        raise
                     except (Unavailable, TimeoutError) as exc:
                         failure = type(exc).__name__
                         continue
@@ -411,6 +573,9 @@ class ConcurrentPool(WarmPool):
                         self.expire_locked(now)
                         if provider in self.failures:
                             # Withdrawal and result acceptance serialize on the same lock.
+                            continue
+                        if not self.policy.accepts(self.rows[provider], self.wall()):
+                            failure = "Expired"
                             continue
                         if now >= deadline:
                             failure = "Deadline"

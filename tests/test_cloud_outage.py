@@ -19,7 +19,7 @@ with pytest.MonkeyPatch.context() as paths:
 
 
 def make_pool(limit, *, clock=time.monotonic):
-    policy = live.Requirements("a", "b", 1, 96, 90, 3, 500)
+    policy = live.Requirements("a", "b", 1, 96, 90, 3, 500, synthetic=True)
     rows = [
         live.Measurement(p, "gpu", "a", "b", 1, 96, 94, 1, 80, 1, k, 5, True)
         for k, p in enumerate(("aws", "modal", "shadeform"), 1)
