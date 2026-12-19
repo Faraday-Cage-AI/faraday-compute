@@ -7,6 +7,7 @@ import {
     sagemakerCatalog,
     writesOf,
 } from "#lib/features/training/testing/fixtures.ts";
+import { extractMedia } from "./media-extract.ts";
 import MediaImport from "./media-import.svelte";
 import UploadTrainer from "./upload-trainer.svelte";
 
@@ -231,4 +232,27 @@ it("offers a local comparison after masking and copies the text only on request"
     expect(load.mock.calls[0][0]).not.toMatch(
         /@|prize|document\.txt|call\.txt/,
     );
+});
+
+it("cancels OCR while the reader is still loading and releases its worker", async () => {
+    const terminate = vi.fn(),
+        start = vi.fn();
+    vi.stubGlobal(
+        "Worker",
+        class {
+            terminate = terminate;
+            postMessage = start;
+        },
+    );
+    const canvas = document.createElement("canvas");
+    const blob = await new Promise<Blob>((resolve) =>
+        canvas.toBlob((data) => resolve(data!)),
+    );
+    const controller = new AbortController();
+    const file = new File([blob], "receipt.png", { type: "image/png" });
+    const result = extractMedia(file, controller.signal);
+    await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+    controller.abort();
+    await expect(result).rejects.toMatchObject({ name: "AbortError" });
+    expect(terminate).toHaveBeenCalled();
 });

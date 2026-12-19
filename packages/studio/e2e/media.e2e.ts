@@ -56,3 +56,35 @@ test("read a scanned ticket and two documents locally before company review", as
     await expect(page.getByText("3 ready", { exact: true })).toBeVisible();
     expect(writes).toEqual([]);
 });
+
+test("a PDF with a printed header still needs the scanned body", async ({
+    page,
+}) => {
+    const source = await page.context().newPage();
+    await source.setContent(
+        "<h1>Request</h1><canvas width='680' height='100'></canvas>",
+    );
+    await source.evaluate(() => {
+        const c = document.querySelector("canvas")!.getContext("2d")!;
+        c.fillStyle = "white";
+        c.fillRect(0, 0, 680, 100);
+        c.fillStyle = "black";
+        c.font = "bold 44px sans-serif";
+        c.fillText("Please send a quote", 24, 64);
+    });
+    const pdf = await source.pdf({ width: "740px", height: "300px" });
+    await source.close();
+    await openConnected(page, "/data");
+    await page
+        .getByRole("button", { name: "Upload and train", exact: true })
+        .click();
+    await page.locator("#training-export").setInputFiles({
+        name: "request.pdf",
+        mimeType: "application/pdf",
+        buffer: pdf,
+    });
+    const text = page.getByLabel("Extracted text for request.pdf");
+    await expect(text).toHaveValue(/request[\s\S]*send a quote/i, {
+        timeout: 30000,
+    });
+});

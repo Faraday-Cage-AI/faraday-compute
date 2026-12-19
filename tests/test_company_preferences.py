@@ -220,3 +220,62 @@ def test_company_preference_saved_model_rechecks_active_policy(mixed, monkeypatc
     with pytest.raises(Conflict, match="synthetic data only"):
         review_session(runs, parent)
     assert not cloud.calls
+
+
+def test_stdio_media_to_reviewed_preference_quotes(mixed, tmp_path, monkeypatch):
+    import asyncio
+    import sys
+
+    from mcp import Client, StdioServerParameters
+    from test_workspace_mcp import REVIEW, managed_operator_settings, operator, tool
+
+    runs, _, cloud, _ = mixed
+    settings = managed_operator_settings(runs.settings, mixed, tmp_path, monkeypatch)
+    folder = (tmp_path / "media").resolve()
+    folder.mkdir()
+    records = ["file,group,answer,rejected"]
+    for i in range(60):
+        (folder / f"{i}.txt").write_text(f"Order {i} has {i % 2} available. Deliver one.")
+        pair = "ship,hold" if i % 2 else "hold,ship"
+        records.append(f"{i}.txt,case-{i},{pair}")
+    (folder / "media.csv").write_text("\n".join(records))
+
+    async def exercise(api):
+        params = StdioServerParameters(
+            command=sys.executable,
+            args=["-m", "faraday_compute.mcp"],
+            env={
+                "FARADAY_URL": str(api.base_url),
+                "FARADAY_API_TOKEN": settings.token,
+                "FARADAY_MCP_MEDIA_DIR": str(folder),
+                "FARADAY_CLOUD_ONLY": "1",
+            },
+        )
+        async with Client(params) as client:
+            catalog = await tool(client, "training_catalog")
+            assert catalog["customer_preferences"] and not catalog["customer_sft_only"]
+            preview = await tool(client, "preview_media", approve_local_extraction=True)
+            assert preview["count"] == 60 and preview["recommendation"]["method"] == "dpo"
+            review = REVIEW | dict(
+                project=catalog["project"],
+                preview_id=preview["preview_id"],
+                approve_retained_copy=False,
+            )
+            result = await tool(client, "save_data", **review)
+            dataset = result["dataset"]["id"]
+            human = {"feedback_origin": "human", "feedback_ref": "fixture"}
+            for method, extra in [("dpo", {}), ("reward", human)]:
+                quote = await tool(
+                    client,
+                    "quote_training",
+                    dataset=dataset,
+                    name="orders",
+                    method="auto",
+                    inspect_only=True,
+                    **extra,
+                )
+                assert quote["inspect_only"] and quote["request"]["recipe"]["method"] == method
+            assert not cloud.calls
+
+    with operator(settings) as api:
+        asyncio.run(exercise(api))

@@ -20,38 +20,68 @@ function checkText(text: string) {
 }
 
 async function ocr(image: HTMLCanvasElement, signal: AbortSignal) {
-    const { createWorker } = await import("tesseract.js");
     signal.throwIfAborted();
-    // A cancelled recognition may never resolve once Tesseract terminates.
-    // Race it against a separate cancellation path so the queue always unwinds.
-    let fail!: () => void;
-    const stopped = new Promise<never>((_, reject) => {
-        fail = () =>
-            reject(
-                new MediaProblem(
-                    "Image reader stopped. Retry or enter the text manually.",
-                ),
-            );
-    });
-    const worker = createWorker("eng", 1, {
-        workerPath: readers + "ocr-worker.js",
-        workerBlobURL: false,
-        corePath: readers + "tesseract-core-lstm.wasm.js",
-        langPath: readers.slice(0, -1),
-        cacheMethod: "none",
-        errorHandler: fail,
-    });
-    const timer = window.setTimeout(fail, 60000);
-    signal.addEventListener("abort", fail, { once: true });
+    // Hold the Worker directly, including during initialization. Tesseract.js
+    // 7's createWorker promise only exposes terminate after the model loads.
+    const worker = new Worker(readers + "ocr-worker.js");
+    const stopped = AbortSignal.any([signal, AbortSignal.timeout(60000)]);
+    const terminate = () => worker.terminate();
+    stopped.addEventListener("abort", terminate, { once: true });
+    function run(action: string, payload: object): Promise<{ text: string }> {
+        stopped.throwIfAborted();
+        return new Promise((resolve, reject) => {
+            const fail = () =>
+                reject(
+                    new MediaProblem(
+                        "Image reader stopped. Retry or enter the text manually.",
+                    ),
+                );
+            stopped.addEventListener("abort", fail, { once: true });
+            worker.onerror = worker.onmessageerror = fail;
+            worker.onmessage = ({ data }) => {
+                if (data.action !== action || data.status === "progress")
+                    return;
+                stopped.removeEventListener("abort", fail);
+                if (data.status === "resolve") resolve(data.data);
+                else fail();
+            };
+            worker.postMessage({
+                workerId: "reader",
+                jobId: action,
+                action,
+                payload,
+            });
+        });
+    }
     try {
-        const reader = await Promise.race([worker, stopped]);
-        signal.throwIfAborted();
-        const result = await Promise.race([reader.recognize(image), stopped]);
-        return result.data.text;
+        const bytes = await new Promise<Blob>((resolve, reject) =>
+            image.toBlob((blob) => (blob ? resolve(blob) : reject())),
+        );
+        await run("load", {
+            options: {
+                lstmOnly: true,
+                corePath: readers + "tesseract-core-lstm.wasm.js",
+            },
+        });
+        await run("loadLanguage", {
+            langs: ["eng"],
+            options: {
+                langPath: readers.slice(0, -1),
+                lstmOnly: true,
+                cacheMethod: "none",
+                gzip: true,
+            },
+        });
+        await run("initialize", { langs: "eng", oem: 1, config: {} });
+        const { text } = await run("recognize", {
+            image: new Uint8Array(await bytes.arrayBuffer()),
+            options: {},
+            output: { text: true },
+        });
+        return text;
     } finally {
-        window.clearTimeout(timer);
-        signal.removeEventListener("abort", fail);
-        void worker.then((w) => w.terminate()).catch(() => {});
+        stopped.removeEventListener("abort", terminate);
+        terminate();
     }
 }
 
@@ -113,14 +143,30 @@ async function pdfText(bytes: ArrayBuffer, signal: AbortSignal) {
                 )
                 .join("")
                 .trim();
-            if (!text) {
+            // A scan may have a digital page number or header. Check for
+            // painted images even when the page has a native text layer.
+            const { fnArray } = await page.getOperatorList();
+            const images = [
+                pdf.OPS.paintImageXObject,
+                pdf.OPS.paintInlineImageXObject,
+                pdf.OPS.paintImageXObjectRepeat,
+                pdf.OPS.paintInlineImageXObjectGroup,
+            ];
+            if (!text || fnArray.some((op) => images.includes(op))) {
                 const viewport = page.getViewport({ scale: 1.75 });
                 const ctx = surface(
                     Math.ceil(viewport.width),
                     Math.ceil(viewport.height),
                 );
                 await page.render({ canvas: ctx.canvas, viewport }).promise;
-                text = await ocr(ctx.canvas, signal);
+                const scanned = await ocr(ctx.canvas, signal);
+                const normalize = (line: string) =>
+                    line.trim().toLowerCase().replace(/\s+/g, " ");
+                const existing = normalize(text);
+                const extra = scanned
+                    .split(/\r?\n/)
+                    .filter((line) => !existing.includes(normalize(line)));
+                text = [text, ...extra].join("\n").trim();
             }
             if (!text.trim())
                 throw new MediaProblem(
