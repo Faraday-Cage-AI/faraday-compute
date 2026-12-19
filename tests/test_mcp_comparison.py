@@ -8,7 +8,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, NoCredentialsError, TokenRetrievalError
 from pydantic import ValidationError
 
 from faraday_compute.mcp import lambda_transport
@@ -358,3 +358,51 @@ def test_observer_reports_without_a_separate_worker_receipt(study):
         )
     )
     assert study.status(health=True)["arms"]["aws"]["reason"] == "provider_failed"
+
+
+@pytest.mark.parametrize(
+    ("exc", "hint", "reads"),
+    [
+        (TokenRetrievalError(provider="sso", error_msg="sensitive-detail"), "AWS sign-in", 1),
+        (NoCredentialsError(), "AWS credentials unavailable", 1),
+        (error("ExpiredTokenException"), "AWS sign-in", 1),
+        (error("AccessDeniedException"), "AWS denied", 1),
+        (error("ResourceNotFoundException"), "Lambda version", 1),
+        (TimeoutError("sensitive-detail"), "retry this read", 2),
+    ],
+)
+def test_health_failure_never_redirects_back_to_health(monkeypatch, exc, hint, reads):
+    invoked = []
+
+    def invoke(**kwargs):
+        invoked.append(json.loads(kwargs["Payload"])["rpc"]["id"])
+        raise exc
+
+    monkeypatch.setattr(
+        lambda_transport.botocore.session,
+        "get_session",
+        lambda: SimpleNamespace(create_client=lambda *a, **kw: SimpleNamespace(invoke=invoke)),
+    )
+    arn = "arn:aws:lambda:us-east-1:123456789012:function:test:3"
+    names = ["comparison_health", "start_comparison", "comparison_status"]
+    stream = io.BytesIO(
+        b"".join(
+            json.dumps(
+                dict(jsonrpc="2.0", id=i, method="tools/call", params={"name": name})
+            ).encode()
+            + b"\n"
+            for i, name in enumerate(names)
+        )
+    )
+    out = io.StringIO()
+    lambda_transport.relay(arn, stream, out)
+    assert invoked == [0] * reads + [1] + [2] * reads
+    frames = [json.loads(line) for line in out.getvalue().splitlines()]
+    assert [frame["id"] for frame in frames] == [0, 1, 2]
+    assert "sensitive-detail" not in out.getvalue() and arn not in out.getvalue()
+    health, start, status = [frame["error"]["message"] for frame in frames]
+    assert hint in health and status == health
+    assert "check comparison_health" not in health.lower()
+    assert "unconfirmed" in start and "comparison_health" in start
+    if reads == 1:
+        assert hint in start
