@@ -558,28 +558,49 @@ A model export contains the adapter and merged weights. Continuing optimization
 also needs the optimizer, scheduler, random state and exact data cursor.
 Keep these files private to the training job.
 
-A single worker can opt into periodic saves by passing a
-`training_recovery.Recovery` to `training.train` as a keyword argument. Only
-a bound text SFT run supports this. Use an empty, worker-owned location outside
-the model export. Give each attempt a new output path and a new recovery directory.
+Use `RecoveryArchive` with a single approved LoRA text SFT worker. The operator
+provides two persistent, private POSIX directories outside the export and the
+worker's temporary files. The first holds the training state. Only trusted workers
+and the operator can write the separate receipt store. Keep both beyond the
+lifetime of the worker. Their parent directories must already exist, be trusted
+and support atomic rename and fsync. Existing roots must be owned by the worker
+and deny group and other access.
 
 ```python
+from faraday_compute.recovery_archive import RecoveryArchive
 from faraday_compute.training import train
-from faraday_compute.training_recovery import Recovery
+from faraday_compute.training_artifact import TrainingBinding
 
-# The operator supplies both callbacks and paths. A first attempt has no prior point.
-plan = Recovery(private_dir, every_steps=25, publish=retain, restore=prior_point)
+binding = TrainingBinding.model_validate(approved_config["artifact_binding"])
+archive = RecoveryArchive(state_dir, receipt_dir, binding)
+plan = archive.plan(first_scratch, every_steps=25)
 result = train(approved_config, recovery=plan)
 ```
 
-Use an interval shorter than the run. At each intermediate save, `retain(point)`
-must durably copy the files listed in `point.directory / "recovery.json"` and
-that manifest before recording `point.step` and `point.sha256` in a separate
-trusted store. The worker can rotate old directories. Use the last fully retained
-point if a copy was interrupted. Restore into a fresh attempt with a `Checkpoint`
-containing the private directory and the previously recorded step and digest.
-Only the export path can change in the approved configuration. Changing the
-training data, model, recipe, bound run or checked runtime invalidates the point.
+Pick an interval shorter than the run. After each intermediate save the worker
+copies just the training files, verifies them, then publishes the receipt. An
+interrupted copy cannot appear in the list. An identical retry reuses the saved
+step. Conflicting saves at one step fail and leave the first receipt intact.
+
+After an interruption, open the archive with the same binding on a fresh worker.
+`archive.steps()` returns receipt metadata, newest step first. Check the step
+number and recorded size before choosing a step. Selection rechecks all files.
+A missing or damaged step fails the request. There is no automatic fallback.
+
+```python
+saved = archive.steps()
+if saved:
+    plan = archive.plan(next_scratch, every_steps=25, resume_step=saved[0].step)
+    result = train({**approved_config, "output_path": str(new_export)}, recovery=plan)
+```
+
+Use a fresh, absent scratch and export path for each attempt. Only the export
+path can change in the approved configuration. Changing the data, model, recipe,
+bound run or checked runtime invalidates recovery. The archive keeps every
+committed step until the operator removes it. Include the recovery files,
+receipts and any interrupted temporary copies in storage and deletion policies.
+For other stores, `training_recovery.Recovery` accepts a synchronous publish
+callback and a trusted `Checkpoint` for resuming.
 
 Never accept optimizer state or an expected receipt from an upload. The worker
 verifies a private copy before giving it to the trainer. The recovery interface

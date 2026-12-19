@@ -162,17 +162,19 @@ def test_greedy_token_measurement_drops_eos_and_preserves_scores():
     assert all(value.numel() == 1 for value in observer.values)
 
 
-def _recovery_worker(root, name, config, point):
+def _recovery_worker(root, name, config, step):
     """Use a fresh process and record the samples actually reaching the optimizer."""
     import random
+    from dataclasses import replace
     from unittest.mock import patch
 
     import torch
     from transformers import set_seed
     from trl import SFTTrainer
 
+    from faraday_compute.recovery_archive import RecoveryArchive
     from faraday_compute.training import train
-    from faraday_compute.training_recovery import Recovery
+    from faraday_compute.training_artifact import TrainingBinding
 
     torch.set_num_threads(1)
     set_seed(42)
@@ -185,12 +187,18 @@ def _recovery_worker(root, name, config, point):
             print(json.dumps(row), file=log)
         return original(self, model, inputs, *args, **kwargs)
 
-    def publish(value):
-        (root / (name + ".receipt")).write_text(json.dumps([value.step, value.sha256]))
-        if name == "interrupted":
+    binding = TrainingBinding.model_validate(config["artifact_binding"])
+    archive = RecoveryArchive(root / "retained", root / "receipts", binding)
+    plan = None
+    if name != "control":
+        plan = archive.plan(root / (name + "-private"), 2, resume_step=step)
+    if name == "interrupted":
+
+        def interrupt(point):
+            archive.retain(point)
             raise SystemExit(42)
 
-    plan = None if name == "control" else Recovery(root / (name + "-private"), 2, publish, point)
+        plan = replace(plan, publish=interrupt)
     with patch.object(SFTTrainer, "training_step", observe):
         result = train({**config, "output_path": str(output)}, recovery=plan)
     assert result["steps"] == config["max_steps"]
@@ -198,6 +206,7 @@ def _recovery_worker(root, name, config, point):
 
 def test_lora_sft_recovers_mid_epoch_in_fresh_process(tmp_path, offline_model_kernels):
     import multiprocessing
+    import shutil
     from uuid import uuid4
 
     pytest.importorskip("trl")
@@ -205,9 +214,9 @@ def test_lora_sft_recovers_mid_epoch_in_fresh_process(tmp_path, offline_model_ke
     from safetensors.torch import load_file
 
     from faraday_compute.improvement.demo import tiny_model
+    from faraday_compute.recovery_archive import RecoveryArchive
     from faraday_compute.source_data import jsonl, sha
     from faraday_compute.training_artifact import MANIFEST, binding_for, verify
-    from faraday_compute.training_recovery import Checkpoint
 
     root = tmp_path.resolve()
     model = root / "base"
@@ -238,9 +247,9 @@ def test_lora_sft_recovers_mid_epoch_in_fresh_process(tmp_path, offline_model_ke
     binding = binding_for(uuid4().hex, config)
     config["artifact_binding"] = binding.model_dump(mode="json")
 
-    def run(name, point=None):
+    def run(name, step=None):
         worker = multiprocessing.get_context("spawn").Process(
-            target=_recovery_worker, args=(root, name, config, point)
+            target=_recovery_worker, args=(root, name, config, step)
         )
         worker.start()
         worker.join(150)
@@ -255,10 +264,11 @@ def test_lora_sft_recovers_mid_epoch_in_fresh_process(tmp_path, offline_model_ke
     initial = run("interrupted")
     assert [i[0] for i in initial] == [0, 0, 1, 1]
     assert not (root / "interrupted" / MANIFEST).exists()
-    step, digest = json.loads((root / "interrupted.receipt").read_text())
-    assert step == 2
-    point = Checkpoint(root / "interrupted-private" / "checkpoint-2", step, digest)
-    remaining = run("resumed", point)
+    shutil.rmtree(root / "interrupted-private")
+    archive = RecoveryArchive(root / "retained", root / "receipts", binding)
+    assert [item.step for item in archive.steps()] == [2]
+    remaining = run("resumed", 2)
+    assert [item.step for item in archive.steps()] == [4, 2]
     assert [i[0] for i in remaining] == [2, 2, 3, 3, 4, 4]
     assert len({json.dumps(i[1]) for i in control}) == 10
     assert initial + remaining == control

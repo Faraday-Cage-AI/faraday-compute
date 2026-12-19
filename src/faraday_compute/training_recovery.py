@@ -44,6 +44,8 @@ class Recovery:
     every_steps: int
     publish: Callable[[Checkpoint], None]
     restore: Checkpoint | None = None
+    private_roots: tuple[Path, ...] = ()
+    binding_sha256: str | None = None
 
 
 def validate(plan: Recovery, binding: TrainingBinding | None, output: Path) -> None:
@@ -57,9 +59,15 @@ def validate(plan: Recovery, binding: TrainingBinding | None, output: Path) -> N
     model = plain_path(output)
     if target.is_relative_to(model) or model.is_relative_to(target) or target.exists():
         raise ValueError("Choose a new recovery directory outside the model export")
+    if plan.binding_sha256 and sha(encode(binding.model_dump(mode="json"))) != plan.binding_sha256:
+        raise ValueError("Recovery archive belongs to a different training run")
+    for reserved in plan.private_roots:
+        root = plain_path(reserved)
+        if any(p.is_relative_to(root) or root.is_relative_to(p) for p in (target, model)):
+            raise ValueError("Keep retained training state outside the export and worker directory")
     if plan.restore:
         src = plain_path(plan.restore.directory)
-        if src.is_relative_to(model) or target.is_relative_to(src):
+        if src.is_relative_to(model) or model.is_relative_to(src) or target.is_relative_to(src):
             raise ValueError("Keep recovery data separate from the model export and new attempt")
 
 
