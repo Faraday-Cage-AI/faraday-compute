@@ -426,3 +426,115 @@ it("refreshes a released hold in the same form without changing the reviewed req
     expect(requests).toEqual([requests[0], requests[0], requests[0]]);
     expect(writesOf(h.calls).map((c) => c.path)).toEqual([url, url, url]);
 });
+
+it.each(["start", "wait", "reuse", "saved"])(
+    "reviews a matching model before any new hold (%s)",
+    async (action) => {
+        const h = await host();
+        const parent = "a".repeat(32),
+            session = "b".repeat(32),
+            artifact = "c".repeat(64);
+        const path = "/v1/managed-runs/" + parent + "/serve";
+        h.route = async (url, options) => {
+            if (url === "/v1/managed-runs/prepare?include_blocked=true") {
+                return h.response(200, {
+                    request: JSON.parse(String(options.body)),
+                    profile_sha256: pin,
+                    reserved: false,
+                    training_file: "train.sft.jsonl",
+                    compute_hold_usd: "3",
+                    inference_hold_usd: "0.05",
+                    launch_blocked: { reason: "active_runs" },
+                    workflow: {
+                        version_sha256: "d".repeat(64),
+                        stages: {},
+                        limits_usd: {
+                            training: "2.000000",
+                            evaluation_and_serving: "1.000000",
+                            requests: "0.050000",
+                            combined: "3.050000",
+                        },
+                        serving_requests: 3,
+                    },
+                    saved_model: {
+                        action,
+                        run_id: parent,
+                        artifact_sha256: artifact,
+                        ...(action === "start"
+                            ? {
+                                  serving_seconds: 720,
+                                  serving_requests: 3,
+                                  compute_hold_usd: "0.750000",
+                              }
+                            : {
+                                  compute_hold_usd: "0.000000",
+                                  session_id: session,
+                              }),
+                    },
+                });
+            }
+            if (url.startsWith(path + "?")) {
+                const params = new URL(url, "https://example.invalid")
+                    .searchParams;
+                expect(params.get("serving_seconds")).toBe("720");
+                expect(params.get("serving_requests")).toBe("3");
+                expect(params.get("prefer_warm")).toBe("true");
+                return h.response(200, {
+                    action: "start",
+                    run_id: parent,
+                    artifact_sha256: artifact,
+                    serving_seconds: 720,
+                    serving_requests: 3,
+                    idle_seconds: Number(params.get("idle_seconds")),
+                    inference_reserve_per_request_usd: "0.01",
+                    max_serving_usd: "0.750000",
+                    quote_sha256: "e".repeat(64),
+                });
+            }
+            return h.normal(url);
+        };
+        expect(openManagedRunForm(h.studio)).toBe(true);
+        await form()
+            .getByRole("textbox", { name: "Run name" })
+            .fill("check-saved");
+        await form()
+            .getByRole("combobox", { name: "Dataset" })
+            .selectOptions(datasetRecord.id);
+        await form()
+            .getByRole("button", { name: "Check run & view API request" })
+            .click();
+        const card = form().getByRole("region", { name: "Matching model" });
+        await expect.element(card).toBeVisible();
+        await expect
+            .element(
+                form().getByRole("button", { name: "Start run", exact: true }),
+            )
+            .toBeDisabled();
+        if (action === "start") {
+            await card
+                .getByRole("button", { name: "Review inference" })
+                .click();
+            const offer = form("Start inference");
+            await expect
+                .element(offer.getByRole("button", { name: "Start serving" }))
+                .toBeEnabled();
+            await expect
+                .element(offer.getByText(/\$0\.75 compute hold/))
+                .toBeVisible();
+        } else {
+            await card
+                .getByRole("button", {
+                    name:
+                        action === "saved" ? "View saved run" : "View session",
+                })
+                .click();
+            expect(h.studio.form).toBeNull();
+            expect(h.studio.detail?.key).toBe(
+                "managed-run:" + (action === "saved" ? parent : session),
+            );
+        }
+        expect(writesOf(h.calls).map((c) => c.path)).toEqual([
+            "/v1/managed-runs/prepare?include_blocked=true",
+        ]);
+    },
+);

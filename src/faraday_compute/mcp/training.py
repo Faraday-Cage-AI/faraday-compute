@@ -76,6 +76,32 @@ class Blocker(Contract):
     required_usd: Amount | None = None
 
 
+class SavedModel(Contract):
+    action: Literal["saved", "start", "wait", "reuse"]
+    run_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    artifact_sha256: Digest
+    compute_hold_usd: Amount
+    session_id: str | None = Field(None, pattern=r"^[a-f0-9]{32}$")
+    serving_seconds: int | None = Field(None, strict=True, ge=1, le=86400)
+    serving_requests: int | None = Field(None, strict=True, ge=1, le=9999)
+
+
+def reviewed_match(data, run):
+    match = SavedModel.model_validate(data)
+    session = match.action in {"wait", "reuse"}
+    start = match.action == "start"
+    if (
+        match.run_id == run.id.hex
+        or (match.action == "saved") != (run.serving_requests == 0)
+        or (match.session_id is not None) != session
+        or (money(match.compute_hold_usd) > 0) != start
+        or match.serving_seconds != (run.serving_seconds if start else None)
+        or match.serving_requests != (run.serving_requests if start else None)
+    ):
+        raise Problem("The saved model suggestion does not match this review.")
+    return match.model_dump(exclude_none=True)
+
+
 class Changes(Contract):
     run_id: UUID
     version_sha256: Digest
@@ -198,6 +224,8 @@ async def prepare(op, options):
         or money(reviewed["workflow"]["limits_usd"]["combined"]) != total
     ):
         raise Problem("Unexpected model or budget. Review the workflow again.")
+    if "saved_model" in preview:
+        reviewed["saved_model"] = reviewed_match(preview["saved_model"], run)
     contract = {
         "workspace": op.workspace,
         "compute_target": op.target,
@@ -218,7 +246,9 @@ async def prepare(op, options):
 async def quote_training(op, args):
     """Preview a managed LoRA job and holds. Use dataset ID, or environment ID for *_env.
     No reservation. Review the request, stages and limits. Use compare_to for changes
-    against a saved run. Matching settings do not skip training on a new submission.
+    against a saved run. For saved_model, use model_status with its run_id or
+    quote_serving with its run_id, serving_seconds and serving_requests for action
+    start. Never start training to reuse a model. Training approval always retrains.
     inspect_only returns a read-only plan even when compute or budget is busy.
     """
     options = args.model_dump(mode="json", exclude_unset=True, exclude_none=True)
@@ -253,7 +283,8 @@ async def quote_training(op, args):
             quote,
             "profile project execution compute_rate compute base_model adapter recommendation "
             "training_file idle_seconds serving_weights save_after_evaluation counts data_origin "
-            "raw_order_review workflow workflow_changes next_action launch_blocked inspect_only "
+            "raw_order_review workflow workflow_changes saved_model next_action launch_blocked "
+            "inspect_only "
             "reserved run_id approval_digest compute_hold_usd inference_hold_usd total_hold_usd",
         ),
         "request": {k: v for k, v in quote["request"].items() if k != "feedback_ref"},

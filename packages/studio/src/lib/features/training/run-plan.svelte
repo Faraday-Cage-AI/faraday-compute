@@ -6,17 +6,27 @@
         managedMoney,
         managedRunTitle,
     } from "./managed.ts";
-    import type { ManagedWorkflow, ManagedRun } from "./types.ts";
+    import { openManagedRun } from "./open.ts";
+    import { openSavedServing } from "./serving.ts";
+    import type {
+        ManagedWorkflow,
+        ManagedRun,
+        SavedModelMatch,
+    } from "./types.ts";
 
     let {
         plan,
         runId,
+        match,
+        onleave,
         action,
         onreview,
     }: {
         onreview?: (run: ManagedRun) => void;
         plan: ManagedWorkflow;
         runId?: string;
+        match?: SavedModelMatch;
+        onleave?: () => void;
         action?: string;
     } = $props();
     const studio = useStudio();
@@ -45,6 +55,24 @@
             changed.push("Compute profile");
         return changed;
     });
+    function reviewSaved() {
+        if (!match || studio.managed.pending || !studio.connected) return;
+        const selected = match;
+        if (selected.action === "start") {
+            // Obtain a fresh read-only quote, with the reviewed limits, even when
+            // the operator reported a price in the training preview.
+            if (openSavedServing(studio, { id: selected.run_id }, selected))
+                onleave?.();
+        } else {
+            onleave?.();
+            openManagedRun(studio, {
+                id:
+                    selected.action === "saved"
+                        ? selected.run_id
+                        : selected.session_id,
+            });
+        }
+    }
     const instructions: Record<string, string> = {
         review_policy: "Set a minimum score before approving training.",
         approve_training: "Approval covers training and the checks shown here.",
@@ -65,6 +93,52 @@
     };
 </script>
 
+{#if match && !runId}
+    <section
+        aria-label="Matching model"
+        class="flex min-w-0 flex-col items-start gap-2 rounded-lg border bg-muted/40 p-3 text-sm"
+    >
+        <p class="font-medium">
+            {match.action === "reuse"
+                ? "Model already running"
+                : match.action === "wait"
+                  ? "Session already requested"
+                  : "Matching model saved"}
+            <span class="font-mono text-xs font-normal text-muted-foreground">
+                · {match.run_id.slice(0, 8)}
+            </span>
+        </p>
+        <p class="text-muted-foreground">
+            Same data, recipe and evaluation.
+            {#if match.action === "start"}
+                Skip the {managedMoney(limits.training)} training hold. A new session
+                checks the weights again and reserves {managedMoney(
+                    match.compute_hold_usd,
+                )} for compute.
+            {:else if match.action === "saved"}
+                Open the results without training again.
+            {:else}
+                This session keeps its existing limits. No new compute hold.
+            {/if}
+        </p>
+        <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={Boolean(studio.managed.pending)}
+            onclick={reviewSaved}
+        >
+            {match.action === "start"
+                ? "Review inference"
+                : match.action === "saved"
+                  ? "View saved run"
+                  : "View session"}
+        </Button>
+        <p class="text-xs text-muted-foreground">
+            Starting a new run trains the model again.
+        </p>
+    </section>
+{/if}
 <details class="min-w-0 rounded-lg border bg-card text-sm">
     <summary class="cursor-pointer px-3 py-2 font-medium">
         Run plan · {managedMoney(limits.combined)} limit
@@ -134,7 +208,7 @@
                             ? "Changed · " + changes.join(", ")
                             : "Same settings"}
                     </p>
-                    {#if !runId && previous.stages.training === plan.stages.training && plan.engine !== "reward"}
+                    {#if !runId && match?.run_id !== priorRun?.id && previous.stages.training === plan.stages.training && plan.engine !== "reward"}
                         <p class="mt-1 text-xs text-muted-foreground">
                             Starting this run trains again.
                             {#if previous.stages.evaluation !== plan.stages.evaluation}

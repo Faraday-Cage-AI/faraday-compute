@@ -49,6 +49,7 @@
     import type {
         ManagedSubmission,
         ManagedWorkflow,
+        SavedModelMatch,
         CapacityBlock,
     } from "#lib/features/training/types.ts";
     import type { DataArtifact } from "./types.ts";
@@ -85,6 +86,7 @@
     interface Quote {
         launch_blocked?: CapacityBlock;
         workflow?: ManagedWorkflow;
+        saved_model?: SavedModelMatch;
         next_action?: string;
         profile_sha256?: string;
         raw_order_review?: { min_score: number | null };
@@ -2014,6 +2016,8 @@
                     <div class="mt-3">
                         <RunPlan
                             plan={quote.workflow}
+                            match={quote.saved_model}
+                            onleave={close}
                             action={quote.next_action}
                             onreview={(run) => {
                                 close();

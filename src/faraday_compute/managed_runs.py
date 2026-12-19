@@ -16,7 +16,7 @@ from .managed_models import (
     ManagedRunOptions,
 )
 from .managed_sagemaker_models import reviewed_rates, serving_digest
-from .managed_serving import idle_deadline, idle_limit, warm_options
+from .managed_serving import SavedServing, idle_deadline, idle_limit, warm_options
 from .managed_store import TERMINAL, CapacityBlocked, ManagedStore
 from .managed_workflow import check_version, compare, next_action, review_split, workflow
 from .source_data import encode, sha
@@ -566,6 +566,7 @@ class ManagedRuns:
                     if include_blocked
                     else {}
                 ),
+                **SavedServing(self).match(db, request, plan, source, check),
                 **self._comparison(db, plan, compare_to),
                 "reserved": False,
                 **({"gpu_rates": self.rates} if self.rates else {}),

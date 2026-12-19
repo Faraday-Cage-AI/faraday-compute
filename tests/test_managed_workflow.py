@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from dataclasses import replace
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
@@ -17,10 +17,10 @@ from test_managed_sagemaker import (
 from test_managed_sagemaker import (
     stopped_model as stopped_model,
 )
-from test_workspace_mcp import approval, operator, refused, stdio, tool
+from test_workspace_mcp import approval, managed_operator_settings, operator, refused, stdio, tool
 
 from faraday_compute.managed_controller import ManagedController
-from faraday_compute.managed_models import ManagedRunCreate
+from faraday_compute.managed_models import ManagedRunCreate, ManagedRunOptions
 from faraday_compute.managed_serving import SavedServing
 from faraday_compute.store import Conflict
 
@@ -135,18 +135,7 @@ def test_restart_reuses_training_but_checks_release_again(stopped_model):
 
 def test_workflow_through_api_and_stdio(settings, aws_managed, monkeypatch, tmp_path):
     runs, backend, cloud, request = aws_managed
-    path = tmp_path / "managed.json"
-    path.write_text(runs.profile.model_dump_json())
-    settings = replace(settings, managed_profile=path)
-
-    # Serve the real authenticated API with an inert worker and the fake cloud.
-    def controller(managed):
-        worker = ManagedController(managed, backend)
-        worker.accepting = lambda: True
-        worker.start = lambda: None
-        return worker
-
-    monkeypatch.setattr("faraday_compute.api.ManagedController", controller)
+    settings = managed_operator_settings(settings, aws_managed, tmp_path, monkeypatch)
 
     async def exercise(api):
         payload = request.model_dump(mode="json")
@@ -254,8 +243,6 @@ def test_inspect_without_capacity_never_relaxes_admission(aws_managed, reason):
 
 
 def test_preview_uses_the_same_balances_as_capacity_after_reconciliation(aws_managed):
-    from decimal import Decimal
-
     runs, _, cloud, request = aws_managed
     prior = runs.submit(request, "operator")
     runs.stop(prior["id"], "test")
@@ -281,3 +268,150 @@ def test_preview_uses_the_same_balances_as_capacity_after_reconciliation(aws_man
     assert refreshed["workflow"] == blocked["workflow"]
     assert "allowances" not in runs.prepare(candidate)
     assert len(runs.list()["items"]) == 1 and not cloud.calls
+
+
+def test_review_offers_verified_weights_without_a_second_training_hold(stopped_model):
+    runs, cloud, parent = stopped_model
+    record = runs.journal.get(parent)
+    request = ManagedRunCreate.model_validate(
+        {**record["request"], "id": uuid4(), "name": "new", "serving_requests": 3}
+    )
+    before = runs.catalog()["compute_allowance"]
+    preview = runs.prepare(request)
+    reuse = preview["saved_model"]
+    quote = SavedServing(runs).quote(parent, request.serving_seconds, 3)
+    assert reuse == {
+        "action": "start",
+        "run_id": parent,
+        "artifact_sha256": quote["artifact_sha256"],
+        "serving_seconds": request.serving_seconds,
+        "serving_requests": 3,
+        "compute_hold_usd": quote["max_serving_usd"],
+    }
+    assert preview["reserved"] is False and "quote_sha256" not in reuse
+    assert runs.catalog()["compute_allowance"] == before and not cloud.calls
+    assert len(runs.list()["items"]) == 1
+    for change in ({"evaluation": {"min_score": 0.99}}, {"recipe": {"lora_rank": 8}}):
+        fresh = ManagedRunCreate.model_validate({**preview["request"], **change})
+        assert "saved_model" not in runs.prepare(fresh)
+    saved = runs.prepare(request.model_copy(update={"serving_requests": 0}))["saved_model"]
+    assert saved["action"] == "saved" and saved["run_id"] == parent
+    child = SavedServing(runs).submit(parent, review_session(runs, parent), "operator")
+    busy = runs.prepare(request, include_blocked=True)
+    assert busy["launch_blocked"]["reason"] == "active_runs"
+    assert busy["saved_model"]["action"] == "wait"
+    assert busy["saved_model"]["run_id"] == parent
+    assert busy["saved_model"]["session_id"] == child["id"]
+    assert busy["saved_model"]["compute_hold_usd"] == "0.000000"
+    assert len(runs.list()["items"]) == 2 and not cloud.calls
+
+
+def test_review_finds_active_model_instead_of_requesting_another_gpu(aws_managed, monkeypatch):
+    runs, _, cloud, request = aws_managed
+    parent, _ = evaluating(aws_managed, monkeypatch)
+    runs.controller.tick(parent["id"])
+    assert runs.get(parent["id"])["phase"] == "serving"
+    cloud.calls.clear()
+    request = request.model_copy(update={"id": uuid4()})
+    preview = runs.prepare(request, include_blocked=True)
+    assert preview["saved_model"]["action"] == "reuse"
+    assert preview["saved_model"]["session_id"] == parent["id"]
+    assert preview["saved_model"]["compute_hold_usd"] == "0.000000"
+    assert not cloud.calls
+
+
+def test_mcp_handoff_reuses_matching_weights_under_separate_approval(
+    aws_managed, settings, tmp_path, monkeypatch
+):
+    runs, backend, cloud, template = aws_managed
+    options = dict(
+        dataset=template.source.id,
+        model="tiny",
+        method="sft",
+        name="orders",
+        max_steps=2,
+        serving_requests=4,
+    )
+    request = runs._expand(ManagedRunOptions(**options))
+    runs, cloud, parent = stopped_model.__wrapped__((runs, backend, cloud, request), monkeypatch)
+    settings = managed_operator_settings(settings, aws_managed, tmp_path, monkeypatch)
+
+    async def exercise(api):
+        review = api.post(BASE + "/prepare", json=options).raise_for_status().json()
+        async with stdio(api, settings, max_hold="10") as client:
+            inspected = await tool(client, "quote_training", **options, inspect_only=True)
+            assert "approval_digest" not in inspected
+            match = inspected["saved_model"]
+            assert match == review["saved_model"]
+            assert match["run_id"] == parent and match["action"] == "start"
+            retrain = await tool(client, "quote_training", **options)
+            await refused(client, "start_serving", **approval(retrain))
+            serving = await tool(
+                client,
+                "quote_serving",
+                **{key: match[key] for key in ("run_id", "serving_seconds", "serving_requests")},
+            )
+            assert serving["artifact_sha256"] == match["artifact_sha256"]
+            assert serving["compute_hold_usd"] == match["compute_hold_usd"]
+            assert float(serving["total_hold_usd"]) < float(inspected["total_hold_usd"])
+            assert len(runs.list()["items"]) == 1 and not cloud.calls
+            session = await tool(client, "start_serving", **approval(serving))
+            assert session["serving_from"] == parent
+            await refused(client, "start_serving", **approval(serving))
+        async with stdio(api, settings, max_hold="10") as client:
+            preview = await tool(client, "quote_training", inspect_only=True, **options)
+            assert preview["saved_model"]["action"] == "wait"
+            assert preview["saved_model"]["session_id"] == session["id"]
+            assert preview["launch_blocked"]["reason"] == "active_runs"
+            assert len(runs.list()["items"]) == 2
+            assert not cloud.calls
+
+    with operator(settings) as api:
+        asyncio.run(exercise(api))
+
+
+def test_missing_or_invalid_evidence_never_suggests_a_session(stopped_model):
+    runs, cloud, parent = stopped_model
+    previous = runs.journal.get(parent)
+    request = ManagedRunCreate.model_validate({**previous["request"], "id": uuid4()})
+    assert "saved_model" in runs.prepare(request)
+    with runs.store.connection() as db:
+        db.execute(
+            "DELETE FROM managed_operations WHERE run_id=? AND name='candidate/Archive'", (parent,)
+        )
+    assert "saved_model" not in runs.prepare(request)
+    with runs.store.connection() as db:
+        db.execute("UPDATE managed_runs SET body='bad' WHERE id=?", (parent,))
+    assert "saved_model" not in runs.prepare(request)
+    assert not cloud.calls
+
+
+def test_match_survives_pagination_but_not_source_or_runtime_changes(
+    settings, aws_managed, stopped_model, monkeypatch
+):
+    runs, cloud, parent = stopped_model
+    original = runs.journal.get(parent)
+    request = ManagedRunCreate.model_validate({**original["request"], "id": uuid4()})
+    # A long run list should not hide an older passing model.
+    for _ in range(101):
+        queued = runs.submit(request.model_copy(update={"id": uuid4()}), "operator")
+        runs.stop(queued["id"], "operator")
+        runs.controller.tick(queued["id"])
+        assert not cloud.calls
+        for hold in queued["compute"]:
+            runs.journal.reconcile(
+                queued["id"],
+                hold["stage"],
+                Decimal(0),
+                "fixture canceled before dispatch",
+                0,
+                "test",
+            )
+    assert parent not in {r["id"] for r in runs.list()["items"]}
+    assert runs.prepare(request)["saved_model"]["run_id"] == parent
+    with monkeypatch.context() as change:
+        change.setattr("faraday_compute.managed_workflow.harness", lambda *_: ("text", "f" * 64))
+        assert "saved_model" not in runs.prepare(request)
+    *_, changed = orders(settings, aws_managed)
+    assert "saved_model" not in runs.prepare(changed.model_copy(update={"id": uuid4()}))
+    assert not cloud.calls

@@ -651,8 +651,13 @@ additions persist in the new version. Use its ID with `check_dataset` and
    Supply an earlier managed run ID in `compare_to` on `quote_training` or
    `training_status` to see changed stages and profile changes.
    `workflow.limits_usd` counts the shared evaluation and serving GPU once.
-   Matching settings do not authorize a launch or skip training. To use
-   saved weights, request `quote_serving` for a passing training run.
+   If `saved_model` is present, you can skip training. For `saved`, inspect
+   `model_status` with its `run_id`. For `reuse` or `wait`, use
+   `training_status` with its `session_id` as the run ID. For `start`, call
+   `quote_serving` with the suggested `run_id`, `serving_seconds` and
+   `serving_requests`. Check the artifact digest and show the current quote.
+   Starting a session needs its own approval. A training approval always
+   launches a separate training run.
 2. Follow the start procedure below. Use `training_status` with the run ID to
    check the phase, evaluation gate and compute holds. A benchmark requires a
    serving endpoint. If a job passes and serves, use its `endpoint.model`

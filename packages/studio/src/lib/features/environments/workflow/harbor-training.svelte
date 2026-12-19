@@ -13,6 +13,7 @@
     import type {
         ManagedSubmission,
         ManagedWorkflow,
+        SavedModelMatch,
         CapacityBlock,
     } from "#lib/features/training/types.ts";
     import type { WorkflowEnvironment } from "./types.ts";
@@ -21,6 +22,7 @@
     interface Quote {
         launch_blocked?: CapacityBlock;
         workflow?: ManagedWorkflow;
+        saved_model?: SavedModelMatch;
         next_action?: string;
         profile_sha256?: string;
         request: ManagedSubmission & {
@@ -264,6 +266,7 @@
             {#if quote.workflow}
                 <RunPlan
                     plan={quote.workflow}
+                    match={quote.saved_model}
                     action={quote.next_action}
                     onreview={(run) => openManagedRun(studio, run)}
                 />

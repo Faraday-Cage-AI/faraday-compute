@@ -11,6 +11,7 @@ import type {
     ManagedRun,
     ManagedServeQuote,
     ManagedServeOffer,
+    SavedModelMatch,
 } from "./types.ts";
 
 /** Milliseconds between a limit change and the cost estimate request. */
@@ -128,6 +129,7 @@ const message = (error: unknown) =>
 export function openSavedServing(
     studio: Studio,
     parent: { id: string } & Partial<ManagedRun>,
+    match?: Extract<SavedModelMatch, { action: "start" }>,
 ): boolean {
     const parentId = parent.id;
     if (!/^[a-f0-9]{32}$/.test(parentId))
@@ -139,7 +141,15 @@ export function openSavedServing(
     const path = `/v1/managed-runs/${parentId}/serve`;
     const max = studio.managed.catalog?.time_limits?.serving_seconds || 86400;
     const defaults = studio.managed.catalog?.session_defaults;
-    const limit = Math.min(max, 900);
+    if (
+        match &&
+        (match.run_id !== parentId ||
+            !/^[a-f0-9]{64}$/.test(match.artifact_sha256) ||
+            !validLimit(match.serving_seconds, max) ||
+            !validLimit(match.serving_requests, 9999))
+    )
+        throw new Error("Review the saved model again.");
+    const limit = match?.serving_seconds ?? Math.min(max, 900);
     const ceiling = studio.managed.catalog?.idle_limit_seconds ?? 300;
     const idle = Math.min(defaults?.idle_seconds ?? 120, ceiling);
     const id = crypto.randomUUID();
@@ -165,11 +175,13 @@ export function openSavedServing(
             type: "number",
             notifyOnInput: true,
             label: "Requests after evaluation",
-            value: Math.min(
-                defaults?.serving_requests ?? 5,
-                studio.managed.catalog?.inference_allowance
-                    ?.remaining_requests || 5,
-            ),
+            value:
+                match?.serving_requests ??
+                Math.min(
+                    defaults?.serving_requests ?? 5,
+                    studio.managed.catalog?.inference_allowance
+                        ?.remaining_requests || 5,
+                ),
             min: 1,
             max: 9999,
             step: 1,
@@ -268,6 +280,11 @@ export function openSavedServing(
                     `${path}?serving_seconds=${seconds}&serving_requests=${requests}&idle_seconds=${idle}&prefer_warm=true${readyAt ? `&ready_at=${readyAt}` : ""}${l4 ? "&l4_only=true" : ""}`,
                 );
                 if (!current() || ticket !== revision) return;
+                if (match && reply?.artifact_sha256 !== match.artifact_sha256) {
+                    values[costText] =
+                        "Saved weights changed. Review the model again.";
+                    return;
+                }
                 if (
                     reply?.run_id === parentId &&
                     (reply.action === "reuse" || reply.action === "wait") &&

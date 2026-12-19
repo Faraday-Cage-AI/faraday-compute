@@ -20,8 +20,10 @@ from test_managed_runs import create_budget, profile
 from test_synthetic_suites import RECIPE
 
 from faraday_compute.api import create_app
+from faraday_compute.compute_policy import cloud_only
 from faraday_compute.inference import InferenceService
 from faraday_compute.inference_models import InferenceSetup
+from faraday_compute.managed_controller import ManagedController
 from faraday_compute.mcp.operator import Operator
 from faraday_compute.mcp.server import call
 from faraday_compute.source_data import SourceStore, sha
@@ -36,6 +38,23 @@ REVIEW = {
     "approved_for_training_and_evaluation": True,
     "approve_retained_copy": True,
 }
+
+
+def managed_operator_settings(settings, aws_managed, tmp_path, monkeypatch):
+    runs, backend, _, _ = aws_managed
+    path = tmp_path / "managed.json"
+    path.write_text(runs.profile.model_dump_json())
+    settings = replace(settings, managed_profile=path)
+
+    # Serve the real authenticated API with an inert worker and the fake cloud.
+    def controller(managed):
+        worker = ManagedController(managed, backend)
+        worker.accepting = lambda: True
+        worker.start = lambda: None
+        return worker
+
+    monkeypatch.setattr("faraday_compute.api.ManagedController", controller)
+    return settings
 
 
 @contextmanager
@@ -75,6 +94,7 @@ def stdio(api, settings, workspace="home", *, max_hold="0.05"):
                 "FARADAY_API_TOKEN": settings.token,
                 "FARADAY_WORKSPACE": workspace,
                 "FARADAY_MCP_MAX_HOLD_USD": max_hold,
+                **({"FARADAY_CLOUD_ONLY": "1"} if cloud_only() else {}),
             },
         )
     )

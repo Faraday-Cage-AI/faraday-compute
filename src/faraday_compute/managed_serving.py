@@ -185,6 +185,120 @@ class SavedServing:
         )
         return parent, archive, {**review, "quote_sha256": digest}
 
+    @staticmethod
+    def _warm_offer(info, identifier, ready_at=None, l4_only=False):
+        state = info["serving"]
+        if info.get("serving_session") or state.get("session_id"):
+            # A stopped or failed session can still own the slot while
+            # cleanup runs. Its missing hardware is not a GPU mismatch.
+            if not state.get("session_id"):
+                raise Conflict("The session is closing or unavailable. Check its run status.")
+            if l4_only and not state.get("l4_only") and state.get("instance") not in L4_TYPES:
+                raise Conflict("Existing session is not verified for L4")
+            if ready_at is not None and state.get("ready_at") != ready_at:
+                raise Conflict("A session already exists. Open it to review its limits")
+            if state["available"]:
+                action = "reuse"
+            elif state.get("session_phase") in {
+                "queued",
+                "staging",
+                "candidate",
+                "evaluating",
+            }:
+                action = "wait"
+            else:
+                raise Conflict("A session exists but cannot accept requests")
+            # Existing limits always win. Never return a start token here.
+            return {
+                "action": action,
+                "run_id": identifier,
+                "artifact_sha256": info["artifact_sha256"],
+                "serving": state,
+                "additional_compute_hold_usd": "0",
+            }
+        return None
+
+    def match(self, db, request, plan, source, check):
+        """Suggest one verified model in the preview snapshot. Never mint a start token."""
+        from .model_inventory import ModelInventory
+
+        if not self.runs.profile.compute.aws or "evaluation" not in plan["stages"]:
+            return {}
+        if check and check.minimum is None:
+            return {}
+        # Search beyond the recent runs page. Use the evaluation index to narrow
+        # candidates, then verify the signed-off inputs and journal independently.
+        rows = db.execute(
+            """SELECT id FROM managed_runs WHERE tenant=? AND phase IN ('serving','stopped')
+               AND CASE WHEN json_valid(body)
+                        THEN json_extract(body, '$.workflow.stages.evaluation') END=?
+               AND json_valid(body)
+               AND json_type(body,'$.serving_from') IS NULL
+               AND json_extract(body,'$.result.evaluation.gate_passed')=1
+               ORDER BY (phase='serving' OR id IN (
+                    SELECT CASE WHEN json_valid(body)
+                              THEN json_extract(body,'$.serving_from.run_id') END
+                    FROM managed_runs WHERE tenant=?
+                    AND phase IN ('queued','staging','candidate','evaluating','serving')
+               )) DESC, rowid DESC LIMIT 10""",
+            (self.runs.settings.tenant, plan["stages"]["evaluation"], self.runs.settings.tenant),
+        )
+        inventory = ModelInventory(self.runs)
+        choice = None
+        for row in rows:
+            try:
+                parent = self.runs.journal.get(row["id"], db)
+                receipt = parent["result"]["evaluation"]
+                if (
+                    "serving_from" in parent
+                    or parent["source"] != source
+                    or any(
+                        parent["workflow"]["stages"][s] != plan["stages"][s]
+                        for s in ("data", "training", "evaluation")
+                    )
+                    or receipt.get("gate_passed") is not True
+                    or receipt["dataset_sha256"] != plan["test_file_sha256"]
+                    or (check and not check.passes(receipt))
+                ):
+                    continue
+                info = inventory.describe(parent, db)
+                if info["kind"] != "causal-lm" or not info["access"]["allowed"]:
+                    continue
+                if parent["phase"] == "stopped" and not parent["result"].get("cleanup_complete"):
+                    continue
+                candidate = dict(
+                    run_id=parent["id"],
+                    artifact_sha256=info["artifact_sha256"],
+                    compute_hold_usd="0.000000",
+                )
+                if not request.serving_requests:
+                    return {"saved_model": dict(candidate, action="saved")}
+                if warm := self._warm_offer(info, parent["id"]):
+                    state = warm["serving"]
+                    session = self.runs.journal.get(state["session_id"], db)
+                    if session["workflow"]["stages"]["evaluation"] != plan["stages"]["evaluation"]:
+                        continue
+                    candidate.update(action=warm["action"], session_id=state["session_id"])
+                    if candidate["action"] == "reuse":
+                        return {"saved_model": candidate}
+                    if not choice or choice["action"] == "start":
+                        choice = candidate
+                elif not choice:
+                    _, _, quote = self._review(
+                        db, parent["id"], request.serving_seconds, request.serving_requests
+                    )
+                    candidate.update(
+                        action="start",
+                        compute_hold_usd=quote["max_serving_usd"],
+                        serving_seconds=request.serving_seconds,
+                        serving_requests=request.serving_requests,
+                    )
+                    choice = candidate
+            except (KeyError, TypeError, ValueError, Conflict, OSError):
+                # An unusable historical record never grants access or blocks a fresh preview.
+                continue
+        return {"saved_model": choice} if choice else {}
+
     def quote(
         self, identifier, seconds, requests, idle=0, prefer_warm=False, ready_at=None, l4_only=False
     ):
@@ -199,41 +313,8 @@ class SavedServing:
                 info = ModelInventory(self.runs).describe(parent, db)
                 if not info["access"]["allowed"]:
                     raise Conflict("The saved model is unavailable")
-                state = info["serving"]
-                if info.get("serving_session") or state.get("session_id"):
-                    # A stopped or failed session can still own the slot while
-                    # cleanup runs. Its missing hardware is not a GPU mismatch.
-                    if not state.get("session_id"):
-                        raise Conflict(
-                            "The session is closing or unavailable. Check its run status."
-                        )
-                    if (
-                        l4_only
-                        and not state.get("l4_only")
-                        and state.get("instance") not in L4_TYPES
-                    ):
-                        raise Conflict("Existing session is not verified for L4")
-                    if ready_at is not None and state.get("ready_at") != ready_at:
-                        raise Conflict("A session already exists. Open it to review its limits")
-                    if state["available"]:
-                        action = "reuse"
-                    elif state.get("session_phase") in {
-                        "queued",
-                        "staging",
-                        "candidate",
-                        "evaluating",
-                    }:
-                        action = "wait"
-                    else:
-                        raise Conflict("A session exists but cannot accept requests")
-                    # Existing limits always win. Never return a start token here.
-                    return {
-                        "action": action,
-                        "run_id": identifier,
-                        "artifact_sha256": info["artifact_sha256"],
-                        "serving": state,
-                        "additional_compute_hold_usd": "0",
-                    }
+                if warm := self._warm_offer(info, identifier, ready_at, l4_only):
+                    return warm
             quote = self._review(db, identifier, seconds, requests, idle, ready_at, l4_only)[2]
             if prefer_warm:
                 return {

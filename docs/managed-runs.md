@@ -177,10 +177,29 @@ inference balances from the same database snapshot. In Studio, check the run
 again to refresh the open form after a hold changes. Rechecking never queues
 work. Submission verifies permissions and capacity again.
 
-A new training submission always trains. To reuse a passing AWS checkpoint,
-review a saved-model serving quote from Models. It skips training, runs the
-held-out check again and only enables inference on success. Setting
-`serving_requests` to zero during training keeps serving approval separate.
+### Reuse matching weights
+
+Studio looks for a passing SageMaker model when you review training. It
+checks up to ten matching runs in this workspace, including runs outside the
+recent list. The data, training recipe, model snapshot and evaluation must
+match. A revoked source, failed check or changed grader prevents the shortcut.
+
+The preview may include a `saved_model` suggestion. It carries no approval.
+A new training submission always trains. Choose the separate option to skip
+training, even if the full training request exceeds the available budget.
+
+| Suggested action | What to do |
+| --- | --- |
+| `reuse` or `wait` | Open **View session** or read `GET /v1/managed-runs/{session_id}`. Existing request and time limits apply. |
+| `saved` | With zero serving requests, open **View saved run** to inspect the existing evaluation. |
+| `start` | Choose **Review inference**. The new quote keeps the requested session duration and request count. |
+
+For `start`, call `GET /v1/managed-runs/{run_id}/serve` with the suggested
+`serving_seconds`, `serving_requests` and `prefer_warm=true`. Use the saved
+training run ID. Recheck the artifact digest. A session may already have
+started since the preview. A fresh session needs separate approval of the
+current quote, verifies the archive and runs the held-out check again before
+enabling inference. Requests have their own allowance.
 
 Poll `GET /v1/managed-runs/{id}`. `serving` includes the model name to use at
 `POST /v1/chat/completions`; no endpoint is published when evaluation fails.
