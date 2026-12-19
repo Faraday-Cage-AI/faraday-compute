@@ -208,7 +208,7 @@
     {:else if availability.kind === "local"}
         <p class="text-sm text-muted-foreground">{availability.message}</p>
     {:else}
-        <ManagedAllowance catalog={managed.catalog} />
+        <ManagedAllowance catalog={managed.catalog} showRuns />
     {/if}
 {/snippet}
 
