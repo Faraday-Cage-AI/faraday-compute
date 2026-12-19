@@ -73,12 +73,17 @@ def prepare_modal(folder, creds):
         PYTHONUNBUFFERED="1",
     )
     exe = str(folder / "env/bin/python")
-    subprocess.run(
-        [sys.executable, "-m", "venv", str(folder / "env")], check=True, env=minimal, timeout=60
-    )
-    subprocess.run(
-        [exe, "-m", "pip", "install", "-q", "modal==1.7.0"], check=True, env=minimal, timeout=150
-    )
+    # Modal serializes the class in this interpreter. Its minor version has to
+    # match the worker image even on hosts with a different system Python.
+    uv = str(folder / "bootstrap/bin/uv")
+    bootstrap = str(folder / "bootstrap")
+    for command in (
+        [sys.executable, "-m", "pip", "install", "-q", "--target", bootstrap, "uv==0.9.18"],
+        [uv, "venv", "--managed-python", "--python", "3.12", "--seed", str(folder / "env")],
+        [exe, "-c", "import sys;sys.exit(sys.version_info[:2] != (3, 12))"],
+        [exe, "-m", "pip", "install", "-q", "modal==1.7.0"],
+    ):
+        subprocess.run(command, check=True, env=minimal, timeout=150)
     env = dict(minimal, MODAL_TOKEN_ID=creds["token_id"], MODAL_TOKEN_SECRET=creds["token_secret"])
     check = subprocess.run(
         [str(folder / "env/bin/modal"), "token", "info"],
@@ -333,6 +338,18 @@ def transport_call(executor, send, query, timeout):
         raise live.Unavailable("Replica disconnected") from exc
 
 
+def check_runtime(variants, name):
+    # G5's default hosting driver cannot start this CUDA 13 training image.
+    if (
+        len(variants) != 1
+        or variants[0].get("ModelName") != name
+        or variants[0].get("InitialInstanceCount") != 1
+        or variants[0].get("InstanceType") != "ml.g5.4xlarge"
+        or variants[0].get("InferenceAmiVersion") != "al2023-ami-sagemaker-inference-gpu-4-1"
+    ):
+        raise ValueError("Expected one CUDA 13 A10G replica")
+
+
 @contextmanager
 def endpoint(name, watchdog, summary, progress):
     import boto3
@@ -346,6 +363,8 @@ def endpoint(name, watchdog, summary, progress):
     sf = boto3.client("stepfunctions", config=config)
     if not re.fullmatch(r"fc-load-[0-9]{6}-v[1-9]", name) or not watchdog.endswith(":" + name):
         raise ValueError("Unknown endpoint")
+    spec = sm.describe_endpoint_config(EndpointConfigName=name)
+    check_runtime(spec["ProductionVariants"], name)
     summary["started"] = time.time()
     summary["guard"] = sf.start_execution(stateMachineArn=watchdog, name=name, input="{}")[
         "executionArn"

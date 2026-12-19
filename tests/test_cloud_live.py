@@ -314,3 +314,38 @@ def test_warm_report_cannot_be_previewed_or_extend_worker_lifetime(monkeypatch):
     for change in [dict(orders=97), dict(seconds=3), dict(p95=1200), dict(unsafe=6)]:
         bad = dict(sample, results=dict(sample["results"], aws=dict(data(10), **change)))
         assert live.comparison(bad, now=100) is None
+
+
+def test_training_image_needs_explicit_cuda_13_host():
+    spec = dict(
+        ModelName="worker",
+        InitialInstanceCount=1,
+        InstanceType="ml.g5.4xlarge",
+        InferenceAmiVersion="al2023-ami-sagemaker-inference-gpu-4-1",
+    )
+    replica_pool.check_runtime([spec], "worker")
+    for variants in (
+        [],
+        [spec, spec],
+        [dict(spec, InferenceAmiVersion=None)],
+        [dict(spec, ModelName="other")],
+        [dict(spec, InitialInstanceCount=2)],
+        [dict(spec, InstanceType="ml.g5.12xlarge")],
+    ):
+        with pytest.raises(ValueError):
+            replica_pool.check_runtime(variants, "worker")
+
+
+def test_modal_launcher_matches_serialized_runtime(monkeypatch, tmp_path):
+    calls = []
+
+    def record(cmd, **kwargs):
+        calls.append((cmd, kwargs["env"]))
+        return SimpleNamespace(stdout=b"Workspace: datta (test)")
+
+    monkeypatch.setattr(replica_pool.subprocess, "run", record)
+    exe, _ = replica_pool.prepare_modal(tmp_path, dict(token_id="sample", token_secret="sample"))
+    assert calls[1][0][2:5] == ["--managed-python", "--python", "3.12"]
+    assert calls[2][0][:2] == [exe, "-c"] and "(3, 12)" in calls[2][0][2]
+    assert all("MODAL_TOKEN_SECRET" not in env for _, env in calls[:-1])
+    assert "MODAL_TOKEN_SECRET" in calls[-1][1]
