@@ -251,10 +251,18 @@ test("workspace search switches to MCP and back with focus and selection intact"
         .getByRole("tablist", { name: "Evaluation views" })
         .getByRole("tab");
     await expect(tabs).toHaveCount(4);
-    expect(
-        await tabs.evaluateAll(
-            (items) =>
-                new Set(items.map((x) => x.getBoundingClientRect().top)).size,
-        ),
-    ).toBe(1);
+    // A visible sidebar can leave the tabs less space on a tablet than on a phone.
+    const widths = isPhone(page) ? [390, 320] : [1440, 1024, 768];
+    for (const width of widths) {
+        await page.setViewportSize({ width, height: 844 });
+        await expect
+            .poll(() =>
+                tabs.evaluateAll(
+                    (items) =>
+                        new Set(items.map((x) => x.getBoundingClientRect().top))
+                            .size,
+                ),
+            )
+            .toBe(1);
+    }
 });
