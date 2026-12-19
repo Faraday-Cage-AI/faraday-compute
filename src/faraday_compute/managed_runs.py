@@ -486,10 +486,18 @@ class ManagedRuns:
         body = request.model_dump(mode="json")
         with self.store.connection() as db:
             db.execute("BEGIN")
+            _, source, budget, _ = self._validate(db, request)
+            short = isinstance(options, ManagedRunOptions)
+            check = shipment_check(self, source, body, expand=short)
+            if short and check and check.total > request.evaluation.max_samples:
+                # Studio and MCP supply no sample limit. Pin the full costed split
+                # in their preview, without widening a caller's explicit request.
+                if check.total + request.serving_requests > 10000:
+                    raise Conflict("Reduce serving requests to fit the full raw order test split")
+                body["evaluation"]["max_samples"] = check.total
+                request = ManagedRunCreate.model_validate(body)
             if self.journal.existing(db, request.id.hex, sha(encode(body))):
                 raise Conflict("Run already submitted. Check the existing run ID")
-            _, source, budget, _ = self._validate(db, request)
-            check = shipment_check(self, source, body)
             amount = request.max_training_usd + request.max_serving_usd
             self.journal.check_capacity(db, self.profile, amount)
             count = 0 if request.recipe.method == "reward" else request.serving_requests

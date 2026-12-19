@@ -57,6 +57,7 @@ class ManagedController:
         self._stop, self._wake = threading.Event(), threading.Event()
         self.thread, self.lock = None, None
         self.ready = False
+        self._serving_checks: dict[str, str] = {}
         runs.controller = self
 
     def start(self):
@@ -73,6 +74,11 @@ class ManagedController:
             for run in self.journal.list(active=True):
                 if run["phase"] == "serving":
                     self.runs.profile_matches(run)
+                    try:
+                        self.check_serving_receipt(run)
+                    except (Conflict, KeyError, OSError, ValueError):
+                        self.stopping(run["id"], "Cannot verify the saved evaluation for serving")
+                        continue
                     if not getattr(self.backend, "uses_iam", False):
                         os.environ[self.credential_name(run["id"])] = self.token(run["id"])
             self.ready = True
@@ -130,6 +136,20 @@ class ManagedController:
         validate_token(token)
         return token
 
+    def check_serving_receipt(self, run):
+        # Cache only a digest for each active endpoint. An upgrade, changed
+        # receipt or different policy must recheck the entire pinned split.
+        report = run["result"].get("evaluation") or {}
+        key = sha(
+            encode([run["source"], run["request"], report, self.runs.profile.raw_order_min_score])
+        )
+        if self._serving_checks.get(run["id"]) == key:
+            return
+        orders = shipment_check(self.runs, run["source"], run["request"])
+        if orders and (not isinstance(report, dict) or not orders.passes(report)):
+            raise Conflict("The endpoint needs a passing raw order safety check")
+        self._serving_checks[run["id"]] = key
+
     def check(self, identifier, db=None):
         run = self.journal.get(identifier, db)
         self.runs.profile_matches(run, db)
@@ -138,6 +158,8 @@ class ManagedController:
         if run["stop_requested"]:
             raise _StopRequested("Run has a pending stop")
         self.runs.current_source(run, db)
+        if run["phase"] == "serving":
+            self.check_serving_receipt(run)
         if self._stop.is_set():
             raise Conflict("Controller is shutting down")
         return run
@@ -164,6 +186,8 @@ class ManagedController:
             self.journal.save(
                 db, run, phase="stopping", result={"reason": reason, "final_phase": final}
             )
+
+        self._serving_checks.pop(identifier, None)
 
     def _work(self):
         while not self._stop.is_set():

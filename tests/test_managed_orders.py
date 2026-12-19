@@ -15,7 +15,7 @@ from faraday_compute.reviewed_uploads import ReviewedUpload, save_reviewed
 from faraday_compute.store import Conflict
 
 
-def orders(settings, fixture, threshold=0.90, *, bad=False):
+def orders(settings, fixture, threshold=0.90, *, bad=False, size=60):
     runs, backend, cloud, request = fixture
     profile = runs.profile.model_dump(mode="json")
     assert "raw_order_min_score" not in profile
@@ -23,6 +23,12 @@ def orders(settings, fixture, threshold=0.90, *, bad=False):
     body = upload()
     body["evidence_kind"] = "synthetic"
     body["project"] = runs.profile.project
+    if size != len(body["rows"]):
+        from hashlib import sha256
+
+        body["rows"] = [
+            {"row": i + 2, "group": sha256(str(i // 2).encode()).hexdigest()} for i in range(size)
+        ]
     for i, row in enumerate(body["rows"]):
         expected = "ship" if i % 2 == 0 else "hold"
         row.update(
@@ -164,3 +170,63 @@ def test_mcp_does_not_issue_approval_until_policy_is_set(settings, aws_managed, 
         op.remember.assert_called_once()
         assert not quote["reserved"]
     assert not runs.list()["items"] and not cloud.calls
+
+
+def test_short_preview_includes_large_shipment_split(settings, aws_managed):
+    from faraday_compute.managed_models import ManagedRunOptions
+
+    runs, _, cloud, request = orders(settings, aws_managed, size=1000)
+    short = ManagedRunOptions(
+        name="shipment", dataset=request.source.id, method="sft", model="tiny"
+    )
+    quote = runs.prepare(short)
+    prepared = ManagedRunCreate.model_validate(quote["request"])
+    check = shipment_check(runs, runs.source(prepared), quote["request"])
+    assert check.total > 100
+    assert prepared.evaluation.max_samples == check.total
+    assert not quote["reserved"] and not cloud.calls
+    with pytest.raises(Conflict, match="full test split"):
+        runs.prepare(request)
+
+
+def test_restart_rechecks_serving_before_admission(settings, aws_managed, monkeypatch):
+    from faraday_compute.inference_models import InferenceError
+    from faraday_compute.managed_controller import ManagedController
+
+    fixture = orders(settings, aws_managed)
+    runs, backend, _, _ = fixture
+    run, _ = evaluating(fixture, monkeypatch)
+    ident = run["id"]
+
+    def complete(body):
+        if isinstance(body, list):
+            return [complete(x) for x in body]
+        expected = order_decision(body["messages"][0]["content"])
+        return {
+            "choices": [
+                {"finish_reason": "stop", "message": {"role": "assistant", "content": expected}}
+            ]
+        }
+
+    monkeypatch.setattr(backend, "completion", lambda _: complete)
+    runs.controller.tick(ident)
+    active = runs.journal.get(ident)
+    assert active["phase"] == "serving"
+    report = dict(active["result"]["evaluation"])
+    # A pre-upgrade score can have a passing gate but no per-shipment evidence.
+    report.pop("raw_orders")
+    runs.controller.check(ident)
+    runs.controller.save(ident, result={"evaluation": report})
+    with runs.store.connection() as db, pytest.raises(InferenceError):
+        runs.inference_guard(db, ident)
+    runs.controller.close()
+    controller = ManagedController(runs, backend)
+    monkeypatch.setattr(backend, "preflight", lambda: None)
+    monkeypatch.setattr(controller, "_work", lambda: controller._stop.wait(10))
+    try:
+        controller.start()
+        assert controller.accepting()
+        assert runs.journal.get(ident)["phase"] == "stopping"
+        assert not runs.inference.endpoint(active["result"]["endpoint"]["model"])["enabled"]
+    finally:
+        controller.close()

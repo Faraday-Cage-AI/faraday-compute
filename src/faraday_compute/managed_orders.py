@@ -70,7 +70,7 @@ class ShipmentCheck:
         )
 
 
-def shipment_check(runs, source, request):
+def shipment_check(runs, source, request, *, expand=False):
     """Check the whole pinned test file, including safety cases beyond a requested prefix."""
     if request["recipe"]["method"] in ("sft_env", "grpo_env", "reward"):
         return None
@@ -87,7 +87,11 @@ def shipment_check(runs, source, request):
     if not decisions:
         return None
     evaluation = request["evaluation"]
-    if evaluation["metric"] != "exact_match" or len(cases) > evaluation["max_samples"]:
+    if len(cases) > 1000:
+        raise Conflict("Limit the raw order test split to 1,000 cases")
+    if evaluation["metric"] != "exact_match" or (
+        not expand and len(cases) > evaluation["max_samples"]
+    ):
         raise Conflict("Use exact match and include the full test split for raw order decisions")
     policy = runs.profile.raw_order_min_score
     minimum = max(policy, evaluation["min_score"]) if policy is not None else None
