@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - "packages/studio/**"
+      - ".github/actions/studio-speech/**"
       - "deploy/aws/cloud/**"
       - "deploy/aws/cloud_stack.py"
       - "deploy/aws/fleet_stack.py"
@@ -41,6 +42,7 @@ jobs:
       - name: Validate the Modal worker with the SDK and no provider credentials
         run: uv run --no-project --with modal==1.7.0 python scripts/modal_contract.py
       - run: npm ci --prefix packages/studio --ignore-scripts
+      - uses: ./.github/actions/studio-speech
       - run: npm run build --prefix packages/studio
       - run: python3 deploy/aws/cloud/package.py src/faraday_compute/studio cloud.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

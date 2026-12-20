@@ -33,7 +33,11 @@ The [local MCP tool](media-mcp.md) uses an explicitly configured host directory.
 The Studio build downloads a checksum-pinned English Whisper Tiny model. For
 offline builds set `FARADAY_WHISPER_MODEL` to the local `ggml-tiny.en-q5_1.bin`
 file with the SHA-256 in `packages/studio/scripts/prepare-media.mjs`. A damaged
-file fails the build. Regenerate readers with `npm run build` in `packages/studio`.
+file fails the build. CI reuses the speech model across jobs and verifies the
+checksum even on cache hits. If the origin rate-limits a cold build, the downloader
+honors a requested delay up to 90 seconds per retry. A longer delay stops the build.
+Run the offline download checks with `node --test scripts/speech-weights.test.mjs`
+from `packages/studio`. Regenerate readers with `npm run build` in `packages/studio`.
 
 ## Run the complete local example
 
