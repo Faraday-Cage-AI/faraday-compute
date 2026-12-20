@@ -33,9 +33,9 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     def actor(request):
         return request.state.principal.get("email") or "operator-token"
 
-    def call(fn, *args):
+    def call(fn, *args, **kwargs):
         try:
-            return fn(*args)
+            return fn(*args, **kwargs)
         except (sqlite3.Error, OSError):
             raise HTTPException(
                 503, "Could not confirm the operation. Check this run before retrying"
@@ -110,9 +110,16 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     def detail(identifier: UUID, compare_to: UUID | None = None):
         return call(runs.get, identifier.hex, compare_to.hex if compare_to else None)
 
-    @router.get("/{identifier}/training-steps", response_model=StepPage)
-    def training_steps(identifier: UUID, before: int | None = Query(None, gt=0, le=10000)):
-        return call(list_steps, runs, identifier.hex, before)
+    @router.get(
+        "/{identifier}/training-steps", response_model=StepPage, response_model_exclude_unset=True
+    )
+    def training_steps(
+        identifier: UUID,
+        before: int | None = Query(None, gt=0, le=10000),
+        include_storage: bool = False,
+    ):
+        """Optionally total the entire run's private save receipts, independent of the page."""
+        return call(list_steps, runs, identifier.hex, before, include_storage=include_storage)
 
     @router.post("/{identifier}/training-steps/verify", response_model=CheckedStep)
     def check_step(identifier: UUID, body: StepChoice):

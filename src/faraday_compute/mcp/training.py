@@ -43,6 +43,7 @@ class Run(Contract):
 class RunStatus(Run):
     compare_to: UUID | None = None
     include_steps: StrictBool = False
+    include_step_storage: StrictBool = False
     before_step: int | None = Field(default=None, strict=True, ge=1, le=10000)
     verify_step: StepChoice | None = None
 
@@ -386,6 +387,7 @@ async def start_training(op, args):
 
 async def training_status(op, args):
     """Read progress, costs and release checks. Use include_steps to list private SFT saves.
+    Set include_step_storage for the total count and bytes from all private save receipts.
     Use before_step for older saves or verify_step with the exact step and review_sha256
     from a listing to check its files. Verification cannot start a worker or spend funds.
     """
@@ -398,12 +400,36 @@ async def training_status(op, args):
     if run.get("private_steps") is True:
         result["private_steps"] = True
     root = f"managed-runs/{args.run_id}/training-steps"
-    if args.include_steps or args.before_step is not None:
-        cursor = f"?before={args.before_step}" if args.before_step is not None else ""
-        page = StepPage.model_validate(await op.request(root + cursor))
+    if args.include_steps or args.include_step_storage or args.before_step is not None:
+        query = {}
+        if args.before_step is not None:
+            query["before"] = str(args.before_step)
+        if args.include_step_storage:
+            query["include_storage"] = "true"
+        page = StepPage.model_validate(
+            await op.request(root + ("?" + urlencode(query) if query else ""))
+        )
         if page.run_id != args.run_id.hex:
             raise Problem("Training steps do not match this run.")
-        result["training_steps"] = page.model_dump(mode="json")
+        if args.include_step_storage:
+            storage = page.storage
+            records = len(page.items)
+            size = sum(item.bytes for item in page.items)
+            if (
+                storage is None
+                or storage.count >= page.max_steps
+                or storage.count < records
+                or storage.bytes < size + (storage.count - records)
+                or (storage.count == records and storage.bytes != size)
+                or (page.next_before is not None and storage.count == records)
+                or (
+                    args.before_step is None
+                    and page.next_before is None
+                    and storage.count != records
+                )
+            ):
+                raise Problem("Could not verify the private save total. Refresh the training run.")
+        result["training_steps"] = page.model_dump(mode="json", exclude_unset=True)
     if args.verify_step is not None:
         selection = args.verify_step
         checked = CheckedStep.model_validate(
