@@ -3,10 +3,11 @@
 import re
 import sqlite3
 
+from . import compute_holds
 from .config import Settings
 from .inference_budget import dollars
 from .managed_sagemaker_contracts import RUN_TAG, resource_name
-from .managed_store import TERMINAL, ManagedStore
+from .managed_store import ManagedStore
 from .store import Conflict, Store
 
 
@@ -35,25 +36,6 @@ def _resource(aws, run, role, operation):
     return f"arn:aws:sagemaker:{aws.region}:{aws.account_id}:{resource}/{name}"
 
 
-def check_hold(row):
-    stage, held = row["stage"], row["held_micro"]
-    if (
-        stage not in {"training", "serving"}
-        or type(held) is not int
-        or held < 0
-        or held != row["reserved_micro"]
-        or row["charge_micro"] is not None
-        or row["revision"] != 0
-    ):
-        raise Conflict("Inconsistent compute hold")
-
-
-def hold_status(phase, cleanup_complete):
-    if phase not in TERMINAL:
-        return "active"
-    return "needs_evidence" if cleanup_complete is True else "needs_cleanup"
-
-
 def _report(journal, db, profile):
     if (
         profile is not None
@@ -75,7 +57,7 @@ def _report(journal, db, profile):
     )
     for row in rows:
         identifier, stage, held = row["run_id"], row["stage"], row["held_micro"]
-        check_hold(row)
+        compute_holds.check_hold(row)
         run, _ = journal._row(db, identifier)
         saved = journal.saved_profile(db, run)
         role = "training" if stage == "training" else "candidate"
@@ -83,7 +65,7 @@ def _report(journal, db, profile):
         lookup = None
         if saved.compute.backend == "aws-sagemaker" and op and op["state"] == "observed":
             lookup = _resource(saved.compute.aws, run, role, op)
-        status = hold_status(run["phase"], run["result"].get("cleanup_complete"))
+        status = compute_holds.hold_status(run["phase"], run["result"].get("cleanup_complete"))
         if status == "active":
             active += held
         else:
@@ -114,12 +96,18 @@ def _report(journal, db, profile):
     }
 
 
-def review_holds(settings: Settings, profile: str | None = None) -> dict:
+def review_holds(
+    settings: Settings, profile: str | None = None, *, page: compute_holds.Query | None = None
+) -> dict:
     """No controller, migrations, provider calls or inferred charges."""
     journal = ManagedStore(Store(settings.data_dir, read_only=True), settings.tenant)
     try:
         with journal.store.connection() as db:
             db.execute("BEGIN")
+            if page is not None:
+                if profile is not None:
+                    raise Conflict("Set the compute profile on the page query")
+                return compute_holds.read_page(journal, db, page).model_dump(mode="json")
             return _report(journal, db, profile)
     except sqlite3.Error:
         raise Conflict("Cannot read the managed compute ledger. Check FARADAY_DATA_DIR.") from None

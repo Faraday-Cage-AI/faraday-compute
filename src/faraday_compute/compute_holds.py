@@ -8,7 +8,6 @@ from pydantic import AwareDatetime, Field, model_validator
 from .inference_budget import dollars
 from .learning_models import Contract, Name
 from .ledger_pages import Amount, Amounts, Cursor, check_totals
-from .managed_charge_review import check_hold, hold_status
 from .managed_store import TERMINAL, TRANSITIONS
 from .store import Conflict
 
@@ -50,6 +49,25 @@ class Page(Contract):
         return self
 
 
+def check_hold(row):
+    stage, held = row["stage"], row["held_micro"]
+    if (
+        stage not in {"training", "serving"}
+        or type(held) is not int
+        or held < 0
+        or held != row["reserved_micro"]
+        or row["charge_micro"] is not None
+        or row["revision"] != 0
+    ):
+        raise Conflict("Inconsistent compute hold")
+
+
+def hold_status(phase, cleanup_complete):
+    if phase not in TERMINAL:
+        return "active"
+    return "needs_evidence" if cleanup_complete is True else "needs_cleanup"
+
+
 def _item(journal, db, row, status):
     run, _ = journal._row(db, row["run_id"])
     profile = journal.saved_profile(db, run)
@@ -70,7 +88,7 @@ def _item(journal, db, row, status):
     )
 
 
-def _page(journal, db, query):
+def read_page(journal, db, query):
     # Count every outstanding stage, including earlier billing periods. Load and
     # validate full receipts only for this page, never the operator's ARN report.
     rows = db.execute(
@@ -122,7 +140,7 @@ def read(journal, query: Query):
     try:
         with journal.store.connection() as db:
             db.execute("BEGIN")
-            return _page(journal, db, query)
+            return read_page(journal, db, query)
     except (Conflict, KeyError, ValueError, TypeError, AttributeError, sqlite3.Error) as exc:
         raise Conflict(
             "Cannot confirm compute holds. Ask the operator to review the ledger."

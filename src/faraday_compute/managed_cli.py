@@ -53,12 +53,12 @@ def held_compute(
     limit: Annotated[int, typer.Option(min=1, max=50)] = 20,
 ):
     """List compute reservations across profiles without provider details or ledger changes."""
-    settings = Settings.from_env()
+    from .managed_charge_review import review_holds
+
     filters = compute_holds.Query(
         project=project, profile=profile, status=status, after=after, limit=limit
     )
-    journal = ManagedStore(Store(settings.data_dir, read_only=True), settings.tenant)
-    output(compute_holds.read(journal, filters).model_dump(mode="json"))
+    output(review_holds(Settings.from_env(), page=filters))
 
 
 @managed.command("request-holds")
