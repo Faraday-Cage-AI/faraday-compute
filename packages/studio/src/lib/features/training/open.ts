@@ -9,8 +9,11 @@ import type { ManagedRun } from "./types.ts";
 export function openManagedRun(
     studio: Studio,
     run: { id: string } & Partial<ManagedRun>,
+    section?: "charges",
 ): void {
-    studio.openDetail(managedRunDetail(run));
+    const detail = managedRunDetail(run);
+    if (section) detail.params = { ...detail.params, section };
+    studio.openDetail(detail);
 }
 
 /** Opens a saved learning draft, titled "Learning draft" until its name is known. */

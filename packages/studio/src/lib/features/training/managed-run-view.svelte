@@ -12,21 +12,18 @@
     import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
     import CheckCircleIcon from "@lucide/svelte/icons/circle-check";
     import AlertCircleIcon from "@lucide/svelte/icons/circle-alert";
-    import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
+    import RunReceipt from "./run-receipt.svelte";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import KeyValues from "#lib/components/studio/key-values.svelte";
-    import RawDetails from "#lib/components/studio/raw-details.svelte";
     import * as Alert from "#lib/components/ui/alert/index.js";
-    import { Button, buttonVariants } from "#lib/components/ui/button/index.js";
-    import * as Collapsible from "#lib/components/ui/collapsible/index.js";
+    import { Button } from "#lib/components/ui/button/index.js";
     import { Skeleton } from "#lib/components/ui/skeleton/index.js";
-    import * as Table from "#lib/components/ui/table/index.js";
     import { openModelComparison } from "#lib/features/models/comparison.ts";
     import {
         openTrainedModel,
         tryOwnedModel,
     } from "#lib/features/models/open.ts";
-    import { labelStatus, timestamp } from "#lib/format/index.ts";
+    import { timestamp } from "#lib/format/index.ts";
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { cn } from "#lib/utils.js";
@@ -39,10 +36,8 @@
         loadManagedActivity,
         loadManagedRun,
         managedActive,
-        managedComputeEstimates,
         managedEvaluationRows,
         managedLeaseNotice,
-        managedMoney,
         managedPerformance,
         managedRunActions,
         managedRunMessage,
@@ -108,7 +103,7 @@
     const cost = $derived(
         own?.revision === run?.revision ? own?.inference_cost : undefined,
     );
-    const estimates = $derived(run ? managedComputeEstimates(run) : []);
+    const reviewCharges = untrack(() => detail.params?.section === "charges");
 
     const current = () =>
         epoch === studio.epoch &&
@@ -185,6 +180,9 @@
     {@const progress = run.progress ?? {}}
     {@const evaluation = progress.evaluation}
     <div class="flex flex-col gap-5 text-sm">
+        {#if reviewCharges}
+            <RunReceipt {run} expanded />
+        {/if}
         {#if run.serving_from || run.learning_draft}
             <div class="flex flex-wrap items-center gap-3">
                 {#if run.serving_from}
@@ -489,64 +487,8 @@
             </section>
         {/if}
 
-        <Collapsible.Root>
-            <Collapsible.Trigger
-                class={cn(
-                    buttonVariants({ variant: "ghost", size: "sm" }),
-                    "group/compute -ml-2.5",
-                )}
-            >
-                <ChevronRightIcon
-                    data-icon="inline-start"
-                    class="transition-transform group-data-[state=open]/compute:rotate-90"
-                />
-                Compute and request details
-            </Collapsible.Trigger>
-            <Collapsible.Content class="flex flex-col gap-2 pt-2">
-                {#each estimates as estimate (estimate)}
-                    <p class="text-muted-foreground">{estimate}</p>
-                {/each}
-                {#if estimates.length}
-                    <small class="text-xs text-muted-foreground">
-                        Training uses billable seconds. Serving includes startup
-                        through cleanup.
-                    </small>
-                {/if}
-                <Table.Root data-stacked aria-label="Compute charges">
-                    <Table.Header>
-                        <Table.Row>
-                            <Table.Head>Compute</Table.Head>
-                            <Table.Head>Allowance</Table.Head>
-                            <Table.Head>Held</Table.Head>
-                            <Table.Head>Recorded charge</Table.Head>
-                        </Table.Row>
-                    </Table.Header>
-                    <Table.Body>
-                        {#each run.compute ?? [] as charge, index (index)}
-                            <Table.Row>
-                                <Table.Cell data-wide>
-                                    {labelStatus(charge.stage)}
-                                </Table.Cell>
-                                <Table.Cell data-label="Allowance">
-                                    {managedMoney(charge.reserved_usd)}
-                                </Table.Cell>
-                                <Table.Cell data-label="Held">
-                                    {managedMoney(charge.held_usd)}
-                                </Table.Cell>
-                                <Table.Cell data-label="Recorded charge">
-                                    {managedMoney(charge.recorded_charge_usd)}
-                                </Table.Cell>
-                            </Table.Row>
-                        {/each}
-                    </Table.Body>
-                </Table.Root>
-                <p class="text-muted-foreground">
-                    Compute only. Storage and shared infrastructure are
-                    separate. Holds remain until charges are confirmed.
-                </p>
-                <RawDetails value={run.request} title="Run configuration" />
-                <p class="font-mono text-xs">{run.id}</p>
-            </Collapsible.Content>
-        </Collapsible.Root>
+        {#if !reviewCharges}
+            <RunReceipt {run} />
+        {/if}
     </div>
 {/if}

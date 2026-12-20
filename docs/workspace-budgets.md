@@ -16,8 +16,13 @@ active jobs. Stopping a job still requires the normal stop action.
 ## Why a larger budget can still block a run
 
 When a managed profile is configured, admins can see its **Compute allowance**
-on **Budgets**. Choose **Review in Training** to inspect reserved runs. The
-operator sets this allowance across the life of the profile. It does not
+on **Budgets**. Choose **Review in Training** to open the compute breakdown on the
+Runs tab. Choose a receipt by name, date and the stage still on hold. Its charges appear first. If a receipt falls
+outside recent history, use the numbered link to open it. Under **Run reference**
+you can find the full ID for [provider reconciliation](managed-runs.md#find-outstanding-compute-reservations).
+Opening a receipt never starts a job or settles a charge.
+
+The operator sets this allowance across the life of the profile. It does not
 reset each month. If the workspace has $40 left but the profile has $3,
 a $5 compute reservation still fails. A lower project limit or a separate
 request allowance can also block a launch.
