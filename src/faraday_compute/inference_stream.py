@@ -49,7 +49,9 @@ class InferenceStreams:
             reserved = False
             try:
                 stack.enter_context(self.service.recovery.guard(identifier))
-                endpoint, complete = self.service._prepare(request, identifier, application, alias)
+                endpoint, complete, _ = self.service._prepare(
+                    request, identifier, application, alias
+                )
                 reserved = True
                 session = InferenceStream(
                     self, request, identifier, endpoint, complete, stack, parent, application

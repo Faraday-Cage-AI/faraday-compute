@@ -21,6 +21,7 @@ from .inference_setups import InferenceSetups
 from .inference_stream import InferenceStreams
 from .inference_traces import InferenceTraces
 from .learning import LearningService
+from .managed_orders import ShipmentReview, order_review_error, withhold_order
 from .portability import CompletionSettings, HTTPCompleter
 from .portable_runtime import content_digest
 from .provider_config import personal_destination
@@ -202,7 +203,7 @@ class InferenceService:
         alias=None,
         admission_check=None,
     ):
-        self._reserve_group(
+        return self._reserve_group(
             endpoint,
             [(request_id, request)],
             output_limit,
@@ -275,13 +276,16 @@ class InferenceService:
                 )
             if admission_check:
                 admission_check()
+            decisions = [None] * size
             if managed:
                 # Source, lease, idle deadline and shutdown guard are common to this
                 # invocation. Check before inserting pending rows that reset idleness.
                 if self.managed_guard is None:
                     raise InferenceError(503, "Managed model controller is unavailable")
                 options = {"batch_size": size} if batch else {}
-                self.managed_guard(db, managed["run_id"], entries[0][1], **options)
+                policy = self.managed_guard(db, managed["run_id"], entries[0][1], **options)
+                if isinstance(policy, ShipmentReview):
+                    decisions = [policy.expected(request) for _, request in entries]
             if allowance := profile["budget"]:
                 cfg = allowance["config"]
                 amount = size * micro(Decimal(cfg["reserve_per_request_usd"]))
@@ -325,6 +329,7 @@ class InferenceService:
             # Verification and accounting can outlast a caller's deadline.
             if admission_check:
                 admission_check()
+        return decisions
 
     def _settle(
         self, request_id: str, estimated_cost: Decimal | None = None, *, transaction=None, **detail
@@ -459,11 +464,11 @@ class InferenceService:
         admission_check=None,
         provider_key=None,
     ):
-        endpoint, complete = self._prepare(
+        endpoint, complete, expected = self._prepare(
             request, request_id, application, alias, admission_check, provider_key
         )
         with self.traces.capture(endpoint, request, request_id, parent=parent) as trace:
-            return self._dispatch(endpoint, request, request_id, complete, trace)
+            return self._dispatch(endpoint, request, request_id, complete, trace, expected)
 
     def _prepare(
         self,
@@ -498,7 +503,7 @@ class InferenceService:
                     "The endpoint credential is missing or invalid on the operator host.",
                     code="credential_missing",
                 ) from None
-            self._reserve(
+            decisions = self._reserve(
                 endpoint,
                 request_id,
                 preview["max_output_tokens"],
@@ -513,9 +518,9 @@ class InferenceService:
             # can still have a ledger record; readers must prefer that evidence.
             error.before_reservation = True
             raise
-        return endpoint, complete
+        return endpoint, complete, decisions[0]
 
-    def _dispatch(self, endpoint, request, request_id, complete, trace):
+    def _dispatch(self, endpoint, request, request_id, complete, trace, expected=None):
         started = time.perf_counter()
         try:
             options = {"tools": [t.model_dump() for t in request.tools]} if request.tools else {}
@@ -554,10 +559,28 @@ class InferenceService:
                 request_id,
                 code=failure_code,
             ) from None
-        return self._finish(endpoint, request_id, response, trace, started)
+        withheld = withhold_order(expected, response)
+        result = self._finish(endpoint, request_id, response, trace, started, withheld=withheld)
+        if withheld:
+            raise order_review_error(request_id)
+        return result
 
-    def _finish(self, endpoint, request_id, response, trace, started, *, transaction=None, **extra):
-        self.traces.response(trace, response)
+    def _finish(
+        self,
+        endpoint,
+        request_id,
+        response,
+        trace,
+        started,
+        *,
+        transaction=None,
+        withheld=False,
+        **extra,
+    ):
+        if withheld:
+            extra.update(failure_code="order_review", error="OrderReviewRequired")
+        else:
+            self.traces.response(trace, response)
         usage = (
             {
                 "prompt_tokens": response.prompt_tokens,
@@ -596,7 +619,7 @@ class InferenceService:
         self._settle(
             request_id,
             transaction=transaction,
-            status="completed",
+            status="failed" if withheld else "completed",
             usage=usage,
             estimated_cost=cost,
             estimated_token_cost_usd=float(cost) if cost is not None else None,
@@ -607,6 +630,8 @@ class InferenceService:
             response_model=response.response_model,
             **extra,
         )
+        if withheld:
+            return None
         record = self.request(request_id, transaction)
         return {
             "id": request_id,

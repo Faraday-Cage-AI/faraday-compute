@@ -106,6 +106,11 @@ class ManagedRuns:
             raise InferenceError(422, "Batch exceeds the current worker limit")
         if getattr(backend, "uses_iam", False) and not backend.guard_current(identifier):
             raise InferenceError(503, "Checking automatic shutdown. Retry shortly.")
+        report = run["result"].get("evaluation") or {}
+        if "raw_orders" in report:
+            from .managed_orders import ShipmentReview
+
+            return ShipmentReview(orders_only=report["raw_orders"]["total"] == report["total"])
 
     def source(self, request, db=None):
         source = self.drafts._source(

@@ -70,11 +70,26 @@ the block and MCP issues no approval. A profile change requires a new quote.
 
 Use exact match and set `evaluation.max_samples` to cover the full test
 split. Check the printed rule against each worksheet's expected answer.
-The higher of the workspace and run minimum applies to the overall score.
+The higher of the workspace and run minimum applies separately to the
+overall score and the order subset. Correct answers on other tasks cannot
+offset missed orders.
 A single unsafe shipment or a response outside `ship` and `hold` also
 blocks inference. Read `progress.evaluation.raw_orders` in the API or
 `evaluation.raw_orders` in MCP for the counts. Restarts require a passing
 safety receipt for the same test data under the current minimum.
+
+For a model evaluated exclusively on these worksheets, send one user
+message with the printed rule and all four fields. Invalid requests return
+HTTP 422 before reservation. On mixed models the check applies to messages
+with the printed rule. Other tasks keep their own input format.
+
+The managed inference gateway checks each model reply against the worksheet.
+Disagreement, extra text or truncation returns HTTP 409 (`order_review`).
+Review the order manually. The gateway withholds the answer, records failed
+usage and makes no replacement prediction or automatic retry. An explicit
+batch returns no answers if one fails. Independent requests grouped by the
+scheduler keep separate outcomes. Evaluation still measures unmodified model
+outputs, including unsafe decisions.
 
 This check covers the managed text route for those specific worksheets.
 It cannot certify a free-form request or a Harbor task. Use the separate
