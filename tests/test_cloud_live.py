@@ -449,3 +449,56 @@ def test_timeout_reserves_room_for_failover_then_spends_only_time_left():
         pool.dispatch(
             "x", range(16), approved(send), scope=SCOPE, deadline=9, verify=None, attempt_s=0
         )
+
+
+def test_shared_input_keeps_a_real_suffix_even_for_equal_prompts():
+    assert replica.prefix_tokens([[10, 2, 3], [10, 2, 4]]) == [10, 2]
+    assert replica.prefix_tokens([[10, 2], [10, 2, 3]]) == [10]
+    assert replica.prefix_tokens([[10, 2], [10, 2]]) == [10]
+    assert replica.prefix_tokens([[2], [3]]) == []
+
+
+def test_reuse_requires_independent_hardware_and_runtime_evidence():
+    profile = ("1", "NVIDIA A10G", "2.14.1+cu130", "5.26.0")
+    assert replica.reuse_allowed(*profile)
+    for i, unverified in enumerate([None, "NVIDIA L4", "2.14.1+cu128", "5.27.0"]):
+        changed = list(profile)
+        changed[i] = unverified
+        assert not replica.reuse_allowed(*changed)
+
+
+def test_kernel_selection_is_scoped_to_the_calibrated_batch_size():
+    reference = Mock(side_effect=lambda block: (block, 20))
+    candidate = Mock(side_effect=lambda block: (block, 15))
+    rows = list(range(48))
+    chosen = replica.choose_kernel(reference, candidate, rows)
+    assert chosen(rows[:16]) == (rows[:16], 15)
+    assert chosen(rows[:1]) == (rows[:1], 20)
+    assert chosen(rows[:32]) == (rows[:32], 20)
+    assert replica.choose_kernel(reference, candidate, rows[:47]) is reference
+    assert replica.choose_kernel(reference, reference, rows) is reference
+
+
+@pytest.mark.parametrize("time_ms", [0, -1, float("nan"), float("inf"), 19, 30])
+def test_skip_slow_or_invalid_inference_kernels(time_ms):
+    def reference(block):
+        return block, 20
+
+    def candidate(block):
+        return block, time_ms
+
+    assert replica.choose_kernel(reference, candidate, list(range(48))) is reference
+
+
+def test_kernel_selection_rejects_a_changed_answer_or_latency_regression():
+    def reference(block):
+        return block, 20
+
+    def changed(block):
+        return (block if 46 not in block else list(reversed(block))), 4
+
+    def slow_tail(block):
+        return block, 21 if 46 in block else 5
+
+    for candidate in (changed, slow_tail):
+        assert replica.choose_kernel(reference, candidate, list(range(48))) is reference

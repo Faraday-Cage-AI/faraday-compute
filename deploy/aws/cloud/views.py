@@ -53,17 +53,34 @@ def recommendations(routes, book):
         else:
             summary = (
                 f"{option['sku']} · {option['batching']} · {option['correct']}/{option['samples']} · "
-                f"${option['warm_usd_per_1k_correct']:.4f} warm · ${option['cold_usd_per_1k_correct']:.4f} cold"
+                f"${option['warm_usd_per_1k_correct']:.4f} warm · ${option['cold_usd_per_1k_correct']:.4f} with startup"
+            )
+        detail = ""
+        if option and (costs := option.get("costs")):
+            fields = [
+                ("Processing", "work_usd"),
+                ("Setup and teardown", "overhead_usd"),
+                ("Idle", "idle_usd"),
+                ("Billing minimum and rounding", "billing_floor_usd"),
+                ("One-time fees", "fixed_usd"),
+                ("Usage fees", "usage_usd"),
+            ]
+            breakdown = " · ".join(
+                f"{name} ${costs[key]:.6f}" for name, key in fields if costs[key]
+            )
+            detail = (
+                f"<details><summary>Estimated bill · ${option['total_usd']:.6f}</summary>"
+                f"<p>{costs['billable_seconds']:g} seconds billed · {breakdown}</p></details>"
             )
         label = "Review run" if row["workload"] in book.get("previewable", []) else "Details"
         button = action("preview_job", label, workload=row["workload"])
         lines.append(
-            f"<li><strong>{escape(row['label'])}</strong><span>{escape(summary)}</span>{button}</li>"
+            f"<li><strong>{escape(row['label'])}</strong><div><span>{escape(summary)}</span>{detail}</div>{button}</li>"
         )
     return f"""<h2>Lowest measured cost</h2>
-    <p>Inference shows GPU cost per 1,000 correct answers. Cold includes time outside the measured request windows. Training shows the full billed job.</p>
+    <p>Inference costs are per 1,000 correct answers. Training costs are per job. Expand the estimate to see what you pay for.</p>
     <ul>{"".join(lines)}</ul><details><summary>How Studio chooses</summary>
-    <p>Each workload keeps its model and traffic level. Studio checks accuracy, false releases and p95 latency before comparing cost. It uses the conservative end of repeated measurements and excludes results over seven days old. Each training recipe is separate. These synthetic tests exclude storage and network charges.</p></details>"""
+    <p>Studio compares the same workload and traffic level, checks accuracy, false releases and p95 latency, and excludes results over seven days old. Warm cost includes processing and usage fees. The full estimate includes startup, idle time, rounding and recorded fees. Unreported network and storage charges are excluded.</p></details>"""
 
 
 def warm_table(comparison):

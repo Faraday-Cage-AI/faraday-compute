@@ -45,6 +45,40 @@ receives no deployment keys and has outbound networking blocked. It streams a
 digest and 256 KiB chunks to avoid a separate storage connection. The controller
 owns durable private storage, billing reconciliation and checking app termination.
 
+## Reduce the cost of repeated decisions
+
+For a sustained synthetic Qwen3-4B trial, the operator can set
+`FARADAY_REPLICA_MLP_REUSE=1` on the serial replica. Short runs default to
+the original forward pass to avoid extra calibration time. The replica
+times both paths on 48 development prompts in batches of 16. Every
+decision must match and the candidate must save over 5% of the time
+without increasing the slowest batch. The worker reports its choice
+as `mlp_prefix` or `full` in `kernel`.
+
+The worker caches only the feed-forward outputs of the common development
+prefix using synthetic suffixes and the observed padded widths. Attention
+and the vocabulary projection keep their full shapes. Different batch sizes,
+unknown widths, unmatched prefixes and excessive left padding use the original
+path. Training always uses the original path. This optimization requires
+a serial, frozen replica. Keep it disabled for concurrent model access.
+
+Only the tested A10G runtime (Torch 2.14.1+cu130, Transformers 5.26.0)
+is eligible. A paired run on 96 fixed orders and two sets of 400
+synthetic orders matched all 19,040 decisions across repeated passes.
+On the second 400-order set, the lowest pass score was 394/400
+on both paths. The timed GPU cost per 1,000 correct answers fell from
+$0.00455 to $0.00418 at $1.408/hour. The roughly 2.1 seconds spent on
+calibration are separate. These are batch measurements with a supplied
+balance field. The L4 trial changed 143 decisions across 16,960 requests
+despite passing calibration, so it stays on the original path.
+
+Check the resulting decisions on the separate test set, count false releases
+and compare p95 before using a measurement. For warm GPU cost per 1,000
+correct decisions, multiply the hourly rate by measured seconds and 1,000,
+then divide by 3,600 and the number of correct decisions across all passes.
+Report actual billed job time separately. A faster batch may have little
+effect on a short session dominated by startup.
+
 ## Concurrent traffic and allocation loss
 
 Use the operator-only AWS load runner with the plan field `exercise` set to

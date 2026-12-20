@@ -21,8 +21,8 @@ def number(value):
     return Decimal(str(value))
 
 
-def price(workload, option, windows, idle):
-    train = workload["operation"] == "train"
+def charges(option, windows, idle):
+    """Price one allocation. Keep fixed fees separate from charges per measured window."""
     rate = number(option["hourly_usd"])
     if not rate:
         raise ValueError("Missing hourly rate")
@@ -30,12 +30,34 @@ def price(workload, option, windows, idle):
     measured = number(option["seconds"])
     if not measured:
         raise ValueError("Missing processing time")
-    seconds = measured * windows + number(option["overhead_s"]) + idle
+    work = measured * windows
+    overhead = number(option["overhead_s"])
+    seconds = work + overhead + idle
     quantum = number(option["billing_increment_s"])
-    if quantum <= 0 or not seconds or (train and windows != 1):
+    if quantum <= 0 or not seconds:
         raise ValueError("Invalid workload window")
     billable = max(number(option["minimum_s"]), quantum * math.ceil(seconds / quantum))
-    total = billable * rate / 3600 + number(option["transfer_usd"]) + number(option["other_usd"])
+    fixed = number(option["transfer_usd"]) + number(option["other_usd"])
+    usage = number(option.get("per_window_usd", 0)) * windows
+    return dict(
+        billable_seconds=billable,
+        work_usd=work * rate / 3600,
+        overhead_usd=overhead * rate / 3600,
+        idle_usd=idle * rate / 3600,
+        billing_floor_usd=(billable - seconds) * rate / 3600,
+        fixed_usd=fixed,
+        usage_usd=usage,
+        total_usd=billable * rate / 3600 + fixed + usage,
+    )
+
+
+def price(workload, option, windows, idle):
+    train = workload["operation"] == "train"
+    if train and (windows != 1 or "per_window_usd" in option):
+        raise ValueError("Invalid workload window")
+    if workload.get("require_window_cost") is True and "per_window_usd" not in option:
+        raise ValueError("Missing recurring charges")
+    total = charges(option, windows, idle)["total_usd"]
     if train:
         return total, total
     correct = number(option["correct"])
@@ -68,7 +90,7 @@ def measurement_issue(workload, option):
         or type(option["failures"]) is not int
     ):
         return "Invalid sample counts"
-    if not train and (
+    if (not train or "max_unsafe" in workload) and (
         type(option["unsafe"]) is not int or not 0 <= option["unsafe"] <= samples - correct
     ):
         return "Invalid error counts"
@@ -128,13 +150,19 @@ def reason(workload, option, connected, today, idle, *, public_fixture=False):
             workload["deadline_s"]
         ):
             return "Over training deadline"
-    else:
-        if number(option["correct"]) < number(workload["min_correct"]):
-            return "Below accuracy floor"
-        if number(option["unsafe"]) > number(workload["max_unsafe"]):
-            return "More false releases"
-        if not 0 < number(option["p95_ms"]) <= number(workload["max_p95_ms"]):
-            return "Outside latency limit"
+    elif number(option["correct"]) < number(workload["min_correct"]):
+        return "Below accuracy floor"
+    # Older training studies only declared a score floor and deadline.
+    # Never silently omit release or latency limits when a study sets them.
+    inference = workload["operation"] == "inference"
+    if (inference or "max_unsafe" in workload) and number(option["unsafe"]) > number(
+        workload["max_unsafe"]
+    ):
+        return "More false releases"
+    if (inference or "max_p95_ms" in workload) and not 0 < number(option["p95_ms"]) <= number(
+        workload["max_p95_ms"]
+    ):
+        return "Outside latency limit"
     return None
 
 
@@ -176,8 +204,15 @@ def select(workload, connected, *, windows=1, idle=0, today=None, public_fixture
     )
     if not accepted:
         return result
-    metric, total, _, selected = min(accepted, key=lambda x: x[:3])
     training = workload["operation"] == "train"
+    # A cheap failed trial is only a diagnostic when no passing trial exists.
+    # Execution independently rejects it, even when it is the sole measurement.
+    ranked = accepted
+    if training:
+        passing = [row for row in accepted if row[3]["best_correct"] >= workload["min_correct"]]
+        ranked = passing or accepted
+    metric, total, _, selected = min(ranked, key=lambda x: x[:3])
+    parts = charges(selected, windows, idle)
     choice = dict(
         profile=selected["id"],
         provider=selected["provider"],
@@ -185,18 +220,19 @@ def select(workload, connected, *, windows=1, idle=0, today=None, public_fixture
         region=selected["region"],
         measured_on=selected["measured_on"],
         total_usd=round(float(total), 8),
+        costs={k: round(float(v), 10) for k, v in parts.items() if k != "total_usd"},
         billing_basis="cold",
         idle_seconds=idle,
     )
     if training:
         choice.update(
-            billable_seconds=selected["seconds"],
+            billable_seconds=choice["costs"]["billable_seconds"],
             best_correct=selected["best_correct"],
             samples=workload["samples"],
             passed_eval=selected["best_correct"] >= workload["min_correct"],
         )
     else:
-        warm = number(selected["seconds"]) * number(selected["hourly_usd"]) / 3600
+        warm = (parts["work_usd"] + parts["usage_usd"]) / windows
         choice.update(
             windows=windows,
             samples=workload["samples"],

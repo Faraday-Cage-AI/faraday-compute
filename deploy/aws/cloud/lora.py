@@ -12,7 +12,12 @@ from . import routing
 from .access import aws
 
 WORKLOAD = "qwen3-4b-lora-balance-v1"
-DEVICES = {"ml.g6.2xlarge": "NVIDIA L4", "ml.g5.4xlarge": "NVIDIA A10G"}
+DEVICES = {
+    "ml.g6.xlarge": "NVIDIA L4",
+    "ml.g6.2xlarge": "NVIDIA L4",
+    "ml.g5.xlarge": "NVIDIA A10G",
+    "ml.g5.4xlarge": "NVIDIA A10G",
+}
 STAGES = {
     "Starting": "Starting GPU",
     "Pending": "Waiting for capacity",

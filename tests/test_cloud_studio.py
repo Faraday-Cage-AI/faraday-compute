@@ -434,6 +434,17 @@ def test_measured_route_respects_cost_quality_and_expiry(cloud):
     )
     choice = select(training, {"aws", "modal"}, today=day)["choice"]
     assert choice["provider"] == "modal" and not choice["passed_eval"]
+    training["options"][0]["best_correct"] = 90
+    choice = select(training, {"aws", "modal"}, today=day)["choice"]
+    assert choice["provider"] == "aws" and choice["passed_eval"]
+    training["options"][1]["best_correct"] = 91
+    choice = select(training, {"aws", "modal"}, today=day)["choice"]
+    assert choice["provider"] == "modal" and choice["passed_eval"]
+    for changes in (dict(unsafe=2), dict(unsafe=0.5), dict(p95_ms=501), dict(p95_ms=None)):
+        trial = dict(
+            training, options=[training["options"][0], dict(training["options"][1], **changes)]
+        )
+        assert select(trial, {"aws", "modal"}, today=day)["choice"]["provider"] == "aws"
     training["options"] = [dict(baseline, best_correct=79, seconds=290)]
     assert select(training, {"aws"}, today=day)["choice"] is None
     training["options"] = [dict(baseline, best_correct=79, seconds=170)]
@@ -652,6 +663,39 @@ def test_rank_only_comparable_gpu_measurements(cloud):
     assert chosen["total_usd"] == pytest.approx(210 * 2 / 3600)
     assert chosen["warm_usd_per_1k_correct"] == pytest.approx((60 * 2 / 3600) * 1000 / 98)
     assert chosen["cold_usd_per_1k_correct"] == pytest.approx((210 * 2 / 3600) * 1000 / 196)
+
+    # The cheaper GPU loses on delivered cost when each window incurs an extra fee.
+    priced = dict(work, require_window_cost=True)
+    free = dict(known, per_window_usd=0)
+    fees = dict(cheap, per_window_usd=0.04)
+    assert rank(free, fees, policy=priced)["choice"]["profile"] == "good"
+    assert rank(cheap, policy=priced)["choice"] is None
+    for missing in (None, False, -1, float("inf"), float("nan")):
+        assert rank(dict(cheap, per_window_usd=missing))["choice"] is None
+
+    plan = dict(fees, minimum_s=250, billing_increment_s=60, transfer_usd=0.02, other_usd=0.01)
+    chosen = rank(plan)["choice"]
+    assert chosen["costs"] == pytest.approx(
+        dict(
+            billable_seconds=250,
+            work_usd=120 / 3600,
+            overhead_usd=60 / 3600,
+            idle_usd=30 / 3600,
+            billing_floor_usd=40 / 3600,
+            fixed_usd=0.03,
+            usage_usd=0.08,
+        )
+    )
+    assert chosen["total_usd"] == pytest.approx(250 / 3600 + 0.03 + 0.08)
+    assert chosen["warm_usd_per_1k_correct"] == pytest.approx((60 / 3600 + 0.04) * 1000 / 98)
+    assert chosen["cold_usd_per_1k_correct"] == pytest.approx(chosen["total_usd"] * 1000 / 196)
+    assert rank(dict(plan, minimum_s=60))["choice"]["costs"]["billable_seconds"] == 240
+
+    from deploy.aws.cloud import views
+
+    html = views.recommendations([rank(plan)], {})
+    assert "Estimated bill" in html and "250 seconds billed" in html
+    assert "Usage fees $0.080000" in html and "One-time fees $0.030000" in html
 
 
 def test_media_assets_are_scoped_and_bounded(cloud, tmp_path, monkeypatch):

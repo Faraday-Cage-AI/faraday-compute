@@ -81,7 +81,19 @@ estimate and includes setup, warmup and teardown. Warm cost covers the timed win
 Pick the lowest cost per correct answer meeting the fixed baseline's accuracy, false-release
 and p95 bounds. Repeats use the most conservative observed figures. This is a development
 comparison. Passing a relative benchmark does not establish adequate absolute accuracy.
-Training uses total job cost within one exact recipe. Its evaluation gate is independent.
+Training prefers the cheapest run of the same recipe that reached the accuracy target.
+If all trials fell short, the cheapest one appears as below target for comparison only.
+Execution independently enforces the training floor.
+
+The selected profile includes a `costs` breakdown. GPU time covers processing,
+overhead, idle time and any extra seconds from billing minimums or rounding.
+Use `transfer_usd` and `other_usd` for costs paid once per allocation. Set
+`per_window_usd` on an inference option for charges that recur with every measured
+window, such as a per-request service fee multiplied by the sample count. That fee
+enters both active and full-session costs. Do not include it in the hourly rate too.
+Set `require_window_cost: true` on the workload when every option must report
+it, using zero for a verified absence of incremental fees. Older studies without
+this requirement assume zero. These estimates do not include unreported costs.
 
 A study may pin `model` and integer `concurrency` on the workload and each
 option. New inference imports set both. The selector requires exact matches
@@ -239,6 +251,13 @@ measured option with this workload ID, a 300–1,200 second runtime and a hold
 that covers the most expensive approved choice. The preview groups only
 independently eligible L4 and A10G options with identical constraints. One
 SageMaker request asks for one instance, preferring the cheapest measured run.
+The recipe accepts `ml.g6.xlarge` and `ml.g6.2xlarge` for L4 and
+`ml.g5.xlarge` and `ml.g5.4xlarge` for A10G. Measure each host separately,
+including model download and checkpoint upload. A smaller host can take
+longer even with the same GPU. A new host requires its own approved evidence.
+Set `max_unsafe` and `max_p95_ms` on the training study to exclude runs that
+exceed either limit. Both limits are mandatory for the three-provider fleet.
+
 A queued request is recoverable until its quote expires. A claimed request is
 never automatically submitted twice. When a response is lost, reconcile by
 `fc-batch-<job_id>`. Keep the hold until billing reconciliation.
