@@ -1,22 +1,32 @@
 """Control-plane tests only. Never launch a GPU or impersonate a provider receipt."""
 
 import dataclasses
+import hashlib
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 with pytest.MonkeyPatch.context() as paths:
     paths.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    from deploy.aws.cloud import ledger, live
+    from deploy.aws.cloud import ledger, live, ownership
     from deploy.qualification import gpu, replica, replica_pool, traffic
     from deploy.qualification.replica_pool import transport_call
 
 
 SCOPE = live.Scope("workspace", "orders", "pilot", "a" * 64)
 GRANTS = {
-    p: live.Allocation(SCOPE, p, "resource-" + p, "b" * 64, 2000)
+    p: live.Allocation(
+        SCOPE,
+        p,
+        "resource-" + p,
+        "b" * 64,
+        2000,
+        device_sha256=hashlib.sha256(p.encode()).hexdigest(),
+        capacity_type="on_demand",
+    )
     for p in ("aws", "modal", "shadeform")
 }
 
@@ -48,6 +58,14 @@ def sample(provider="aws", **updates):
     return dataclasses.replace(row, **updates)
 
 
+def registry_backend():
+    client = Mock()
+    client.meta.region_name = "us-east-1"
+    return ownership.Registry(
+        client, "arn:aws:dynamodb:us-east-1:000000000000:table/faraday-gpu-owners"
+    )
+
+
 def router(*rows, public_fixture=False):
     policy = live.Requirements(
         "checkpoint",
@@ -60,7 +78,9 @@ def router(*rows, public_fixture=False):
         synthetic=public_fixture,
         allocations=() if public_fixture else tuple(GRANTS.values()),
     )
-    return live.WarmPool(policy, rows, wall=lambda: 1000, clock=lambda: 1)
+    return live.WarmPool(
+        policy, rows, wall=lambda: 1000, clock=lambda: 1, registry=registry_backend()
+    )
 
 
 def test_economics():

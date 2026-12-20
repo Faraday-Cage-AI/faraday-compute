@@ -238,3 +238,23 @@ def routes(providers, windows=1, idle=0):
         else select(row, connected)
         for row in data
     ]
+
+
+def reservation_plan(*, on_demand_usd_h, paid_hours, term_hours, upfront_usd, committed_usd_h):
+    """Offline what-if for one eligible GPU slot. No provider access or routing side effects.
+
+    Supply observed billable hours for this particular workspace, region and SKU over
+    the quoted term. Unused time is still charged under a commitment.
+    """
+    rate = number(on_demand_usd_h)
+    used, hours = number(paid_hours), number(term_hours)
+    cost = number(upfront_usd) + number(committed_usd_h) * hours
+    if not rate or not hours or used > hours or not cost:
+        raise ValueError("Expected a priced term and one GPU's billable hours")
+    return {
+        "on_demand_usd": rate * used,
+        "commitment_usd": cost,
+        "savings_usd": rate * used - cost,
+        "break_even_hours": cost / rate,
+        "break_even_fraction": cost / (rate * hours),
+    }

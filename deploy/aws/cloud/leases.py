@@ -67,8 +67,7 @@ class Leases:
         delay = self.retry
         while not self.done.is_set():
             try:
-                args = () if pool.policy.synthetic else (pool.rows[name].allocation,)
-                if self.release[name](*args) is True:
+                if pool.release_provider(name, self.release[name]):
                     with pool.ready:
                         self.released.add(name)
                         pool.ready.notify_all()

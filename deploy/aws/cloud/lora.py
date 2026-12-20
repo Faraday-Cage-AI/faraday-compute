@@ -121,6 +121,7 @@ def spec(job):
             WANDB_MODE="disabled",
         ),
         EnableNetworkIsolation=True,
+        EnableManagedSpotTraining=False,
         OutputDataConfig=dict(S3OutputPath=os.environ["OUTPUT_PREFIX"]),
         StoppingCondition=dict(MaxRuntimeInSeconds=job["runtime_s"], MaxPendingTimeInSeconds=1800),
         ResourceConfig=dict(
@@ -184,6 +185,7 @@ def inspect(job, stop):
         any(row.get(k) != expected[k] for k in ("TrainingJobName", "RoleArn", "Environment"))
         or row.get("EnableNetworkIsolation") is not True
         or row.get("EnableManagedSpotTraining")
+        or config.get("KeepAlivePeriodInSeconds")
         or any(config.get(k) != v for k, v in expected["ResourceConfig"].items())
         or config.get("SelectedInstanceCount", 1) != 1
         or (sku and sku not in slots)

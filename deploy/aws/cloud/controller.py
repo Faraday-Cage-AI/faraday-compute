@@ -411,6 +411,7 @@ def shade_run(dispatch):
         shade_cloud=True,
         region=route["region"],
         shade_instance_type=route["sku"],
+        rental_type="on_demand",
         auto_delete=dict(
             spend_threshold="0.85",
             date_threshold=datetime.fromtimestamp(stop, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -445,6 +446,7 @@ def shade_run(dispatch):
                 or row["shade_instance_type"] != route["sku"]
                 or row["region"] != route["region"]
                 or row["shade_cloud"] is not True
+                or row.get("rental_type") not in (None, "on_demand")
                 or Decimal(row["hourly_price"]) / 100 != Decimal(str(route["hourly_usd"]))
                 or Decimal(guard["spend_threshold"]) != Decimal("0.85")
                 or datetime.fromisoformat(

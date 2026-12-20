@@ -288,6 +288,7 @@ def test_shadeform_authenticated_rate_lifecycle(env, monkeypatch):
     job = submit()["job"]
     path, data = calls[0]
     assert path.endswith("/create") and data["auto_delete"]["spend_threshold"] == "0.40"
+    assert data["rental_type"] == "on_demand"
     assert data["auto_delete"]["date_threshold"].endswith("Z")
     assert data["launch_configuration"]["docker_configuration"]["port_mappings"] == []
     assert env.call("get_job", job_id=job["job_id"])["job"]["state"] == "running"

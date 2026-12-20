@@ -187,6 +187,7 @@ def start(job):
                 region=job["region"],
                 name=name(job),
                 shade_instance_type=job["sku"],
+                rental_type="on_demand",
                 auto_delete=dict(
                     date_threshold=stop, spend_threshold=f"{Decimal(job['hold_cents']) / 100:.2f}"
                 ),
@@ -224,6 +225,8 @@ def inspect(job, stop=False):
             or row["AlgorithmSpecification"]["TrainingImage"] != job["image"]
             or row["RoleArn"] != os.environ["JOB_ROLE"]
             or not row["EnableNetworkIsolation"]
+            or row.get("EnableManagedSpotTraining")
+            or row["ResourceConfig"].get("KeepAlivePeriodInSeconds")
             or row["ResourceConfig"]["InstanceType"] != job["sku"]
             or row["ResourceConfig"]["InstanceCount"] != 1
             or row["StoppingCondition"]["MaxRuntimeInSeconds"] != job["runtime_s"]
@@ -279,5 +282,7 @@ def inspect(job, stop=False):
     if stop:
         post(SHADE, path + "/delete", headers, {})
         return "stopping"
+    if data.get("rental_type") not in (None, "on_demand"):
+        raise ValueError("Unexpected rental terms")
     # An active rental does not prove that the model ran successfully.
     return {"pending": "submitted", "active": "running"}.get(state, "unconfirmed")
