@@ -8,6 +8,7 @@
     import { budgetMoney } from "#lib/format/index.ts";
     import { dateLabel, kinds } from "#lib/features/budgets/budget.ts";
     import ProjectSpending from "#lib/features/budgets/project-spending.svelte";
+    import RequestHolds from "#lib/features/budgets/request-holds.svelte";
     import { archiveSize } from "#lib/features/models/storage.ts";
     import { workspaceBudget } from "#lib/features/budgets/workspace.svelte.ts";
     import Editor from "#lib/features/budgets/editor.svelte";
@@ -273,6 +274,17 @@
                     </span>
                 {/each}
             </div>
+            {#if admin && Number(b.usage.inference?.held_usd) > 0}
+                {#key [studio.epoch, studio.workspaceId].join("/")}
+                    <RequestHolds
+                        summary={b}
+                        refresh={budget.refresh}
+                        disabled={budget.loading ||
+                            budget.stale ||
+                            budget.editing}
+                    />
+                {/key}
+            {/if}
             {#if b.archive_accounting_unavailable}
                 <p class="mt-5 text-sm text-muted-foreground">
                     Archive sizes are unavailable. Only the fixed storage
@@ -376,7 +388,7 @@
                     Billing
                 </a>.
             {/if}
-            For per-request holds and shared endpoint allowances, open
+            To manage shared endpoint allowances, open
             <a
                 class="text-primary underline"
                 href={resolve("/(app)/inference")}

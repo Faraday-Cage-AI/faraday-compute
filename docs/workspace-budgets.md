@@ -13,6 +13,25 @@ limits and application permissions continue to apply. Setting the cap to zero
 blocks new paid reservations. Lowering the cap preserves charges, holds and
 active jobs. Stopping a job still requires the normal stop action.
 
+## Find the requests holding funds
+
+When inference or evaluation requests hold funds, an admin can open
+**Budgets → Review request holds**. Filter by project, then choose an outcome.
+Select a request to see its receipt. A completed, failed or unknown outcome can
+still hold funds. A pending request may still be running. Check the provider
+record before reconciling a charge. Opening the report never retries a request
+or moves money.
+
+Use `GET /v1/workspace-budget/request-holds` or the local read-only command
+`faraday managed request-holds --project orders --status failed --limit 10`.
+Each read includes all outstanding requests in scope, even across monthly resets.
+`total` and `by_status` cover all outcomes in the selected project or workspace.
+The optional `status` filter narrows only the rows. Choose `completed`, `pending`,
+`failed` or `unknown`. Pass `next_after` as `after` with the same filters for
+another page of up to 50 requests. Each page reflects current holds. A charge
+confirmed between reads drops out of subsequent pages. Never add page totals
+together or add them to the monthly balance a second time.
+
 ## Why a larger budget can still block a run
 
 When a managed profile is configured, admins can see its **Compute allowance**

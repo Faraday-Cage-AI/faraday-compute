@@ -10,7 +10,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from . import billing, workspace_budget
+from . import billing, request_holds, workspace_budget
 from .access import OperatorAuthentication
 from .api_schema import register_json_models
 from .body_limit import InferenceBodyLimit
@@ -252,6 +252,14 @@ def create_app(
         if settings.archive_usd_per_gib_month and budget_admin(request):
             summary["suggested_archive_usd_per_gib_month"] = settings.archive_usd_per_gib_month
         return summary
+
+    @api.get("/v1/workspace-budget/request-holds", tags=["Workspaces"])
+    def monthly_request_holds(
+        request: Request, filters: Annotated[request_holds.Query, Query()]
+    ) -> request_holds.Page:
+        if not budget_admin(request):
+            raise HTTPException(403, "Ask a workspace admin to review request holds.")
+        return request_holds.read(inference.store, filters)
 
     @api.get("/v1/workspace-budget/notice", tags=["Workspaces"])
     def monthly_budget_notice(request: Request):

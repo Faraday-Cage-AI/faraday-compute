@@ -79,7 +79,9 @@ it("closes through Studio from the close button and Escape", async () => {
     const dialog = page.getByRole("dialog", { name: "Ticket triage" });
     await expect.element(dialog.getByText("Test view for p1")).toBeVisible();
 
+    const closing = dialog.element();
     await dialog.getByRole("button", { name: "Close" }).click();
+    expect(!closing.isConnected || closing.hasAttribute("inert")).toBe(true);
     expect(h.studio.detail).toBeNull();
     await expect.element(dialog).not.toBeInTheDocument();
 
