@@ -275,8 +275,7 @@ def test_admission_failure_does_not_charge(controlled):
     assert w.used == w.limits.max_requests
 
 
-@pytest.mark.parametrize("family", ["llama", "qwen3"])
-def test_real_paged_generation_matches_greedy(offline_model_kernels, family):
+def tiny_worker(family):
     import torch
     from transformers import LlamaConfig, LlamaForCausalLM, Qwen3Config, Qwen3ForCausalLM
 
@@ -309,6 +308,12 @@ def test_real_paged_generation_matches_greedy(offline_model_kernels, family):
         return {"input_ids": ids, "attention_mask": torch.ones_like(ids)}
 
     w._inputs = inputs
+    return w
+
+
+@pytest.mark.parametrize("family", ["llama", "qwen3"])
+def test_real_paged_generation_matches_greedy(offline_model_kernels, family):
+    w = tiny_worker(family)
     w.batcher = cb.ContinuousBatcher(2, owner=w)
     cases = [request("3 4 5", 8), request("3 6 7 8 9", 4)]
     try:
@@ -329,6 +334,50 @@ def test_real_paged_generation_matches_greedy(offline_model_kernels, family):
     finally:
         w.close()
     assert not w.lock.locked()
+
+
+def test_real_decoder_refills_under_page_pressure(offline_model_kernels, monkeypatch):
+    w = tiny_worker("qwen3")
+    monkeypatch.setattr(cb, "MAX_PADDED_TOKENS", 256)
+    w.limits = settings(inference_batch_size=3, continuous_page_admission=True)
+    cases = [request("3 4 5 " * 32, 8)] * 3
+    expected = w._generate([cases[0]])[0]["choices"]
+    batch = w.batcher = cb.ContinuousBatcher(3, owner=w)
+    # Delay only delivery. Real attention, allocation, scheduling and decoding
+    # run normally. The third caller must wait for a four-page reservation.
+    deliver = threading.Event()
+    waiting = threading.Event()
+    try:
+        engine = batch._manager = cb._start(w, 3)
+        assert engine.continuous_batching_config.num_blocks == 8
+        read = engine.get_result
+        wait = batch._ready.wait
+
+        def delayed_read(*args, **kwargs):
+            assert deliver.wait(10)
+            return read(*args, **kwargs)
+
+        def observe_wait(timeout):
+            if batch._waiting:
+                waiting.set()
+            return wait(timeout)
+
+        monkeypatch.setattr(engine, "get_result", delayed_read)
+        monkeypatch.setattr(batch._ready, "wait", observe_wait)
+        with ThreadPoolExecutor(3) as pool:
+            calls = [pool.submit(w.complete, case) for case in cases]
+            try:
+                assert waiting.wait(8)
+                with batch._ready:
+                    assert len(batch._pending) == 2 and len(batch._waiting) == 1
+                    assert sum(row.pages for row in batch._pending.values()) == 8
+                    assert w.used == 3
+            finally:
+                deliver.set()
+            assert [call.result(15)["choices"] for call in calls] == [expected] * 3
+        assert w.used == 4 and not batch._waiting and not batch._pending
+    finally:
+        w.close()
 
 
 def test_sustained_window_counts_errors_and_truncated_answers():
