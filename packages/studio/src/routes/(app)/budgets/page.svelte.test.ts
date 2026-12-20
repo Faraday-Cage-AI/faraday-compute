@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
+import { tick } from "svelte";
 import { render } from "vitest-browser-svelte";
 import {
     connectHarness,
@@ -122,3 +123,20 @@ for (const role of ["operator", "viewer"] as const) {
         expect(h.calls.every((c) => c.options.method !== "POST")).toBe(true);
     });
 }
+
+it("keeps a draft on session renewal and dismisses it if admin access ends", async () => {
+    const h = show("admin", active);
+    await button("Edit budget").click();
+    const dialog = page.getByRole("dialog");
+    const limit = dialog.getByLabelText("Monthly limit (USD)");
+    await limit.fill("17.50");
+    const current = h.studio.workspace;
+    if (!current) throw new Error("Expected a connected workspace");
+    h.studio.workspace = { ...current, errors: [] };
+    await tick();
+    await expect.element(limit).toHaveValue("17.50");
+    h.studio.workspace = { ...current, workspace_role: "viewer" };
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(button("Edit budget")).not.toBeInTheDocument();
+    expect(h.calls.every((c) => c.options.method !== "POST")).toBe(true);
+});
