@@ -195,6 +195,11 @@ to preserve their live source-permission link.
   keys. Inspect concurrent load-test batches, partial runs and request journals. Simulated reports
   are identified explicitly.
 - **Models:** list trained models with their method, evaluation result and inference status.
+  **Choose model columns** lets you show the run ID, base model, creation time, training steps,
+  project and archive size. Project and size require an accessible archive receipt. A dash means
+  the field is unavailable. **Reset columns** restores the default view. Studio remembers the
+  selected column names for each workspace in this tab until you close it. The preference
+  contains no model values or search text.
   Search runs on the server, and models ready for requests sort first. While a session starts
   or serves, its row refreshes every few seconds if the tab is visible and no form or detail is
   open. **Try model** opens Inference without sending a prompt. **Run batch** sends 2 to 32

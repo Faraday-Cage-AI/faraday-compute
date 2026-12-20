@@ -1,5 +1,12 @@
 <script lang="ts">
     import { onDestroy, untrack } from "svelte";
+    import ColumnMenu from "#lib/features/models/column-menu.svelte";
+    import { modelArchive, archiveSize } from "#lib/features/models/storage.ts";
+    import {
+        modelColumns,
+        rememberModelColumns,
+        type ModelColumn,
+    } from "#lib/storage.ts";
     import SlidersHorizontalIcon from "@lucide/svelte/icons/sliders-horizontal";
     import { modelName, distinguish } from "#lib/features/models/identity.ts";
     import { openModelComparison } from "#lib/features/models/comparison.ts";
@@ -62,6 +69,11 @@
     const filterCount = $derived(Object.keys(inventory.filters).length);
     const searching = $derived(Boolean(inventory.query || filterCount));
     let expanded = $state(false);
+    let columns = $derived(modelColumns(studio.workspaceId));
+    function changeColumns(next: ModelColumn[]) {
+        columns = next;
+        rememberModelColumns(studio.workspaceId, next);
+    }
     const catalog = $derived(studio.managed.catalog);
     const models = $derived(sortModelsBySession(inventory.items));
     const qualifiers = $derived(distinguish(models, modelName));
@@ -183,6 +195,9 @@
             <SlidersHorizontalIcon class="size-4" />
             Filters{filterCount ? ` (${filterCount})` : ""}
         </Button>
+        {#key studio.workspaceId}
+            <ColumnMenu {columns} change={changeColumns} />
+        {/key}
         <ActionButton
             size="icon"
             variant="ghost"
@@ -297,12 +312,11 @@
                 <Table.Root data-stacked>
                     <Table.Header>
                         <Table.Row>
-                            <Table.Head>Model</Table.Head>
-                            <Table.Head>Method</Table.Head>
-                            <Table.Head>Evaluation</Table.Head>
-                            <Table.Head>Inference</Table.Head>
-                            <Table.Head>Updated</Table.Head>
-                            <Table.Head>
+                            <Table.Head scope="col">Model</Table.Head>
+                            {#each columns as column (column)}
+                                <Table.Head scope="col">{column}</Table.Head>
+                            {/each}
+                            <Table.Head scope="col">
                                 <span class="sr-only">Actions</span>
                             </Table.Head>
                         </Table.Row>
@@ -315,7 +329,9 @@
                                 ? name + " · " + qualifier
                                 : name}
                             {@const subtitle = [
-                                model.base_model !== name && model.base_model,
+                                !columns.includes("Base model") &&
+                                    model.base_model !== name &&
+                                    model.base_model,
                                 model.source.evidence_kind === "synthetic" &&
                                     "Synthetic data",
                             ]
@@ -359,44 +375,87 @@
                                         {/if}
                                     </div>
                                 </Table.Cell>
-                                <Table.Cell data-label="Method">
-                                    {modelMethodLabel(model)}
-                                </Table.Cell>
-                                <Table.Cell data-label="Evaluation">
-                                    {#if evaluation.tone !== null}
-                                        <ModelBadge
-                                            label={evaluation.label}
-                                            tone={evaluation.tone}
-                                        />
-                                    {:else}
-                                        <span class="text-muted-foreground">
-                                            {evaluation.label}
-                                        </span>
-                                    {/if}
-                                </Table.Cell>
-                                <Table.Cell data-label="Inference">
-                                    <div
-                                        class="flex flex-col items-start gap-0.5"
+                                {#each columns as column (column)}
+                                    <Table.Cell
+                                        data-label={column}
+                                        class={cn(
+                                            (column === "Updated" ||
+                                                column === "Created") &&
+                                                "text-muted-foreground",
+                                        )}
                                     >
-                                        <ModelBadge
-                                            label={status.label}
-                                            tone={status.tone}
-                                        />
-                                        {#if status.detail}
-                                            <small
-                                                class="text-xs text-muted-foreground"
+                                        {#if column === "Method"}
+                                            {modelMethodLabel(model)}
+                                        {:else if column === "Evaluation"}
+                                            {#if evaluation.tone !== null}
+                                                <ModelBadge
+                                                    label={evaluation.label}
+                                                    tone={evaluation.tone}
+                                                />
+                                            {:else}
+                                                <span
+                                                    class="text-muted-foreground"
+                                                >
+                                                    {evaluation.label}
+                                                </span>
+                                            {/if}
+                                        {:else if column === "Inference"}
+                                            <div
+                                                class="flex flex-col items-start gap-0.5"
                                             >
-                                                {status.detail}
-                                            </small>
+                                                <ModelBadge
+                                                    label={status.label}
+                                                    tone={status.tone}
+                                                />
+                                                {#if status.detail}
+                                                    <small
+                                                        class="text-xs text-muted-foreground"
+                                                    >
+                                                        {status.detail}
+                                                    </small>
+                                                {/if}
+                                            </div>
+                                        {:else if column === "Updated"}
+                                            {date(model.updated_at)}
+                                        {:else if column === "Run ID"}
+                                            <code
+                                                class="block max-w-44 text-xs break-all whitespace-normal select-all"
+                                            >
+                                                {model.id}
+                                            </code>
+                                        {:else if column === "Base model"}
+                                            <span
+                                                class="block max-w-52 [overflow-wrap:anywhere] whitespace-normal"
+                                            >
+                                                {model.base_model || "—"}
+                                            </span>
+                                        {:else if column === "Created"}
+                                            {timestamp(model.created_at)}
+                                        {:else if column === "Training steps"}
+                                            {!inventory.error &&
+                                            model.access.allowed
+                                                ? (model.training?.steps ?? "—")
+                                                : "—"}
+                                        {:else}
+                                            {@const archive = inventory.error
+                                                ? null
+                                                : modelArchive(model)}
+                                            {#if column === "Project"}
+                                                <span
+                                                    class="block max-w-44 [overflow-wrap:anywhere] whitespace-normal"
+                                                >
+                                                    {archive?.project ?? "—"}
+                                                </span>
+                                            {:else if column === "Archive size"}
+                                                {archive
+                                                    ? archiveSize(
+                                                          archive.archive_bytes,
+                                                      )
+                                                    : "—"}
+                                            {/if}
                                         {/if}
-                                    </div>
-                                </Table.Cell>
-                                <Table.Cell
-                                    data-label="Updated"
-                                    class="text-muted-foreground"
-                                >
-                                    {date(model.updated_at)}
-                                </Table.Cell>
+                                    </Table.Cell>
+                                {/each}
                                 <Table.Cell
                                     data-wide
                                     data-model-actions={quick.kind}

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import FormHost from "#lib/components/studio/form-host.svelte";
 import {
@@ -940,4 +940,69 @@ it("retains the archive rate across pages and resets it for a new workspace", as
     h.studio.epoch++;
     await expect.element(rate).toHaveValue("");
     expect(writesOf(h.calls)).toEqual([]);
+});
+
+it("keeps visible checkpoint columns in this workspace and only shows verified archive fields", async () => {
+    await page.viewport(1280, 800);
+    const saved = {
+        ...trainedModel("a"),
+        storage: { project: "release-checks", archive_bytes: 2 ** 30 },
+        created_at: "2026-11-23T14:00:00Z",
+    };
+    const hidden = {
+        ...trainedModel("b"),
+        storage: { project: "withdrawn-project", archive_bytes: 2 ** 31 },
+        access: { allowed: false },
+    };
+    const h = await show({ items: [saved, hidden] });
+    await expect
+        .element(page.getByRole("button", { name: "owned-a", exact: true }))
+        .toBeVisible();
+    const header = (name: string) =>
+        page.getByRole("columnheader", { name, exact: true });
+    const menu = page.getByRole("button", { name: "Choose model columns" });
+    await expect.element(header("Method")).toBeVisible();
+    await expect.element(header("Project")).not.toBeInTheDocument();
+    const reads = h.calls.length;
+    await menu.click();
+    for (const name of [
+        "Method",
+        "Run ID",
+        "Project",
+        "Archive size",
+        "Created",
+        "Base model",
+        "Training steps",
+    ]) {
+        await page.getByRole("menuitemcheckbox", { name, exact: true }).click();
+    }
+    await userEvent.keyboard("{Escape}");
+    await expect.element(header("Project")).toBeVisible();
+    await expect.element(header("Method")).not.toBeInTheDocument();
+    const row = page.getByRole("row").filter({ hasText: "owned-a" });
+    await expect.element(row).toHaveTextContent("release-checks");
+    await expect.element(row).toHaveTextContent("1 GiB");
+    await expect.element(row).toHaveTextContent(saved.id);
+    await expect.element(row).toHaveTextContent("80");
+    const denied = page.getByRole("row").filter({ hasText: "owned-b" });
+    await expect.element(denied).not.toHaveTextContent("withdrawn-project");
+    await expect.element(denied).not.toHaveTextContent("2 GiB");
+    const prefs = h.storage;
+    h.studio.modelInventory.error = "Refresh failed";
+    await expect.element(row).not.toHaveTextContent("release-checks");
+    await expect.element(row).not.toHaveTextContent("1 GiB");
+    h.studio.modelInventory.error = "";
+    await expect.element(row).toHaveTextContent("release-checks");
+    expect(prefs.size).toBe(1);
+    expect([...prefs.values()][0]).not.toMatch(/release-checks|owned|aaaaaaaa/);
+    h.studio.workspaceId = "ws-0000000000000001";
+    await expect.element(header("Project")).not.toBeInTheDocument();
+    await expect.element(header("Method")).toBeVisible();
+    h.studio.workspaceId = "home";
+    await expect.element(header("Project")).toBeVisible();
+    await menu.click();
+    await page.getByRole("menuitem", { name: "Reset columns" }).click();
+    await expect.element(header("Project")).not.toBeInTheDocument();
+    await expect.element(header("Method")).toBeVisible();
+    expect(h.calls).toHaveLength(reads);
 });

@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
     lastSignInHandoff,
+    defaultModelColumns,
+    modelColumns,
+    rememberModelColumns,
     recordSignInHandoff,
     rememberSidebarCompact,
     sidebarCompact,
@@ -75,5 +78,42 @@ describe("collapsed sidebar", () => {
 
         expect(sidebarCompact()).toBe(false);
         expect(() => rememberSidebarCompact(true)).not.toThrow();
+    });
+});
+
+describe("saved model columns", () => {
+    it("remembers visible fields per tab and opaque workspace, including an empty selection", () => {
+        const storage = memoryStorage();
+        vi.stubGlobal("sessionStorage", storage);
+        const second = "ws-0123456789abcdef";
+        rememberModelColumns("home", ["Project", "Run ID", "Run ID"]);
+        rememberModelColumns(second, []);
+        expect(modelColumns("home")).toEqual(["Run ID", "Project"]);
+        expect(modelColumns(second)).toEqual([]);
+        rememberModelColumns("raw-project", ["Updated"]);
+        expect(modelColumns("raw-project")).toEqual(defaultModelColumns);
+        expect(storage.values.size).toBe(2);
+    });
+    it("ignores broken and unrecognized settings without displaying stored text", () => {
+        const storage = memoryStorage();
+        vi.stubGlobal("sessionStorage", storage);
+        rememberModelColumns("home", ["Project"]);
+        const [key] = storage.values.keys();
+        for (const invalid of [
+            "[",
+            "null",
+            "{}",
+            '["Project","Project"]',
+            '["Project","unsafe"]',
+            "x".repeat(300),
+        ]) {
+            storage.setItem(key, invalid);
+            expect(modelColumns("home")).toEqual(defaultModelColumns);
+        }
+    });
+    it("works without session storage", () => {
+        vi.stubGlobal("sessionStorage", blocked);
+        rememberModelColumns("home", ["Method"]);
+        expect(modelColumns("home")).toEqual(defaultModelColumns);
     });
 });

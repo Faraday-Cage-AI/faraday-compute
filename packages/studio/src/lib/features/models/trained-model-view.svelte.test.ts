@@ -527,3 +527,26 @@ it("keeps the quote read-only when the GPU limit is reached", async () => {
         reviewPath,
     ]);
 });
+
+it("shows the shortfall on saved weights without enabling training or reserving compute", async () => {
+    const h = await openWeights((q) => ({
+        ...q,
+        launch_blocked: {
+            reason: "compute",
+            required_usd: q.compute_hold_usd,
+            available_usd: "1.145502",
+        },
+        next_action: "recheck_capacity",
+    }));
+    await chooseButton("Review cost").click();
+    await expect
+        .element(
+            page.getByText(
+                "Compute needs $2.4725. $1.145502 is available. Nothing reserved.",
+            ),
+        )
+        .toBeVisible();
+    await expect.element(chooseButton("Start new run")).not.toBeInTheDocument();
+    await expect.element(chooseButton("Check again")).toBeEnabled();
+    expect(writesOf(h.calls).map((c) => c.path)).toEqual([reviewPath]);
+});

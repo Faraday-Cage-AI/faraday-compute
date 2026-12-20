@@ -6,18 +6,8 @@ export const gib = 2 ** 30;
 export function storageReport(models: TrainedModel[]) {
     const seen = new Set<string>();
     const rows = models.flatMap((m) => {
-        const s = m.storage;
-        if (
-            m.access.allowed !== true ||
-            !s ||
-            !Number.isSafeInteger(s.archive_bytes) ||
-            s.archive_bytes < 1 ||
-            s.archive_bytes > 64 * gib ||
-            typeof s.project !== "string" ||
-            !/^[a-z][a-z0-9-]{0,62}$/.test(s.project) ||
-            seen.has(m.id)
-        )
-            return [];
+        const s = modelArchive(m);
+        if (!s || seen.has(m.id)) return [];
         seen.add(m.id);
         return [
             {
@@ -36,4 +26,27 @@ export function storageReport(models: TrainedModel[]) {
         entries.get(row.project)?.push(row);
     }
     return { rows, groups: [...entries] };
+}
+
+const volume = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+export function archiveSize(bytes: number) {
+    if (bytes >= gib) return volume.format(bytes / gib) + " GiB";
+    if (bytes >= 2 ** 20) return volume.format(bytes / 2 ** 20) + " MiB";
+    if (bytes >= 1024) return volume.format(bytes / 1024) + " KiB";
+    return bytes + " B";
+}
+
+export function modelArchive(m: TrainedModel) {
+    const s = m.storage;
+    if (
+        m.access.allowed !== true ||
+        !s ||
+        !Number.isSafeInteger(s.archive_bytes) ||
+        s.archive_bytes < 1 ||
+        s.archive_bytes > 64 * gib ||
+        typeof s.project !== "string" ||
+        !/^[a-z][a-z0-9-]{0,62}$/.test(s.project)
+    )
+        return null;
+    return s;
 }
