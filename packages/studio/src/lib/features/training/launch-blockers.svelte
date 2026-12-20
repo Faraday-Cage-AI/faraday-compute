@@ -84,9 +84,9 @@
     <p class="mt-2 text-xs leading-relaxed text-muted-foreground">
         <a
             class="font-medium text-primary underline underline-offset-2"
-            href={resolve("/(app)/budgets") +
-                "?workspace=" +
-                encodeURIComponent(studio.workspaceId)}
+            href={resolve(
+                `/(app)/budgets?workspace=${encodeURIComponent(studio.workspaceId)}`,
+            )}
             target="_blank"
             rel="noopener noreferrer"
         >
