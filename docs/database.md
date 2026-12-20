@@ -13,7 +13,7 @@ because it runs inside customer services.
 
 | Schema | Holds |
 | --- | --- |
-| `control` | Installation-wide tables: workspaces, membership, workspace events and migration history |
+| `control` | Installation-wide tables: workspaces, membership, workspace events, test billing accounts and migration history |
 | `home` | The default workspace's records |
 | `ws_<16 hex>` | One schema per additional workspace, created when the workspace is created |
 | `tmp_<16 hex>` | Scratch workspaces for demos and dataset checks. A process empties and reuses up to two for checks and drops them when it exits |
@@ -75,7 +75,8 @@ Use two roles in production:
 
 `faraday db migrate --runtime-role faraday_compute` grants the runtime login
 membership in the `faraday_runtime` group role. That role can read and write
-rows, call `control.provision_workspace` to create a new workspace schema, and
+rows (including the `control` billing tables), call
+`control.provision_workspace` to create a new workspace schema, and
 call `control.reset_scratch` and `control.drop_scratch`, which empty or drop only
 `tmp_` schemas. It cannot create
 tables, alter schemas or drop workspaces. Create the login role itself (with a
@@ -115,7 +116,10 @@ Releases before this change stored records in `state.sqlite3` and
 - It opens each SQLite file read-only and runs its integrity check first.
 - It requires a migrated database whose target tables are empty.
 - It copies every row in one transaction, keeping row identities, and moves
-  installation tables (workspaces, membership, workspace events) to `control`.
+  installation tables (workspaces, membership, workspace events and test billing
+  records) to `control`.
+- It skips the SQLite daily inference totals and rebuilds them from the copied
+  receipts.
 - It compares the row count and a SHA-256 checksum of every table against the
   source, and rolls back on any difference.
 - For files that predate the comparison provenance or dataset history indexes,

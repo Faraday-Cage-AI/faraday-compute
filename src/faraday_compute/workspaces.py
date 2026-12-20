@@ -52,17 +52,19 @@ def deny():
     raise HTTPException(403, "You do not have access to this workspace action.")
 
 
+def workspace_realm(settings):
+    return hashlib.sha256(
+        "\0".join([settings.access_team, settings.access_audience, settings.studio_origin]).encode()
+    ).hexdigest()
+
+
 class WorkspaceDirectory:
     def __init__(self, settings):
         self.store = Store(settings, schema=CONTROL)
         self.settings = settings
         self.configured = tuple(dict.fromkeys(e.lower() for e in settings.access_emails))
         # Never carry invitations or privileges into another identity provider.
-        self.realm = hashlib.sha256(
-            "\0".join(
-                [settings.access_team, settings.access_audience, settings.studio_origin]
-            ).encode()
-        ).hexdigest()
+        self.realm = workspace_realm(settings)
         with self.store.connection() as db:
             db.execute(
                 "INSERT INTO workspaces VALUES (?,?,?) ON CONFLICT DO NOTHING",
@@ -74,6 +76,22 @@ class WorkspaceDirectory:
                     "VALUES (?,?,?,?, 'admin','active',NULL,1) ON CONFLICT DO NOTHING",
                     (self.realm, HOME, email, secrets.token_hex(16)),
                 )
+
+            # A change to the configured home admins can remove access without
+            # going through change(). Never revive a contact on a later restart.
+            contact = db.execute(
+                "SELECT m.id,m.email FROM billing_contacts c "
+                "LEFT JOIN workspace_members m ON m.id=c.member AND m.realm=c.realm "
+                "AND m.space=c.space WHERE c.realm=? AND c.space=? AND c.member IS NOT NULL",
+                (self.realm, HOME),
+            ).fetchone()
+            if contact and (not contact["id"] or self._role(db, HOME, contact["email"]) != "admin"):
+                db.execute(
+                    "UPDATE billing_contacts SET member=NULL,revision=revision+1 "
+                    "WHERE realm=? AND space=?",
+                    (self.realm, HOME),
+                )
+                self._audit(db, HOME, "configuration", "billing_contact_cleared")
 
     @staticmethod
     def _audit(db, space, actor, action, email=None, role=None):
@@ -238,6 +256,46 @@ class WorkspaceDirectory:
             self._audit(db, space, actor, "joined", actor, row["role"])
             return {"id": space}
 
+    def billing_contact(self, space, actor, change=None):
+        """Point at an active admin without copying addresses into payment records."""
+        if not actor:
+            deny()
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE" if change else "BEGIN")
+            self._admin(db, space, actor)
+            key = (self.realm, space)
+            admins = {
+                row["id"]: row["email"]
+                for row in db.execute(
+                    "SELECT * FROM workspace_members WHERE realm=? AND space=? ORDER BY email",
+                    key,
+                )
+                if self._protected(space, row["email"])
+                or (self._status(row) == "active" and row["role"] == "admin")
+            }
+            saved = db.execute(
+                "SELECT member,revision FROM billing_contacts WHERE realm=? AND space=?", key
+            ).fetchone()
+            member, revision = saved if saved else (None, 0)
+            if change:
+                if change.expected_revision != revision:
+                    raise Conflict("Billing contact changed. Refresh and try again.")
+                member = change.member
+                if member is not None and member not in admins:
+                    raise Conflict("Select an active workspace admin.")
+                revision += 1
+                db.execute(
+                    "INSERT INTO billing_contacts VALUES(?,?,?,?) ON CONFLICT(realm,space) "
+                    "DO UPDATE SET member=excluded.member, revision=excluded.revision",
+                    (*key, member, revision),
+                )
+                self._audit(db, space, actor, "billing_contact", admins.get(member))
+            return {
+                "admins": admins,
+                "member": member if member in admins else None,
+                "revision": revision,
+            }
+
     def change(self, space, actor, identifier, role):
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -266,6 +324,12 @@ class WorkspaceDirectory:
                 db.execute(
                     "UPDATE workspace_members SET status='removed',expires=NULL WHERE id=?",
                     (identifier,),
+                )
+            if role != "admin":
+                db.execute(
+                    "UPDATE billing_contacts SET member=NULL,revision=revision+1 "
+                    "WHERE realm=? AND space=? AND member=?",
+                    (self.realm, space, identifier),
                 )
             self._audit(db, space, actor, "role_changed" if role else "removed", email, role)
             return {"id": identifier}

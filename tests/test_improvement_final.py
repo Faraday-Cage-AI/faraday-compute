@@ -277,3 +277,25 @@ def test_later_improvement_keeps_earlier_scores_separate(workspace, recommended,
     with pytest.raises(Conflict, match="already used"):
         finals.preview(p.run_id, False)
     assert finals.status(p.run_id) is None
+
+
+def test_reserved_scores_require_the_same_approved_time_target(recommended):
+    finals, run = recommended
+    original = finals.preview(run.plan.run_id, False)
+    spec = {**original["plan"].model_dump(), "min_latency_reduction_pct": 20}
+    body = dict(
+        plan=spec,
+        state="completed",
+        baseline=score("1" * 54, 100).score,
+        candidate=score("1" * 54, 80).score,
+        regressions=0,
+        decision="improved",
+    )
+    assert Report(**body).plan.digest() != original["test_id"]
+    for change in (
+        {"plan": original["plan"]},
+        {"candidate": score("1" * 54, 81).score},
+        {"decision": "no_gain"},
+    ):
+        with pytest.raises(ValueError):
+            Report(**{**body, **change})

@@ -13,5 +13,12 @@ class ProviderWait(Exception):
         super().__init__("Waiting for AWS to confirm the operation")
 
 
+class QuotaWait(ProviderWait):
+    """SageMaker explicitly rejected the create before accepting any work."""
+
+    def __init__(self):
+        super().__init__(retry_create=True)
+
+
 class ShutdownGuardLost(Exception):
     """The provider no longer has the original enabled stop schedule."""

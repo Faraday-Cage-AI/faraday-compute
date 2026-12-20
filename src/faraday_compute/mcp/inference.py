@@ -85,8 +85,45 @@ def allowance(budget):
 
 
 async def list_budgets(op, args):
-    """Read inference allowances, unresolved holds and charges. No billing changes."""
-    return args.select([allowance(b) for b in await op.request("inference/budgets")])
+    """Read shared inference budgets and the workspace monthly cap. No billing changes."""
+    page = args.select([allowance(b) for b in await op.request("inference/budgets")])
+    monthly = await op.request("workspace-budget")
+    keys = "limit_usd available_usd held_usd recorded_usd over_limit_usd status"
+    page["workspace"] = {
+        **fields(
+            monthly,
+            keys + " revision period_start next_reset storage_reserve_usd "
+            "archive_usd_per_gib_month archive_reserve_usd archive_bytes archive_pending_bytes "
+            "verified_archives pending_archives archive_accounting_unavailable "
+            "active_compute_held_usd finished_compute_held_usd",
+        ),
+        "projects": [
+            fields(p, "project archive_bytes archive_reserve_usd " + keys)
+            for p in monthly["projects"][:32]
+        ],
+    }
+    if "compute_profile" in monthly:
+        page["workspace"]["compute_profile"] = fields(
+            monthly["compute_profile"],
+            "name project limit_usd available_usd recorded_charges_usd held_usd finished_held_usd",
+        )
+    if "project_usage" in monthly:
+        projects = args.select(monthly["project_usage"])
+        for i, item in enumerate(projects["items"]):
+            projects["items"][i] = {
+                **fields(
+                    item,
+                    "project held_usd recorded_usd archive_bytes archive_reserve_usd "
+                    "active_compute_held_usd finished_compute_held_usd",
+                ),
+                "usage": {
+                    kind: fields(item["usage"][kind], "held_usd recorded_usd")
+                    for kind in ("training", "serving", "evaluation", "inference")
+                    if kind in item["usage"]
+                },
+            }
+        page["workspace"]["project_usage"] = projects
+    return page
 
 
 async def contract(op, args, ids, sent=0):
@@ -137,6 +174,12 @@ async def contract(op, args, ids, sent=0):
     reserve = money(budget["config"]["reserve_per_request_usd"])
     if reserve <= 0 or reserve * remaining > money(budget["available_usd"]):
         raise Problem("The shared inference allowance cannot cover this request.")
+    if entry.get("funding_limit") == "unavailable":
+        raise Problem("Monthly budget usage is unavailable. Review Budgets in Studio.")
+    if "monthly_available_usd" in entry and reserve * remaining > money(
+        entry["monthly_available_usd"]
+    ):
+        raise Problem("The monthly budget cannot cover this request. Review Budgets in Studio.")
     delivery = "sequential" if width == 1 else "packed"
     if groups:
         delivery = "auto"
@@ -283,17 +326,22 @@ async def endpoint_readiness(op, args):
     cfg = entry["config"]
     if cfg["name"] != args.model:
         raise Problem("Unexpected endpoint preflight.")
-    if not cfg.get("aws"):
-        budget = entry.get("budget") or {}
-        configured = entry["credential_configured"] is True
-        funded = budget.get("can_dispatch") is True
-        ready = (
-            entry["enabled"] is True
-            and configured
-            and funded
-            and entry["requests_remaining"] > 0
-            and entry["pending"] < cfg["limits"]["max_concurrency"]
+    budget = entry.get("budget") or {}
+    funded = budget.get("can_dispatch") is True and entry.get("funded_requests") != 0
+    # Older operators report the monthly balance only on endpoint detail.
+    if funded and "monthly_available_usd" in entry:
+        funded = money(entry["monthly_available_usd"]) >= money(
+            budget["config"]["reserve_per_request_usd"]
         )
+    capacity = fields(entry, "funded_requests funding_limit monthly_available_usd")
+    ready = (
+        entry["enabled"] is True
+        and funded
+        and entry["requests_remaining"] > 0
+        and entry["pending"] < cfg["limits"]["max_concurrency"]
+    )
+    if not cfg.get("aws"):
+        configured = entry["credential_configured"] is True
         return {
             "endpoint": args.model,
             "check": "configuration_only",
@@ -301,16 +349,18 @@ async def endpoint_readiness(op, args):
             "credential_configured": configured,
             "funded": funded,
             "model_requests_made": 0,
-            "ready_for_smoke_test": ready,
+            "ready_for_smoke_test": ready and configured,
+            **capacity,
         }
     info = await op.request(f"inference/endpoints/{args.model}/readiness", {})
     if info["endpoint"] != args.model or info["model_requests_made"] != 0:
         raise Problem("Unexpected endpoint preflight.")
     return {
         "check": "aws_preflight",
-        **fields(
-            info, "endpoint checked_at state region model model_requests_made ready_for_smoke_test"
-        ),
+        **fields(info, "endpoint checked_at state region model model_requests_made"),
+        **capacity,
+        "funded": funded,
+        "ready_for_smoke_test": ready and info["ready_for_smoke_test"] is True,
         **{
             k: fields(info.get(k) or {}, "status private code")
             for k in ("identity", "model_access", "route")

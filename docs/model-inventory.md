@@ -1,8 +1,10 @@
 # Saved models
 
 Studio **Models** lists exported models, their measured evaluation results and
-current inference eligibility. Search covers all saved exports by name, base
-model or run ID; **Load more** reads older pages. **Model files** verifies the
+current inference eligibility. Search by name, base model, run ID, dataset name or ID, or part
+of the artifact or weight digest. Open **Filters** to narrow the full list by
+exact base model, model type, training method and evaluation result. Use
+**Load more** to read older matches and **Clear search and filters** to reset. **Model files** verifies the
 export and offers merged weights, the LoRA adapter and their manifest. Large
 files use a download command so the browser does not buffer them in memory.
 
@@ -12,6 +14,65 @@ manifests, approved payloads and durable database must remain mounted and
 readable. Saved compute configuration is checked against the original record;
 it is never activated to read a model. Storage can continue to incur charges
 after compute stops.
+
+## Train again from a saved model
+
+In **Models**, open a stopped SFT run that passed its evaluation, choose
+**Start from weights**, and set the number of new steps. Review the dataset,
+held-out cases, GPU and maximum hold. **Start new run** creates an independent
+LoRA run with a fresh optimizer at step zero. The previous export stays intact.
+The run evaluates and stops. Open **Models** to compare results or review a
+separate serving session. A training interruption requires a complete training
+checkpoint to resume its step and optimizer.
+
+For the operator API, send this shape to `POST /v1/managed-runs/prepare`.
+Substitute the saved run ID and its original dataset ID.
+
+```json
+{
+  "name": "second-pass",
+  "dataset": "<original dataset ID>",
+  "method": "sft",
+  "start_from": "<saved training run ID>",
+  "max_steps": 32,
+  "serving_requests": 0
+}
+```
+
+Inspect `request.weights_from` and `workflow.limits_usd`. Preparation reserves
+nothing. After approval, post the returned `request` unchanged to
+`/v1/managed-runs` with `X-Faraday-Profile-SHA256` from `profile_sha256` and
+`X-Faraday-Workflow-SHA256` from `workflow.version_sha256`. Retry the same
+request ID if submission is uncertain. Changing inputs requires a new review.
+
+This path requires managed SageMaker, the approved catalog model, the original
+source and evaluation, current permission and the retained merged export.
+Faraday verifies the merged files before starting compute. It never substitutes
+the catalog weights, trains on the test split or loads private optimizer files.
+
+## Estimate archive storage
+
+To reserve funds for model archives automatically, set a rate in
+[Budgets](workspace-budgets.md#reserve-space-for-model-archives). Changing the
+estimate in Models leaves the saved budget unchanged.
+
+In **Models → Archive storage**, enter your rate in USD per GiB-month. Studio
+shows the monthly estimate for each recorded serving archive and groups the
+loaded results by project. Clear filters and load all pages to include all
+visible exports. A trial rate stays in the browser and never changes a budget.
+
+The API, CLI and MCP inventory use the original run's publication receipt.
+Serving sessions add no extra copies to this report. The optional `storage`
+field includes `project` and `archive_bytes`. Set
+`FARADAY_ARCHIVE_USD_PER_GIB_MONTH` on the operator to supply a default and
+include `usd_per_gib_month` and `estimated_monthly_usd` as decimal strings.
+The estimate equals the recorded byte count divided by 1,073,741,824 times
+the rate. Without a rate, only the size and project are reported.
+
+An inaccessible source or missing or inconsistent receipt leaves storage
+unknown. The report never polls S3 and cannot confirm current retention,
+removal or actual billing. Private optimizer state, other file copies, requests,
+transfers and GPU charges are outside this estimate.
 
 ## API and operator CLI
 
@@ -30,7 +91,26 @@ faraday managed models --query invoice --limit 50
 faraday managed model "$RUN_ID"
 ```
 
-Pass the returned `next_cursor` as `before` to continue the same query. A page
+For example, to find a language model that passed evaluation after SFT, send
+`GET /v1/trained-models?query=invoice&kind=causal-lm&method=sft&evaluation=passed`.
+On the operator host run
+`faraday managed models --query invoice --kind causal-lm --method sft --evaluation passed`.
+From MCP use `list_models` with the same fields.
+
+| Exact filter | Values |
+| --- | --- |
+| `base_model` | Registered model name |
+| `kind` | `causal-lm`, `reward-model` |
+| `method` | `sft`, `sft_env`, `dpo`, `reward`, `grpo`, `grpo_env` |
+| `evaluation` | `passed`, `failed`, `unscored` |
+
+A recorded true or false gate determines passed or failed. Unscored means no
+boolean gate was recorded. These results describe the original evaluation.
+Current access, capacity and serving status are checked separately. Results
+include exported models only. Private optimizer state stays out of this list.
+
+The response echoes `query` and `filters`. Pass the returned `next_cursor` as
+`before` and keep all filters and search terms unchanged for each page. A page
 can include `errors`; these records are not silently treated as missing, and
 the cursor advances past them. `checked_at` is the status snapshot time.
 
@@ -44,6 +124,85 @@ blocks remaining bytes; bytes already downloaded cannot be recalled.
 
 The manifest covers weights for inference or starting another training run.
 It does not contain resumable optimizer state.
+
+## Compare two saved language models
+
+Choose **Models → Compare** or open a saved model and select **Compare**.
+Select a baseline and a candidate. Studio reads existing evaluations without
+starting a session or using the compute budget. You can also use the workspace
+MCP tool `compare_models` with `baseline` and `candidate` set to training run IDs.
+
+```sh
+curl --fail --header "Authorization: Bearer $FARADAY_API_TOKEN" \
+  "$FARADAY_URL/v1/trained-models/$BASELINE/compare/$CANDIDATE"
+faraday managed compare-models "$BASELINE" "$CANDIDATE"
+```
+
+The default is the original evaluations. **Use latest rechecks**, `?latest=true`,
+`--latest` or MCP `latest=true` select each model’s most recently admitted
+inference session with a recorded evaluation, including a failed evaluation.
+A model with no recheck keeps its original result. Use the run links to see
+which evaluation was selected. Neither selection changes a saved score.
+
+The change column shows candidate minus baseline. Accuracy uses percentage
+points. The API returns `difference: null` and explains why in `reasons` unless
+the models have distinct weights, matching test file digests, sample counts,
+evaluation settings and grader versions, and verified evaluation receipts.
+The worker image, precision, attention mode, generation limits and batching
+come from the recorded launch. Missing worker evidence prevents ranking.
+Older runs can show totals without enough evidence to rank them. These
+managed reports retain aggregates only. They contain no case answers.
+
+P50 and P95 measure latency per case for text evaluations and per model
+request for Harbor. Estimated cost per correct task uses the recorded serving
+rate and timed evaluation window, including failed work. It excludes startup,
+idle time and training. Cost is unavailable without a measured window, a rate
+or a correct answer. A dash marks unavailable values.
+
+When a grader or receipt is missing, check the latest rechecks first. For
+eligible models, **Review evaluation** quotes a single checkpoint on the
+same test cases. The GPU stops after grading and accepts no customer traffic.
+Check the selected model and maximum hold before starting. After both checks
+finish, choose **Use latest rechecks**. Earlier operators without evaluation-only
+support show **Review cost** for a full inference session instead. If a session
+already exists, **View session** takes you there. A comparison
+cannot override a failed gate or restore withdrawn source access.
+
+## Check what training changed
+
+Choose **Models → Compare → Original base** and select a checkpoint. Studio
+uses the newest recorded evaluation of the original base for this training run.
+It selects the latest graded checkpoint by default. Switch to **Original
+checkpoint score** to see the score from training. A missing base score stays
+empty until an evaluation finishes. Reading results never starts a worker.
+
+```sh
+curl --fail --header "Authorization: Bearer $FARADAY_API_TOKEN" \
+  "$FARADAY_URL/v1/trained-models/$RUN/compare/base?latest=true"
+faraday managed compare-base "$RUN" --latest
+```
+
+The API, CLI and MCP default to the original checkpoint score. Use
+`latest=true` or `--latest` for a recheck. A base evaluation has its own run
+ID and cannot be downloaded or served as a trained export. A failed evaluation
+remains visible. Comparisons use the same evidence requirements as two saved
+models. The result is specific to this test set. Repeatedly selecting a model
+on these scores makes the set unsuitable for an independent final estimate.
+
+To fill a gap, open **Review base check** or **Review checkpoint recheck**.
+Review the exact maximum hold for that one check before selecting **Start
+evaluation**. The check uses the original held-out file and current grader.
+It stops after grading and accepts no customer requests. Opening an active
+run avoids duplicating work. Older checkpoints without a recorded grader
+may need both checks. Each one requires separate approval.
+
+The API uses `GET /v1/managed-runs/{id}/recheck?target=base&serving_seconds=900`.
+Use `target=checkpoint` for the saved weights. After approval, POST to the
+same path with a fresh UUID in `id` and the quoted `target`, `serving_seconds`,
+`quote_sha256` and `max_serving_usd`. Keep the UUID and body on a lost response.
+Read the child run to track the check and the original training ID to compare.
+The source must remain approved and the original training run must have stopped
+after a passing evaluation. See [worker setup](managed-aws.md#evaluate-the-original-base).
 
 ## Inference is separate
 

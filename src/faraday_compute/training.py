@@ -31,8 +31,8 @@ from .workflow_training import (
 )
 
 
-def train(config: dict) -> dict:
-    require_local_compute()
+def verify_training_inputs(config: dict, *, recovery=None):
+    """Validate the run binding and base snapshot without loading an ML runtime."""
     if config.get("method") not in ("sft", "sft_env", "dpo", "reward", "grpo", "grpo_env"):
         raise ValueError("Training method must be sft, sft_env, dpo, reward, grpo or grpo_env")
     recipe = config.get("order_balance")
@@ -48,12 +48,43 @@ def train(config: dict) -> dict:
             raise ValueError(
                 "Training configuration does not match its authorized artifact binding"
             )
+    if recovery is not None:
+        from .training_recovery import validate
+
+        validate(recovery, binding, Path(config["output_path"]))
     # Verify pinned inputs before importing the training runtime or allocating model memory.
     model_snapshot = (
         inspect_model(Path(config["base_model_path"]), config["base_model_sha256"])
         if config.get("base_model_sha256")
         else None
     )
+    return binding, model_snapshot
+
+
+def _save_adapter(model, directory: Path) -> None:
+    """Keep the base digest in the manifest and worker paths out of the export."""
+    from huggingface_hub import ModelCard
+
+    # PEFT may consult the original base when deciding which embeddings to save.
+    # Clean only the final export, before hashing it. Keep recovery state intact.
+    model.save_pretrained(directory, safe_serialization=True)
+    config = directory / "adapter_config.json"
+    metadata = json.loads(config.read_text(encoding="utf-8"))
+    metadata["base_model_name_or_path"] = None
+    config.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    card_path = directory / "README.md"
+    if card_path.exists():
+        card = ModelCard.load(card_path)
+        card.data.pop("base_model", None)
+        # PEFT also embeds the path in a base_model:adapter:... tag.
+        card.data.tags = [t for t in card.data.tags or [] if not t.startswith("base_model:")]
+        card.save(card_path)
+
+
+def train(config: dict, *, recovery=None) -> dict:
+    require_local_compute()
+    binding, model_snapshot = verify_training_inputs(config, recovery=recovery)
+    recipe = config.get("order_balance")
     for key, value in {
         "HF_HUB_OFFLINE": "1",
         "HF_DATASETS_OFFLINE": "1",
@@ -138,6 +169,10 @@ def train(config: dict) -> dict:
         if tokenizer.eos_token is None:
             raise ValueError("Tokenizer requires a padding or EOS token")
         tokenizer.pad_token = tokenizer.eos_token
+    if method == "dpo":
+        from .text_training import preference_rows
+
+        rows = preference_rows(tokenizer, rows, config["max_length"], config.get("enable_thinking"))
     if method == "grpo":
         if any(
             len(tokenizer(row["prompt"])["input_ids"]) + completion_limit > config["max_length"]
@@ -243,6 +278,15 @@ def train(config: dict) -> dict:
         bf16=torch.cuda.is_available() and torch.cuda.is_bf16_supported(),
         use_cpu=not torch.cuda.is_available(),
     )
+    if recovery is not None:
+        recovery.directory.mkdir(mode=0o700, exist_ok=False)
+        common.update(
+            output_dir=str(recovery.directory),
+            save_strategy="steps",
+            save_steps=recovery.every_steps,
+            save_total_limit=2,
+            save_only_model=False,
+        )
     adapter = LoraConfig(
         r=config["lora_rank"],
         lora_alpha=config["lora_rank"] * 2,
@@ -359,7 +403,12 @@ def train(config: dict) -> dict:
         )
     if not managed_workflow:
         trainer.add_callback(trainer_callback(MetricsWriter(output, config, binding)))
-        result = trainer.train()
+        if recovery is not None:
+            from .training_recovery import train_with_recovery
+
+            result = train_with_recovery(trainer, binding, recovery)
+        else:
+            result = trainer.train()
     if result.global_step < 1 or not math.isfinite(result.training_loss):
         raise ValueError("Training produced no valid optimization result; no model exported")
     if method == "grpo_env" and not managed_workflow and trainer.chat_template is not None:
@@ -426,7 +475,7 @@ def train(config: dict) -> dict:
                 "Workflow RL produced no within-task reward contrast; no model exported. "
                 "Read training-report.json, check the baseline and try workflow SFT first."
             )
-    trainer.model.save_pretrained(output / "adapter", safe_serialization=True)
+    _save_adapter(trainer.model, output / "adapter")
     merged = trainer.model.merge_and_unload()
     merged.save_pretrained(output / "merged", safe_serialization=True)
     tokenizer.save_pretrained(output / "merged")

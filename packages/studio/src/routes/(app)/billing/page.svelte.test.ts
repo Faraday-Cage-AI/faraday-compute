@@ -1,0 +1,471 @@
+import { beforeEach, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { tick } from "svelte";
+import { render } from "vitest-browser-svelte";
+import {
+    companySession,
+    connectHarness,
+    createHarness,
+    deferred,
+    response,
+    until,
+} from "#lib/test/studio-harness.ts";
+import { studioContext } from "#lib/state/context.ts";
+import Page from "./+page.svelte";
+
+const noLimit = {
+    revision: 0,
+    period_start: "2026-11-01",
+    next_reset: "2026-12-01",
+    reset_day: 1,
+    recorded_usd: "2",
+    held_usd: "1",
+    storage_reserve_usd: "0",
+    usage: {},
+    projects: [],
+};
+function view(path: string, summary: object) {
+    return response(
+        200,
+        path.endsWith("/contact")
+            ? contact
+            : path.endsWith("/workspace-budget")
+              ? noLimit
+              : summary,
+    );
+}
+const safe = "https://billing.stripe.com/p/session/test_example";
+const contact = {
+    member: null,
+    admins: { m: "team@example.org" },
+    revision: 1,
+};
+const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+
+beforeEach(async () => {
+    await page.viewport(1280, 820);
+});
+
+function show(
+    role: "admin" | "operator" | "viewer" = "admin",
+    summary: object = { state: "unlinked" },
+    company = true,
+) {
+    const h = connectHarness(createHarness(), { workspace_role: role });
+    h.studio.page = "billing";
+    if (company) {
+        h.studio.token = "";
+        h.studio.session = companySession();
+    }
+    h.route = async (path) => view(path, summary);
+    const screen = render(Page, { context: studioContext(h.studio) });
+    return Object.assign(h, { screen });
+}
+
+it("saves the selected admin while payments are off, with no portal request", async () => {
+    const h = show("admin", { state: "disabled" });
+    await expect.element(page.getByText(/Online billing is off/)).toBeVisible();
+    await expect
+        .element(page.getByRole("link", { name: "View budgets" }))
+        .toHaveAttribute("href", "/studio/budgets");
+    const select = page.getByRole("combobox", { name: "Billing contact" });
+    await select.selectOptions("m");
+    h.route = async () =>
+        response(200, { ...contact, member: "m", revision: 2 });
+    await button("Save contact").click();
+    await expect.element(button("Save contact")).toBeDisabled();
+    const writes = h.calls.filter((c) => c.options.method === "POST");
+    expect(writes).toHaveLength(1);
+    expect(writes[0].path).toBe("/v1/billing/contact");
+    expect(JSON.parse(String(writes[0].options.body))).toEqual({
+        member: "m",
+        expected_revision: 1,
+    });
+    expect(h.assigned).toEqual([]);
+});
+
+it("shows amounts, credit, authorizations and refunds separately on a phone", async () => {
+    await page.viewport(375, 812);
+    const row = { created: 1730000000, currency: "usd" };
+    show("admin", {
+        state: "linked",
+        has_contact: true,
+        has_payment_method: true,
+        credits: { jpy: 2500 },
+        invoices: [
+            {
+                ...row,
+                number: "FC-001",
+                status: "open",
+                total: 1299,
+                amount_remaining: 500,
+            },
+        ],
+        payments: [
+            {
+                ...row,
+                amount_received: 1299,
+                amount_refunded: 199,
+                status: "succeeded",
+            },
+            { ...row, amount_capturable: 3900, status: "requires_capture" },
+        ],
+    });
+    for (const text of [
+        "¥2,500",
+        "$5.00 due",
+        "$12.99 collected",
+        "$1.99 refunded",
+        "$39.00 on hold",
+        "Stripe test mode",
+    ]) {
+        await expect
+            .element(page.getByText(text, { exact: true }))
+            .toBeVisible();
+    }
+    await expect.element(button("Replace payment method")).toBeVisible();
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(375);
+});
+
+it("requests a new server-bound portal only on a click", async () => {
+    const h = show();
+    await expect.element(button("Add payment method")).toBeVisible();
+    expect(h.calls.every((c) => !c.options.method)).toBe(true);
+    const pending = deferred<Response>();
+    h.route = () => pending.wait();
+    await button("Add payment method").click();
+    await expect.element(button("Opening Stripe…")).toBeDisabled();
+    await expect.element(button("Set up invoice details")).toBeDisabled();
+    const post = h.calls.at(-1)!;
+    expect(post.path).toBe("/v1/billing/portal");
+    expect(post.options.method).toBe("POST");
+    expect(JSON.parse(String(post.options.body))).toEqual({
+        action: "payment_method",
+    });
+    pending.resolve(response(200, { url: safe }));
+    await until(() => h.assigned.length === 1);
+    expect(h.assigned).toEqual([safe]);
+});
+
+it("ignores a late portal and refreshes both cards after switching workspaces", async () => {
+    const h = show();
+    await expect.element(button("Set up invoice details")).toBeVisible();
+    const pending = deferred<Response>();
+    h.route = () => pending.wait();
+    await button("Set up invoice details").click();
+    await until(() => pending.requested);
+    h.route = async (path) => view(path, { state: "disabled" });
+    h.studio.workspaceId = "ws-abcdabcdabcdabcd";
+    h.studio.epoch++;
+    await tick();
+    pending.resolve(response(200, { url: safe }));
+    await expect.element(page.getByText(/Online billing is off/)).toBeVisible();
+    expect(
+        h.calls
+            .slice(-3)
+            .map((c) => c.path)
+            .sort(),
+    ).toEqual(
+        ["billing", "billing/contact", "workspace-budget"].map(
+            (path) => "/w/ws-abcdabcdabcdabcd/v1/" + path,
+        ),
+    );
+    expect(h.assigned).toEqual([]);
+});
+
+it("rejects an untrusted payment URL and can refresh after a failed launch", async () => {
+    const h = show();
+    await expect.element(button("Add payment method")).toBeVisible();
+    h.route = async () =>
+        response(200, {
+            url: "https://billing.stripe.com.evil.invalid/p/session/test",
+        });
+    await button("Add payment method").click();
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("Couldn’t open Stripe");
+    expect(h.assigned).toEqual([]);
+    h.route = async (path) => view(path, { state: "unlinked" });
+    await button("Refresh").click();
+    await expect.element(button("Add payment method")).toBeVisible();
+});
+
+for (const role of ["viewer", "operator", "admin"] as const) {
+    it(
+        "makes no billing requests for " +
+            (role === "admin" ? "machine tokens" : role),
+        async () => {
+            const h = show(role, {}, role !== "admin");
+            await tick();
+            expect(h.calls).toHaveLength(0);
+            await expect
+                .element(button("Add payment method"))
+                .not.toBeInTheDocument();
+        },
+    );
+}
+
+const watching = {
+    state: "linked",
+    event_revision: 0,
+    has_payment_method: true,
+    has_contact: true,
+    credits: {},
+    invoices: [],
+    payments: [],
+    more_invoices: false,
+    more_payments: false,
+};
+
+it("refreshes from the provider only when the local billing revision changes", async () => {
+    const h = show("admin", watching);
+    await expect.element(button("Replace payment method")).toBeVisible();
+    const initial = h.calls.length;
+    const pending = deferred<Response>();
+    h.route = () => pending.wait();
+    document.dispatchEvent(new Event("visibilitychange"));
+    await until(() => pending.requested);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(h.calls).toHaveLength(initial + 1);
+    expect(h.calls.at(-1)?.path).toBe("/v1/billing/revision");
+    pending.resolve(response(200, { revision: 0 }));
+    await tick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.calls).toHaveLength(initial + 1);
+    h.route = async (path) =>
+        response(
+            200,
+            path.endsWith("/revision")
+                ? { revision: 2 }
+                : { ...watching, event_revision: 2, credits: { usd: 25 } },
+        );
+    document.dispatchEvent(new Event("visibilitychange"));
+    await expect
+        .element(page.getByText("$0.25", { exact: true }))
+        .toBeVisible();
+    expect(h.calls.slice(initial).map((c) => c.path)).toEqual([
+        "/v1/billing/revision",
+        "/v1/billing/revision",
+        "/v1/billing",
+    ]);
+    expect(h.calls.every((c) => !c.options.method)).toBe(true);
+});
+
+it("discards an old event check when a different account is opened", async () => {
+    const h = show("admin", watching);
+    await expect.element(button("Replace payment method")).toBeVisible();
+    const pending = deferred<Response>();
+    h.route = () => pending.wait();
+    document.dispatchEvent(new Event("visibilitychange"));
+    await until(() => pending.requested);
+    h.route = async (path) => view(path, { state: "disabled" });
+    h.studio.workspaceId = "ws-abcdabcdabcdabcd";
+    h.studio.epoch++;
+    await expect.element(page.getByText(/Online billing is off/)).toBeVisible();
+    const count = h.calls.length;
+    pending.resolve(response(200, { revision: 2 }));
+    await tick();
+    document.dispatchEvent(new Event("visibilitychange"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.calls).toHaveLength(count);
+});
+
+it("clears a prior account summary if the billing check fails", async () => {
+    const h = show("admin", watching);
+    await expect.element(button("Replace payment method")).toBeVisible();
+    h.route = async () => response(403, { detail: "forbidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await expect
+        .element(page.getByText(/Couldn’t check billing updates/))
+        .toBeVisible();
+    await expect
+        .element(button("Replace payment method"))
+        .not.toBeInTheDocument();
+});
+
+it("checks every 20 seconds only while the billing page is visible and mounted", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    try {
+        const h = show("admin", watching);
+        // Vitest's locator retries advance the fake clock. Let the initial
+        // fetch settle without consuming any of the first polling period.
+        await until(() =>
+            document.body.innerText.includes("Replace payment method"),
+        );
+        h.route = async () => response(200, { revision: 0 });
+        const checks = () =>
+            h.calls.filter((c) => c.path === "/v1/billing/revision").length;
+        await vi.advanceTimersByTimeAsync(19999);
+        expect(checks()).toBe(0);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(checks()).toBe(1);
+        hidden.mockReturnValue(true);
+        document.dispatchEvent(new Event("visibilitychange"));
+        await vi.advanceTimersByTimeAsync(60000);
+        expect(checks()).toBe(1);
+        hidden.mockReturnValue(false);
+        await vi.advanceTimersByTimeAsync(20000);
+        expect(checks()).toBe(2);
+        const screen = await h.screen;
+        await screen.unmount();
+        document.dispatchEvent(new Event("visibilitychange"));
+        await vi.advanceTimersByTimeAsync(40000);
+        expect(checks()).toBe(2);
+    } finally {
+        hidden.mockRestore();
+        vi.useRealTimers();
+    }
+});
+
+const documents = {
+    ...watching,
+    invoices: [
+        {
+            document: "a".repeat(64),
+            currency: "usd",
+            total: 2000,
+            status: "paid",
+            number: "FC-27",
+            created: 1730000000,
+        },
+    ],
+    payments: [
+        {
+            document: "b".repeat(64),
+            currency: "usd",
+            amount_received: 2000,
+            amount_refunded: 300,
+            status: "succeeded",
+            created: 1730000000,
+        },
+    ],
+};
+const pdf = "https://pay.stripe.com/invoice/acct_test/test_example/pdf?s=ap";
+const receipt = "https://pay.stripe.com/receipts/payment/test_example";
+
+it("opens only the chosen document after an explicit request", async () => {
+    await page.viewport(375, 812);
+    const h = show("admin", documents);
+    const invoice = button("Invoice PDF for FC-27");
+    const payment = page.getByRole("button", { name: /^Receipt for/ });
+    await expect.element(payment).toBeVisible();
+    expect(h.calls.every((c) => !c.options.method)).toBe(true);
+    expect(document.querySelector("a[href*='stripe.com']")).toBeNull();
+    const pending = deferred<Response>();
+    h.route = () => pending.wait();
+    await invoice.click();
+    await expect.element(payment).toBeDisabled();
+    pending.resolve(response(200, { url: pdf }));
+    await until(() => h.assigned.length === 1);
+    h.route = async () => response(200, { url: receipt });
+    await payment.click();
+    await until(() => h.assigned.length === 2);
+    expect(h.assigned).toEqual([pdf, receipt]);
+    const requests = h.calls.filter((c) => c.options.method === "POST");
+    expect(requests.map((c) => c.path)).toEqual([
+        "/v1/billing/document",
+        "/v1/billing/document",
+    ]);
+    expect(requests.map((c) => JSON.parse(String(c.options.body)))).toEqual([
+        { kind: "invoice", reference: "a".repeat(64) },
+        { kind: "receipt", reference: "b".repeat(64) },
+    ]);
+});
+
+it("discards a late receipt after workspace access changes", async () => {
+    const h = show("admin", documents);
+    const payment = page.getByRole("button", { name: /^Receipt for/ });
+    await expect.element(payment).toBeVisible();
+    const pending = deferred<Response>();
+    h.route = () => pending.wait();
+    await payment.click();
+    await until(() => pending.requested);
+    h.studio.workspace!.workspace_role = "operator";
+    await tick();
+    pending.resolve(response(200, { url: receipt }));
+    await expect.element(page.getByText(/Ask a workspace admin/)).toBeVisible();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.assigned).toEqual([]);
+});
+
+it("does not follow a mismatched receipt and clears the old financial rows", async () => {
+    const h = show("admin", documents);
+    const invoice = button("Invoice PDF for FC-27");
+    await expect.element(invoice).toBeVisible();
+    h.route = async () => response(200, { url: receipt });
+    await invoice.click();
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("Couldn’t open this document");
+    await expect.element(invoice).not.toBeInTheDocument();
+    expect(h.assigned).toEqual([]);
+});
+
+it("saves a workspace and project limit on Billing without enrolling or creating an invoice", async () => {
+    await page.viewport(375, 812);
+    const h = show("admin", { state: "disabled" });
+    await button("Set monthly budget").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabelText("Monthly limit (USD)").fill("12");
+    await button("Add project").click();
+    await dialog.getByLabelText("Project name 1").fill("lab");
+    await dialog.getByLabelText("Project limit in USD 1").fill("4");
+    expect(h.studio.polls.has("budget.summary")).toBe(false);
+    const projects = [{ project: "lab", limit_usd: "4" }];
+    const saved = {
+        ...noLimit,
+        revision: 1,
+        limit_usd: "12",
+        available_usd: "9",
+        status: "ok",
+        projects: [{ ...projects[0], status: "near", available_usd: "0.25" }],
+    };
+    h.route = async () => response(200, saved);
+    await button("Save budget").click();
+    await expect.element(page.getByText("$9.00 left of $12.00")).toBeVisible();
+    await expect.element(page.getByText(/1 project limit/)).toBeVisible();
+    await expect.element(button("Edit budget")).toBeEnabled();
+    expect(h.studio.workspace?.budget_alert?.project).toBe("lab");
+    const writes = h.calls.filter((c) => c.options.method === "POST");
+    expect(writes.map((c) => c.path)).toEqual(["/v1/workspace-budget"]);
+    expect(JSON.parse(String(writes[0].options.body))).toEqual({
+        limit_usd: "12",
+        projects,
+        expected_revision: 0,
+        reset_day: 1,
+        storage_reserve_usd: "0",
+    });
+    expect(h.assigned).toHaveLength(0);
+    expect(h.studio.polls.has("budget.summary")).toBe(true);
+    h.route = async () => response(503, {});
+    expect(await h.tick()).toBe(6500); // Dismiss the save confirmation.
+    expect(await h.tick()).toBe(30000);
+    await expect.element(button("Edit budget")).toBeDisabled();
+    await expect
+        .element(page.getByText("$9.00 left of $12.00"))
+        .not.toBeInTheDocument();
+    h.route = async () => response(200, { ...saved, available_usd: "7" });
+    await button("Refresh budget").click();
+    await expect.element(page.getByText("$7.00 left of $12.00")).toBeVisible();
+    expect(h.calls.every((c) => !c.path.includes("history"))).toBe(true);
+});
+
+it("keeps the budget usable if Stripe is unavailable and drops a draft on demotion", async () => {
+    const h = show();
+    await expect.element(button("Set monthly budget")).toBeEnabled();
+    h.route = async (path) =>
+        path.endsWith("/workspace-budget")
+            ? response(200, noLimit)
+            : response(502, {});
+    await button("Refresh").click();
+    await expect.element(page.getByText(/Couldn’t load billing/)).toBeVisible();
+    await button("Set monthly budget").click();
+    await page.getByLabelText("Monthly limit (USD)").fill("12");
+    h.studio.workspace!.workspace_role = "operator";
+    await expect.element(button("Save budget")).not.toBeInTheDocument();
+    await expect.element(button("Set monthly budget")).not.toBeInTheDocument();
+    expect(h.calls.every((c) => !c.options.method)).toBe(true);
+    expect(h.studio.polls.has("budget.summary")).toBe(false);
+});

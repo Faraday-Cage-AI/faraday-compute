@@ -73,7 +73,7 @@ it("lists the work linked to the trace and opens each record", async () => {
         .toBeVisible();
     expect(h.studio.detail?.title).toBe("Where this trace is used");
 
-    await page.getByRole("button", { name: "1 export receipts" }).click();
+    await page.getByRole("button", { name: "1 export receipt" }).click();
     await expect
         .element(page.getByText("export-0001", { exact: true }))
         .toBeVisible();
@@ -179,4 +179,89 @@ it("withdrawing asks for a reason, sends the displayed digest and shows the trac
     expect(h.studio.notice.message).toBe(
         "Content withdrawn. New linked use is blocked; review existing work and copies.",
     );
+});
+
+it("opens the affected run and downloads only the matching inventory", async () => {
+    const report = impact({
+        decisions: [
+            {
+                actor: "reviewer",
+                at: "2026-12-03T10:00:00+00:00",
+                action: "approve",
+            },
+        ],
+        exports: [
+            {
+                id: "export-0001",
+                created_by: "builder",
+                created_at: "2026-12-03T10:00:00+00:00",
+            },
+        ],
+        managed_runs: [
+            {
+                id: "run-1",
+                name: "shipping",
+                submitted_by: "operator",
+                phase: "serving",
+                requires_review: true,
+                checkpoint_sha256: "a".repeat(64),
+                endpoint: "shipping-api",
+                endpoint_enabled: true,
+            },
+        ],
+        download_authorizations: [
+            {
+                id: "export-0001",
+                kind: "trace_exports",
+                filename: "traces-export-0001.zip",
+                actor: "test-downloader",
+                authorized_at: "2026-12-03T10:00:00+00:00",
+            },
+        ],
+    });
+    const h = show(() => report);
+    await expect.element(page.getByText("Runs to review (1)")).toBeVisible();
+    await expect
+        .element(page.getByText("shipping-api · Enabled"))
+        .toBeVisible();
+    await expect
+        .element(page.getByText("aaaaaaaaaaaa", { exact: true }))
+        .toBeVisible();
+    await page.getByRole("button", { name: "File authorizations (1)" }).click();
+    await expect.element(page.getByText(/test-downloader/)).toBeVisible();
+    await expect
+        .element(page.getByText("traces-export-0001.zip"))
+        .toBeVisible();
+    await page.getByRole("button", { name: "Download report" }).click();
+    expect(h.downloads).toHaveLength(1);
+    expect(h.downloads[0].filename).toBe("trace-use-trace-0001.json");
+    expect(JSON.parse(await h.downloads[0].blob.text())).toEqual(report);
+    await page.getByRole("button", { name: "Open run shipping" }).click();
+    expect(h.studio.detail?.key).toBe("managed-run:run-1");
+});
+
+it("never displays or downloads a different trace's inventory", async () => {
+    show(() =>
+        impact({ trace_id: "another", export_ids: ["private-receipt"] }),
+    );
+    await expect
+        .element(page.getByText(/Refresh to load the current report/))
+        .toBeVisible();
+    await expect
+        .element(page.getByRole("button", { name: "Download report" }))
+        .not.toBeInTheDocument();
+    await expect
+        .element(page.getByRole("button", { name: "Withdraw trace" }))
+        .toBeVisible();
+});
+
+it("keeps the same report usable when withdrawal is canceled", async () => {
+    const h = show();
+    await page.getByRole("button", { name: "Withdraw trace" }).click();
+    const form = page.getByRole("alertdialog");
+    await form.getByRole("button", { name: "Cancel" }).click();
+    await expect.element(form).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Download report" }).click();
+    expect(h.downloads).toHaveLength(1);
+    expect(h.calls.some((c) => c.path.endsWith("/revoke"))).toBe(false);
 });

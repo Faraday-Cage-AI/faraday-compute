@@ -16,7 +16,6 @@ from ..open_models import Results as OpenModelResults
 from ..open_models import Search as OpenModelSearch
 from ..record_practice import RecordPractice
 from ..source_data import encode
-from ..synthetic_examples import SyntheticExamples
 from ..trace_models import TraceExport
 from ..trace_redaction import redact
 from . import (
@@ -30,16 +29,21 @@ from . import (
     guide,
     improvement,
     inference,
+    intake,
     local_lora,
+    media,
     prompts,
+    regrade,
     revisions,
     serving,
     study,
     tables,
     training,
+    variants,
     workflows,
 )
 from .operator import Operator, Page, Problem, Start, Stop
+from .wording import SyntheticPreview
 
 
 async def find_open_models(op, args):
@@ -87,10 +91,14 @@ async def capabilities(op, args):
             "prepare": [
                 "preview_synthetic",
                 "preview_record_practice",
+                "inspect_data",
                 "preview_paste",
+                "preview_media",
                 "review_data",
                 "save_data",
                 "check_dataset",
+                "preview_training_variants",
+                "save_training_variants",
                 "train_cpu_trial",
                 "preview_cpu_revision",
                 "save_cpu_revision",
@@ -127,6 +135,7 @@ async def capabilities(op, args):
                 "preview_improvement",
                 "start_improvement",
                 "improvement_status",
+                "inspect_improvement_case",
                 "preview_final_test",
                 "start_final_test",
                 "final_test_status",
@@ -141,6 +150,10 @@ async def capabilities(op, args):
             "serve": [
                 "list_models",
                 "model_status",
+                "compare_models",
+                "compare_base",
+                "quote_recheck",
+                "start_recheck",
                 "quote_serving",
                 "start_serving",
                 "training_status",
@@ -155,6 +168,8 @@ async def capabilities(op, args):
                 "inference_status",
             ],
             "evaluate": [
+                "preview_regrade",
+                "save_regrade",
                 "plan_benchmark",
                 "start_benchmark",
                 "benchmark_status",
@@ -166,7 +181,7 @@ async def capabilities(op, args):
             "browse": ["list_compute_targets", "workspace", "list_runs"],
         },
         "per_action_hold_usd": str(op.max_hold) if op.max_hold is not None else None,
-        "starts_enabled": op.max_hold is not None,
+        "starts_enabled": bool(op.max_hold),
         "scope": "Check workspace availability, permissions and quotas before starting.",
     }
 
@@ -212,6 +227,9 @@ READS = {
     "find_open_models": (OpenModelSearch, find_open_models),
     "list_models": (serving.Inventory, serving.list_models),
     "model_status": (training.Run, serving.model_status),
+    "compare_models": (serving.Compare, serving.compare_models),
+    "compare_base": (serving.Base, serving.compare_base),
+    "quote_recheck": (serving.Recheck, serving.quote_recheck),
     "training_metrics": (training.Run, serving.training_metrics),
     "quote_serving": (serving.Serving, serving.quote_serving),
     "list_budgets": (Page, inference.list_budgets),
@@ -223,16 +241,19 @@ READS = {
     "verify_environment": (workflows.Environment, workflows.verify_environment),
     "task_economics": (workflows.Economics, workflows.task_economics),
     "cost_plan": (training.Run, workflows.cost_plan),
-    "workspace": (Page, data.workspace),
-    "preview_synthetic": (SyntheticExamples, data.preview_synthetic),
+    "workspace": (data.WorkspacePage, data.workspace),
+    "preview_synthetic": (SyntheticPreview, data.preview_synthetic),
     "preview_record_practice": (RecordPractice, data.preview_record_practice),
-    "preview_paste": (data.Paste, data.preview_paste),
+    "inspect_data": (intake.Export, intake.inspect_data),
+    "preview_paste": (intake.Paste, data.preview_paste),
     "review_data": (data.Review, data.review_data),
     "check_dataset": (data.Dataset, data.check_dataset),
+    "preview_training_variants": (variants.Preview, variants.preview_training_variants),
     "preview_improvement_draft": (drafts.Preview, drafts.preview_improvement_draft),
-    "improvement_drafts": (Page, improvement.improvement_drafts),
+    "improvement_drafts": (improvement.DraftQuery, improvement.improvement_drafts),
     "preview_improvement": (improvement.Request, improvement.preview_improvement),
     "improvement_status": (improvement.Status, improvement.improvement_status),
+    "inspect_improvement_case": (improvement.Selection, improvement.inspect_improvement_case),
     "preview_checkpoint_prediction": (
         improvement.PredictionInputs,
         improvement.preview_checkpoint_prediction,
@@ -241,13 +262,17 @@ READS = {
     "final_test_status": (improvement.Status, improvement.final_test_status),
     "training_catalog": (Contract, training.training_catalog),
     "quote_training": (training.Training, training.quote_training),
-    "training_status": (training.Run, training.training_status),
+    "training_status": (training.RunStatus, training.training_status),
     "list_endpoints": (Page, benchmarks.list_endpoints),
+    "preview_regrade": (regrade.Preview, regrade.preview),
     "plan_benchmark": (benchmarks.Benchmark, benchmarks.plan_benchmark),
     "benchmark_status": (training.Run, benchmarks.benchmark_status),
     "compare_results": (benchmarks.Compare, benchmarks.compare_results),
     "list_runs": (benchmarks.History, benchmarks.list_runs),
 }
+if media.configured():
+    READS["preview_media"] = (media.Preview, media.preview_media)
+
 WRITES = {
     "start_local_lora": (Start, local_lora.start_local_lora),
     "stop_local_lora": (local_lora.StopTrial, local_lora.stop_local_lora),
@@ -262,8 +287,10 @@ WRITES = {
     "train_table_model": (tables.Table, tables.train_table_model),
     "build_trace_environment": (workflows.Build, workflows.build_trace_environment),
     "start_serving": (Start, serving.start_serving),
+    "start_recheck": (Start, serving.start_recheck),
     "start_inference": (Start, inference.start_inference),
     "save_data": (data.Save, data.save_data),
+    "save_training_variants": (variants.Approval, variants.save_training_variants),
     "train_cpu_trial": (data.CpuTrial, data.train_cpu_trial),
     "preview_cpu_revision": (revisions.Preview, revisions.preview_cpu_revision),
     "save_cpu_revision": (revisions.Approval, revisions.save_cpu_revision),
@@ -273,6 +300,7 @@ WRITES = {
     "predict_checkpoint": (improvement.PredictionApproval, improvement.predict_checkpoint),
     "start_final_test": (improvement.FinalApproval, improvement.start_final_test),
     "start_training": (Start, training.start_training),
+    "save_regrade": (regrade.Save, regrade.save),
     "start_benchmark": (Start, benchmarks.start_benchmark),
     "stop_training": (Stop, training.stop_training),
     "stop_benchmark": (Stop, benchmarks.stop_benchmark),
@@ -287,6 +315,7 @@ PRIVATE_TOOLS = frozenset(
         "next_step",
         "workspace",
         "preview_synthetic",
+        "inspect_data",
         "preview_paste",
         "review_data",
         "save_data",
@@ -326,6 +355,8 @@ LOCAL_TOOLS = frozenset(
 
 def exposed_tools(op):
     names = PRIVATE_TOOLS if op.private_studio else frozenset(TOOLS)
+    if not media.allowed(op):
+        names = names - {"preview_media"}
     return names - LOCAL_TOOLS if cloud_only() else names
 
 
@@ -336,6 +367,8 @@ def failure(message):
 
 
 async def call(op, name, arguments):
+    if name == "preview_media" and not media.allowed(op):
+        return failure("Unknown Faraday tool.")
     if name not in TOOLS or (op.private_studio and name not in PRIVATE_TOOLS):
         return failure("Unknown Faraday tool.")
     if name in LOCAL_TOOLS and cloud_only():
@@ -381,7 +414,7 @@ async def call(op, name, arguments):
     except (ValueError, csv.Error, RecursionError):
         message = (
             "Check the pasted records and mapping."
-            if name == "preview_paste"
+            if name in {"preview_paste", "inspect_data"}
             else ("Input or operator data failed validation. Check the contract in Studio.")
         )
     except Exception:
@@ -437,6 +470,13 @@ def create_server(op):
                 "Choose a target with list_compute_targets, then call next_step. "
                 if len(op.targets) > 1
                 else "Start with next_step. "
+            )
+            + "For approved sanitized exports, use inspect_data then preview_paste with "
+            "clean=true. Show excluded records and the suggested method. "
+            + (
+                ""
+                if op.private_studio
+                else "For eligible SFT datasets, offer preview_training_variants. "
             )
             + "Keep compute_target fixed throughout a workflow. "
             "Never supply credentials. Show the exact preview and get user approval before "

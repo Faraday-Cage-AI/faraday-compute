@@ -1,4 +1,5 @@
 import type { StatusTone } from "#lib/format/index.ts";
+import { recipeLabel } from "#lib/features/training/managed.ts";
 import type { ManagedCatalog } from "#lib/features/training/types.ts";
 import {
     canServeTrainedModel,
@@ -70,8 +71,8 @@ export function modelSessionStatus(
         return { label: "Access blocked", tone: "bad", detail: "" };
     if (modelSessionRank(model, now) === 0) {
         const detail: string[] = [];
-        if (Number.isInteger(s.requests_remaining))
-            detail.push(`${s.requests_remaining} left`);
+        const left = s.funded_requests ?? s.requests_remaining;
+        if (Number.isInteger(left)) detail.push(`${left} left`);
         const rate = warmCost(s);
         if (rate) detail.push(rate);
         if (
@@ -172,7 +173,9 @@ const methodLabels: Readonly<Record<string, string>> = {
 /** The training method as the model list shows it. */
 export function modelMethodLabel(model: Pick<TrainedModel, "method">): string {
     const method = model.method ?? "";
-    return Object.hasOwn(methodLabels, method) ? methodLabels[method] : method;
+    return Object.hasOwn(methodLabels, method)
+        ? methodLabels[method]
+        : recipeLabel(method);
 }
 
 /** "4 / 4 passed" with its tone, or why there is no evaluation. */
@@ -180,6 +183,8 @@ export function modelEvaluationLabel(
     model: Pick<TrainedModel, "evaluation" | "kind">,
 ): { label: string; tone: StatusTone | null } {
     const e = model.evaluation;
+    if (e && typeof e.gate_passed !== "boolean")
+        return { label: "Not scored", tone: null };
     if (e)
         return {
             label: `${e.passed} / ${e.total} passed`,

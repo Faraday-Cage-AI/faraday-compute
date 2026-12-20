@@ -53,20 +53,71 @@ def recommendations(routes, book):
         else:
             summary = (
                 f"{option['sku']} · {option['batching']} · {option['correct']}/{option['samples']} · "
-                f"${option['warm_usd_per_1k_correct']:.4f} warm · ${option['cold_usd_per_1k_correct']:.4f} cold"
+                f"${option['warm_usd_per_1k_correct']:.4f} warm · ${option['cold_usd_per_1k_correct']:.4f} with startup"
+            )
+        detail = ""
+        if option and (costs := option.get("costs")):
+            fields = [
+                ("Processing", "work_usd"),
+                ("Setup and teardown", "overhead_usd"),
+                ("Idle", "idle_usd"),
+                ("Billing minimum and rounding", "billing_floor_usd"),
+                ("One-time fees", "fixed_usd"),
+                ("Usage fees", "usage_usd"),
+            ]
+            breakdown = " · ".join(
+                f"{name} ${costs[key]:.6f}" for name, key in fields if costs[key]
+            )
+            detail = (
+                f"<details><summary>Estimated bill · ${option['total_usd']:.6f}</summary>"
+                f"<p>{costs['billable_seconds']:g} seconds billed · {breakdown}</p></details>"
             )
         label = "Review run" if row["workload"] in book.get("previewable", []) else "Details"
         button = action("preview_job", label, workload=row["workload"])
         lines.append(
-            f"<li><strong>{escape(row['label'])}</strong><span>{escape(summary)}</span>{button}</li>"
+            f"<li><strong>{escape(row['label'])}</strong><div><span>{escape(summary)}</span>{detail}</div>{button}</li>"
         )
     return f"""<h2>Lowest measured cost</h2>
-    <p>Inference shows GPU cost per 1,000 correct answers. Cold includes time outside the measured request windows. Training shows the full billed job.</p>
+    <p>Inference costs are per 1,000 correct answers. Training costs are per job. Expand the estimate to see what you pay for.</p>
     <ul>{"".join(lines)}</ul><details><summary>How Studio chooses</summary>
-    <p>Each workload keeps its model and traffic level. Studio checks accuracy, false releases and p95 latency before comparing cost. It uses the conservative end of repeated measurements and excludes results over seven days old. Each training recipe is separate. These synthetic tests exclude storage and network charges.</p></details>"""
+    <p>Studio compares the same workload and traffic level, checks accuracy, false releases and p95 latency, and excludes results over seven days old. Warm cost includes processing and usage fees. The full estimate includes startup, idle time, rounding and recorded fees. Unreported network and storage charges are excluded.</p></details>"""
 
 
-def cloud(actor, providers, history, routes, book):
+def warm_table(comparison):
+    if not comparison:
+        return ""
+    rows = []
+    for row in comparison["options"]:
+        rows.append(
+            f"""<li><strong>{escape(row["provider"])} · {escape(row["gpu"])}</strong>
+            <span>{row["correct"]}/96 correct · {row["p95_ms"]:.0f} ms p95</span>
+            <strong>${row["usd_per_1000_correct"]:.5f}</strong></li>"""
+        )
+    proof = comparison.get("allocation_loss")
+    status = ""
+    if proof:
+        order = " → ".join(
+            {"modal": "Modal", "aws": "AWS", "shadeform": "Shadeform"}[p]
+            for p in proof["removal_order"]
+        )
+        first, second = proof["interrupted_request_ms"]
+        status = f"""<h2>GPU failover test</h2>
+        <p>Removed in order · {order}. All three GPUs stopped.</p>
+        <p>Four clients · {proof["complete_batches"]:,} completed batches ·
+        {proof["rejected_after_last_removal"]} rejected after the last GPU stopped.</p>
+        <p>Interrupted requests finished in {first / 1000:.2f} s and {second / 1000:.2f} s.
+        Training resumed at steps 4 and 8 and finished step 12.</p>
+        <details><summary>Test scope</summary><p>Repeated synthetic orders ·
+        {proof["correct"]:,} correct decisions · {proof["false_releases"]:,} false releases.
+        One LoRA projection. Serving used the original adapter. Only the test resources
+        were removed.</p></details>"""
+    return f"""<h2>Warm inference on Qwen3 4B LoRA</h2>
+    <p>Cost per 1,000 correct answers, lowest first. Each GPU repeated the same 96 synthetic orders in batches of 16.</p>
+    <ul>{"".join(rows)}</ul><p>Includes the active GPU and controller. Excludes startup, standby, transfer and storage.
+    This completed test has no running replicas.</p>{status}"""
+
+
+def cloud(actor, providers, history, routes, book, warm=None):
     cards = []
     for key, display in [("aws", "AWS"), ("modal", "Modal"), ("shadeform", "Shadeform")]:
         row = providers[key]
@@ -99,6 +150,7 @@ def cloud(actor, providers, history, routes, book):
     <a class="button" href="/studio/training">Open Studio →</a></div>
     {job_panel(book)}
     <h2>Connections</h2><section class="grid">{"".join(cards)}</section>
+    {warm_table(warm)}
     {recommendations(routes, book)}
     <div class="line"><h2>Training</h2><a href="/reports/benchmark">Benchmark report ↗</a></div>
     <ul>{rows or "<li>No saved runs</li>"}</ul><footer><a href="/studio/data">Data</a> <a href="/studio/training">Training</a> <a href="/studio/evals">Evaluations</a></footer>""",
@@ -167,11 +219,18 @@ def job_line(row):
                 text += f" · ${attempt['compute_usd']:.4f} estimated"
             detail += "<li>" + escape(text) + "</li>"
         detail += "</ul>"
+    reservation = f"${row['hold_cents'] / 100:.2f} reserved"
+    if rec := row.get("reconciliation"):
+        reservation = (
+            f"${rec['metered_cents'] / 100:.2f} usage rounded up · "
+            f"${rec['buffer_cents'] / 100:.2f} contingency · "
+            f"original hold ${row['hold_cents'] / 100:.2f}"
+        )
     buttons = action("get_job", "Check status", **fields)
     if row["state"] not in ("stopped", "completed", "failed", "stopping"):
         buttons += action("stop_job", "Request stop", **fields)
     return f"""<li><div><strong>{escape(provider)} · {escape(row.get("selected_sku", sku))} · {status}</strong>{detail}
-    <br><span>{escape(profile)} · ${row["hold_cents"] / 100:.2f} reserved</span>
+    <br><span>{escape(profile)} · {escape(reservation)}</span>
     <br><code>{escape(row["job_id"])}</code></div>{buttons}</li>"""
 
 

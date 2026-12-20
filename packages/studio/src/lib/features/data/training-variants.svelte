@@ -6,7 +6,8 @@
     import RecordFields from "./record-fields.svelte";
     import type { DataArtifact } from "./types.ts";
 
-    type Recipe = "format-v1" | "reference-v1" | "boundary-v1";
+    type Recipe =
+        "format-v1" | "reference-v1" | "boundary-v1" | "reservation-v1";
     type Preview = {
         dataset: string;
         recipe: Recipe;
@@ -30,14 +31,12 @@
     };
     let {
         source,
-        initial,
         reviewer,
         disabled,
         reviewing = $bindable(),
         useDataset,
     }: {
         source: DataArtifact;
-        initial: Recipe;
         reviewer: string;
         disabled: boolean;
         reviewing: boolean;
@@ -94,19 +93,19 @@
         if (selected.has(id)) selected.delete(id);
         else if (selected.size < capacity) selected.add(id);
     }
-    async function review(next: Recipe) {
+    async function review(next: Recipe | "auto") {
         if (disabled || pending || !studio.requireConnection()) return;
         const epoch = studio.epoch,
             dataset = source.id;
         pending = reviewing = true;
-        recipe = next;
+        if (next !== "auto") recipe = next;
         preview = null;
         selected.clear();
         offset = 0;
         error = "";
         try {
             const result = await studio.post<Preview>(api + "/preview", {
-                recipe,
+                recipe: next,
                 ...(limit === undefined ? {} : { limit }),
             });
             if (
@@ -118,7 +117,13 @@
                 return;
             if (
                 result.dataset !== dataset ||
-                result.recipe !== recipe ||
+                (next !== "auto" && result.recipe !== next) ||
+                ![
+                    "reservation-v1",
+                    "boundary-v1",
+                    "reference-v1",
+                    "format-v1",
+                ].includes(result.recipe) ||
                 result.training_rows !== source.counts?.train ||
                 !Array.isArray(result.variants) ||
                 result.max_additions < 0 ||
@@ -127,6 +132,7 @@
             )
                 throw new Error("Check the source dataset and preview again.");
             showInput = false;
+            recipe = result.recipe;
             preview = result;
         } catch (e) {
             if (alive && epoch === studio.epoch)
@@ -213,8 +219,8 @@
                     </span>
                 </h3>{/if}
             <p class="mt-0.5 text-xs text-muted-foreground">
-                Create variations from training rows. Your original data and
-                tests stay unchanged.
+                Suggest cases from training rows. Development and test sets stay
+                fixed.
             </p>
         </div>
         {#if !reviewing}
@@ -239,7 +245,7 @@
                         (!Number.isInteger(limit) ||
                             limit < 1 ||
                             limit > 1000))}
-                onclick={() => review(initial)}
+                onclick={() => review("auto")}
             >
                 Preview examples
             </Button>
@@ -272,14 +278,19 @@
                     <option value="format-v1">Input format</option>
                     <option value="reference-v1">Reference numbers</option>
                     <option value="boundary-v1">Decision boundaries</option>
+                    <option value="reservation-v1">
+                        Stock after reservations
+                    </option>
                 </select>
             </label>
             <span class="text-xs text-muted-foreground">
                 {recipe === "format-v1"
                     ? "Switch between text and structured records."
                     : recipe === "reference-v1"
-                      ? "Only use when the ID has no effect on the answer."
-                      : "Check where a change in quantity would flip the decision."}
+                      ? "Order IDs need #, No. or ID. Check that the number has no effect on the answer."
+                      : recipe === "reservation-v1"
+                        ? "Change only Reserved. Leave exactly enough stock or one unit too few."
+                        : "Check where a change in quantity would flip the decision."}
             </span>
         </div>
         {#if error}<p class="mt-2 text-destructive" role="alert">
@@ -293,7 +304,9 @@
             <p class="mt-2">
                 {recipe === "boundary-v1"
                     ? "No clear comparison between two numeric inputs. We need examples on both sides and at equality."
-                    : "No eligible rows for this change. Try a different option or keep the original."}
+                    : recipe === "reservation-v1"
+                      ? "No new cases. Use the raw shipment worksheet with its QA rule, stock, reserved units and order quantity."
+                      : "No eligible rows for this change. Try a different option or keep the original."}
             </p>
         {:else if preview}
             {#if preview.rule}
@@ -410,8 +423,10 @@
                             <span
                                 class="mb-1 block text-xs text-muted-foreground"
                             >
-                                {preview.rule ? "Proposed answer" : "Answer"}
-                            </span>{#if preview.rule}<span
+                                {preview.rule || recipe === "reservation-v1"
+                                    ? "Proposed answer"
+                                    : "Answer"}
+                            </span>{#if preview.rule || recipe === "reservation-v1"}<span
                                     class="text-muted-foreground"
                                 >
                                     {v.original_answer} →

@@ -123,6 +123,22 @@ def delete(plan_id: str, yes: Annotated[bool, typer.Option("--yes")] = False):
     output(service().delete(plan_id))
 
 
+@app.command("billing-events")
+@handled
+def billing_events(port: Annotated[int, typer.Option(min=1024, max=65535)] = 8045):
+    """Receive signed Stripe test events on loopback for a local Studio installation."""
+    from .billing_events import receiver
+
+    uvicorn.run(
+        receiver(Settings.from_env()),
+        host="127.0.0.1",
+        port=port,
+        access_log=False,
+        proxy_headers=False,
+        limit_concurrency=16,
+    )
+
+
 @app.command("studio")
 @app.command()
 def serve(host: str = "127.0.0.1", port: int = 8080):

@@ -1,0 +1,68 @@
+<script lang="ts">
+    import { capacityNotice, managedMoney } from "./managed.ts";
+    import type { CapacityBlock } from "./types.ts";
+
+    let { first, checks }: { first: CapacityBlock; checks?: CapacityBlock[] } =
+        $props();
+    const names = {
+        requests: "Inference",
+        workspace: "Monthly workspace budget",
+        project: "Monthly project budget",
+        compute: "Compute",
+    };
+    const gaps = $derived(
+        checks?.filter((item) => item.reason !== "active_runs").length ?? 0,
+    );
+</script>
+
+{#if !checks?.length}
+    <p class="text-sm" role="status">{capacityNotice(first)}</p>
+{:else}
+    <div
+        class="min-w-0 rounded-md border bg-muted/30 p-3 text-sm break-words"
+        role="status"
+    >
+        <p class="font-medium">Run blocked. Nothing reserved.</p>
+        <ul class="mt-2 space-y-2">
+            {#each checks as check (check.reason)}
+                <li>
+                    {#if check.reason === "active_runs"}
+                        {capacityNotice(check)}
+                    {:else}
+                        <div
+                            class="flex flex-wrap justify-between gap-x-3 font-medium"
+                        >
+                            <span>{names[check.reason]}</span>
+                            <span class="tabular-nums">
+                                {managedMoney(check.shortfall_usd)} short
+                            </span>
+                        </div>
+                        <p class="text-xs text-muted-foreground">
+                            {managedMoney(check.required_usd)} needed · {managedMoney(
+                                check.available_usd,
+                            )} left{#if Number(check.over_limit_usd) > 0}
+                                · {managedMoney(check.over_limit_usd)} already over
+                                the limit{/if}
+                        </p>
+                    {/if}
+                </li>
+            {/each}
+        </ul>
+        {#if gaps}
+            <p class="mt-2 border-t pt-2 text-xs leading-relaxed">
+                {#if gaps > 1}These limits overlap. Don’t add the gaps together.{/if}
+                {#if checks.some((item) => item.reason === "workspace" || item.reason === "project")}
+                    Ask a workspace admin to review Budgets.
+                {/if}
+                {#if checks.some((item) => item.reason === "requests")}
+                    Reduce serving requests or ask the operator to review the
+                    inference limit.
+                {/if}
+                {#if checks.some((item) => item.reason === "compute")}
+                    Ask the operator to review compute holds and the compute
+                    limit.
+                {/if}
+            </p>
+        {/if}
+    </div>
+{/if}

@@ -18,6 +18,7 @@ import {
     managedCheckedTime,
     managedComputeEstimates,
     managedEvaluationRows,
+    syntheticTestRows,
     managedLeaseNotice,
     managedListSummary,
     managedMethodLabel,
@@ -46,6 +47,7 @@ import {
     stopManagedPolling,
     stopManagedRun,
     submitManagedRun,
+    trainingProfile,
     upsertManagedRun,
 } from "./managed.ts";
 import {
@@ -61,6 +63,54 @@ afterEach(() => {
 });
 
 describe("managed run submissions", () => {
+    it("pins the same compute profile on a manual retry after a catalog refresh", async () => {
+        const h = connectHarness(createHarness());
+        const { studio } = h;
+        const pin = "a".repeat(64);
+        const next = "b".repeat(64);
+        const path = "/v1/managed-runs/drafts/reviewed";
+        const body = { id: record().id };
+        const catalog = (profile_sha256: string) =>
+            sagemakerCatalog({ compute: { profile_sha256 } });
+        studio.managed.catalog = catalog(pin);
+        expect(() => trainingProfile(catalog("malformed"))).toThrow(
+            /Compute settings/,
+        );
+        expect(() => trainingProfile(catalog(pin), {})).toThrow(
+            /Compute settings/,
+        );
+        expect(() =>
+            trainingProfile(catalog(pin), { profile_sha256: next }),
+        ).toThrow(/Compute settings/);
+        await expect(
+            submitManagedRun(studio, body, path, next),
+        ).rejects.toThrow(/Compute settings/);
+        await expect(submitManagedRun(studio, body, path)).rejects.toThrow(
+            /Compute settings/,
+        );
+        expect(writesOf(h.calls)).toHaveLength(0);
+        h.route = async () => {
+            throw new Error("lost reply");
+        };
+        const reviewed = "d".repeat(64);
+        await submitManagedRun(studio, body, path, pin, reviewed);
+        studio.managed.catalog = catalog(next);
+        h.route = async () => response(409, { detail: "Review again" });
+        await retryManagedRun(studio);
+        const writes = writesOf(h.calls);
+        expect(writes).toHaveLength(2);
+        for (const x of writes) {
+            expect(
+                new Headers(x.options.headers).get("X-Faraday-Profile-SHA256"),
+            ).toBe(pin);
+            expect(
+                new Headers(x.options.headers).get("X-Faraday-Workflow-SHA256"),
+            ).toBe(reviewed);
+            expect(x.path).toBe(path);
+            expect(x.options.body).toBe(JSON.stringify(body));
+        }
+        expect(studio.managed.pending?.profile).toBe(pin);
+    });
     it("test_uncertain_submission_preserves_exact_request_and_never_automatically_retries", async () => {
         const h = connectHarness(createHarness());
         const { studio } = h;
@@ -423,6 +473,34 @@ describe("managed run labels", () => {
 });
 
 describe("managed run progress", () => {
+    it("shows only distinct, ordered synthetic test rows consistent with the score", () => {
+        const positions = { incorrect: [1, 4], errors: [2] };
+        const result = {
+            total: 4,
+            passed: 1,
+            errors: 1,
+            synthetic_test_rows: positions,
+        };
+        expect(syntheticTestRows(result)).toEqual(positions);
+        for (const incorrect of [
+            [0, 4],
+            [1, 5],
+            [1, 1],
+            [1],
+            [1, 2],
+            [4, 1],
+            [1, 3.5],
+        ]) {
+            expect(
+                syntheticTestRows({
+                    ...result,
+                    synthetic_test_rows: { ...positions, incorrect },
+                }),
+            ).toBeUndefined();
+        }
+        expect(syntheticTestRows({ ...result, errors: 0 })).toBeUndefined();
+    });
+
     it("test_rendering_escapes_names_and_does_not_claim_streaming_metrics_or_rlhf", () => {
         const r = record();
         const stages = managedStages(r);
@@ -630,6 +708,17 @@ describe("managed run catalog and sessions", () => {
         };
         expect(managedStatusLabel(pending)).toBe("Waiting for GPU");
         expect(managedRunMessage(pending)).toBe("Waiting for GPU capacity.");
+        for (const phase of ["training", "candidate"]) {
+            const queued = {
+                ...record(phase),
+                progress: { provider_status: "quota_wait" },
+            };
+            expect(managedStatusLabel(queued)).toBe("Waiting for AWS quota");
+            expect(managedRunMessage(queued)).toContain("same budget hold");
+            expect(
+                managedStatusLabel({ ...queued, stop_requested: true }),
+            ).toBe("Stopping");
+        }
         expect(
             managedStatusLabel({
                 ...pending,
@@ -986,4 +1075,35 @@ describe("managed run polling", () => {
         expect(studio.detail?.key).toBe(`managed-run:${runId}`);
         expect(writesOf(h.calls)).toHaveLength(3);
     });
+});
+
+it("reports unsafe releases apart from the numeric threshold", () => {
+    const evaluation = {
+        passed: 99,
+        total: 100,
+        score: 0.99,
+        min_score: 0.9,
+        gate_passed: false,
+        raw_orders: {
+            total: 100,
+            checked: 100,
+            min_score: 0.95,
+            invalid: 0,
+            missed_ship: 0,
+            false_release: 1,
+        },
+    };
+    const message = managedRunMessage({
+        phase: "evaluation_failed",
+        progress: { evaluation },
+    });
+    expect(message).toContain("marked a held order for shipment");
+    expect(managedEvaluationRows(evaluation)).toContainEqual([
+        "Unsafe shipments",
+        "1",
+    ]);
+    expect(managedEvaluationRows(evaluation)).toContainEqual([
+        "Required",
+        "95.0%",
+    ]);
 });

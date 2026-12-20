@@ -32,8 +32,8 @@ export default defineConfig({
         },
     ],
     webServer: {
-        // The real operator API and StudioFiles serve the production build, as in a release.
-        command: `npm run build && uv run --project ../.. faraday serve --host 127.0.0.1 --port ${port}`,
+        // test:e2e builds first so media download retries do not use the server startup timeout.
+        command: `uv run --project ../.. faraday serve --host 127.0.0.1 --port ${port}`,
         url: `${baseURL}/studio/`,
         timeout: 180_000,
         reuseExistingServer: false,

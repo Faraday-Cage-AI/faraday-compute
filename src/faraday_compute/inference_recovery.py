@@ -7,6 +7,7 @@ from typing import Annotated
 
 from pydantic import Field, StrictBool, field_validator
 
+from . import inference_daily
 from .db import DatabaseError, LockBusy
 from .learning_models import Contract, Digest
 from .portable_runtime import content_digest
@@ -86,7 +87,7 @@ class InferenceRecovery:
         # transaction; a late response must never be replaced by an unknown result.
         try:
             with self.guard(request_id), self.store.connection() as db:
-                db.execute("BEGIN IMMEDIATE")
+                inference_daily.begin_write(db)
                 current = self.service.request(request_id, db)
                 if review is None:
                     if current["status"] != "pending":

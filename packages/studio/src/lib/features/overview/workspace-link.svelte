@@ -1,5 +1,7 @@
 <script lang="ts">
     import { resolve } from "$app/paths";
+    import PageIcon from "#lib/shell/page-icon.svelte";
+    import { pageForRoute } from "#lib/navigation.ts";
     import Chevron from "@lucide/svelte/icons/chevron-right";
     import type { OverviewStat } from "./overview.ts";
 
@@ -18,6 +20,7 @@
         action: string;
         list: boolean;
     } = $props();
+    const destination = $derived(pageForRoute(route));
 </script>
 
 <a
@@ -30,57 +33,15 @@
             : "shortcut flex min-h-14 justify-center rounded-lg",
     ]}
 >
-    <svg
-        aria-hidden="true"
-        viewBox="0 0 28 28"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.65"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        class={["shrink-0 text-primary", list ? "row-span-2 size-5" : "size-6"]}
-    >
-        {#if route === "/(app)/data"}
-            <ellipse
-                cx="14"
-                cy="6.5"
-                rx="10"
-                ry="4"
-                fill="currentColor"
-                fill-opacity=".14"
-            />
-            <path
-                d="M4 6.5v14c0 2.2 4.5 4 10 4s10-1.8 10-4v-14M4 13.5c0 2.2 4.5 4 10 4s10-1.8 10-4"
-            />
-        {:else if route === "/(app)/training"}
-            <path
-                d="m3 19 10 5a2.3 2.3 0 0 0 2 0l10-5M3 14l10 5a2.3 2.3 0 0 0 2 0l10-5"
-            />
-            <path
-                d="m3.5 8 9.5-4.75a2.3 2.3 0 0 1 2 0L24.5 8a1 1 0 0 1 0 1.8L15 14.55a2.3 2.3 0 0 1-2 0L3.5 9.8a1 1 0 0 1 0-1.8Z"
-                fill="currentColor"
-                fill-opacity=".14"
-            />
-        {:else if route === "/(app)/evals"}
-            <circle
-                cx="14"
-                cy="14"
-                r="10.75"
-                fill="currentColor"
-                fill-opacity=".08"
-            />
-            <path d="m9.25 14 3.25 3.25 6.5-6.5" stroke-width="2" />
-        {:else}
-            <path
-                d="M10 18v.5a4 4 0 0 0 4 4h5l4 3v-3a3 3 0 0 0 2-3v-6a4 4 0 0 0-4-4h-1"
-            />
-            <path
-                d="M7 3.5h9a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4h-6l-5 3.75V17a4 4 0 0 1-2-3.5v-6a4 4 0 0 1 4-4Z"
-                fill="currentColor"
-                fill-opacity=".14"
-            />
-        {/if}
-    </svg>
+    {#if destination}
+        <PageIcon
+            name={destination.id}
+            class={[
+                "shrink-0 text-primary",
+                list ? "row-span-2 size-5" : "size-5.5",
+            ]}
+        />
+    {/if}
     <span
         class="inline-flex items-baseline gap-2 font-medium tracking-[-.01em] whitespace-nowrap"
     >

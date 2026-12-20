@@ -39,6 +39,17 @@ export interface DatasetPage {
     model_requests_made: 0;
 }
 
+/** Preserve both the base and the adapter when showing a combined revision. */
+export function displayRevision(revision: string) {
+    const parts = revision.split("+");
+    if (
+        parts.length > 2 ||
+        !parts.every((part) => /^[a-f0-9]{32,64}$/i.test(part))
+    )
+        return revision;
+    return parts.map((part) => part.slice(0, 8)).join(" + ");
+}
+
 export function groupedScores(runs: DatasetRun[]) {
     const groups = new Map<string, DatasetRun[]>();
     for (const run of runs) {

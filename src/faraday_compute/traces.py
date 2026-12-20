@@ -11,7 +11,7 @@ from .config import Settings
 from .environment_data import validate_task
 from .environment_models import EnvironmentSpec
 from .portable_runtime import content_digest
-from .store import Conflict, Store, now
+from .store import Conflict, Store, now, record_download
 from .trace_credentials import TraceCredentialError, TraceCredentials
 from .trace_models import TraceCapture, TraceExport, TraceReview, TraceRevocation
 from .trace_outcomes import TraceOutcomes
@@ -373,7 +373,7 @@ class TraceService:
                 self._event(db, trace_id, "exported", actor, {"export_id": receipt["id"]})
         return receipt
 
-    def download(self, identifier):
+    def download(self, identifier, actor="local-operator"):
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             self._expire(db)
@@ -406,6 +406,11 @@ class TraceService:
                         f"Export ID: {identifier}\nDigest: {row['digest']}\n"
                     ),
                 )
+            # Authorize this exact ZIP in the consent transaction. An export may
+            # also be built internally without anyone requesting a download.
+            record_download(
+                db, self.tenant, "trace_exports", row["id"], f"traces-{row['id']}.zip", actor
+            )
             return output.getvalue()
 
     @staticmethod

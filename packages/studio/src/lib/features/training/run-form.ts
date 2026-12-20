@@ -15,7 +15,9 @@ import {
     managedCost,
     managedMethodLabels,
     managedMoney,
+    managedMicros,
     submitManagedRun,
+    trainingProfile,
     type ManagedMethod,
 } from "./managed.ts";
 import { gpuOptions } from "./gpu.ts";
@@ -38,6 +40,7 @@ export interface ManagedRunFormOptions {
 
 /** What the run form's summary and request preview need besides the live values. */
 export interface RunFormContext {
+    setReview: (blocked: boolean, version?: string) => void;
     /** The run ID the client chose. Every check and submission of this opening uses it. */
     id: string;
     epoch: number;
@@ -151,6 +154,97 @@ const validSeconds = (value: unknown) =>
     Number.isInteger(value) &&
     value >= 1 &&
     value <= 86400;
+
+/** Admission reserves the entered caps, even when the time limits cost less. */
+export function runFormBudget(
+    catalog: ManagedCatalog,
+    values: FormValues,
+    method: string,
+) {
+    const rate = catalog.compute_rate;
+    const available = catalog.compute_allowance?.available_usd;
+    const reward = method === "reward";
+    const training = values.training_timeout_seconds;
+    const serving = reward ? 0 : values.serving_seconds;
+    const cap = String(values.max_training_usd);
+    const other = reward ? "0" : String(values.max_serving_usd);
+    if (
+        !rate ||
+        catalog.execution === "local-qualification" ||
+        !available ||
+        ![available, cap, other].every((v) =>
+            /^\d{1,18}(?:\.\d{1,6})?$/.test(v),
+        ) ||
+        !validSeconds(training) ||
+        (!reward && !validSeconds(serving))
+    )
+        return null;
+
+    const cleanup = rate.cleanup_seconds || 0;
+    const minimum = (seconds: number, overhead = false) =>
+        managedCost(
+            rate.hourly_usd,
+            seconds + cleanup,
+            overhead ? rate.run_overhead_usd : "0",
+        );
+    const required = minimum(Number(training), true);
+    const evaluation = reward ? "0" : minimum(Number(serving));
+    let funds = managedMicros(available);
+    const allowance = catalog.compute_allowance;
+    // The API floors available funds at zero. Include existing excess commitments
+    // so this estimate agrees with the server after an operator lowers the limit.
+    if (
+        funds === 0n &&
+        allowance?.limit_usd &&
+        allowance.held_usd &&
+        allowance.recorded_charges_usd
+    ) {
+        const balance =
+            managedMicros(allowance.limit_usd) -
+            managedMicros(allowance.held_usd) -
+            managedMicros(allowance.recorded_charges_usd);
+        if (balance < 0n) funds = balance;
+    }
+    const maxTraining = managedMicros(cap);
+    const maxServing = managedMicros(other);
+    const hold = maxTraining + maxServing;
+    const needed = managedMicros(required) + managedMicros(evaluation);
+    const display = (amount: bigint) =>
+        managedMoney(Number(amount) / 1_000_000);
+    let problem = "";
+    if (maxTraining < managedMicros(required))
+        problem =
+            "The training allowance is below the amount required for this time limit.";
+    else if (maxServing < managedMicros(evaluation))
+        problem =
+            "The evaluation and serving allowance is below the amount required for this time limit.";
+    else if (hold > funds) {
+        const floor =
+            managedMicros(minimum(1, true)) +
+            (reward ? 0n : managedMicros(minimum(1)));
+        const hint =
+            floor > funds
+                ? "Shorter time limits won’t fit. Ask the operator to review the compute limit."
+                : needed > funds
+                  ? "Shorten the time limits and reduce the allowances."
+                  : "Reduce the allowances to match the time limits.";
+        problem = display(hold - funds) + " over budget. " + hint;
+    }
+    return {
+        hold: display(hold),
+        problem,
+        reduce:
+            hold > needed &&
+            maxTraining >= managedMicros(required) &&
+            maxServing >= managedMicros(evaluation)
+                ? {
+                      training: required,
+                      serving: reward ? undefined : evaluation,
+                      total: display(needed),
+                  }
+                : null,
+    };
+}
 
 /** The allowance the time limits need, or what to fix first. */
 export function runFormCost(
@@ -598,6 +692,7 @@ export function openManagedRunForm(
         return false;
     }
     const epoch = studio.epoch;
+    const profile = trainingProfile(catalog);
     const id = crypto.randomUUID();
     const reward =
         options.rewardRunId && !draft
@@ -631,6 +726,13 @@ export function openManagedRunForm(
           ]
         : all;
     const update = runFormUpdate(catalog, draft);
+    // Keep the latest preview state separate from edits that invalidate it.
+    const review = new FormState({ blocked: false });
+    let reviewedVersion: string | undefined;
+    const setReview = (blocked: boolean, version?: string) => {
+        review.values.blocked = blocked;
+        reviewedVersion = version;
+    };
     const state = new FormState();
     state.seed(fields);
     const values = state.values;
@@ -657,7 +759,10 @@ export function openManagedRunForm(
         state,
         update,
         submitLabel: "Start run",
-        canSubmit: (live) => !draft || live[draftReadyKey] === "ready",
+        canSubmit: (live) =>
+            !review.values.blocked &&
+            (!draft || live[draftReadyKey] === "ready") &&
+            !runFormBudget(catalog, live, runFormMethod(live, draft))?.problem,
         onChange: (name, live) => {
             if (name === "recipe.method" && !draft) {
                 const next = String(live["recipe.method"] ?? "");
@@ -683,6 +788,8 @@ export function openManagedRunForm(
         onSubmit: async (submitted) => {
             if (epoch !== studio.epoch || !studio.connected)
                 throw new Error("The connection changed. Reopen the run form.");
+            if (review.values.blocked)
+                throw new Error("Check the run again before starting.");
             const path = draft
                 ? `/v1/managed-runs/drafts/${encodeURIComponent(draft.id)}`
                 : "/v1/managed-runs";
@@ -690,6 +797,8 @@ export function openManagedRunForm(
                 studio,
                 managedRunRequest(submitted, id, draft),
                 path,
+                profile,
+                reviewedVersion,
             );
             if (epoch !== studio.epoch || !studio.connected) return;
             if (run) openManagedRun(studio, run);
@@ -704,7 +813,15 @@ export function openManagedRunForm(
             : undefined,
         after: section(studio, () => import("./run-form-summary.svelte")),
     };
-    contexts.set(request, { id, epoch, catalog, draft, fields, update });
+    contexts.set(request, {
+        id,
+        epoch,
+        catalog,
+        draft,
+        fields,
+        update,
+        setReview,
+    });
     if (!studio.openForm(request)) return false;
     if (draft) {
         studio

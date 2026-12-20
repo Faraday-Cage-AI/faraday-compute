@@ -8,11 +8,13 @@ import uuid
 from contextlib import nullcontext
 from decimal import Decimal
 
+from . import inference_daily
 from .aws_inference import AwsCompleter, AwsFailure, access_plan, readiness
 from .config import Settings
 from .inference_aliases import InferenceAliases
-from .inference_budget import BudgetLedger
+from .inference_budget import BudgetLedger, micro
 from .inference_credentials import InferenceCredentials
+from .inference_funding import FundingPreview
 from .inference_models import ChatRequest, InferenceEndpoint, InferenceError
 from .inference_recovery import InferenceRecovery, RunnerActive
 from .inference_setups import InferenceSetups
@@ -23,6 +25,7 @@ from .portability import CompletionSettings, HTTPCompleter
 from .portable_runtime import content_digest
 from .provider_config import personal_destination
 from .store import Conflict, now
+from .workspace_budget import BudgetExceeded, require_funds
 
 
 class InferenceService:
@@ -116,7 +119,8 @@ class InferenceService:
             row = db.execute("SELECT * FROM inference_endpoints WHERE name=?", (name,)).fetchone()
             if row is None:
                 raise KeyError(name)
-            return self._describe(db, row, usage=usage)
+            result = self._describe(db, row, usage=usage)
+            return FundingPreview(db).describe(result) if usage else result
 
     def endpoints(self) -> list[dict]:
         with self.store.connection() as db:
@@ -124,7 +128,8 @@ class InferenceService:
             rows = db.execute(
                 "SELECT * FROM inference_endpoints ORDER BY rowid DESC LIMIT 200"
             ).fetchall()
-            return [self._describe(db, row) for row in rows]
+            funding = FundingPreview(db)
+            return [funding.describe(self._describe(db, row)) for row in rows]
 
     def aws_readiness(self, name: str) -> dict:
         return readiness(InferenceEndpoint.model_validate(self.endpoint(name)["config"]))
@@ -199,7 +204,7 @@ class InferenceService:
         # The dispatcher locks every ID and validates every conversation before admission.
         # Never reuse the preview or hold this write lock during generation.
         with self.store.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
+            inference_daily.begin_write(db)
             for request_id in ids:
                 if db.execute(
                     "SELECT 1 FROM inference_requests WHERE id=?", (request_id,)
@@ -257,6 +262,18 @@ class InferenceService:
                     raise InferenceError(503, "Managed model controller is unavailable")
                 options = {"batch_size": size} if batch else {}
                 self.managed_guard(db, managed["run_id"], entries[0][1], **options)
+            if allowance := profile["budget"]:
+                cfg = allowance["config"]
+                amount = size * micro(Decimal(cfg["reserve_per_request_usd"]))
+                try:
+                    require_funds(db, {cfg["project"]: amount})
+                except BudgetExceeded as exc:
+                    detail = (
+                        "Monthly budget reached. Ask a workspace admin to review Budgets."
+                        if application
+                        else str(exc)
+                    )
+                    raise InferenceError(429, detail, code="monthly_budget") from None
             budget = self.budgets.reserve(db, profile["budget"], ids)
             if application:
                 self.credentials.consume(db, application, entries, profile, budget)
@@ -294,7 +311,7 @@ class InferenceService:
     ):
         with self.store.connection() if transaction is None else nullcontext(transaction) as db:
             if transaction is None:
-                db.execute("BEGIN IMMEDIATE")
+                inference_daily.begin_write(db)
             row = db.execute(
                 "SELECT body FROM inference_requests WHERE id=? AND status='pending'", (request_id,)
             ).fetchone()
@@ -495,6 +512,10 @@ class InferenceService:
             RecursionError,
         ) as exc:
             failure_code = "aws_" + exc.code if isinstance(exc, AwsFailure) else "response_failed"
+            # A client disconnect or a local socket timeout has no confirmed provider outcome.
+            if isinstance(exc, urllib.error.HTTPError) and exc.code in {408, 504}:
+                failure_code = "provider_timeout"
+                exc.close()
             self._settle(
                 request_id,
                 status="failed",

@@ -17,14 +17,24 @@
         type PracticeRecipe,
         type PracticeSet,
     } from "./synthetic.ts";
+    import ErpReview from "./erp-review.svelte";
+    import {
+        projectExercises,
+        type Exercise,
+        type ErpDataset,
+    } from "./erp-bench.ts";
+    import type { ImportProgress, UploadSource } from "./erp-files.ts";
+    import { importErpDataset } from "./erp-import.ts";
     import UploadStart from "./upload-start.svelte";
-    import { tick, untrack } from "svelte";
+    import { onDestroy, tick, untrack } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { Input } from "#lib/components/ui/input/index.js";
+    import LaunchBlockers from "#lib/features/training/launch-blockers.svelte";
     import { useStudio } from "#lib/state/context.ts";
     import {
         managedMoney,
         submitManagedRun,
+        trainingProfile,
     } from "#lib/features/training/managed.ts";
     import { gpuOptions } from "#lib/features/training/gpu.ts";
     import {
@@ -33,10 +43,17 @@
     } from "#lib/features/training/open.ts";
     import AfterEvaluation from "#lib/features/training/after-evaluation.svelte";
     import InputColumns from "./input-columns.svelte";
+    import ColumnAdvisor from "./column-advisor.svelte";
     import RowRepair from "./row-repair.svelte";
     import TrainingVariants from "./training-variants.svelte";
     import DatasetComparison from "./dataset-comparison.svelte";
-    import type { ManagedSubmission } from "#lib/features/training/types.ts";
+    import RunPlan from "#lib/features/training/run-plan.svelte";
+    import type {
+        ManagedSubmission,
+        ManagedWorkflow,
+        SavedModelMatch,
+        CapacityBlock,
+    } from "#lib/features/training/types.ts";
     import type { DataArtifact } from "./types.ts";
     import {
         independent,
@@ -69,6 +86,13 @@
     } from "./eval-check.ts";
 
     interface Quote {
+        launch_blocked?: CapacityBlock;
+        launch_blockers?: CapacityBlock[];
+        workflow?: ManagedWorkflow;
+        saved_model?: SavedModelMatch;
+        next_action?: string;
+        profile_sha256?: string;
+        raw_order_review?: { min_score: number | null };
         recommendation?: { method: string; adapter: string };
         request: ManagedSubmission & {
             source: { id: string; kind: string };
@@ -95,6 +119,7 @@
         idle_seconds?: number;
     }
     let {
+        initialFolder,
         close,
         generate = false,
         stock,
@@ -104,6 +129,7 @@
         initialRepair,
         initialPaste = false,
     }: {
+        initialFolder?: FileSystemDirectoryEntry;
         close: () => void;
         generate?: boolean;
         stock?: Generated;
@@ -135,6 +161,11 @@
     let setup = $state<BenchmarkSetup | null>(null);
     let edits = $state.raw<InputRow[]>([]);
     let reviewingVariants = $state(false);
+    let erp = $state.raw<ErpDataset>();
+    let exercise = $state<Exercise>("orders");
+    let progress = $state.raw<ImportProgress>();
+    let currentRead: AbortController | undefined;
+    let replacement = $state<HTMLInputElement>();
     let fileName = $state("");
     let name = $state("");
     let origin = $state<"customer" | "synthetic">("customer");
@@ -179,8 +210,8 @@
     const recommended = $derived(
         !paired
             ? "sft"
-            : (humanReviewed && compatible("reward").length) ||
-                !compatible("dpo").length
+            : compatible("reward").length &&
+                (humanReviewed || !compatible("dpo").length)
               ? "reward"
               : "dpo",
     );
@@ -257,6 +288,11 @@
     }
     function applyEdit(patch: Record<string, string>) {
         if (!parsed || !editing || busy) return;
+        if (erp && origin === "synthetic") {
+            origin = "customer";
+            saveSample = false;
+            rights = "";
+        }
         const row = editing.row;
         edits = [...edits, editing];
         parsed = {
@@ -286,6 +322,13 @@
             ),
         };
         edits = edits.slice(0, -1);
+        if (erp?.published && !edits.length) {
+            origin = "synthetic";
+            saveSample = true;
+            rights =
+                "agentic-labs/erp-bench 1.0.0 · " +
+                (exercise === "orders" ? "erp-orders" : "erp-plan-audit");
+        }
         invalidate();
     }
     async function useVariants(updated: DataArtifact) {
@@ -443,12 +486,13 @@
         }
     }
     function load(
-        content: string,
+        content: string | ParsedUpload,
         file: string,
         practice = false,
         recipe?: Recipe | PracticeRecipe,
     ) {
         parsed = null;
+        erp = undefined;
         edits = [];
         generator = recipe;
         const generatedFile = !!recipe;
@@ -463,13 +507,16 @@
         selected = "";
         gpu = "";
         choice = "";
-        name = generatedFile
-            ? "synthetic-tasks"
-            : practice
-              ? quick
-                  ? "order-review"
-                  : "ticket-routing"
-              : "company-examples";
+        if (recipe) {
+            name =
+                "varied_wording" in recipe && recipe.varied_wording
+                    ? "order-notes"
+                    : "synthetic-tasks";
+        } else if (practice) {
+            name = quick ? "order-review" : "ticket-routing";
+        } else {
+            name = "company-examples";
+        }
         origin = practice ? "synthetic" : "customer";
         rights = generatedFile
             ? "Faraday synthetic generator " + file
@@ -484,7 +531,10 @@
                   ? "practice-reviewer"
                   : "");
         try {
-            const next = parseUpload(content, file);
+            const next =
+                typeof content === "string"
+                    ? parseUpload(content, file)
+                    : content;
             mapping = suggest(next.columns);
             if (practice && file === "stock.csv") {
                 name = "stock-decisions";
@@ -513,24 +563,106 @@
             ? err.message
             : "Check the workspace connection and try again.";
     }
+    function projectTasks(data: ErpDataset, mode: Exercise) {
+        const file = mode === "orders" ? "erp-orders" : "erp-plan-audit";
+        load(projectExercises(data.tasks, mode), file);
+        if (!parsed) return;
+        erp = data;
+        exercise = mode;
+        fileName =
+            mode === "orders"
+                ? "ERP-Bench · Read orders"
+                : "ERP-Bench · Plan audit";
+        name = file;
+        if (data.published) {
+            origin = "synthetic";
+            saveSample = true;
+            rights = "agentic-labs/erp-bench 1.0.0 · " + file;
+        }
+    }
+    async function showTask(index: number) {
+        const spot = review?.rows.findIndex((r) => r.row === index + 1) ?? -1;
+        if (spot < 0) {
+            problem = "This task is excluded. Check excluded rows.";
+            return;
+        }
+        problem = "";
+        offset = Math.floor(spot / pageSize) * pageSize;
+        await tick();
+        const details = heading
+            ?.closest("section")
+            ?.querySelector<HTMLDetailsElement>(
+                '[data-erp-row="' + (index + 1) + '"]',
+            );
+        if (details) {
+            details.open = true;
+            details.querySelector("summary")?.focus();
+            details.scrollIntoView({ block: "nearest" });
+        }
+    }
     async function pick(e: Event & { currentTarget: HTMLInputElement }) {
         const input = e.currentTarget;
-        const file = input.files?.[0];
-        if (!file) return;
+        if (!input.files?.length) return;
+        const source = input.webkitdirectory
+            ? Array.from(input.files)
+            : input.files[0];
         input.value = "";
-        await readFile(file);
+        await readFile(source);
     }
-    async function readFile(file: File) {
+    function cancelRead() {
+        if (!currentRead) return;
+        currentRead.abort();
+        currentRead = undefined;
+        progress = undefined;
+        busy = false;
+    }
+    onDestroy(() => currentRead?.abort());
+    $effect(() => {
+        if (studio.epoch !== epoch) cancelRead();
+    });
+    async function readFile(file: UploadSource) {
+        if ((busy && !progress) || studio.epoch !== epoch) return;
+        cancelRead();
+        const op = new AbortController();
+        currentRead = op;
+        const active = () =>
+            currentRead === op && !op.signal.aborted && studio.epoch === epoch;
         busy = true;
+        problem = "";
         try {
+            if (Array.isArray(file) && !file.length)
+                throw new Error("Drop one file or ERP-Bench folder at a time.");
+            if (!(file instanceof File) || /\.zip$/i.test(file.name)) {
+                progress = { done: 0, total: 0 };
+                const data = await importErpDataset(file, {
+                    signal: op.signal,
+                    onProgress: (value) => {
+                        if (active()) progress = value;
+                    },
+                });
+                if (active()) projectTasks(data, "orders");
+                return;
+            }
             if (file.size > 1048576) throw new Error("Use a file up to 1 MiB.");
             const contents = await file.text();
-            if (studio.epoch !== epoch) return;
-            load(contents, file.name);
+            if (
+                /^(instruction\.md|task\.toml|scenario_data\.json|optimal_plan\.json)$/i.test(
+                    file.name,
+                ) &&
+                !contents.trimStart().startsWith("[")
+            )
+                throw new Error(
+                    "This looks like one part of a Harbor task. Choose the complete ERP-Bench folder or ZIP.",
+                );
+            if (active()) load(contents, file.name);
         } catch (err) {
-            problem = message(err);
+            if (active()) problem = message(err);
         } finally {
-            busy = false;
+            if (currentRead === op) {
+                currentRead = undefined;
+                progress = undefined;
+                busy = false;
+            }
         }
     }
     function remove(row: number) {
@@ -593,6 +725,16 @@
                 heading?.focus();
                 return;
             }
+            const body = JSON.stringify(
+                evalOnly
+                    ? { ...payload, approve_retained_copy: true }
+                    : payload,
+            );
+            if (new TextEncoder().encode(body).length > 2 * 1024 * 1024) {
+                problem =
+                    "Reviewed rows exceed 2 MiB. Exclude some rows before saving. Nothing was sent.";
+                return;
+            }
             const result = await studio.api<{
                 dataset: DataArtifact;
                 evaluation?: EvalCheck;
@@ -601,11 +743,7 @@
                 {
                     method: "POST",
                     timeoutMs: 90000,
-                    body: JSON.stringify(
-                        evalOnly
-                            ? { ...payload, approve_retained_copy: true }
-                            : payload,
-                    ),
+                    body,
                 },
             );
             if (studio.epoch !== epoch) return;
@@ -689,7 +827,7 @@
         const useQuick = compact;
         try {
             const result = await studio.post<Quote>(
-                "/v1/managed-runs/prepare",
+                "/v1/managed-runs/prepare?include_blocked=true",
                 {
                     id,
                     name: dataset.name,
@@ -742,6 +880,7 @@
                 req.evaluation.metric !== (dataset.metric ?? "exact_match")
             )
                 throw new Error("Settings changed. Review this run again.");
+            trainingProfile(catalog, result);
             quote = result;
         } catch (err) {
             problem = message(err);
@@ -752,6 +891,8 @@
     async function start() {
         if (
             !quote ||
+            quote.launch_blocked ||
+            quote.raw_order_review?.min_score === null ||
             !checked ||
             reviewingVariants ||
             quote.request.source.id !== dataset?.id ||
@@ -770,7 +911,13 @@
         busy = true;
         problem = "";
         try {
-            const run = await submitManagedRun(studio, quote.request);
+            const run = await submitManagedRun(
+                studio,
+                quote.request,
+                undefined,
+                quote.profile_sha256,
+                quote.workflow?.version_sha256,
+            );
             quote = null;
             if (epoch !== studio.epoch) return;
             if (run) {
@@ -780,6 +927,7 @@
                 problem =
                     "Check the last submission in Training before trying again.";
         } catch (err) {
+            quote = null;
             problem = message(err);
         } finally {
             busy = false;
@@ -787,7 +935,8 @@
     }
     // A quick start enters the same review, split and approval flow as the generator.
     untrack(() => {
-        if (initialFile) void readFile(initialFile);
+        if (initialFolder) void readFile(initialFolder);
+        else if (initialFile) void readFile(initialFile);
         else if (initialOrders) {
             load(practiceOrders(), "orders.csv", true);
             if (
@@ -917,8 +1066,56 @@
                 Back to examples
             </Button>
         </div>
+    {:else if progress}
+        <div class="my-4 rounded-lg border p-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <p class="text-sm font-medium" role="status">
+                    {progress.total
+                        ? "Reading " +
+                          progress.done +
+                          " of " +
+                          progress.total +
+                          " tasks"
+                        : "Scanning ERP-Bench files…"}
+                </p>
+                <div class="flex flex-wrap items-center gap-2">
+                    <input
+                        id="training-export"
+                        type="file"
+                        class="hidden"
+                        aria-label="Replacement ZIP or data file"
+                        accept=".zip,.csv,.tsv,.json,.jsonl,.ndjson"
+                        bind:this={replacement}
+                        onchange={pick}
+                    />
+                    <Button
+                        variant="ghost"
+                        size="sm"
+                        onclick={() => replacement?.click()}
+                    >
+                        Choose another file
+                    </Button>
+                    <Button variant="outline" size="sm" onclick={cancelRead}>
+                        Cancel import
+                    </Button>
+                </div>
+            </div>
+            <progress
+                aria-label="ERP-Bench import"
+                class="mt-3 block h-1.5 w-full accent-primary"
+                max={progress.total || 1}
+                value={progress.total ? progress.done : undefined}
+            ></progress>
+        </div>
     {:else if !parsed && !dataset}
         <UploadStart
+            canUseMediaPairs={!catalog?.customer_sft_only &&
+                !!(
+                    standalone ||
+                    compatible("dpo").length ||
+                    compatible("reward").length
+                )}
+            {readFile}
             initialPaste={pasting}
             {generate}
             {busy}
@@ -988,102 +1185,144 @@
                         (standalone ||
                             compatible("dpo").length > 0 ||
                             compatible("reward").length > 0)}
-                    <h3 class="mb-4 hidden font-medium @min-[66rem]:block">
-                        Columns
-                    </h3>
-                    <fieldset
-                        disabled={busy}
-                        class={[
-                            "grid min-w-0 grid-cols-2 items-end gap-x-3 gap-y-2 @min-[66rem]:!grid-cols-1 @min-[66rem]:gap-y-4 @min-[66rem]:[&_select]:bg-background",
-                            canReject
-                                ? "@min-[48rem]:grid-cols-4"
-                                : "@min-[36rem]:grid-cols-3",
-                        ]}
-                    >
-                        <legend class="sr-only">File columns</legend>
-                        {#each roles as role (role)}
-                            <label class="min-w-0 text-sm font-medium">
-                                {labels[role]}
-                                <select
-                                    class="mt-1 block h-10 w-full min-w-0 truncate rounded-lg border bg-muted/50 px-2 text-sm font-normal focus-visible:ring-2 focus-visible:ring-ring sm:h-9"
-                                    value={mapping[role]}
-                                    onchange={(e) => {
-                                        mapping[role] = e.currentTarget.value;
-                                        resetFields();
-                                    }}
-                                >
-                                    <option value="">Select column</option>
-                                    {#if role === "group"}<option
-                                            value={independent}
-                                        >
-                                            Each question is independent
-                                        </option>{/if}
-                                    {#each parsed.columns as column (column)}<option
-                                            value={column}
-                                            disabled={privateHeader(column)}
-                                        >
-                                            {column}
-                                        </option>{/each}
-                                </select>
-                            </label>
-                        {/each}
+                    {#if erp}
+                        {@const source = erp}
+                        <ErpReview
+                            tasks={source.tasks}
+                            mode={exercise}
+                            disabled={busy ||
+                                !!editing ||
+                                !!edits.length ||
+                                !!excluded.size}
+                            change={(mode) => projectTasks(source, mode)}
+                            jump={showTask}
+                        />
+                    {:else}
+                        <h3 class="mb-4 hidden font-medium @min-[66rem]:block">
+                            Columns
+                        </h3>
+                        <fieldset
+                            disabled={busy}
+                            class={[
+                                "grid min-w-0 grid-cols-2 items-end gap-x-3 gap-y-2 @min-[66rem]:!grid-cols-1 @min-[66rem]:gap-y-4 @min-[66rem]:[&_select]:bg-background",
+                                canReject
+                                    ? "@min-[48rem]:grid-cols-4"
+                                    : "@min-[36rem]:grid-cols-3",
+                            ]}
+                        >
+                            <legend class="sr-only">File columns</legend>
+                            {#each roles as role (role)}
+                                <label class="min-w-0 text-sm font-medium">
+                                    {labels[role]}
+                                    <select
+                                        class="mt-1 block h-10 w-full min-w-0 truncate rounded-lg border bg-muted/50 px-2 text-sm font-normal focus-visible:ring-2 focus-visible:ring-ring sm:h-9"
+                                        value={mapping[role]}
+                                        onchange={(e) => {
+                                            mapping[role] =
+                                                e.currentTarget.value;
+                                            resetFields();
+                                        }}
+                                    >
+                                        <option value="">Select column</option>
+                                        {#if role === "group"}<option
+                                                value={independent}
+                                            >
+                                                Each question is independent
+                                            </option>{/if}
+                                        {#each parsed.columns as column (column)}<option
+                                                value={column}
+                                                disabled={privateHeader(column)}
+                                            >
+                                                {column}
+                                            </option>{/each}
+                                    </select>
+                                </label>
+                            {/each}
+                            {#if canReject}
+                                <label class="min-w-0 text-sm font-medium">
+                                    Rejected answer <span
+                                        class="max-sm:sr-only"
+                                    >
+                                        · optional
+                                    </span>
+                                    <select
+                                        class="mt-1 block h-10 w-full min-w-0 truncate rounded-lg border bg-muted/50 px-2 text-sm font-normal focus-visible:ring-2 focus-visible:ring-ring sm:h-9"
+                                        disabled={busy}
+                                        value={mapping.rejected ?? ""}
+                                        onchange={(e) => {
+                                            mapping.rejected =
+                                                e.currentTarget.value;
+                                            selected = "";
+                                            choice = "";
+                                            resetFields();
+                                        }}
+                                    >
+                                        <option value="">None</option>
+                                        {#each parsed.columns as col (col)}<option
+                                                value={col}
+                                                disabled={privateHeader(col)}
+                                            >
+                                                {col}
+                                            </option>{/each}
+                                    </select>
+                                </label>
+                            {/if}
+                        </fieldset>
                         {#if canReject}
-                            <label class="min-w-0 text-sm font-medium">
-                                Rejected answer <span class="max-sm:sr-only">
-                                    · optional
-                                </span>
-                                <select
-                                    class="mt-1 block h-10 w-full min-w-0 truncate rounded-lg border bg-muted/50 px-2 text-sm font-normal focus-visible:ring-2 focus-visible:ring-ring sm:h-9"
-                                    disabled={busy}
-                                    value={mapping.rejected ?? ""}
-                                    onchange={(e) => {
-                                        mapping.rejected =
-                                            e.currentTarget.value;
-                                        selected = "";
-                                        choice = "";
-                                        resetFields();
-                                    }}
-                                >
-                                    <option value="">None</option>
-                                    {#each parsed.columns as col (col)}<option
-                                            value={col}
-                                            disabled={privateHeader(col)}
-                                        >
-                                            {col}
-                                        </option>{/each}
-                                </select>
-                            </label>
-                        {/if}
-                    </fieldset>
-                    {#if canReject}
-                        {#if coverage && coverage.pairs < coverage.examples}
-                            <p class="mt-1 text-xs text-muted-foreground">
-                                {coverage.examples} approved answers · {coverage.pairs}
-                                usable pairs.
-                                {#if coverage.preferAnswers}
-                                    SFT keeps more of your examples. Choose the
-                                    rejected answer column to use pairs instead.
-                                {:else}
-                                    Choose approved answers only to keep
-                                    examples without a usable pair.
-                                {/if}
+                            {#if coverage && coverage.pairs < coverage.examples}
+                                <p class="mt-1 text-xs text-muted-foreground">
+                                    {coverage.examples} approved answers · {coverage.pairs}
+                                    usable pairs.
+                                    {#if coverage.preferAnswers}
+                                        SFT keeps more of your examples. Choose
+                                        the rejected answer column to use pairs
+                                        instead.
+                                    {:else}
+                                        Choose approved answers only to keep
+                                        examples without a usable pair.
+                                    {/if}
+                                </p>
+                            {/if}
+                        {:else if catalog?.customer_sft_only && origin === "customer"}
+                            <p class="mt-2 text-sm text-muted-foreground">
+                                This workspace permits supervised training only
+                                for company data. Rejected answers stay local.
                             </p>
                         {/if}
-                    {:else if catalog?.customer_sft_only && origin === "customer"}
-                        <p class="mt-2 text-sm text-muted-foreground">
-                            This workspace permits supervised training only for
-                            company data. Rejected answers stay local.
-                        </p>
+                        {#if !sample && !permission && studio.workspace?.workspace_role !== "viewer"}
+                            {#key parsed}
+                                {#key JSON.stringify( [mapping, extras, mask, canReject, [...excluded]] )}
+                                    <ColumnAdvisor
+                                        {parsed}
+                                        pairs={canReject}
+                                        disabled={busy ||
+                                            !!editing ||
+                                            studio.epoch !== epoch ||
+                                            !studio.connected}
+                                        {excluded}
+                                        {mask}
+                                        apply={(next, fields) => {
+                                            mapping = next;
+                                            extras = fields;
+                                            selected = "";
+                                            choice = "";
+                                            editLoRA({});
+                                            invalidate();
+                                        }}
+                                    />
+                                {/key}
+                            {/key}
+                        {/if}
+                        <InputColumns
+                            available={extraColumns(parsed, mapping)}
+                            selected={extras}
+                            disabled={busy || !!editing}
+                            change={(values) => {
+                                extras = values;
+                                invalidate();
+                            }}
+                        />
                     {/if}
-                    <InputColumns
-                        available={extraColumns(parsed, mapping)}
-                        selected={extras}
-                        disabled={busy || !!editing}
-                        change={(values) => {
-                            extras = values;
-                            invalidate();
-                        }}
-                    />
                 {/if}
             </div>
             <div class="min-w-0">
@@ -1135,9 +1374,11 @@
                             {review.rows.length} ready
                         </strong><span>
                             {review.groups} groups
-                        </span>{#if review.skipped.length}<span
-                                class="font-medium"
-                            >
+                        </span>
+                        {#if (practice || blocked) && review.groups >= 3 && !review.copies.length}
+                            <span>Suggested · {methodLabel[recommended]}</span>
+                        {/if}
+                        {#if review.skipped.length}<span class="font-medium">
                                 {review.skipped.length} excluded
                             </span>{/if}
                         {#if !generated && parsed.columns.length > usedColumns.length}
@@ -1216,7 +1457,7 @@
                     {#if editing}
                         <RowRepair
                             row={editing}
-                            columns={generated
+                            columns={generated || erp
                                 ? usedColumns.filter((c) => c !== mapping.group)
                                 : usedColumns}
                             apply={applyEdit}
@@ -1292,6 +1533,40 @@
                                                         </span>
                                                     </td>
                                                 {/each}
+                                            {:else if erp}
+                                                {@const task =
+                                                    erp.tasks[r.row - 1]}
+                                                <td
+                                                    class="max-w-80 py-3 pr-3 wrap-anywhere max-sm:max-w-none max-sm:p-0"
+                                                >
+                                                    <details
+                                                        data-erp-row={r.row}
+                                                    >
+                                                        <summary
+                                                            class="cursor-pointer rounded font-medium text-primary focus-visible:ring-2"
+                                                        >
+                                                            Task {task.id} · {task.difficulty}
+                                                            <span
+                                                                class="mt-1 block text-xs font-normal text-muted-foreground"
+                                                            >
+                                                                {task.pattern
+                                                                    .replace(
+                                                                        /^\d+_/,
+                                                                        "",
+                                                                    )
+                                                                    .replaceAll(
+                                                                        "_",
+                                                                        " ",
+                                                                    )}
+                                                            </span>
+                                                        </summary>
+                                                        <p
+                                                            class="mt-2 whitespace-pre-wrap"
+                                                        >
+                                                            {r.prompt}
+                                                        </p>
+                                                    </details>
+                                                </td>
                                             {:else}
                                                 <td
                                                     class="max-w-80 py-2 pr-3 wrap-anywhere whitespace-pre-wrap max-sm:max-w-none max-sm:p-0"
@@ -1607,9 +1882,6 @@
             <TrainingVariants
                 source={dataset}
                 reviewer={approver.trim()}
-                initial={sample && fileName === "stock.csv"
-                    ? "boundary-v1"
-                    : "format-v1"}
                 disabled={(blocked && !evalOnly) ||
                     busy ||
                     permission ||
@@ -1768,6 +2040,24 @@
                                 Scores answer pairs. Review the separate GRPO
                                 run after the reward model is ready.
                             </p>
+                        {:else if quote.raw_order_review?.min_score === null}
+                            <p role="alert" class="mt-2 text-destructive">
+                                Training is blocked. Ask the workspace operator
+                                to set a minimum score for raw orders. No GPU
+                                reserved.
+                            </p>
+                        {:else if quote.raw_order_review}
+                            <p class="mt-2">
+                                Raw orders require {Number(
+                                    (
+                                        quote.raw_order_review.min_score * 100
+                                    ).toFixed(2),
+                                )}% overall, no unsafe shipments and only ship
+                                or hold answers.
+                            </p>
+                            {#if quote.request.serving_requests === 0}
+                                <p>After evaluation the GPU shuts down.</p>
+                            {/if}
                         {:else if quote.request.serving_requests === 0}
                             <p>
                                 Run the held-out tests and shut down the GPU.
@@ -1817,21 +2107,54 @@
                         {/if}
                     </div>
                 </div>
-                <Button
-                    class="mt-4"
-                    disabled={blocked ||
-                        reviewingVariants ||
-                        busy ||
-                        permission ||
-                        !!studio.managed.pending}
-                    onclick={start}
-                >
-                    {busy
-                        ? "Submitting…"
-                        : local
-                          ? "Start local CPU training"
-                          : "Start training on AWS"}
-                </Button>
+                {#if quote.workflow}
+                    <div class="mt-3">
+                        <RunPlan
+                            plan={quote.workflow}
+                            match={quote.saved_model}
+                            onleave={close}
+                            action={quote.next_action}
+                            onreview={(run) => {
+                                close();
+                                openManagedRun(studio, run);
+                            }}
+                        />
+                    </div>
+                {/if}
+                {#if quote.launch_blocked}
+                    <LaunchBlockers
+                        first={quote.launch_blocked}
+                        checks={quote.launch_blockers}
+                    />
+                    <Button
+                        class="mt-3"
+                        variant="outline"
+                        disabled={busy ||
+                            blocked ||
+                            permission ||
+                            !!studio.managed.pending}
+                        onclick={prepare}
+                    >
+                        Recheck availability
+                    </Button>
+                {:else}
+                    <Button
+                        class="mt-4"
+                        disabled={blocked ||
+                            reviewingVariants ||
+                            quote.raw_order_review?.min_score === null ||
+                            busy ||
+                            permission ||
+                            !!studio.managed.pending}
+                        onclick={start}
+                    >
+                        {busy
+                            ? "Submitting…"
+                            : local
+                              ? "Start local CPU training"
+                              : "Start training on AWS"}
+                    </Button>
+                {/if}
             {:else}
                 <Button
                     class="mt-3"

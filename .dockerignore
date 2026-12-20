@@ -23,3 +23,4 @@ packages/studio/playwright-report
 packages/studio/blob-report
 **/__pycache__
 **/*.pyc
+packages/studio/static/media

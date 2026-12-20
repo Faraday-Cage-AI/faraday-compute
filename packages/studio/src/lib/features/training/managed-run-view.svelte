@@ -7,6 +7,7 @@
     changes. Expanded sections, file lists and activity stay as they are across updates.
 -->
 <script lang="ts">
+    import { hasExport } from "../models/identity.ts";
     import { onMount, untrack } from "svelte";
     import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
     import CheckCircleIcon from "@lucide/svelte/icons/circle-check";
@@ -20,12 +21,17 @@
     import * as Collapsible from "#lib/components/ui/collapsible/index.js";
     import { Skeleton } from "#lib/components/ui/skeleton/index.js";
     import * as Table from "#lib/components/ui/table/index.js";
-    import { tryOwnedModel } from "#lib/features/models/open.ts";
+    import { openModelComparison } from "#lib/features/models/comparison.ts";
+    import {
+        openTrainedModel,
+        tryOwnedModel,
+    } from "#lib/features/models/open.ts";
     import { labelStatus, timestamp } from "#lib/format/index.ts";
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { cn } from "#lib/utils.js";
     import { loadManagedFiles, type ManagedFiles } from "./files.ts";
+    import RunPlan from "#lib/features/training/run-plan.svelte";
     import InferenceCost from "./inference-cost.svelte";
     import ManagedRunFiles from "./managed-run-files.svelte";
     import ManagedStatusBadge from "./managed-status-badge.svelte";
@@ -46,12 +52,14 @@
         sessionTiming,
         startManagedRunPolling,
         stopManagedRun,
+        syntheticTestRows,
         type ManagedActivity,
     } from "./managed.ts";
     import OrderCheck from "./order-check.svelte";
     import DatasetComparison from "../data/dataset-comparison.svelte";
     import { openManagedRunForm } from "./run-form.ts";
     import { orderEndpoint } from "./order-check.ts";
+    import TrainingSteps from "./training-steps.svelte";
     import MetricsPanel from "./metrics-panel.svelte";
     import { newManagedMetricsView, refreshManagedMetrics } from "./metrics.ts";
     import { openLearningDraft, openManagedRun } from "./open.ts";
@@ -189,6 +197,16 @@
                     >
                         View training run
                     </Button>
+                    {#if run.evaluation_only && evaluation}
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            onclick={() =>
+                                openModelComparison(studio, parent, true)}
+                        >
+                            Compare with base
+                        </Button>
+                    {/if}
                 {/if}
                 {#if run.learning_draft}
                     {@const draft = run.learning_draft}
@@ -275,6 +293,26 @@
                     </li>
                 {/each}
             </ol>
+            {#if run.request?.weights_from && !run.serving_from}
+                {@const parent = run.request.weights_from.run_id}
+                <div class="flex flex-wrap items-center gap-x-2 text-sm">
+                    <span>Fresh optimizer · Started from</span>
+                    <Button
+                        variant="link"
+                        size="sm"
+                        onclick={() => openTrainedModel(studio, { id: parent })}
+                    >
+                        Checkpoint {parent.slice(0, 8)}
+                    </Button>
+                </div>
+            {/if}
+            {#if run.workflow}
+                {#key run.id}<RunPlan
+                        plan={run.workflow}
+                        action={run.next_action}
+                        runId={run.id}
+                    />{/key}
+            {/if}
             {#if orderEndpoint(run, now)}
                 {#key run.id}<OrderCheck {run} />{/key}
             {/if}
@@ -309,7 +347,7 @@
                         <ActionButton
                             action={() => openSavedServing(studio, run)}
                         >
-                            Serve again
+                            Start inference
                         </ActionButton>
                     {/if}
                     {#if actions.tryModel}
@@ -318,6 +356,19 @@
                         >
                             Try model
                         </ActionButton>
+                    {/if}
+                    {#if hasExport(run)}
+                        <Button
+                            variant="outline"
+                            onclick={() =>
+                                openTrainedModel(studio, {
+                                    id: run.id,
+                                    name: run.request?.name,
+                                    base_model: run.request?.model,
+                                })}
+                        >
+                            View saved model
+                        </Button>
                     {/if}
                     {#if actions.files}
                         <ActionButton variant="outline" action={showFiles}>
@@ -343,9 +394,42 @@
         </section>
 
         {#if evaluation}
+            {@const testRows = syntheticTestRows(evaluation)}
             <section aria-label="Evaluation" class="flex flex-col gap-2">
                 <h3 class="text-sm font-medium">Evaluation</h3>
                 <KeyValues entries={managedEvaluationRows(evaluation)} />
+                {#if testRows}
+                    <details class="rounded-md border p-3 text-sm">
+                        <summary class="cursor-pointer font-medium">
+                            Review failed synthetic cases ({evaluation.total -
+                                evaluation.passed})
+                        </summary>
+                        <p class="mt-2 text-muted-foreground">
+                            Rows in the test split, starting at 1.
+                        </p>
+                        {#if testRows.incorrect.length}
+                            <p class="mt-2 font-medium">
+                                Wrong answers ({testRows.incorrect.length})
+                            </p>
+                            <p
+                                class="max-h-32 overflow-auto font-mono text-xs leading-relaxed"
+                            >
+                                {testRows.incorrect.join(", ")}
+                            </p>
+                        {/if}
+                        {#if testRows.errors.length}
+                            <p class="mt-2 font-medium">
+                                Request or response errors ({testRows.errors
+                                    .length})
+                            </p>
+                            <p
+                                class="max-h-32 overflow-auto font-mono text-xs leading-relaxed"
+                            >
+                                {testRows.errors.join(", ")}
+                            </p>
+                        {/if}
+                    </details>
+                {/if}
                 {#if run.request?.source?.kind === "datasets"}
                     <DatasetComparison
                         dataset={run.request.source.id}
@@ -379,6 +463,9 @@
         {/if}
 
         {#if !run.serving_from}
+            {#if run.private_steps && run.request?.recipe.method === "sft"}
+                <TrainingSteps {id} {current} />
+            {/if}
             <MetricsPanel view={metrics} />
         {/if}
         <p role="status" class="text-muted-foreground empty:hidden">{live}</p>

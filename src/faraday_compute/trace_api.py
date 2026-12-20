@@ -165,18 +165,29 @@ def trace_router(service: TraceService, retention: TraceRetention, environments:
             ) from None
 
     @router.get("/exports/{identifier}")
-    def download(identifier: UUID):
+    def download(identifier: UUID, request: Request):
+        try:
+            content = service.download(identifier, actor(request))
+        except (DatabaseError, OSError):
+            raise HTTPException(
+                503, "Could not authorize this export. Check operator storage."
+            ) from None
         return Response(
-            service.download(identifier),
+            content,
             media_type="application/zip",
-            headers={"Content-Disposition": f'attachment; filename="traces-{identifier}.zip"'},
+            headers={
+                "Content-Disposition": f'attachment; filename="traces-{identifier}.zip"',
+                "Cache-Control": "private, no-store",
+            },
         )
 
     @router.get("/{identifier}/impact")
-    def impact(identifier: UUID):
+    def impact(identifier: UUID, request: Request):
         eligibility = SourceEligibility(service.settings, service.store)
         try:
-            return trace_impact(eligibility, identifier)
+            return trace_impact(
+                eligibility, identifier, journal=request.app.state.managed_runs.journal
+            )
         except (DatabaseError, OSError):
             raise HTTPException(
                 503, "Could not inspect affected work; check operator storage"

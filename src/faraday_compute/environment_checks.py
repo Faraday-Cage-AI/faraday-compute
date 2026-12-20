@@ -5,6 +5,14 @@ from .source_eligibility import SourceBlocked
 from .store import Conflict
 
 MESSAGES = {
+    "provider_timeout": (
+        "The provider returned a timeout.",
+        "The provider may still charge for this call. Check the receipt before approving a retry.",
+    ),
+    "retry_unavailable": (
+        "No verified development timeouts are eligible for another request.",
+        "Check delivery receipts and the 256-request run limit. Final tests stay frozen.",
+    ),
     "resume_unavailable": (
         "This comparison cannot be resumed safely.",
         "Only interrupted full-split direct answers with untouched tasks can continue.",
@@ -70,6 +78,10 @@ MESSAGES = {
         "Choose an endpoint that can accept this workflow's full recorded context.",
     ),
     "budget_paused": ("This budget is paused.", "Review the budget in Inference."),
+    "monthly_budget": (
+        "The monthly budget cannot cover these requests.",
+        "Reduce the workload or ask a workspace admin to review Budgets.",
+    ),
     "budget_allowance": (
         "Available funds do not cover the full comparison allowance.",
         "Review existing holds, reduce tasks or approve a suitable budget. "

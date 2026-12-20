@@ -8,7 +8,7 @@ from . import comparison_traces
 from .db import DatabaseError
 from .portable_runtime import content_digest
 from .source_data import SourceStore, jsonl, sha
-from .store import Conflict, Store, now
+from .store import Conflict, Store, now, record_download
 from .traces import TraceService
 
 
@@ -32,22 +32,75 @@ class SourceEligibility:
             "expires_at": expires_at,
         }
 
+    def reviewed_source(self, identifier):
+        data = self.artifacts.metadata("datasets", identifier)
+        if (
+            not data.get("reviewed_upload")
+            or len(data.get("spec", {}).get("snapshot_ids", [])) != 1
+            or data["policy"]["tenant"] != self.tenant
+        ):
+            raise Conflict("Confirm the original reviewed dataset and its source snapshot.")
+        return data
+
+    def withdraw_upload(self, identifier, snapshot, actor):
+        """Withdraw this reviewed source and all splits built from the same snapshot."""
+        data = self.reviewed_source(identifier)
+        if data["spec"]["snapshot_ids"] != [snapshot]:
+            raise Conflict("Confirm the original reviewed dataset and its source snapshot.")
+        # Serialize with managed run admission. A retry keeps the original actor and time.
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                "INSERT INTO withdrawn_uploads VALUES (?,?,?,?,?) "
+                "ON CONFLICT(tenant, snapshot_id) DO NOTHING",
+                (self.tenant, snapshot, identifier, actor, now()),
+            )
+            return self._import_status(data, db)
+
+    def _import_status(self, manifest, db):
+        kind = manifest.get("kind")
+        if kind == "environments" and manifest.get("dataset_id"):
+            # A disposable Harbor worker receives only the task package. Its
+            # parent checks the live upload before and after running the worker.
+            if db.execute(
+                "SELECT 1 FROM withdrawn_uploads WHERE tenant=? LIMIT 1", (self.tenant,)
+            ).fetchone():
+                manifest = self.artifacts.metadata("datasets", manifest["dataset_id"])
+                kind = "datasets"
+        if kind == "snapshots":
+            snapshots = [manifest["id"]]
+        elif kind == "datasets":
+            snapshots = manifest["spec"]["snapshot_ids"]
+        else:
+            snapshots = []
+        if snapshots:
+            params = ",".join("?" for _ in snapshots)
+            if db.execute(
+                f"SELECT 1 FROM withdrawn_uploads WHERE tenant=? AND snapshot_id IN ({params})",
+                (self.tenant, *snapshots),
+            ).fetchone():
+                return self._result(
+                    "blocked",
+                    "Approval for this upload was withdrawn. New uses and downloads are blocked.",
+                )
+        return self._result(
+            "independent", "Independent import. No live inbox consent link is available."
+        )
+
     def inspect(self, manifest, db=None):
-        if not manifest.get("trace_source"):
+        try:
+            if db is None:
+                with self.store.connection(timeout=2) as connection:
+                    connection.execute("BEGIN")
+                    return self.inspect(manifest, connection)
+            if manifest.get("trace_source"):
+                return self._inspect(manifest, db)
             if manifest.get("spec", {}).get("source_ref", "").startswith("trace-export:"):
                 return self._result(
                     "blocked", "Trace source link is missing. Rebuild from the original inbox."
                 )
-            return self._result(
-                "independent", "Independent import. No live inbox consent link is available."
-            )
-        try:
-            if db is not None:
-                return self._inspect(manifest, db)
-            with self.store.connection(timeout=2) as connection:
-                connection.execute("BEGIN")
-                return self._inspect(manifest, connection)
-        except DatabaseError:
+            return self._import_status(manifest, db)
+        except (DatabaseError, OSError):
             return self._result(
                 "unavailable", "Source approval cannot be checked. Retry when storage is available."
             )
@@ -145,6 +198,7 @@ class SourceEligibility:
 
     def authorize_download(self, manifest, filename, actor, db):
         status = self.require(manifest, db)
+        record_download(db, self.tenant, manifest["kind"], manifest["id"], filename, actor)
         for item in status["traces"]:
             TraceService._event(
                 db,

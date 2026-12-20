@@ -14,7 +14,7 @@ from faraday_compute.environment_data import EnvironmentStore
 from faraday_compute.improvement.api import Improvements, environment, read, supervise
 from faraday_compute.improvement.contracts import Plan, Request, Run, Start
 from faraday_compute.improvement.demo import sources
-from faraday_compute.improvement.inputs import resolve, split_groups
+from faraday_compute.improvement.inputs import plan_digest, resolve, split_groups
 from faraday_compute.improvement.report import report
 from faraday_compute.improvement.search import Measurement, compare, optimize
 from faraday_compute.improvement.worker import write
@@ -50,6 +50,11 @@ def plan(**changes):
             **changes,
         )
     )
+
+
+def approved_plan(request, **changes):
+    fixture = plan(draft_id=request.draft_id, draft_digest=request.draft_digest, **changes)
+    return fixture.model_copy(update={"run_id": plan_digest(fixture)})
 
 
 def score(bits, ms=5):
@@ -341,11 +346,11 @@ def test_accuracy_gap_for_existing_runs_through_api_and_mcp(settings, workspace)
     from faraday_compute.mcp.operator import Operator
     from faraday_compute.mcp.server import call
 
-    drafts, _, _, _ = workspace
+    drafts, req, _, _ = workspace
     hit = "1" * 20 + "0" * 12
     c = Candidates(["0" * 32, hit, hit, hit])
     run = optimize(
-        Run(plan=plan(min_accuracy_pct=80, search_count=32, confirmation_count=16)),
+        Run(plan=approved_plan(req, min_accuracy_pct=80, search_count=32, confirmation_count=16)),
         c,
         lambda _: None,
     )
@@ -438,8 +443,9 @@ def test_mcp_requires_the_exact_unconsumed_preview_and_enabled_starts(settings, 
 def aws_workspace(workspace):
     drafts, req, profile, path = workspace
     name = "fc-auto-" + "f" * 20
+    # An AWS test workspace must also load on an operator that forbids local training.
     profile.update(
-        source_id=resolve(drafts, req).plan.source_id,
+        source_id=drafts.get(req.draft_id)["source"]["id"],
         base_model_path="/opt/ml/input/data/model",
         aws=dict(
             function_arn=f"arn:aws:lambda:us-east-1:123456789012:function:{name}:1",
@@ -742,7 +748,10 @@ def test_aws_job_package_contains_no_test_rows_or_start_override(
     assert sm.create_training_job.call_count == 1
 
 
-def test_aws_mcp_requires_exact_cents_and_server_limit(settings, aws_workspace, monkeypatch):
+@pytest.mark.parametrize("reduction", [None, 20])
+def test_aws_mcp_requires_exact_cents_and_server_limit(
+    settings, aws_workspace, monkeypatch, reduction
+):
     import asyncio
 
     import httpx
@@ -752,6 +761,8 @@ def test_aws_mcp_requires_exact_cents_and_server_limit(settings, aws_workspace, 
     from faraday_compute.mcp.server import call
 
     _, req, profile, path = aws_workspace
+    req = req.model_copy(update={"min_latency_reduction_pct": reduction})
+    profile["aws"]["preset"] = req.model_dump(mode="json")
     profile["aws"]["job"]["hourly_usd"] = "2.03"
     path.write_text(json.dumps([profile]))
     calls = []
@@ -776,6 +787,7 @@ def test_aws_mcp_requires_exact_cents_and_server_limit(settings, aws_workspace, 
             assert args == req.model_dump(mode="json")
             preview = (await call(op, "preview_improvement", args)).structured_content
             assert preview["plan"]["aws"]["hourly_usd"] == "2.03"
+            assert preview["plan"].get("min_latency_reduction_pct") == reduction
             start = dict(
                 review_id=preview["review_id"],
                 approved_run_id=preview["plan"]["run_id"],
@@ -1240,3 +1252,67 @@ def test_persist_intent_before_aws_and_block_dispatch_on_conflict(aws_workspace,
     with pytest.raises(Conflict, match="Newer snapshot"):
         service.start(start, True, "tester", persist_intent=conflict)
     assert calls == ["preview"]
+
+
+@pytest.mark.parametrize(
+    "confirmation, expected",
+    [
+        (("111", 80), "improved"),
+        (("111", 81), "no_gain"),
+        (("110", 10), "regression"),
+    ],
+)
+def test_perfect_search_tries_smaller_rank_then_checks_speed_again(confirmation, expected):
+    class Timed(Candidates):
+        def measure(self, number, *, confirmation):
+            if confirmation:
+                self.checked.append(number)
+                return score(*self.confirmation[number])
+            return score(*self.search[number])
+
+    c = Timed([("1111", 100), ("1111", 98), ("1111", 80)], {0: ("111", 100), 2: confirmation})
+    result = optimize(Run(plan=plan(trials=2, min_latency_reduction_pct=20)), c, lambda _: None)
+    assert c.checked == [0, 2]
+    assert [k.lora_rank for k in c.fit_settings] == [8, 4]
+    assert result.confirmation.decision == expected
+    assert (result.recommended_trial == 2) == (expected == "improved")
+    assert bool(result.artifact_sha256) == (expected == "improved")
+    assert result.stop == "trial_limit"
+
+
+def test_ties_require_both_clocks_and_every_previous_success():
+    initial = score("1011", 100)
+    for candidate in [
+        Measurement.collect(initial.passed, [90, 80, 70, 70]),
+        Measurement.collect(initial.passed, [80, 80, 80, 80.01]),
+        score("1011", 0),
+    ]:
+        assert compare(initial, candidate, None, 20) == ("no_gain", 0)
+    # p95 improves, but total time does not.
+    uneven = Measurement.collect(initial.passed, [10, 10, 10, 100])
+    faster = score("1011", 80)
+    assert compare(uneven, faster, None, 20) == ("no_gain", 0)
+    assert compare(initial, faster, None) == ("no_gain", 0)
+    assert compare(initial, faster, None, 20) == ("improved", 0)
+    assert compare(initial, faster, 79, 20) == ("too_slow", 0)
+    assert compare(initial, score("0111", 10), None, 20) == ("regression", 1)
+    assert compare(score("0000", 100), score("0000", 5), None, 20) == ("no_gain", 0)
+    assert compare(initial, score("1111", 99), None, 20) == ("improved", 0)
+
+
+def test_time_target_changes_review_and_never_overrides_the_spend_limit(workspace):
+    drafts, req, _, _ = workspace
+    base = resolve(drafts, req).plan
+    assert plan_digest(base) == base.run_id
+    assert "min_latency_reduction_pct" not in base.model_dump()
+    for value in (0, 100, True, "10", 1.5):
+        with pytest.raises(ValueError):
+            Request.model_validate({**req.model_dump(), "min_latency_reduction_pct": value})
+    updated = req.model_copy(update={"min_latency_reduction_pct": 20})
+    checked = resolve(drafts, updated).plan
+    assert checked.run_id != base.run_id and checked.run_id == plan_digest(checked)
+    assert (checked.trials, checked.timeout_seconds) == (base.trials, base.timeout_seconds)
+    with pytest.raises(Conflict):
+        Improvements(drafts).start(
+            Start(request=updated, approved_run_id=base.run_id), True, "test"
+        )

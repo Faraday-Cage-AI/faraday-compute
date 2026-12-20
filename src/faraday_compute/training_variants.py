@@ -10,28 +10,37 @@ from pydantic import Field, StrictBool, model_validator
 from .connectors import strict_json
 from .decision_boundaries import find_boundary, flat_record
 from .learning_models import Actor, Contract, Digest
+from .local_lora.orders import parse as parse_order
+from .order_practice import matches_rule, order_decision
 from .reviewed_uploads import CONTACT, CONTROL
 from .source_data import encode, jsonl, normalize, sha
 from .source_models import DatasetSpec
 from .store import Conflict
 from .trace_redaction import MARKER, redact
 
-# Only explicit, isolated numeric references. Never change amounts, dates,
-# arbitrary numbers, alphanumeric part codes or a reference echoed by the answer.
+# Collision checks in cpu_revisions also need ambiguous numbers. Eligibility to
+# rewrite an identifier is deliberately narrower than detection of a possible ID.
 REFERENCE = re.compile(
-    r"\b(?:order|ticket|case|invoice|claim|po)[ \t]+(?:#|no\.?[ \t]+)?"
+    r"\b(?:order[ \t]+(?:#[ \t]*|(?:no\.?|id)[ \t]+)?|"
+    r"(?:ticket|case|invoice|claim|po)[ \t]+(?:#[ \t]*|no\.?[ \t]+)?)"
     r"([0-9]{1,12})(?![\w/-]|[.,][0-9])",
     re.IGNORECASE,
 )
 FIELD = re.compile(r"[\w .-]{1,100}")
 
 
+VariantRecipe = Literal["format-v1", "reference-v1", "boundary-v1", "reservation-v1"]
+PreviewRecipe = Literal["auto", VariantRecipe]
+
+
 class VariantRequest(Contract):
     limit: int | None = Field(default=None, strict=True, ge=1, le=1000)
-    recipe: Literal["format-v1", "reference-v1", "boundary-v1"]
+    recipe: PreviewRecipe
 
 
 class VariantApproval(VariantRequest):
+    # Save only a concrete recipe reviewed in the preview. Never reselect at write time.
+    recipe: VariantRecipe
     selected: list[Digest] = Field(min_length=1, max_length=1000)
     approved_by: Actor
     approved_for_training: StrictBool
@@ -49,11 +58,7 @@ def alternate_format(prompt):
     """Retain every field value. Do not coerce JSON numbers or nested objects."""
     if prompt.startswith(("{", "[")):
         values = flat_record(prompt)
-        if (
-            not isinstance(values, dict)
-            or not values
-            or not all(FIELD.fullmatch(k) and isinstance(v, str) for k, v in values.items())
-        ):
+        if not values or not all(FIELD.fullmatch(k) for k in values):
             return None
         return "\n".join(f"{k} = {encode(v).decode()}" for k, v in reversed(values.items()))
     return encode({"request": prompt}).decode()
@@ -63,6 +68,8 @@ def alternate_reference(prompt, answer, digest):
     match = REFERENCE.search(prompt)
     if not match or REFERENCE.search(prompt, match.end()):
         return None
+    if re.match(r"order[ \t]+[0-9]", match[0], re.IGNORECASE):
+        return None  # A bare order number can be the quantity being requested.
     number = match.group(1)
     if number in answer or prompt.count(number) != 1:
         return None
@@ -70,6 +77,24 @@ def alternate_reference(prompt, answer, digest):
     if new_number in prompt or new_number in answer:
         return None
     return prompt[: match.start(1)] + new_number + prompt[match.end(1) :]
+
+
+def alternate_reservation(prompt, answer, withheld):
+    """Cross the stock boundary by changing only Reserved under the explicit release rule."""
+    if not matches_rule(prompt, answer):
+        return None
+    order = parse_order(prompt)
+    if order.order in withheld or order.qa not in "AB" or order.stock < order.order:
+        return None
+    # With this much reserved, stock covers the order exactly. One more forces a hold.
+    reserved = order.stock - order.order + int(answer == "ship")
+    if reserved > order.stock:
+        return None
+    candidate = re.sub(r"(?i)(\breserved +)[0-9]+", lambda m: m[1] + str(reserved), prompt)
+    decision = order_decision(candidate)
+    if not decision or decision == answer:
+        return None
+    return candidate, decision
 
 
 def _read(store, identifier, settings, profile, synthetic_only):
@@ -112,6 +137,38 @@ def _rows(data):
     return [strict_json(line) for line in data.decode().splitlines()]
 
 
+def _input_key(prompt):
+    record = flat_record(prompt)
+    # A change from a quoted quantity to the same JSON integer is not a fresh case.
+    if record:
+        prompt = encode({k: str(v) for k, v in record.items()}).decode()
+    return normalize(prompt)
+
+
+def _choose(recipe, train, groups):
+    """Use training evidence only. Never guess how changing a reference affects an answer."""
+    if recipe not in {"auto", "boundary-v1"}:
+        return recipe, None
+    records = [flat_record(row["prompt"]) for row in train]
+    labels = [row["completion"] for row in train]
+    boundary = find_boundary(records, labels, [g["group"] for g in groups])
+    if recipe == "boundary-v1":
+        return recipe, boundary
+    if boundary:
+        existing = {_input_key(row["prompt"]) for row in train}
+        for record, answer in zip(records, labels, strict=True):
+            changed = boundary.cross(record, answer)
+            if changed and _input_key(changed[0]) not in existing:
+                return "boundary-v1", boundary
+    elif all(matches_rule(r["prompt"], r["completion"]) for r in train):
+        existing_orders = {parse_order(row["prompt"]) for row in train}
+        for row in train:
+            changed = alternate_reservation(row["prompt"], row["completion"], set())
+            if changed and parse_order(changed[0]) not in existing_orders:
+                return "reservation-v1", None
+    return "format-v1", None
+
+
 def generate(
     store, identifier, settings, profile, request: VariantRequest, *, synthetic_only=False
 ):
@@ -126,52 +183,60 @@ def generate(
         by_split.setdefault(row["split"], []).append(row)
     train = _rows(files["train.sft.jsonl"])
 
+    recipe, boundary = _choose(request.recipe, train, by_split["train"])
+
     # Holdout prompts are only used for collision checks. Their answers never
     # participate in generation, prioritization, or the preview response.
-    def input_key(prompt):
-        record = flat_record(prompt)
-        return normalize(encode(record).decode() if record else prompt)
-
-    seen = {input_key(r["prompt"]) for r in train}
+    seen = {_input_key(r["prompt"]) for r in train}
+    withheld = set()
     for split in ("dev", "test"):
-        seen.update(input_key(r["input"]) for r in _rows(files[f"{split}.eval.jsonl"]))
+        for item in _rows(files[f"{split}.eval.jsonl"]):
+            seen.add(_input_key(item["input"]))
+            if recipe == "reservation-v1" and (order := parse_order(item["input"])):
+                withheld.add(order.order)
     if len(seen) != len(lineage) or len(train) != parent["counts"]["train"]:
         raise Conflict("Check the saved upload for overlap")
     frequency = Counter(r["completion"] for r in train)
-    boundary = None
-    if request.recipe == "boundary-v1":
-        boundary = find_boundary(
-            [flat_record(r["prompt"]) for r in train],
-            [r["completion"] for r in train],
-            [r["group"] for r in by_split["train"]],
-        )
+    # Avoid reintroducing an existing decision under another field order.
+    existing_orders = set()
+    if recipe == "reservation-v1":
+        existing_orders = {parse_order(row["prompt"]) for row in train}
     candidates = {}
     capacity = 1000 - len(lineage)
     for seed, source in zip(train, by_split["train"], strict=True):
         prompt, answer = seed["prompt"], seed["completion"]
-        if request.recipe == "boundary-v1":
+        if recipe == "boundary-v1":
             if not boundary:
                 break
             changed = boundary.cross(flat_record(prompt), answer)
             if not changed:
                 continue
             candidate, answer = changed
-        elif request.recipe == "format-v1":
+        elif recipe == "reservation-v1":
+            changed = alternate_reservation(prompt, answer, withheld)
+            if not changed:
+                continue
+            candidate, answer = changed
+            order = parse_order(candidate)
+            if order in existing_orders:
+                continue
+            existing_orders.add(order)
+        elif recipe == "format-v1":
             candidate = alternate_format(prompt)
         else:
             candidate = alternate_reference(prompt, answer, source["source_sha256"])
         if (
             not candidate
             or len(candidate) > 4000
-            or input_key(candidate) in seen
+            or _input_key(candidate) in seen
             or CONTACT.search(candidate)
             or CONTROL.search(candidate)
             or MARKER in candidate
             or redact(candidate)[1]
         ):
             continue
-        seen.add(input_key(candidate))
-        token = sha(encode([identifier, request.recipe, source["id"], candidate, answer]))
+        seen.add(_input_key(candidate))
+        token = sha(encode([identifier, recipe, source["id"], candidate, answer]))
         candidates[token] = (
             {
                 "id": token,
@@ -193,7 +258,11 @@ def generate(
         return {
             **rule,
             "dataset": identifier,
-            "recipe": request.recipe,
+            "evidence_kind": parent["evidence_kind"],
+            "holdout_sha256": {
+                split: parent["files"][f"{split}.eval.jsonl"] for split in ("dev", "test")
+            },
+            "recipe": recipe,
             "training_rows": len(train),
             "max_additions": capacity,
             "variants": [item for item, _ in candidates.values()],
@@ -214,7 +283,7 @@ def generate(
                 "id": "case-" + token[:40],
                 "parent_id": source["id"],
                 "synthetic": True,
-                "recipe": request.recipe,
+                "recipe": recipe,
             }
         )
     files["train.sft.jsonl"] = jsonl(train)
@@ -227,7 +296,7 @@ def generate(
     metadata["training_variants"] = {
         **rule,
         "source_dataset": identifier,
-        "recipe": request.recipe,
+        "recipe": recipe,
         "added": len(synthetic),
         "approved_by": request.approved_by,
     }

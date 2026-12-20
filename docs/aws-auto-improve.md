@@ -25,6 +25,13 @@ receive only the aggregate results.
 
 ## When AWS access expires
 
+If the start response is lost, Studio reads the approved run ID.
+**Check original run** repeats that read if the service is still unavailable.
+If SageMaker cannot yet confirm the job, `status_issue` is `aws_unconfirmed`.
+An unconfirmed job may still be billable. Studio keeps the last verified state
+and checks the same job again. Verify its name in SageMaker before considering
+a new plan. A confirmed stopped or failed worker needs separate review.
+
 If the operator can no longer read a submitted job, Studio shows **AWS updates
 paused** and its last known phase. A job can keep running and incur charges
 while access is unavailable. Refresh the operator host’s AWS session or

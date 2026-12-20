@@ -98,6 +98,20 @@ class TrainingDrafts:
         except (ValueError, TypeError, KeyError):
             raise Conflict("Learning draft integrity check failed") from None
 
+    def owns_revision(self, identifier, digest):
+        """Verify a receipt without opening the dataset or requiring an active source."""
+        with self.store.connection() as db:
+            current, _ = self._row(db, identifier)
+            if current["digest"] == digest:
+                return True
+            # Draft IDs are globally unique. _row checks the current tenant first.
+            rows = db.execute(
+                "SELECT detail FROM training_draft_events WHERE draft_id=? "
+                "AND action IN ('created','revised')",
+                (str(identifier),),
+            )
+            return any(json.loads(row["detail"])["digest"] == digest for row in rows)
+
     def _event(self, db, identifier, action, actor, detail):
         db.execute(
             "INSERT INTO training_draft_events(draft_id,at,action,actor,detail) VALUES(?,?,?,?,?)",

@@ -27,26 +27,31 @@ export function modelServingLabel(
         : "Unavailable";
 }
 
-/**
- * Whether the saved weights can be served again: source access allowed, training
- * stopped, evaluation passed, no session starting or serving, not itself a session, chat
- * weights, and connected SageMaker compute.
- */
-export function canServeTrainedModel(
+/** Separate inference sessions do not change the saved training export. */
+export function canReuseExport(
     model: TrainedModel,
     catalog: ManagedCatalog | null,
 ): boolean {
     return Boolean(
         model.access.allowed &&
         model.phase === "stopped" &&
-        model.evaluation?.gate_passed &&
-        !model.serving_session &&
+        model.evaluation?.gate_passed === true &&
         !model.serving_from &&
-        !model.serving.session_id &&
-        !model.serving.available &&
         model.kind === "causal-lm" &&
         catalog?.available &&
         catalog.execution === "aws-sagemaker",
+    );
+}
+
+export function canServeTrainedModel(
+    model: TrainedModel,
+    catalog: ManagedCatalog | null,
+): boolean {
+    return (
+        canReuseExport(model, catalog) &&
+        !model.serving_session &&
+        !model.serving.session_id &&
+        !model.serving.available
     );
 }
 

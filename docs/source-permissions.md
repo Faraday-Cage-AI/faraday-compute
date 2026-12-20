@@ -55,13 +55,26 @@ and credentials after a backup restore before accepting new traffic.
 
 ## Inspect affected work
 
-Open **Where this trace is used** in Studio or call the operator-only endpoint
-`GET /v1/traces/TRACE_ID/impact`. It lists export receipts, linked environment
-packages, learning drafts and training/evaluation job plans. It scans actual
-packages as well as records, including a package published before a build-audit
-failure. Each collection is bounded to 200 examined entries; `truncated` or
-`errors` means the inventory is incomplete. It is a current inventory, not a
-complete external-copy history or an erasure receipt.
+In **Trace inbox**, open a capture and select **Where this trace is used**.
+**Download report** saves the current inventory as JSON. The operator API
+returns the same data at `GET /v1/traces/TRACE_ID/impact`. The report includes
+the approval and withdrawal history, expiry, linked environments, drafts,
+job plans, managed runs, checkpoints and serving endpoints. It excludes the
+content of the trace and reviewers’ notes.
+
+After withdrawal, inspect **Runs to review** until shutdown is confirmed.
+Check **File authorizations** for the operator, filename and time. Building
+an environment can create an export receipt without a download. The operator
+records a ZIP authorization only after validating permission and preparing the
+archive. An audit failure blocks release. Earlier downloads may be missing.
+Contact the listed operators to verify delivery and retire external copies
+and backups separately. Faraday cannot recall those copies.
+
+The operator checks both environment packages and build records. It scans
+up to 1,000 export receipts before limiting matches. Lists show up to 200
+entries. Environment, draft and job plan scans examine up to 200 entries each.
+If `truncated` is true or `errors` is nonempty, check storage and the run
+journal before concluding the review.
 
 Independent imports explicitly say that no live inbox consent link is available.
 For downloaded trace-export inputs, reconnect the original receipt on the same

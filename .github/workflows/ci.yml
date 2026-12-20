@@ -41,7 +41,7 @@ jobs:
             tests/test_environment_workloads.py tests/test_studio_inference_sdk.py \
             tests/test_workflow_evaluations.py tests/test_workflow_comparisons.py \
             tests/test_frontier_workflows.py tests/test_dataset_checks.py tests/test_synthetic_suites.py \
-            tests/test_full_split.py
+            tests/test_full_split.py tests/test_evaluation_recovery.py
           python - <<'PY'
           import os
           import xml.etree.ElementTree as ET
@@ -181,6 +181,7 @@ jobs:
           .venv/bin/python -m pytest -q --junitxml="$RUNNER_TEMP/training-results.xml" \
             tests/test_workflow_policy.py \
             tests/test_improvement_training.py \
+            tests/test_improvement.py::test_trained_order_receipt_replays_the_same_inputs \
             tests/test_mcp_posttraining.py \
             tests/test_data_training.py::test_real_trl_training_on_tiny_local_model \
             tests/test_environments.py::test_real_trl_environment_training_on_local_tiny_model \
@@ -244,6 +245,8 @@ jobs:
       - run: uv run faraday db migrate
         working-directory: .
       - run: npm ci --ignore-scripts
+      - uses: ./.github/actions/studio-speech
+      - run: node --test scripts/speech-weights.test.mjs
       - run: npx playwright install --with-deps chromium
       - run: npm run test:component
       - run: npm run test:e2e
@@ -310,6 +313,7 @@ jobs:
           uvx cfn-lint==1.62.0 /tmp/aws-operator.json
           bash -n deploy/aws/bootstrap.sh
       - run: npm ci --prefix packages/studio --ignore-scripts
+      - uses: ./.github/actions/studio-speech
       - run: npm run check --prefix packages/studio
       - run: npm run lint --prefix packages/studio
       - run: npm run test:unit --prefix packages/studio

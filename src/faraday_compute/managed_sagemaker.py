@@ -9,10 +9,17 @@ import botocore.session
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError, ParamValidationError
 
-from .managed_sagemaker_contracts import job_name, schedule, serving_contracts, training_contracts
+from .managed_sagemaker_contracts import (
+    check_receipt,
+    check_resource,
+    job_name,
+    schedule,
+    serving_contracts,
+    training_contracts,
+)
 from .managed_sagemaker_models import L4_TYPES
 from .managed_sagemaker_storage import SageMakerStorage
-from .managed_wait import PlacementMismatch, ProviderWait, ShutdownGuardLost
+from .managed_wait import PlacementMismatch, ProviderWait, QuotaWait, ShutdownGuardLost
 from .source_data import encode, sha
 from .store import Conflict
 
@@ -198,6 +205,7 @@ class SageMakerBackend:
         raise Conflict("Unknown managed AWS resource")
 
     def read(self, contract):
+        check_resource(self, contract)
         client, resource, arguments, _ = self.resource(contract)
         try:
             return getattr(client, ("get_" if resource == "schedule" else "describe_") + resource)(
@@ -296,12 +304,14 @@ class SageMakerBackend:
         self._guard_checks[identifier] = time.monotonic()
 
     def ensure(self, contract, *, allow_create, uid=None):
+        if contract["kind"] in {"Inputs", "Archive"}:
+            check_resource(self, contract)
         if contract["kind"] == "Inputs":
             if uid == sha(encode(contract)):
                 return {
                     "kind": "Inputs",
                     "run_id": contract["run_id"],
-                    "role": "training",
+                    "role": contract["role"],
                     "uid": uid,
                 }
             return self.storage.ensure_inputs(contract)
@@ -347,6 +357,16 @@ class SageMakerBackend:
         try:
             getattr(client, "create_" + resource)(**contract["request"])
         except ClientError as exc:
+            # Only a definitive refusal of this single create is safe to retry.
+            # A failed read or an accepted job that later fails is different.
+            meta = exc.response.get("ResponseMetadata", {})
+            if (
+                resource in {"training_job", "endpoint"}
+                and exc.response["Error"]["Code"] == "ResourceLimitExceeded"
+                and meta.get("HTTPStatusCode") == 400
+                and meta.get("RetryAttempts", 0) == 0
+            ):
+                raise QuotaWait() from None
             if exc.response["Error"]["Code"] in REJECTED:
                 raise ProviderWait(retry_create=True) from None
             if exc.response["Error"]["Code"] not in TRANSIENT | {
@@ -365,15 +385,22 @@ class SageMakerBackend:
         return self.owned(contract, current)
 
     def observe(self, identifier, role, receipt):
+        check_receipt(identifier, role, receipt)
         current = self.read(receipt)
         if current is None:
             return {"phase": "absent"}
         self.owned(receipt, current, receipt["uid"])
         if role == "training":
             status = current["TrainingJobStatus"]
+            resource = current.get("ResourceConfig", {})
+            if (
+                resource.get("TrainingPlanArn")
+                or resource.get("KeepAlivePeriodInSeconds")
+                or current.get("WarmPoolStatus")
+            ):
+                raise PlacementMismatch("Expected on-demand training without a retained worker")
             if status == "Completed":
                 run = self.runs.journal.get(identifier)
-                resource = current.get("ResourceConfig", {})
                 instance = resource.get("SelectedInstanceType")
                 if selected := run["request"].get("instance_type"):
                     if instance != selected or resource.get("SelectedInstanceCount") != 1:
@@ -422,6 +449,7 @@ class SageMakerBackend:
         }
 
     def discover(self, contract, identifier, role):
+        check_receipt(identifier, role, contract)
         if contract["kind"] in {"Inputs", "Archive"}:
             return contract
         current = self.read(contract)
@@ -432,6 +460,7 @@ class SageMakerBackend:
         return {**contract, "uncertain": True} if contract["kind"] == "Job" else None
 
     def remove(self, identifier, role, receipt):
+        check_receipt(identifier, role, receipt)
         if role == "candidate":
             self._guard_checks.pop(identifier, None)
         if receipt["kind"] in {"Inputs", "Archive"}:
@@ -466,10 +495,22 @@ class SageMakerBackend:
         client, resource, arguments, _ = self.resource(receipt)
         if resource == "training_job":
             if current["TrainingJobStatus"] in {"Completed", "Failed", "Stopped"}:
-                return True
-            if current["TrainingJobStatus"] == "Stopping":
+                # A completed job may still have a separately billable warm pool.
+                # Never follow ReusedByJob or modify another job's worker.
+                warm = current.get("WarmPoolStatus")
+                keep = current["ResourceConfig"].get("KeepAlivePeriodInSeconds", 0)
+                if warm is None:
+                    return keep == 0
+                if warm.get("Status") == "Terminated":
+                    return True
+                if warm.get("Status") != "Available" or not keep or warm.get("ReusedByJob"):
+                    return False
+                action = "update_training_job"
+                arguments = {**arguments, "ResourceConfig": {"KeepAlivePeriodInSeconds": 0}}
+            elif current["TrainingJobStatus"] == "Stopping":
                 return False
-            action = "stop_training_job"
+            else:
+                action = "stop_training_job"
         else:
             if resource == "endpoint" and current["EndpointStatus"] == "Deleting":
                 return False
@@ -540,6 +581,11 @@ class SageMakerBackend:
             ):
                 return False
             self.owned(contract, current)
+            if any(
+                variant.get("CapacityReservationConfig")
+                for variant in current.get("ProductionVariants", [])
+            ):
+                raise PlacementMismatch("Expected on-demand endpoint capacity")
             if contract["kind"] == "Job":
                 created, ready = current.get("CreationTime"), current.get("LastModifiedTime")
                 pools = [

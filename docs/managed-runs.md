@@ -58,6 +58,29 @@ answers from errors using aggregate `evaluation.failure_counts`. For example,
 taught the model to finish its answer before raising that limit. Any evaluation
 error keeps inference off. Older runs can show only a total error count.
 
+### Raw order safety checks
+
+Managed text evaluations recognize [shipment worksheets](answer-checks.md)
+with the printed release rule and all four fields. For these worksheets,
+the operator sets `raw_order_min_score` in the approved compute profile
+after agreeing on a threshold above zero and at most one. An omitted value
+keeps launch blocked before any reservation. The API preview still shows
+the estimated hold and `raw_order_review.min_score` as `null`. Studio explains
+the block and MCP issues no approval. A profile change requires a new quote.
+
+Use exact match and set `evaluation.max_samples` to cover the full test
+split. Check the printed rule against each worksheet's expected answer.
+The higher of the workspace and run minimum applies to the overall score.
+A single unsafe shipment or a response outside `ship` and `hold` also
+blocks inference. Read `progress.evaluation.raw_orders` in the API or
+`evaluation.raw_orders` in MCP for the counts. Restarts require a passing
+safety receipt for the same test data under the current minimum.
+
+This check covers the managed text route for those specific worksheets.
+It cannot certify a free-form request or a Harbor task. Use the separate
+[blind order comparison](lora-quality-protocol.md#compare-raw-order-decisions-before-release)
+to establish improvement against base models and benchmark costs.
+
 ## Choose a GPU
 
 Studio shows **GPU** in the upload review and the training form when SageMaker
@@ -121,7 +144,73 @@ preparation and drafts, and managed submissions return a clear configuration err
 }
 ```
 
-The values above are illustrative, not approved spending or a model selection.
+The values above are examples. To review the run before starting it, send the
+request to `POST /v1/managed-runs/prepare`. This step reserves nothing. Submit the
+returned `request` unchanged with its `profile_sha256` in the
+`X-Faraday-Profile-SHA256` header. Studio requires the header on both direct and
+draft launches. Operator token clients can still submit directly without a quote.
+
+For reviewed requests to `POST /v1/managed-runs`, also send
+`workflow.version_sha256` in `X-Faraday-Workflow-SHA256`. Studio sends this pin
+from a checked plan. The server checks it before reserving compute. A retry
+with the same ID and body checks the original version, even after a rollout.
+Keep both headers on a retry. If settings changed (HTTP 409), refresh the catalog
+and review a new quote.
+If the response was lost, look up the original ID first. Retry only the original
+ID, body and pins together. Lookup and stop work even after a profile change.
+
+In Studio, open **Run plan** on the training preview or a saved run. Select
+**Compare settings** to see which steps an edit affects. The API accepts
+`?compare_to=<run-id>` on both prepare and run detail. A change to the training
+data changes training and downstream checks. A grader change leaves the training
+inputs intact. The version identifies settings, independent of the run name,
+ID, live balance and progress. Older runs without a version remain readable.
+
+`workflow.limits_usd` shows the training limit, one shared compute limit for
+evaluation and serving, and the allowance for future inference requests.
+`combined` is their sum. Compute is held on admission. Inference is held as
+requests arrive. Read `compute` for current holds and recorded charges.
+To inspect a plan with a busy worker or insufficient funds, use
+`POST /v1/managed-runs/prepare?include_blocked=true`. Check `launch_blocked`
+and `next_action`. If the run is blocked, `launch_blocked` reports the first
+failure for older clients. The ordered `launch_blockers` list reports every
+applicable limit from the same snapshot as `allowances`. A runnable plan omits
+both fields. A failed policy or validation check can still stop the preview.
+
+- For `requests` and `compute`, ask the operator to check outstanding holds and
+  limits. For `workspace` and `project`, an admin can review monthly Budgets.
+  Each money check reports `required_usd`, `available_usd`, `over_limit_usd`
+  and `shortfall_usd`. With $2 already over a cap and $5 needed, the gap
+  is $7. Never sum the gaps. The same spending can count against several caps.
+- For `active_runs`, wait for a slot. This check carries no dollar amounts.
+
+Recheck the same form after a change. Previews never reserve funds or queue
+work. Submission verifies permissions and capacity again.
+
+### Reuse matching weights
+
+Studio looks for a passing SageMaker model when you review training. It
+checks up to ten matching runs in this workspace, including runs outside the
+recent list. The data, training recipe, model snapshot and evaluation must
+match. A revoked source, failed check or changed grader prevents the shortcut.
+
+The preview may include a `saved_model` suggestion. It carries no approval.
+A new training submission always trains. Choose the separate option to skip
+training, even if the full training request exceeds the available budget.
+
+| Suggested action | What to do |
+| --- | --- |
+| `reuse` or `wait` | Open **View session** or read `GET /v1/managed-runs/{session_id}`. Existing request and time limits apply. |
+| `saved` | With zero serving requests, open **View saved run** to inspect the existing evaluation. |
+| `start` | Choose **Review inference**. The new quote keeps the requested session duration and request count. |
+
+For `start`, call `GET /v1/managed-runs/{run_id}/serve` with the suggested
+`serving_seconds`, `serving_requests` and `prefer_warm=true`. Use the saved
+training run ID. Recheck the artifact digest. A session may already have
+started since the preview. A fresh session needs separate approval of the
+current quote, verifies the archive and runs the held-out check again before
+enabling inference. Requests have their own allowance.
+
 Poll `GET /v1/managed-runs/{id}`. `serving` includes the model name to use at
 `POST /v1/chat/completions`; no endpoint is published when evaluation fails.
 Use `POST /v1/managed-runs/{id}/stop` to block new requests and begin cleanup.
@@ -249,8 +338,10 @@ and body. Read the phase, training counts, gate result and measured compute
 estimates from `GET /v1/managed-runs/{id}`.
 
 ```sh
+profile=$(jq -er '.profile_sha256' quote.json) || exit 1
+plan=$(jq -er '.workflow.version_sha256' quote.json) || exit 1
 jq .request quote.json |
-  curl -fsS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  curl -H "X-Faraday-Profile-SHA256: $profile" -H "X-Faraday-Workflow-SHA256: $plan" -fsS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   --data-binary @- "$API/v1/managed-runs"
 ```
 
@@ -316,6 +407,44 @@ independent lifetimes, private credentials and the same API/journal. It is a tes
 backend, not a customer-data or production cloud fallback. Abrupt supervisor failure
 may require operator reconciliation; no unrelated PID is signaled during recovery.
 
+In **Training**, expand the compute budget to see available funds, active holds,
+finished holds by stage and recorded charges. Select a finished run to check its
+compute details. The API catalog and MCP `training_catalog` expose the same
+`compute_allowance` for the active profile. The separate `compute_holds` object
+explains that balance. Its `active_usd` plus `finished.total_usd` equals
+`compute_allowance.held_usd`. The finished breakdown counts each run once
+and includes up to ten run IDs for inspection. Totals cover the entire profile.
+The general run history can include earlier profiles.
+
+Studio shows an estimated GPU cost for the finished holds when the loaded
+receipts match every held run and stage. It sums the runtime estimates for
+those stages only. A missing receipt, missing estimate or mismatched total
+hides the estimate. It excludes storage, shared overhead and credits.
+The estimate never changes the available balance.
+
+### Find outstanding compute reservations
+
+On the operator host, select the workspace's existing `FARADAY_DATA_DIR` and
+`FARADAY_TENANT`. Run `faraday managed review-charges` to see every open training
+and serving hold, including those from older profiles. Add `--profile NAME`
+to match the compute allowance in Training. The command opens the local
+journal read-only and makes no provider calls. Keep this report internal.
+It can include AWS account and resource identifiers.
+
+- `active` covers all nonterminal runs, including those needing attention.
+- `needs_cleanup` requires confirmation that the resources stopped.
+- `needs_evidence` means cleanup is confirmed. Check the final provider
+  charge before settling that stage. A missing receipt, a rejected create or
+  an empty billing search cannot establish a zero charge.
+
+For an observed SageMaker job, match `lookup_arn` to the exact training job
+or endpoint in the payer's billing evidence. Check that the billing window
+covers its full lifetime and that the charge belongs to this run and stage.
+If the resource is absent or the charge is ambiguous, keep the hold.
+The report excludes inference requests and storage. Each stage has its
+own `expected_revision`. Recheck the report after a settlement. Only the
+settled stage should disappear.
+
 Training and serving reserve separate compute allowances before admission. Unknown
 charges retain their holds. After confirmed cleanup, an operator records measured
 charges with `faraday managed reconcile-charge RUN_ID training --charge-usd AMOUNT
@@ -324,6 +453,30 @@ The reservations and reviewed rate constrain admission, not an AWS invoice. Reta
 storage, shared infrastructure and provider billing must be accounted for separately.
 Inference continues to use the existing request-budget ledger and has no automatic
 retry. The current portable worker supports bounded non-streaming text completions.
+
+### Evaluate a late SageMaker upload
+
+If a synthetic dataset SFT run reached its training deadline during upload, check
+the original job before submitting again. An operator can recover a completed,
+network-isolated job on the configured SageMaker host. Confirm that the operator
+has permission to spend the remaining evaluation hold and check the exact
+artifact SHA-256 against the worker record. The original run must have requested
+zero serving calls and must still have both compute holds in full.
+
+```sh
+faraday managed recover-upload "$RUN_ID" --expected-revision "$REVISION" \
+  --artifact-sha256 "$ARTIFACT_SHA256" --hold-usd "$ORIGINAL_TOTAL_HOLD" \
+  --confirm-evaluation
+```
+
+This command can start a billable evaluation endpoint. It verifies the AWS job,
+the full export and the dataset against the original request, then records
+`upload_recovered` with the previous revision and digest. The managed controller
+resumes verification under the same run ID. Training never restarts. The
+original evaluation threshold, serving deadline and cleanup process still apply.
+Follow `training_status` through cleanup and check the AWS resources before
+reconciling charges. An explicit stop, a previous evaluation attempt, changed
+permissions or holds, and a second recovery all block the command.
 
 ## Customer contract
 
@@ -431,3 +584,104 @@ reservations or prove that a cloud resource was released. Generation deadlines a
 cooperative. A controller must enforce resource lifetime externally, mount the model
 read-only, reconcile crashes and record cleanup. The managed controller now performs
 those lifecycle steps; the portable worker is not a production autoscaling model server.
+
+### Worker recovery for LoRA SFT
+
+A model export contains the adapter and merged weights. Continuing optimization
+also needs the optimizer, scheduler, random state and exact data cursor.
+Keep these files private to the training job.
+
+Use `RecoveryArchive` with a single approved LoRA text SFT worker. The operator
+provides two persistent, private POSIX directories outside the export and the
+worker's temporary files. The first holds the training state. Only trusted workers
+and the operator can write the separate receipt store. Keep both beyond the
+lifetime of the worker. Their parent directories must already exist, be trusted
+and support atomic rename and fsync. Existing roots must be owned by the worker
+and deny group and other access.
+
+```python
+from faraday_compute.recovery_archive import RecoveryArchive
+from faraday_compute.training import train
+from faraday_compute.training_artifact import TrainingBinding
+
+binding = TrainingBinding.model_validate(approved_config["artifact_binding"])
+archive = RecoveryArchive(state_dir, receipt_dir, binding)
+plan = archive.plan(first_scratch, every_steps=25)
+result = train(approved_config, recovery=plan)
+```
+
+Pick an interval shorter than the run. After each intermediate save the worker
+copies just the training files, verifies them, then publishes the receipt. An
+interrupted copy cannot appear in the list. An identical retry reuses the saved
+step. Conflicting saves at one step fail and leave the first receipt intact.
+
+After an interruption, open the archive with the same binding on a fresh worker.
+`archive.steps()` returns receipt metadata, newest step first. Check the step
+number and recorded size before choosing a step. Selection rechecks all files.
+A missing or damaged step fails the request. There is no automatic fallback.
+
+```python
+saved = archive.steps()
+if saved:
+    plan = archive.plan(next_scratch, every_steps=25, resume_step=saved[0].step)
+    result = train({**approved_config, "output_path": str(new_export)}, recovery=plan)
+```
+
+Use a fresh, absent scratch and export path for each attempt. Only the export
+path can change in the approved configuration. Changing the data, model, recipe,
+bound run or checked runtime invalidates recovery. The archive keeps every
+committed step until the operator removes it. Include the recovery files,
+receipts and any interrupted temporary copies in storage and deletion policies.
+For other stores, `training_recovery.Recovery` accepts a synchronous publish
+callback and a trusted `Checkpoint` for resuming.
+
+Never accept optimizer state or an expected receipt from an upload. The worker
+verifies a private copy before giving it to the trainer. The recovery interface
+does not grant compute, create a job, authorize a retry or alter billing. Studio,
+MCP and the managed SageMaker launcher do not schedule optimizer retries yet.
+
+### Review a retained step in Studio
+
+An operator can publish private saves to the workspace during a managed LoRA
+SFT run. In the trusted worker integration, use
+`operator_archive(settings, binding)` from `faraday_compute.managed_recovery`
+in place of the archive constructor above. Use the exact binding staged for
+that run. The operator reads `training-state` and `training-receipts` under the
+workspace data directory. Mount those two directories separately on persistent
+storage. Keep the rest of the operator directory off the worker. Only the trusted
+publisher may create receipts. Do not mount either directory on inference workers.
+
+In **Training**, open the run and choose **View saves**. Studio shows the newest
+25 receipts with step number, save time and size. Use **Older steps** to page
+back. **Verify** checks all retained files against the exact receipt and checks
+access again afterwards. **Copy MCP arguments** copies only the run ID, step
+number and review digest. A new verification checks those values again.
+The panel appears for runs with a mounted receipt directory and current access.
+
+Open **Private storage** for the exact saved bytes. If there are more than
+25 saves, choose **Total all saves** to read the full set of receipts. Enter
+your private volume rate in USD per GiB-month to estimate a month of storage.
+Studio keeps this rate in the open panel. Published model archives have a
+separate rate. These receipts measure checkpoint payloads at save time.
+Only **Verify** checks that the selected files are still intact.
+
+The same flow is available through the operator API.
+
+1. Read `GET /v1/managed-runs/{id}/training-steps`. For another page set
+   `before` to the previous page's `next_before`. Add `include_storage=true`
+   for `storage.count` and `storage.bytes` across the entire run, even when
+   requesting an older page. The scan reads receipt metadata only. An invalid
+   receipt or withdrawn access stops the scan without returning a partial total.
+2. Send the selected row's `step` and `review_sha256` as a JSON object to
+   `POST /v1/managed-runs/{id}/training-steps/verify`.
+3. Check the returned step, remaining steps and verification time. A failure
+   requires inspecting the selected save or permissions. No other step is tried.
+
+The review pins the original request, workflow, compute profile, source and
+receipt. Verification reads private files on the operator and never loads an
+optimizer or transfers files to the browser. A trusted controller can use
+`verified_checkpoint(runs, identifier, choice)` to recheck that selection before
+an independently authorized restore. Keep the returned checkpoint handle
+inside the trusted worker integration. The worker must still verify its runtime,
+staged bytes and training binding. Verification alone reserves no funds and
+leaves the job unchanged.

@@ -1,5 +1,6 @@
 """Continue a single interrupted direct-answer comparison without replaying any dispatch."""
 
+from . import environment_timeouts
 from .environment_checks import ComparisonBlocked, issue
 from .source_data import encode, sha
 
@@ -10,6 +11,8 @@ def unavailable():
 
 def remaining(report):
     """The request journal commits BEFORE dispatch. A missing response is never a retry signal."""
+    if report.get("original_timeouts"):
+        raise unavailable()
     plan = report["plan"]
     spec = plan["spec"]
     if (
@@ -66,14 +69,15 @@ def remaining(report):
     return details, pending, retained
 
 
-def preview(service, db, identifier, spec, run_id):
+def preview(service, db, identifier, spec, run_id, *, retry=False):
     """Bind a new approval to the saved journal and recheck the original approval in full."""
     import json
 
+    state = "completed" if retry else "interrupted"
     row = db.execute(
         "SELECT b.body AS report,r.body AS control FROM environment_benchmarks b "
-        "JOIN environment_runs r ON b.id=r.id WHERE b.id=? AND r.state='interrupted'",
-        (run_id,),
+        "JOIN environment_runs r ON b.id=r.id WHERE b.id=? AND r.state=?",
+        (run_id, state),
     ).fetchone()
     if not row:
         raise unavailable()
@@ -81,8 +85,9 @@ def preview(service, db, identifier, spec, run_id):
     original = report["plan"]
     if (
         report["id"] != run_id
-        or report["status"] != "interrupted"
-        or control.get("reason") != "operator_restarted"
+        or report["status"] != state
+        or report.get("original_timeouts")
+        or control.get("reason") != (None if retry else "operator_restarted")
         or control.get("stop_requested_at")
         or report.get("stop_reason")
         or original["environment_id"] != identifier
@@ -91,17 +96,28 @@ def preview(service, db, identifier, spec, run_id):
         or original["spec"] != service.specification(spec)
     ):
         raise unavailable()
-    details, _, retained = remaining(report)
+    if retry:
+        details, _, retained = environment_timeouts.schedule(report, service, db)
+    else:
+        details, _, retained = remaining(report)
     current = service.plan(identifier, spec, remaining_by_model=details["remaining_by_model"])
     if current["approval_digest"] != original["approval_digest"]:
         raise ComparisonBlocked([issue("choices_changed")])
     # Keep the original plan intact on disk and charge only the remaining work in this preview.
     current["resume"] = details
     current["spec"] = {**current["spec"], "resume_run_id": run_id}
+    if retry:
+        current["spec"]["retry_timeouts"] = True
     current["maximum_model_requests"] = details["remaining_requests"]
     current["approval_digest"] = sha(
         encode({"resume": details, "prior": report, "execution": control})
     )
     current["digest"] = sha(encode({k: v for k, v in current.items() if k != "digest"}))
+    if retry:
+        report["original_timeouts"] = [
+            c
+            for c in report["cases"]
+            if c["phase"] == "measured" and c["status"] == environment_timeouts.FAILED
+        ]
     report["cases"] = retained
     return current, report, control

@@ -157,8 +157,14 @@ class EnvironmentRun(EnvironmentBenchmark):
 
 class EnvironmentReview(EnvironmentBenchmark):
     resume_run_id: UUID | None = None
+    retry_timeouts: StrictBool = False
+
+    @model_validator(mode="after")
+    def retry_scope(self):
+        if self.retry_timeouts and (not self.resume_run_id or self.split != "dev"):
+            raise ValueError("Review timeouts on a saved development run.")
+        return self
 
 
-class EnvironmentSubmission(EnvironmentRun):
-    resume_run_id: UUID | None = None
+class EnvironmentSubmission(EnvironmentRun, EnvironmentReview):
     approved_plan: Digest

@@ -2,6 +2,14 @@ import type { SourceEligibility } from "#lib/features/plans/types.ts";
 
 export interface Workspace {
     workspace_name?: string;
+    budget_notice_unavailable?: boolean;
+    budget_alert?: {
+        status: "near" | "exhausted";
+        available_usd: string;
+        project: string | null;
+        next_reset: string;
+        other_alerts?: number;
+    };
     private_mcp_directory?: string;
     private_mcp_desktop?: boolean;
     synthetic_only?: boolean;
@@ -10,6 +18,10 @@ export interface Workspace {
     tenant: string;
     errors: unknown[];
     truncated?: boolean;
+    inventory?: string;
+    offset?: number;
+    next_offset?: number | null;
+    total?: number;
     artifacts?: Record<string, unknown>[];
     [key: string]: unknown;
 }
@@ -72,6 +84,7 @@ export interface ManifestSource {
 
 /** What `GET /v1/data/artifacts/{kind}/{id}` returns once the server verified it. */
 export interface ArtifactManifest {
+    withdrawal_supported?: boolean;
     training_variants?: TrainingVariants;
     id: string;
     kind: string;

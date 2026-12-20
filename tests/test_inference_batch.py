@@ -24,7 +24,9 @@ def worker(width=4):
     runtime.context_limit = 40
     runtime.lease_deadline = time.monotonic() + 90
     runtime.tokenizer_lock = threading.Lock()
-    runtime.batcher = InferenceBatcher(width)
+    runtime.model = object()
+    runtime.tokenizer = object()
+    runtime.batcher = InferenceBatcher(width, owner=runtime)
     runtime.batcher.window_seconds = 0.25
     runtime.calls = []
     runtime._inputs = lambda req: {
@@ -62,6 +64,16 @@ def together(runtime, requests):
 
     with ThreadPoolExecutor(max_workers=len(requests)) as pool:
         return list(pool.map(call, requests, timeout=8))
+
+
+def test_fixed_queue_cannot_be_borrowed_by_a_second_worker():
+    first, other = worker(2), worker(2)
+    other.batcher = first.batcher
+    other._inputs = lambda req: pytest.fail("foreign prompt reached tokenization")
+    with pytest.raises(HTTPException) as exc:
+        other.complete(request("private"))
+    assert exc.value.status_code == 503 and not first.batcher.queue
+    assert not first.calls and not other.calls
 
 
 def test_mixed_output_limits_never_share_generation_and_keep_per_caller_results():
@@ -195,7 +207,7 @@ def test_short_file_capacity_preserves_token_bound_and_caller_order():
     assert batch_width(32, 1024, 512) == 5
     assert batch_width(32, 8192, 512) == 1
     with pytest.raises(ValueError):
-        InferenceBatcher(33)
+        InferenceBatcher(33, owner=worker())
     runtime = worker(24)
     runtime.batcher.window_seconds = 2
     texts = [f"Record {i}" for i in range(24)]

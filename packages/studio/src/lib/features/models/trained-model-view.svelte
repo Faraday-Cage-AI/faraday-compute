@@ -2,7 +2,7 @@
     @component
     A trained model's detail: its evaluation and inference status, what can be done with
     the saved weights, its training facts and identity. "Try model" rereads the model
-    before opening Inference and sends no prompt; "Serve again" asks for a cost estimate
+    before opening Inference and sends no prompt; "Start inference" asks for a cost estimate
     first. The serving lease shows only while the model serves.
 -->
 <script lang="ts">
@@ -20,10 +20,7 @@
         loadManagedFiles,
         type ManagedFiles,
     } from "#lib/features/training/files.ts";
-    import {
-        isManagedMethod,
-        managedMethodLabels,
-    } from "#lib/features/training/managed.ts";
+    import { recipeLabel } from "#lib/features/training/managed.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
     import { openSavedServing } from "#lib/features/training/serving.ts";
     import {
@@ -34,11 +31,16 @@
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { cn } from "#lib/utils.js";
+    import { canReuseExport } from "./status.ts";
+    import { modelName, creationTime } from "./identity.ts";
     import { validateInventoryModel } from "./inventory.ts";
+    import { openModelComparison } from "./comparison.ts";
+    import FromWeights from "./from-weights.svelte";
     import ModelBadge from "./model-badge.svelte";
     import ModelFiles from "./model-files.svelte";
     import {
         canServeTrainedModel,
+        openTrainedModel,
         trainedModelLease,
         trainedModelReady,
         tryOwnedModel,
@@ -53,6 +55,7 @@
 
     let model = $state<TrainedModel | null>(null);
     let failure = $state("");
+    let newRun = $state(false);
     let files = $state<ManagedFiles | null>(null);
 
     const id = $derived(detail.params?.id ?? "");
@@ -76,7 +79,7 @@
             model = record;
             studio.retitleDetail(
                 detail.key,
-                record.name || "Trained model",
+                modelName(record),
                 record.base_model || "Trained model",
             );
         } catch (error) {
@@ -88,9 +91,6 @@
         const loaded = await loadManagedFiles(studio, runId);
         if (current()) files = loaded;
     }
-
-    const methodLabel = (method: string | undefined) =>
-        isManagedMethod(method) ? managedMethodLabels[method] : (method ?? "");
 </script>
 
 {#if failure}
@@ -110,7 +110,17 @@
     {@const evaluation = modelEvaluationLabel(m)}
     {@const status = modelSessionStatus(m, catalog)}
     {@const session = m.serving_session || m.serving.session_id}
+    {@const ready = trainedModelReady(m)}
     {@const canServe = canServeTrainedModel(m, catalog)}
+    {@const canTrain =
+        canReuseExport(m, catalog) &&
+        catalog?.start_from_weights &&
+        m.method === "sft" &&
+        m.source.kind === "datasets" &&
+        m.source.id &&
+        m.evaluation?.dataset_sha256 &&
+        m.artifact_sha256 &&
+        m.model_sha256}
     <div class="flex flex-col gap-4">
         <div class="flex flex-wrap items-center gap-2">
             {#if evaluation.tone !== null}
@@ -128,9 +138,14 @@
             {/if}
         </div>
         <div class="flex flex-wrap gap-2">
+            {#if ready}
+                <ActionButton action={() => tryOwnedModel(studio, m.id)}>
+                    Try model
+                </ActionButton>
+            {/if}
             {#if session}
                 <Button
-                    variant="outline"
+                    variant={ready ? "outline" : "default"}
                     onclick={() => openManagedRun(studio, { id: session })}
                 >
                     View session
@@ -139,23 +154,35 @@
                 <ActionButton
                     action={() => openSavedServing(studio, { id: m.id })}
                 >
-                    Serve again
+                    Start inference
                 </ActionButton>
             {/if}
             <ActionButton
-                variant={canServe ? "outline" : "default"}
+                variant={canServe || ready || session || !m.access.allowed
+                    ? "outline"
+                    : "default"}
                 disabled={!m.access.allowed}
                 action={() => showFiles(m.id)}
             >
                 Model files
             </ActionButton>
-            {#if trainedModelReady(m)}
-                <ActionButton
+            {#if m.kind === "causal-lm" && m.access.allowed && !m.serving_from}
+                <Button
                     variant="outline"
-                    action={() => tryOwnedModel(studio, m.id)}
+                    onclick={() => openModelComparison(studio, m.id)}
                 >
-                    Try model
-                </ActionButton>
+                    Compare
+                </Button>
+            {/if}
+            {#if canTrain}
+                <Button
+                    variant="outline"
+                    aria-expanded={newRun}
+                    disabled={!!studio.managed.pending}
+                    onclick={() => (newRun = !newRun)}
+                >
+                    Start from weights
+                </Button>
             {/if}
             <Button
                 variant="outline"
@@ -164,6 +191,19 @@
                 View training run
             </Button>
         </div>
+        {#if newRun && canTrain}
+            <FromWeights model={m} close={() => (newRun = false)} />
+        {/if}
+        {#if m.weights_from && m.access.allowed}
+            {@const parent = m.weights_from.run_id}
+            <Button
+                variant="link"
+                class="self-start justify-self-start px-0"
+                onclick={() => openTrainedModel(studio, { id: parent })}
+            >
+                Started from checkpoint {parent.slice(0, 8)}
+            </Button>
+        {/if}
         {#if !m.access.allowed}
             <Alert.Root variant="destructive">
                 <TriangleAlertIcon />
@@ -174,7 +214,10 @@
             </Alert.Root>
         {/if}
         <KeyValues>
-            <KeyValue label="Method" value={methodLabel(m.method)} />
+            {#if creationTime(m.created_at)}
+                <KeyValue label="Created" value={creationTime(m.created_at)} />
+            {/if}
+            <KeyValue label="Method" value={recipeLabel(m.method)} />
             <KeyValue
                 label="Data"
                 value="{m.source.name ?? ''} · {labelStatus(
@@ -187,7 +230,9 @@
                     ? `${m.training.steps} steps`
                     : "Unrecorded"}
             />
-            <KeyValue label="Serving lease" value={trainedModelLease(m)} />
+            {#if ready && m.serving.expires_at}
+                <KeyValue label="Serving lease" value={trainedModelLease(m)} />
+            {/if}
         </KeyValues>
         {#if files}
             <ModelFiles {files} />

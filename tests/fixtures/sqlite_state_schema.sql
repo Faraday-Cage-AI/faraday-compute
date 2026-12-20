@@ -235,3 +235,40 @@ CREATE INDEX trace_event_lookup ON trace_events(trace_id, action);
 CREATE INDEX trace_outcome_parent ON trace_outcomes(trace_record_id);
 CREATE INDEX traces_expiry ON traces(expires_at);
 CREATE INDEX traces_request_identity ON traces(trace_id);
+CREATE TABLE billing_accounts (
+                    space TEXT PRIMARY KEY, realm TEXT NOT NULL, reference TEXT UNIQUE NOT NULL,
+                    started INTEGER NOT NULL, customer TEXT UNIQUE
+                );
+CREATE TABLE billing_contacts (
+                    realm TEXT NOT NULL, space TEXT NOT NULL, member TEXT,
+                    revision INTEGER NOT NULL, PRIMARY KEY (realm,space)
+                );
+CREATE TABLE billing_event_receipts (
+                    event_digest TEXT PRIMARY KEY, reference TEXT NOT NULL
+                );
+CREATE TABLE download_authorizations (
+                    tenant TEXT NOT NULL, kind TEXT NOT NULL, artifact_id TEXT NOT NULL,
+                    filename TEXT NOT NULL, actor TEXT NOT NULL, authorized_at TEXT NOT NULL
+                );
+CREATE TABLE environment_regrades (run_id TEXT NOT NULL, digest TEXT NOT NULL, created_at TEXT NOT NULL, body TEXT NOT NULL, sources TEXT NOT NULL, PRIMARY KEY(run_id,digest));
+CREATE TABLE managed_archive_holds (
+                    run_id TEXT PRIMARY KEY, project TEXT NOT NULL,
+                    bytes INTEGER NOT NULL
+                        CHECK(typeof(bytes)='integer' AND bytes BETWEEN 0 AND 68719476736),
+                    verified INTEGER NOT NULL CHECK(verified IN (0,1))
+                );
+CREATE TABLE withdrawn_uploads (
+                    tenant TEXT NOT NULL, snapshot_id TEXT NOT NULL, dataset_id TEXT NOT NULL,
+                    actor TEXT NOT NULL, withdrawn_at TEXT NOT NULL,
+                    PRIMARY KEY(tenant, snapshot_id)
+                );
+CREATE TABLE workspace_budget_versions (
+                    revision INTEGER PRIMARY KEY AUTOINCREMENT,
+                    changed_at TEXT NOT NULL, actor TEXT NOT NULL,
+                    period_start TEXT NOT NULL, reset_day INTEGER NOT NULL,
+                    policy TEXT NOT NULL
+                );
+CREATE INDEX billing_receipts_by_reference
+                    ON billing_event_receipts(reference);
+CREATE INDEX download_source
+                    ON download_authorizations(tenant, kind, artifact_id);

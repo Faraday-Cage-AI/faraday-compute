@@ -15,12 +15,14 @@ export interface TrainedModelServing {
     session_id?: string | null;
     /** Such as "queued", "staging", "candidate" or "evaluating" while the session starts. */
     session_phase?: string | null;
+    evaluation_only?: "base" | "checkpoint";
     prewarm_at?: number;
     ready_at?: number;
     l4_only?: boolean;
     /** Requests the serving session still allows. */
     requests_remaining?: number | null;
-    /** Number of prompt holds the shared budget can still cover. */
+    funded_requests?: number;
+    /** Whole prompt holds covered by the shared and monthly budgets. */
     budget_requests_remaining?: number | null;
     /** Prompts one batch may hold now; 0 while a request is in flight. */
     max_batch_size?: number | null;
@@ -56,8 +58,17 @@ export interface TrainedModel {
     /** The training run's phase, such as "stopped" or "serving". */
     phase?: string;
     base_model?: string;
+    base_sha256?: string;
+    weights_from?: import("#lib/features/training/types.ts").StartingWeights;
     method?: string;
     kind?: "causal-lm" | "reward-model";
+    /** Size at publication. A missing receipt cannot be treated as zero bytes. */
+    storage?: {
+        project: string;
+        archive_bytes: number;
+        usd_per_gib_month?: string;
+        estimated_monthly_usd?: string;
+    };
     artifact_sha256?: string;
     model_sha256?: string;
     training?: {
@@ -78,7 +89,15 @@ export interface TrainedModel {
     [key: string]: unknown;
 }
 
+export type ModelFilters = Partial<
+    Record<"kind" | "base_model" | "method" | "evaluation", string>
+>;
+
 export interface ModelInventory {
+    /** New runs from this workspace whose results have yet to reach the list. */
+    awaiting: string[];
+    trainingError: boolean;
+    filters: ModelFilters;
     items: TrainedModel[];
     errors: unknown[];
     next_cursor: number | null;

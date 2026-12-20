@@ -144,6 +144,21 @@ def ready(env, monkeypatch):
     monkeypatch.setattr(env.p, "preflight", lambda *args: {})
 
 
+def test_window_charge_is_covered_by_approval_and_hold(env, monkeypatch):
+    ready(env, monkeypatch)
+    row = env.work["options"][1]
+    assert env.call("preview_job", workload="mixed")["choice"]["provider"] == "shadeform"
+    row["per_window_usd"] = 0.001
+    assert env.call("preview_job", workload="mixed")["choice"]["provider"] == "modal"
+    env.sign()
+    assert env.call("preview_job", workload="mixed")["choice"]["provider"] == "shadeform"
+    row["per_window_usd"] = 0.39
+    env.sign()
+    quote = env.call("preview_job", workload="mixed")
+    assert quote["choice"]["provider"] == "modal"
+    assert any(item["profile"] == row["id"] for item in quote["excluded"])
+
+
 @pytest.mark.parametrize("operation", ["train", "inference"])
 def test_automatic_provider_ranking_and_fail_closed(env, monkeypatch, operation):
     ready(env, monkeypatch)
@@ -288,6 +303,7 @@ def test_shadeform_authenticated_rate_lifecycle(env, monkeypatch):
     job = submit()["job"]
     path, data = calls[0]
     assert path.endswith("/create") and data["auto_delete"]["spend_threshold"] == "0.40"
+    assert data["rental_type"] == "on_demand"
     assert data["auto_delete"]["date_threshold"].endswith("Z")
     assert data["launch_configuration"]["docker_configuration"]["port_mappings"] == []
     assert env.call("get_job", job_id=job["job_id"])["job"]["state"] == "running"
@@ -528,6 +544,23 @@ def batch(env, monkeypatch):
     return env
 
 
+@pytest.mark.parametrize("sku", ["ml.g5.xlarge", "ml.g6.xlarge"])
+def test_lower_rate_host_needs_its_own_measurement_and_approval(batch, sku):
+    item = batch.work["options"][0]
+    item.update(sku=sku, hourly_usd=1.10)
+    # Changing the SKU or price invalidates the original ticket.
+    assert [r["sku"] for r in batch.preview()["capacity"]] == ["ml.g6.2xlarge"]
+    binding = batch.ticket["profiles"][item["id"]]
+    binding.update(evidence=batch.e.fingerprint(item))
+    q = batch.preview()
+    assert [r["sku"] for r in q["capacity"]] == [sku, "ml.g6.2xlarge"]
+    assert batch.submit(q)["job"]["state"] == "submitted"
+    (row,) = batch.rows
+    assert row["EnableNetworkIsolation"] and row["EnableManagedSpotTraining"] is False
+    assert row["ResourceConfig"]["InstancePreferences"][0]["InstanceType"] == sku
+    assert row["ResourceConfig"]["InstanceCount"] == 1
+
+
 def test_cloud_lora_signed_capacity_and_receipt(batch, monkeypatch):
     from deploy.aws.cloud import views
 
@@ -544,6 +577,8 @@ def test_cloud_lora_signed_capacity_and_receipt(batch, monkeypatch):
     row = batch.rows[0]
     assert row["EnableNetworkIsolation"] and row["ResourceConfig"]["InstanceCount"] == 1
     assert row["Environment"]["ORDER_PROTOCOL"] == "balance"
+    assert row["EnableManagedSpotTraining"] is False
+    assert "TrainingPlanArn" not in row["ResourceConfig"]
     assert row["AlgorithmSpecification"]["ContainerEntrypoint"][0] == "python"
     assert "RetryStrategy" not in row
     assert batch.submit(q)["replayed"] and len(batch.rows) == 1
@@ -779,6 +814,34 @@ def test_fleet_quote_age_budget_and_quality(routed):
     assert "error" in r.preview()
 
 
+def test_fleet_compares_total_rental_time_and_false_releases_on_smaller_hosts(routed):
+    study = routed.cfg["study"]
+    study.update(min_correct=90, max_unsafe=3, max_p95_ms=100)
+    large = study["options"][0]
+    large.update(seconds=198, overhead_s=0, hourly_usd=2.03, best_correct=92, unsafe=1)
+    small = dict(large, id="small", sku="ml.g5.xlarge", hourly_usd=1.408, seconds=187)
+    light = dict(
+        large,
+        id="light",
+        sku="ml.g6.xlarge",
+        hourly_usd=1.127,
+        seconds=179,
+        best_correct=93,
+        unsafe=3,
+    )
+    study["options"].extend([small, light])
+
+    def aws_route():
+        (row,) = [r for r in routed.fleet.rank(routed.cfg) if r["provider"] == "aws"]
+        return row["profile"]
+
+    assert aws_route() == "light"
+    study["max_unsafe"] = 1
+    assert aws_route() == "small"
+    small["overhead_s"] = 140
+    assert aws_route() == large["id"]
+
+
 def test_fleet_unavailable_then_confirmed_success_stops(routed, monkeypatch):
     r = routed
     q = r.preview()
@@ -964,3 +1027,116 @@ def test_routed_receipt_matches_active_and_selected_route(routed, monkeypatch):
     html = views.job(dict(job=receipt))
     assert "modal · L4 · completed" in html and "b · $3.30 reserved" in html
     assert "Verify the model output separately" not in html
+
+
+def test_approved_cheap_worker_still_needs_matching_evidence(env, monkeypatch):
+    checked = []
+
+    def preflight(item, binding, cache):
+        checked.append(item["provider"])
+        return {}
+
+    monkeypatch.setattr(env.p, "preflight", preflight)
+    env.work.update(model="orders-v1", concurrency=8, min_memory_gib=24, min_window_s=60)
+    for item in env.work["options"]:
+        item.update(model="orders-v1", concurrency=8, memory_gib=24)
+    # These options are approved, connected and cheaper, but do not fit the run.
+    env.work["options"][1]["memory_gib"] = 16
+    env.work["options"][2]["concurrency"] = 1
+    env.sign()
+    review = env.call("preview_job", workload="mixed")
+    assert review["choice"]["provider"] == "aws"
+    env.work["options"][0]["seconds"] = 55
+    env.sign()
+    env.work["options"].append(None)
+    denied = env.call("preview_job", workload="mixed")
+    assert not denied["launch_enabled"]
+    assert all(isinstance(row["profile"], str) for row in denied["excluded"])
+    assert checked == ["aws"]
+    assert not json.loads(env.store.raw)["jobs"]
+
+
+@pytest.mark.parametrize("provider", ["aws", "modal", "shadeform"])
+@pytest.mark.parametrize("reason", ["cancel", "deadline"])
+def test_unreachable_provider_keeps_stop_until_observed(env, monkeypatch, provider, reason):
+    ready(env, monkeypatch)
+    env.policy["providers"] = [provider]
+    calls = []
+
+    def inspect(job, stop=False):
+        calls.append(stop)
+        assert env.e.ledger.load()[0][job["job_id"]]["cancel"] is True
+        if len(calls) <= 2:
+            raise TimeoutError
+        return "stopped"
+
+    monkeypatch.setattr(env.p, "start", lambda j: "worker")
+    monkeypatch.setattr(env.p, "inspect", inspect)
+    preview = env.call("preview_job", workload="mixed")
+    job = env.call("submit_job", workload="mixed", quote=preview["quote"])["job"]
+    if reason == "deadline":
+        monkeypatch.setattr(env.e.time, "time", lambda: job["stop_at"] + 1)
+        env.call("sweep")
+    else:
+        result = env.call("stop_job", job_id=job["job_id"])["job"]
+        assert result["state"] == "unconfirmed" and result["cancel"]
+    assert env.call("list_jobs")["held_cents"] == 40
+    env.call("sweep")
+    assert env.call("list_jobs")["jobs"][0]["state"] == "unconfirmed"
+    env.call("sweep")
+    assert env.call("list_jobs")["jobs"][0]["state"] == "stopped"
+    assert calls == [True] * 3
+    assert env.call("list_jobs")["held_cents"] == 40
+
+
+def test_cancel_cannot_lose_late_create_handle(env, monkeypatch):
+    ready(env, monkeypatch)
+
+    def launch(j):
+        env.call("stop_job", job_id=j["job_id"])
+        return "original"
+
+    preview = env.call("preview_job", workload="mixed")
+    monkeypatch.setattr(env.p, "start", launch)
+    job = env.call("submit_job", workload="mixed", quote=preview["quote"])["job"]
+    assert job["state"] == "stopping" and job["cancel"]
+    seen = []
+
+    def inspect(j, stop=False):
+        seen.append((j["handle"], stop))
+        return "stopped"
+
+    monkeypatch.setattr(env.p, "inspect", inspect)
+    env.call("sweep")
+    assert seen == [("original", True)]
+
+
+def test_modal_probe_after_lost_stop(env, monkeypatch):
+    monkeypatch.setattr(env.p, "modal_headers", lambda host: {})
+    calls = []
+
+    def post(host, path, headers, body):
+        calls.append(body["action"])
+        if body["action"] == "stop":
+            raise TimeoutError
+        return dict(id="fc-test", state="running" if len(calls) == 1 else "stopped")
+
+    monkeypatch.setattr(env.p, "post", post)
+    job = dict(job_id="batch", handle="fc-test", provider="modal", host=HOST)
+    with pytest.raises(TimeoutError):
+        env.p.inspect(job, stop=True)
+    assert env.p.inspect(job, stop=True) == "stopped"
+    assert calls == ["status", "stop", "status"]
+
+
+def test_training_completion_alone_cannot_release_retained_compute(env):
+    from deploy.aws.cloud import lora
+
+    row = {"TrainingJobStatus": "Completed", "ResourceConfig": {"KeepAlivePeriodInSeconds": 300}}
+    for status in [None, "Available", "Reused", "InUse", "unexpected"]:
+        if status:
+            row["WarmPoolStatus"] = {"Status": status}
+        with pytest.raises(ValueError, match="termination unconfirmed"):
+            lora.check_termination(row)
+    row["WarmPoolStatus"] = {"Status": "Terminated"}
+    lora.check_termination(row)

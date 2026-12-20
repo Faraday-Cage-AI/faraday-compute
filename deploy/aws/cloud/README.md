@@ -81,7 +81,30 @@ estimate and includes setup, warmup and teardown. Warm cost covers the timed win
 Pick the lowest cost per correct answer meeting the fixed baseline's accuracy, false-release
 and p95 bounds. Repeats use the most conservative observed figures. This is a development
 comparison. Passing a relative benchmark does not establish adequate absolute accuracy.
-Training uses total job cost within one exact recipe. Its evaluation gate is independent.
+Training prefers the cheapest run of the same recipe that reached the accuracy target.
+If all trials fell short, the cheapest one appears as below target for comparison only.
+Execution independently enforces the training floor.
+
+The selected profile includes a `costs` breakdown. GPU time covers processing,
+overhead, idle time and any extra seconds from billing minimums or rounding.
+Use `transfer_usd` and `other_usd` for costs paid once per allocation. Set
+`per_window_usd` on an inference option for charges that recur with every measured
+window, such as a per-request service fee multiplied by the sample count. That fee
+enters both active and full-session costs. Do not include it in the hourly rate too.
+Set `require_window_cost: true` on the workload when every option must report
+it, using zero for a verified absence of incremental fees. Older studies without
+this requirement assume zero. These estimates do not include unreported costs.
+
+A study may pin `model` and integer `concurrency` on the workload and each
+option. New inference imports set both. The selector requires exact matches
+when pinned. Set `min_memory_gib` on the workload and `memory_gib` on each option
+to require a GPU memory floor. Set `min_window_s` to require a sustained sample.
+Only the measured processing time counts toward that floor. Repeats, setup and
+idle time cannot turn a short sample into a sustained measurement. Missing
+required fields, zero processing time and inconsistent counts exclude that
+option before the provider capacity check. Legacy studies without these
+constraints still rely on the approved workload ID. Review and reissue worker
+approvals after importing new evidence.
 
 No approved match, no selection. Data older than seven days, a missing provider, a different
 model or traffic shape, or unqualified evidence cannot win. A quote neither reserves funds
@@ -228,6 +251,13 @@ measured option with this workload ID, a 300–1,200 second runtime and a hold
 that covers the most expensive approved choice. The preview groups only
 independently eligible L4 and A10G options with identical constraints. One
 SageMaker request asks for one instance, preferring the cheapest measured run.
+The recipe accepts `ml.g6.xlarge` and `ml.g6.2xlarge` for L4 and
+`ml.g5.xlarge` and `ml.g5.4xlarge` for A10G. Measure each host separately,
+including model download and checkpoint upload. A smaller host can take
+longer even with the same GPU. A new host requires its own approved evidence.
+Set `max_unsafe` and `max_p95_ms` on the training study to exclude runs that
+exceed either limit. Both limits are mandatory for the three-provider fleet.
+
 A queued request is recoverable until its quote expires. A claimed request is
 never automatically submitted twice. When a response is lost, reconcile by
 `fc-batch-<job_id>`. Keep the hold until billing reconciliation.
@@ -283,3 +313,98 @@ CodeBuild project named `fc-route-<provider>-<job_id>`, the private dispatch
 status and the provider account. For SageMaker check `fc-batch-<job_id>`.
 Do not restart an ambiguous job. Confirm termination and reconcile provider
 billing first. Every release preserves the claim and receipt history.
+
+### Release verification for a Modal training job
+
+The controller records the unique app ID when the ephemeral job opens. It
+checks that exact app in the configured workspace on success, cancellation
+and errors. A release requires a stopped app with zero tasks. If the ID is
+missing, the description differs, or the provider cannot confirm shutdown,
+the job remains unconfirmed. Preserve its budget reservation and reconcile
+the provider history before another launch. Never use an app name to stop
+a job or mark it released based on local process exit alone.
+
+### Stop recovery and customer placement
+
+The execution ledger records cancellation before contacting the provider.
+A delayed creation reply can attach the original handle to a cancelled job.
+A scheduled sweep will keep requesting shutdown while that resource is live.
+A terminal result still requires provider confirmation. A stop never releases
+a budget hold by itself.
+
+The Studio MCP tool `list_compute_targets` reports `customer_preflight` for
+each connected managed target. Resolve each blocker before uploading reviewed
+records. A free run slot and a positive balance only allow the operator to
+request a quote. Confirm the exact dataset, scope, amount, request allowance
+and deployment policy at submission. The private three-provider qualification
+gateway remains restricted to approved synthetic jobs. Its outage study
+cannot enable customer data or authorize a new rental.
+
+### Dedicated inference pools
+
+Build a separate pool for each authenticated workspace, project, budget and
+checkpoint digest. The operator must independently verify each dedicated GPU
+and bind its provider, exact resource ID, evidence digest and expiry to that
+scope. Use the same scope for the request ledger. A caller cannot supply
+grants or measurements. The transport must verify the peer and correlate
+the response with the request before constructing a DedicatedReply.
+An echoed model field is insufficient. The release callback receives the
+original grant even after expiry.
+
+A newer operator calibration for that allocation changes the next admission
+order by measured cost per correct answer. Failed quality, safety or p95
+checks withdraw the replica. Recovery requires separate admission.
+Public drills explicitly select synthetic mode and cannot use dedicated rows.
+This library provides admission checks. It does not attest provider isolation
+or enable new customer routes.
+
+### On-demand GPU ownership
+
+One fleet uses one regional ownership table. Deploy [gpu-owners.yml](../gpu-owners.yml)
+once in the control-plane account in us-east-1. Do not create one table per customer,
+enable TTL, or use a replica for admission. Keep the table and its rental history across
+rollouts. Only trusted controllers should have GetItem, PutItem and UpdateItem for
+the table and DeleteItem for keys beginning with `device#`. Workers receive no table
+credentials. A deleted or restored table requires a complete inventory and controller
+drain before admitting work.
+
+1. Verify the provider rental and the full GPU independently. For each `Allocation`,
+   set `capacity_type="on_demand"`, use a canonical provider resource ID that is never
+   reused and set `device_sha256` to the same fleet-wide digest for that physical GPU.
+   Never derive it from the customer, model name, rental ID or a per-test salt. If a
+   provider cannot verify full-device identity and isolation, keep it synthetic-only.
+2. Pass `registry=ownership.Registry.production(control_plane_account)` when constructing
+   a dedicated pool. Claim all rentals and devices in one transaction before dispatch.
+   An unavailable registry or a competing owner blocks admission. Repricing and normal
+   requests leave ownership unchanged. The public test gateway cannot create grants.
+3. Use `Leases` for concurrent pools. For a serial pool call
+   `pool.release_provider(provider, stop_and_verify)`. The callback receives the original
+   grant. Return true only after verifying termination of that exact rental. A timeout,
+   an expired grant or an accepted stop leaves the device claimed. Retry cleanup.
+4. On controller loss, fence the old controller, check the provider directly and
+   confirm shutdown. Reconcile the exact original grant and claim token against the
+   rental record before calling `registry.finish(grant, token)`. Never delete a row by
+   device ID alone. A released rental cannot be readmitted.
+
+### Verify two synthetic workloads
+
+Run [the probe](../../qualification/gpu_isolation.py) in separate one-GPU jobs with
+isolated local storage. Use the same fresh group and distinct nonces from
+`secrets.token_hex(16)`. Set provider time and spend limits first. Use SageMaker
+network isolation, Modal network blocking, or a network namespace for the unprivileged
+Shadeform probe. Keep upload credentials in the controller. Collect the two reports in
+nonce order and call `verify_pair(group, nonces, reports)`. Verify shutdown separately.
+
+The probe repeatedly checks its own initialized buffer and file, clears its allocation
+and compares group-scoped device fingerprints. Overlap uses worker clocks. The result
+does not establish physical tenancy, provider memory sanitization, or a complete
+egress policy. No synthetic report authorizes a customer allocation.
+
+### Plan without purchasing
+
+Use `routing.reservation_plan` offline for one compatible GPU slot in one region.
+Provide on-demand USD per hour, observed billable hours, term hours, upfront USD and
+recurring committed USD per hour. A break-even fraction over one means this quote
+cannot beat on-demand even at full utilization. Do not pool unrelated tenants'
+hours or count a single short probe as recurring demand. Commitments never enter
+automatic placement. Older reviewed on-demand studies may omit the capacity field.

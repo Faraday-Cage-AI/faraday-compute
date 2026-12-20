@@ -1,0 +1,119 @@
+name: Release Studio
+run-name: ${{ inputs.mode }} Studio from ${{ github.ref_name }}
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Verify production or publish the tested main commit
+        required: true
+        type: choice
+        default: Verify
+        options: [Verify, Deploy]
+
+permissions: {}
+
+concurrency:
+  group: studio-production
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment: studio-production
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      # Do not check out the application or run any repository scripts with a deployment identity.
+      - name: Check the exact main revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          check_tip() {
+            [[ "$(gh api "$repo/commits/main" --jq .sha)" == "$GITHUB_SHA" ]] ||
+              { echo "::error::Main moved. Dispatch the release again."; exit 1; }
+          }
+          check_tip
+          [[ "$MODE" == Verify ]] && exit 0
+          [[ "$MODE" == Deploy ]] || { echo "::error::Unknown mode."; exit 1; }
+          for file in ci.yml studio-cloud.yml; do
+            for attempt in {1..48}; do
+              status=$(gh api "$repo/actions/workflows/$file/runs?head_sha=$GITHUB_SHA&branch=main&per_page=50" \
+                --jq '[.workflow_runs[] | select(.event=="push" or .event=="workflow_dispatch")][0] | (.conclusion // .status // "missing")')
+              case "$status" in
+                success) break ;;
+                queued|pending|waiting|in_progress|requested) sleep 15 ;;
+                missing) echo "::error::Run $file for main before deploying."; exit 1 ;;
+                *) echo "::error::$file did not pass."; exit 1 ;;
+              esac
+            done
+            [[ "$status" == success ]] || { echo "::error::Timed out waiting for $file."; exit 1; }
+          done
+          check_tip
+      - name: Request release and wait for AWS verification
+        env:
+          MODE: ${{ inputs.mode }}
+          AWS_REGION: us-east-1
+          AWS_ROLE_ARN: ${{ secrets.STUDIO_RELEASE_ROLE }}
+          MACHINE: ${{ secrets.STUDIO_RELEASE_MACHINE }}
+          AWS_EC2_METADATA_DISABLED: 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          export HOME
+          HOME="$(mktemp -d "$RUNNER_TEMP/studio.XXXXXXXX")"
+          trap 'rm -rf -- "$HOME"' EXIT
+          export AWS_WEB_IDENTITY_TOKEN_FILE="$HOME/identity"
+          export AWS_ROLE_SESSION_NAME="studio-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          python3 -I - <<'PY'
+          import base64, json, os, sys, urllib.request
+          env = os.environ
+          req = urllib.request.Request(
+              env['ACTIONS_ID_TOKEN_REQUEST_URL'] + '&audience=sts.amazonaws.com',
+              headers={'Authorization': 'Bearer ' + env['ACTIONS_ID_TOKEN_REQUEST_TOKEN']},
+          )
+          with urllib.request.urlopen(req, timeout=20) as response:
+              token = json.load(response)['value']
+          # Diagnostic only. AWS verifies the signature, audience, subject and deployment claims.
+          claims = json.loads(base64.urlsafe_b64decode(token.split('.')[1] + '==='))
+          if claims.get('ref') != 'refs/heads/main' or claims.get('environment') != 'studio-production':
+              sys.exit('Unexpected release context')
+          print('Release identity', claims['sub'], 'workflow binding', bool(claims.get('job_workflow_ref')))
+          with open(env['AWS_WEB_IDENTITY_TOKEN_FILE'], 'x') as dest:
+              dest.write(token)
+          PY
+          : "${AWS_ROLE_ARN:?Configure the production role}" "${MACHINE:?Configure the production workflow}"
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          # Exchange once. The GitHub-issued token expires well before a full build finishes.
+          aws configure export-credentials --format process > "$HOME/session" 2>"$HOME/error" ||
+            { echo "::error::AWS rejected the release identity. Check the trust policy."; exit 1; }
+          unset AWS_ROLE_ARN AWS_WEB_IDENTITY_TOKEN_FILE
+          export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+          AWS_ACCESS_KEY_ID=$(jq -er .AccessKeyId "$HOME/session")
+          AWS_SECRET_ACCESS_KEY=$(jq -er .SecretAccessKey "$HOME/session")
+          AWS_SESSION_TOKEN=$(jq -er .SessionToken "$HOME/session")
+          rm "$HOME/identity" "$HOME/session"
+          input=$(jq -nc --arg revision "$GITHUB_SHA" --arg mode "$MODE" '{revision:$revision,mode:$mode}')
+          execution=$(aws stepfunctions start-execution --state-machine-arn "$MACHINE" \
+            --name "$AWS_ROLE_SESSION_NAME" --input "$input" --query executionArn --output text 2>"$HOME/error") ||
+            { echo "::error::Could not start the Studio release."; exit 1; }
+          echo "AWS accepted $MODE for $GITHUB_SHA."
+          for attempt in {1..165}; do
+            status=$(aws stepfunctions describe-execution --execution-arn "$execution" --query status \
+              --output text 2>"$HOME/error") || { echo "::error::Could not read AWS release status."; exit 1; }
+            case "$status" in
+              SUCCEEDED) echo "Studio $MODE passed for $GITHUB_SHA." | tee -a "$GITHUB_STEP_SUMMARY"; exit 0 ;;
+              RUNNING) sleep 10 ;;
+              *) echo "::error::AWS release failed. Review the private release logs."; exit 1 ;;
+            esac
+          done
+          echo "::error::Check the AWS execution before retrying. It may still be active."
+          exit 1

@@ -27,6 +27,24 @@ async function expectNoSideScroll(page: Page) {
     expect(overflow).toBeLessThanOrEqual(0);
 }
 
+test("review the monthly workspace limit from inference without saving", async ({
+    page,
+}) => {
+    const budgets = await openBudgets(page);
+    await budgets.getByRole("link", { name: "Workspace budgets" }).click();
+    await expect(budgets).toBeHidden();
+    const summary = page.getByRole("region", { name: "Monthly budget" });
+    await expect(summary.getByText("No monthly limit")).toBeVisible();
+    await page.getByRole("button", { name: "Set monthly budget" }).click();
+    const dialog = page.getByRole("dialog", { name: "Set monthly budget" });
+    await dialog.getByLabel("Monthly limit (USD)").fill("11.50");
+    await expectNoSideScroll(page);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await expect(summary.getByText("No monthly limit")).toBeVisible();
+    await expectNoSideScroll(page);
+});
+
 test("Manage → Budgets creates a budget against the server and opens its review", async ({
     page,
     request,

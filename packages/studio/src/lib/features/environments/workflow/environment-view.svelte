@@ -67,6 +67,7 @@
         studio.notify(next.added + " new approved examples" + skipped);
     }
     let reads = 0;
+    let disposed = false;
 
     const blockedReason = $derived(
         sourceUseDisabledReason(environment?.source_eligibility),
@@ -75,6 +76,7 @@
 
     /** Whether this view is still the open record on the same connection. */
     const open = () =>
+        !disposed &&
         studio.connected &&
         studio.epoch === epoch &&
         studio.detail?.key === detail.key;
@@ -140,6 +142,10 @@
 
     onMount(() => {
         void load();
+        return () => {
+            disposed = true;
+            reads++;
+        };
     });
 </script>
 

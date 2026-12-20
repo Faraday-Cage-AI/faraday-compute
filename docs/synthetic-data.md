@@ -52,6 +52,31 @@ rows before saving, then [try a CPU comparison](cpu-trials.md#what-gets-trained)
 Use the original single-order generator for preference pairs or a custom
 edge percentage.
 
+### Check whether the model understands a new phrasing
+
+Under **Test four versions of each order**, choose **Use different wording for evaluation**.
+This writes order notes in plain English. For the same seed, the quantities, grades,
+correct decisions and group IDs match the worksheets. The release rule stays visible.
+Each order has four versions written in the same style, so phrasing alone cannot
+tell the model which one ships.
+
+Use this recipe with MCP `preview_record_practice` or `POST /v1/data/record-practice`.
+
+```json
+{"task":"order_release","count":480,"seed":42,"varied_wording":true}
+```
+
+The generator uses six sentence patterns for training, three for development and
+three for the final test. With the original groups and default split, all 96 development
+examples use patterns absent from training. Check the wording count again after edits.
+The grader checks the development answers and leaves the final test unscored.
+Guessing `hold` every time scores 75%. Compare models on the same saved version,
+including the cases where a shipment should go ahead.
+
+Use a text model for these notes. The stock worksheet parser and its specialized
+classifier require the default worksheet format. The wording check measures template
+overlap. It cannot establish how well a model performs on real customer orders.
+
 ## Control the amount
 
 | Control | Effect |
@@ -68,6 +93,22 @@ Select **Generate more** in the preview or during review. Enter the additional r
 The API can return up to 10,000 distinct rows for one recipe across multiple requests. Set `offset` to the number already generated and `count` to the number to add, from 1 to 1,000 after the first page. Keep the other settings identical. For example, 60 rows followed by 40 at offset 60 give the same rows as a single 100-row request. Edge counts round over the cumulative total. Review and save each dataset within the 1,000-row limit.
 
 Preview is stateless. The generator calculates labels and checks uniqueness without dispatching inference. Edits and exclusions can reduce the final count. Use real, independently reviewed cases to measure production quality. Scores on these rule-based synthetic tasks alone do not measure business performance.
+
+### Start from an export
+
+Open the upload preview to inspect field choices, duplicates, missing values
+and conflicting labels. For an unfamiliar export, **Suggest columns with a model**
+is available with a configured, funded endpoint. Check the column names and
+reservation before authorizing one request. It sends headers and counts only.
+Review the proposed fields before applying them. Local cleanup and the training
+variant preview require zero model requests.
+
+Auto uses training rows to look for a consistent numeric decision rule or a
+supported reservation rule. Check every proposed label, especially near a
+threshold. Without a supported rule, it varies input formatting and preserves the
+answer. It cannot supply ground truth for unlabeled data. Preference pairs stay
+separate. An [MCP client](workspace-mcp.md#prepare-an-export-with-an-agent)
+can run the same review with an approved export.
 
 To augment an existing eligible SFT dataset, open it in **Data → Datasets** and choose **Max new examples** before **Preview examples**. Send the same optional `limit` (1–1,000) to `POST /v1/data/datasets/{id}/training-variants/preview` and `POST /v1/data/datasets/{id}/training-variants` along with the recipe and selected IDs for the second call. This is a ceiling. The available training rows, duplicate checks and total capacity can leave fewer candidates. The original development and test sets stay fixed.
 

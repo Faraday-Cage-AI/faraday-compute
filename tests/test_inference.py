@@ -49,7 +49,10 @@ def wire(monkeypatch, settings):
             state["headers"].append(dict(self.headers))
             entered.set()
             release.wait(5)
-            self.send_response(state["status"])
+            status = state["status"]
+            if "response_status" in state:
+                status = state["response_status"](body)
+            self.send_response(status)
             if state["status"] == 302:
                 self.send_header("Location", state["url"] + "/redirect")
             self.send_header("Content-Type", "application/json")

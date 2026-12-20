@@ -1,0 +1,614 @@
+<script lang="ts">
+    import { distinguish, modelChoice, modelName } from "./identity.ts";
+    import { onMount, onDestroy } from "svelte";
+    import ArrowLeftRight from "@lucide/svelte/icons/arrow-left-right";
+    import ActionButton from "#lib/components/studio/action-button.svelte";
+    import { Button } from "#lib/components/ui/button/index.js";
+    import * as NativeSelect from "#lib/components/ui/native-select/index.js";
+    import { useStudio } from "#lib/state/context.ts";
+    import type { DetailViewProps } from "#lib/shell/detail-views.ts";
+    import { openManagedRun } from "#lib/features/training/open.ts";
+    import { openSavedServing } from "#lib/features/training/serving.ts";
+    import Recheck from "./recheck.svelte";
+    import { canServeTrainedModel } from "./status.ts";
+    import {
+        accuracy,
+        ms,
+        points,
+        price,
+        readBase,
+        readChoices,
+        readComparison,
+        readModel,
+        reasonText,
+        type Comparison,
+        type Observation,
+    } from "./comparison.ts";
+    import type { TrainedModel } from "./types.ts";
+
+    let { detail }: DetailViewProps = $props();
+    const studio = useStudio();
+    const epoch = studio.epoch;
+    const key = $props.id();
+    let choices = $state<TrainedModel[]>([]);
+    const qualifiers = $derived(distinguish(choices, modelName));
+    let before = $state<number | null>(null);
+    let baseline = $state("");
+    let candidate = $state("");
+    const baseId = "base";
+    const againstBase = $derived(baseline === baseId);
+    let latest = $state(false);
+    let loading = $state(true);
+    let pending = $state(false);
+    let listError = $state("");
+    let skipped = $state(0);
+    let error = $state("");
+    let result = $state<Comparison | null>(null);
+    let request = 0;
+    let checking = $state<TrainedModel | null>(null);
+    let alive = true;
+    const current = () =>
+        alive &&
+        studio.connected &&
+        studio.epoch === epoch &&
+        studio.detail?.key === detail.key;
+    const find = (id: string) => choices.find((m) => m.id === id);
+    onDestroy(() => {
+        alive = false;
+    });
+    onMount(() => {
+        void load();
+    });
+
+    async function load() {
+        loading = true;
+        listError = "";
+        try {
+            const page = await readChoices(studio, before);
+            const fixed = detail.params?.id;
+            if (!before && fixed && !page.choices.some((m) => m.id === fixed))
+                page.choices.unshift(await readModel(studio, fixed));
+            if (!current()) return;
+            if (!before && fixed) baseline = fixed;
+            choices = [
+                ...new Map(
+                    [...choices, ...page.choices].map((m) => [m.id, m]),
+                ).values(),
+            ];
+            if (!before && fixed && detail.params?.base === "true")
+                void compare(baseId, fixed, true);
+            before = page.cursor;
+            skipped += page.errors;
+        } catch {
+            if (current())
+                listError =
+                    "Couldn’t load saved models. Check workspace access and try again.";
+        } finally {
+            if (current()) loading = false;
+        }
+    }
+
+    async function compare(left: string, right: string, useLatest = false) {
+        const sequence = ++request;
+        checking = null;
+        baseline = left;
+        candidate = right;
+        latest = useLatest;
+        result = null;
+        pending = false;
+        error = "";
+        const a = find(left),
+            b = find(right);
+        if ((!a && left !== baseId) || !b || left === right) return;
+        pending = true;
+        try {
+            const data = a
+                ? await readComparison(studio, a, b, useLatest)
+                : await readBase(studio, b, useLatest);
+            if (current() && sequence === request) result = data;
+        } catch {
+            if (current() && sequence === request)
+                error =
+                    "The saved results couldn’t be verified. Check access to both models or retry.";
+        } finally {
+            if (current() && sequence === request) pending = false;
+        }
+    }
+
+    async function review(side: Observation) {
+        const seq = request;
+        const m = await readModel(studio, side.run_id);
+        if (!current() || seq !== request) return;
+        if (m.model_sha256 !== side.model_sha256)
+            throw new Error("The saved weights changed. Refresh the model.");
+        const session = m.serving_session || m.serving.session_id;
+        if (session || m.serving.available)
+            openManagedRun(studio, { id: session || m.id });
+        else if (studio.managed.catalog?.evaluation_only?.checkpoint)
+            throw new Error("This session has ended. Reopen the comparison.");
+        else if (canServeTrainedModel(m, studio.managed.catalog))
+            openSavedServing(studio, { id: m.id });
+        else
+            throw new Error(
+                "This checkpoint is unavailable for a new session.",
+            );
+    }
+</script>
+
+{#snippet selector(label: string, first: boolean)}
+    <label
+        class="grid min-w-0 flex-1 gap-1.5 text-sm font-medium"
+        for="{key}-{label}"
+    >
+        {label}
+        <NativeSelect.Root
+            id="{key}-{label}"
+            class="w-full min-w-0"
+            value={first ? baseline : candidate}
+            disabled={!choices.length}
+            onchange={(e) =>
+                first
+                    ? compare(e.currentTarget.value, candidate, latest)
+                    : compare(baseline, e.currentTarget.value, latest)}
+        >
+            <NativeSelect.Option value="">Select a model</NativeSelect.Option>
+            {#each choices as model (model.id)}
+                <NativeSelect.Option
+                    value={model.id}
+                    disabled={model.id === (first ? candidate : baseline) ||
+                        (againstBase && !model.base_sha256)}
+                >
+                    {modelChoice(model, qualifiers.get(model.id))}
+                </NativeSelect.Option>
+            {/each}
+        </NativeSelect.Root>
+    </label>
+{/snippet}
+
+{#snippet amount(value: string | null | undefined, change = false)}
+    {@const label = price(value, change)}
+    {#if label.length > 10 && value}
+        <span class="max-[481px]:sr-only">{label}</span>
+        <span class="min-[481px]:hidden" aria-hidden="true" title={label}>
+            {change && Number(value) > 0 ? "+" : ""}{Number(value) < 0
+                ? "-"
+                : ""}${Math.abs(Number(value)).toExponential(2)}
+        </span>
+    {:else}
+        {label}
+    {/if}
+{/snippet}
+
+{#snippet record(side: Observation, label: string)}
+    <Button
+        size="sm"
+        variant="link"
+        class="h-auto max-w-full p-0 text-xs whitespace-normal"
+        aria-label="View run for {label}"
+        onclick={() => openManagedRun(studio, { id: side.evaluation_run_id })}
+    >
+        <span>View run</span><span aria-hidden="true" class="max-sm:hidden">
+            ↗
+        </span>
+    </Button>
+    {#if side.run_id !== side.evaluation_run_id}<small class="block">
+            Recheck
+        </small>{/if}
+{/snippet}
+
+<div class="flex min-w-0 flex-col gap-4">
+    {#if choices.some((m) => m.base_sha256)}
+        <div
+            class="flex flex-wrap gap-1"
+            role="group"
+            aria-label="Comparison type"
+        >
+            <Button
+                size="sm"
+                variant={againstBase ? "ghost" : "secondary"}
+                aria-pressed={!againstBase}
+                onclick={() => {
+                    if (againstBase) void compare(candidate, "");
+                }}
+            >
+                Two checkpoints
+            </Button>
+            <Button
+                size="sm"
+                variant={againstBase ? "secondary" : "ghost"}
+                aria-pressed={againstBase}
+                onclick={() => {
+                    if (!againstBase)
+                        void compare(
+                            baseId,
+                            candidate ||
+                                baseline ||
+                                choices.find((m) => m.base_sha256)?.id ||
+                                "",
+                            true,
+                        );
+                }}
+            >
+                Original base
+            </Button>
+        </div>
+    {/if}
+    <div class="flex flex-col gap-2 sm:flex-row sm:items-end">
+        {#if againstBase}
+            {@render selector("Checkpoint", false)}
+            <div class="grid flex-1 gap-1.5 text-sm">
+                <span class="font-medium">Original base</span>
+                <span class="min-h-9 py-2 break-all text-muted-foreground">
+                    {find(candidate)?.base_model ?? "Choose a checkpoint"}
+                </span>
+            </div>
+        {:else}
+            {@render selector("Baseline", true)}
+            <Button
+                aria-label="Swap models"
+                title="Swap models"
+                variant="outline"
+                size="icon"
+                class="self-center max-sm:rotate-90 sm:self-end"
+                disabled={!baseline || !candidate}
+                onclick={() => compare(candidate, baseline, latest)}
+            >
+                <ArrowLeftRight />
+            </Button>
+            {@render selector("Candidate", false)}
+        {/if}
+    </div>
+    {#if loading}
+        <span role="status" class="text-sm text-muted-foreground">
+            Loading saved models…
+        </span>
+    {:else if listError}
+        <div role="alert" class="text-sm">
+            {listError}
+            <Button variant="link" size="sm" onclick={load}>
+                Retry loading
+            </Button>
+        </div>
+    {:else if before}
+        <Button class="self-start" size="sm" variant="outline" onclick={load}>
+            Load more models
+        </Button>
+    {:else if choices.length < 2 && !againstBase}
+        <p class="text-sm text-muted-foreground">
+            {choices[0]?.base_sha256
+                ? "Choose Original base to compare your checkpoint with its starting weights."
+                : "You need two saved language models with access to their source data."}
+        </p>
+    {/if}
+    {#if skipped}<p class="text-sm" role="alert">
+            {skipped} model records couldn’t be verified.
+        </p>{/if}
+    {#if pending}
+        <p role="status" class="text-sm">Checking saved evaluations…</p>
+    {:else if error}
+        <div role="alert" class="text-sm">
+            {error}<Button
+                variant="link"
+                size="sm"
+                onclick={() => compare(baseline, candidate, latest)}
+            >
+                Retry comparison
+            </Button>
+        </div>
+    {:else if result}
+        {@const a = result.baseline}
+        {@const b = result.candidate}
+        {@const diff = result.difference}
+        {@const rechecked = a.has_recheck || b.has_recheck}
+        <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <strong>
+                {againstBase
+                    ? latest
+                        ? "Latest base and checkpoint scores"
+                        : "Latest base and original checkpoint score"
+                    : latest
+                      ? "Latest evaluations"
+                      : "Original evaluations"}
+            </strong>
+            {#if rechecked}
+                <Button
+                    size="sm"
+                    variant="outline"
+                    onclick={() => compare(baseline, candidate, !latest)}
+                >
+                    {againstBase
+                        ? latest
+                            ? "Original checkpoint score"
+                            : "Latest checkpoint score"
+                        : latest
+                          ? "Show originals"
+                          : "Use latest rechecks"}
+                </Button>
+            {/if}
+        </div>
+        {#if !diff}
+            <div
+                role="status"
+                class="rounded-md border bg-muted/40 p-3 text-sm"
+            >
+                <strong>Results can’t be ranked</strong>
+                <p class="text-muted-foreground">
+                    {result.reasons.map(reasonText).join(" ")}
+                </p>
+            </div>
+        {:else}
+            <p class="text-sm" role="status">
+                Same test cases, settings and grader. {againstBase
+                    ? "Change is checkpoint minus base."
+                    : "Change is candidate minus baseline."}
+            </p>
+        {/if}
+        <table
+            class="w-full table-fixed text-left text-sm [overflow-wrap:anywhere] tabular-nums"
+        >
+            <caption class="sr-only">Saved evaluation results</caption>
+            <thead>
+                <tr>
+                    <th scope="col">Metric</th><th scope="col">
+                        {againstBase ? "Base" : "Baseline"}
+                    </th><th scope="col">
+                        {againstBase ? "Checkpoint" : "Candidate"}
+                    </th>{#if diff}<th scope="col">Change</th>{/if}
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <th scope="row">Correct</th>
+                    {#each [a, b] as side (side.run_id)}
+                        <td>
+                            {#if side.scores}{side.scores.passed} / {side.scores
+                                    .total}<strong class="block">
+                                    {accuracy(side)}
+                                </strong>{:else}—{/if}
+                        </td>
+                    {/each}
+                    {#if diff}<td>{points(diff.accuracy_points)}</td>{/if}
+                </tr>
+                {#each ["p50_ms", "p95_ms"] as field (field)}
+                    <tr>
+                        <th scope="row">
+                            {field === "p50_ms" ? "P50" : "P95"} latency
+                        </th>
+                        {#each [a, b] as side (side.run_id)}
+                            <td>
+                                {ms(
+                                    field === "p50_ms"
+                                        ? side.scores?.p50_ms
+                                        : side.scores?.p95_ms,
+                                )}
+                            </td>
+                        {/each}
+                        {#if diff}<td>
+                                {ms(
+                                    field === "p50_ms"
+                                        ? diff.p50_ms
+                                        : diff.p95_ms,
+                                    true,
+                                )}
+                            </td>{/if}
+                    </tr>
+                {/each}
+                <tr>
+                    <th scope="row">Est. cost / correct</th><td>
+                        {@render amount(a.scores?.estimated_usd_per_correct)}
+                    </td><td>
+                        {@render amount(b.scores?.estimated_usd_per_correct)}
+                    </td>{#if diff}<td>
+                            {@render amount(
+                                diff.estimated_usd_per_correct,
+                                true,
+                            )}
+                        </td>{/if}
+                </tr>
+                <tr>
+                    <th scope="row">Evaluation</th>
+                    {#each [a, b] as side (side.run_id)}
+                        <td>
+                            {side.gate_passed === true
+                                ? "Passed"
+                                : side.gate_passed === false
+                                  ? "Failed"
+                                  : "Unscored"}{#if side.scores?.errors}<span
+                                    class="block text-xs"
+                                >
+                                    {side.scores.errors} errors
+                                </span>{/if}
+                        </td>
+                    {/each}
+                    {#if diff}<td>—</td>{/if}
+                </tr>
+                <tr>
+                    <th scope="row">Run</th><td>
+                        {@render record(a, "baseline")}
+                    </td><td>
+                        {@render record(b, "candidate")}
+                    </td>{#if diff}<td>—</td>{/if}
+                </tr>
+            </tbody>
+        </table>
+        <p class="text-xs leading-relaxed text-muted-foreground">
+            Estimates cover evaluation time only and exclude startup, idle time
+            and training. A dash means unavailable.
+            {#if diff}<span>
+                    Changes in accuracy use percentage points.
+                </span>{/if}
+        </p>
+        <details class="text-sm">
+            <summary class="cursor-pointer font-medium">
+                Evaluation details
+            </summary>
+            {#each [a, b] as side, i (side.run_id)}
+                <div
+                    class="mt-2 text-xs leading-relaxed [overflow-wrap:anywhere]"
+                >
+                    <strong>
+                        {againstBase
+                            ? i
+                                ? "Checkpoint"
+                                : "Base"
+                            : i
+                              ? "Candidate"
+                              : "Baseline"} · {againstBase && !i
+                            ? find(candidate)?.base_model
+                            : find(side.run_id)?.name}
+                    </strong>
+                    <div>
+                        {side.metric} · Latency per {side.latency_unit ===
+                        "case"
+                            ? "case"
+                            : "model request"}
+                    </div>
+                    <div>
+                        Cost per correct task · {price(
+                            side.scores?.estimated_usd_per_correct,
+                        )}
+                    </div>
+                    <div>Test file · {side.test_sha256 ?? "Unknown"}</div>
+                    <div>Grader · {side.grader_sha256 ?? "Unknown"}</div>
+                </div>
+            {/each}
+            <p class="mt-2 text-xs text-muted-foreground">
+                These runs store totals. Individual answers aren’t available.
+            </p>
+        </details>
+        {#if !againstBase && !diff && result.reasons.every( (r) => ["missing_grader", "different_graders", "unverified_receipt"].includes(r) ) && (!rechecked || latest)}
+            {@const checks =
+                studio.managed.catalog?.evaluation_only?.checkpoint}
+            {@const eligible = [a, b].filter((s) => {
+                const m = find(s.run_id);
+                return (
+                    m &&
+                    s.gate_passed === true &&
+                    (m.serving_session ||
+                        m.serving.session_id ||
+                        m.serving.available ||
+                        (canServeTrainedModel(m, studio.managed.catalog) &&
+                            (!checks ||
+                                (m.base_sha256 &&
+                                    m.evaluation?.dataset_sha256 &&
+                                    m.evaluation.dataset_sha256 ===
+                                        s.test_sha256))))
+                );
+            })}
+            {#if checking && checks}
+                <Recheck
+                    model={checking}
+                    scored
+                    pair={{
+                        qualifier: qualifiers.get(checking.id),
+                        side:
+                            checking.id === baseline ? "Baseline" : "Candidate",
+                        close: () => (checking = null),
+                    }}
+                />
+            {:else if eligible.length}
+                <div class="flex flex-wrap gap-2 border-t pt-3">
+                    <p class="w-full text-sm">
+                        {checks
+                            ? "Recheck each eligible model on the same test cases. The GPU stops after grading."
+                            : "A new inference session rechecks saved weights. Review each quote before starting."}
+                    </p>
+                    {#each eligible as side (side.run_id)}
+                        {@const m = find(side.run_id)!}
+                        {@const session =
+                            m.serving_session ||
+                            m.serving.session_id ||
+                            m.serving.available}
+                        {@const label =
+                            side.run_id === baseline ? "Baseline" : "Candidate"}
+                        {#if checks && !session}
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={!!studio.managed.pending}
+                                onclick={() => (checking = m)}
+                            >
+                                Review evaluation · {label}
+                            </Button>
+                        {:else}
+                            <ActionButton
+                                variant="outline"
+                                size="sm"
+                                action={() => review(side)}
+                            >
+                                {session ? "View session" : "Review cost"} · {label}
+                            </ActionButton>
+                        {/if}
+                    {/each}
+                </div>
+            {/if}
+        {/if}
+    {:else if !loading && !listError && choices.length >= 2}
+        <p class="text-sm text-muted-foreground">
+            Choose two models to check accuracy, latency and cost. Reading saved
+            results uses no compute budget.
+        </p>
+    {/if}
+    {#if againstBase && find(candidate) && !pending && !error}
+        {#key candidate}
+            <Recheck model={find(candidate)!} scored={!!result} />
+        {/key}
+    {/if}
+</div>
+
+<style>
+    th,
+    td {
+        border-bottom: 1px solid var(--border);
+        padding: 0.55rem 0.25rem;
+    }
+    th {
+        font-weight: 500;
+    }
+    th:not(:first-child),
+    td {
+        text-align: right;
+    }
+    @media (max-width: 480px) {
+        table {
+            font-size: 0.75rem;
+        }
+        th,
+        td {
+            padding: 0.4rem 0;
+        }
+        table,
+        thead,
+        tbody {
+            display: block;
+        }
+        tr {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            column-gap: 0.25rem;
+            border-bottom: 1px solid var(--border);
+        }
+        tr:has(:nth-child(4)) {
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+        th,
+        td {
+            border: 0;
+            text-align: left;
+        }
+        th:first-child {
+            grid-column: 1 / -1;
+            padding-bottom: 0;
+            color: var(--muted-foreground);
+        }
+        thead th:first-child {
+            position: absolute;
+            clip-path: inset(50%);
+        }
+        th:not(:first-child),
+        td {
+            text-align: left;
+            font-variant-numeric: proportional-nums;
+        }
+    }
+</style>

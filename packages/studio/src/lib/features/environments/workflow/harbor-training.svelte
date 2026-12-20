@@ -1,17 +1,31 @@
 <script lang="ts">
     import { Button } from "#lib/components/ui/button/index.js";
+    import LaunchBlockers from "#lib/features/training/launch-blockers.svelte";
     import { useStudio } from "#lib/state/context.ts";
     import {
         managedMoney,
         submitManagedRun,
+        trainingProfile,
     } from "#lib/features/training/managed.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
     import AfterEvaluation from "#lib/features/training/after-evaluation.svelte";
-    import type { ManagedSubmission } from "#lib/features/training/types.ts";
+    import RunPlan from "#lib/features/training/run-plan.svelte";
+    import type {
+        ManagedSubmission,
+        ManagedWorkflow,
+        SavedModelMatch,
+        CapacityBlock,
+    } from "#lib/features/training/types.ts";
     import type { WorkflowEnvironment } from "./types.ts";
     import { workflowChoice } from "./workflow-choice.ts";
 
     interface Quote {
+        launch_blocked?: CapacityBlock;
+        launch_blockers?: CapacityBlock[];
+        workflow?: ManagedWorkflow;
+        saved_model?: SavedModelMatch;
+        next_action?: string;
+        profile_sha256?: string;
         request: ManagedSubmission & {
             source: { id: string };
             model: string;
@@ -81,7 +95,7 @@
         const id = crypto.randomUUID();
         try {
             const proposal = await studio.post<Quote>(
-                "/v1/managed-runs/prepare",
+                "/v1/managed-runs/prepare?include_blocked=true",
                 {
                     id,
                     name:
@@ -111,7 +125,9 @@
                 proposal.request.recipe.method !== choice.method
             )
                 throw new Error("The run changed. Review it again.");
-            if (epoch === studio.epoch) quote = proposal;
+            if (epoch !== studio.epoch) return;
+            trainingProfile(catalog, proposal);
+            quote = proposal;
         } catch (error) {
             issue =
                 error instanceof Error
@@ -122,15 +138,28 @@
         }
     }
     async function start() {
-        if (disabled || !quote || epoch !== studio.epoch) return;
+        if (
+            disabled ||
+            !quote ||
+            quote.launch_blocked ||
+            epoch !== studio.epoch
+        )
+            return;
         busy = true;
         issue = "";
         try {
-            const run = await submitManagedRun(studio, quote.request);
+            const run = await submitManagedRun(
+                studio,
+                quote.request,
+                undefined,
+                quote.profile_sha256,
+                quote.workflow?.version_sha256,
+            );
             quote = null;
             if (run && epoch === studio.epoch) openManagedRun(studio, run);
             else issue = "Check Training for this run before trying again.";
         } catch (error) {
+            quote = null;
             issue =
                 error instanceof Error
                     ? error.message
@@ -141,7 +170,7 @@
     }
 </script>
 
-{#if catalog?.available && choices.length && environment.policy.project === catalog.project && (!(catalog.synthetic_only || catalog.customer_sft_only) || environment.evidence_kind === "synthetic")}
+{#if catalog?.available && choices.length && environment.policy.project === catalog.project && (!(catalog.synthetic_only || catalog.customer_sft_only || catalog.customer_preferences) || environment.evidence_kind === "synthetic")}
     {#if comparison && !quote}
         <section
             aria-label="Compare saved runs"
@@ -234,7 +263,18 @@
                 Budget hold · {managedMoney(quote.compute_hold_usd)} compute + {managedMoney(
                     quote.inference_hold_usd,
                 )} inference
+                {#if quote.workflow?.limits_usd.archive}
+                    + {managedMoney(quote.workflow.limits_usd.archive)} for archives
+                {/if}
             </div>
+            {#if quote.workflow}
+                <RunPlan
+                    plan={quote.workflow}
+                    match={quote.saved_model}
+                    action={quote.next_action}
+                    onreview={(run) => openManagedRun(studio, run)}
+                />
+            {/if}
             <details>
                 <summary class="cursor-pointer text-xs text-muted-foreground">
                     POST /v1/managed-runs
@@ -246,10 +286,27 @@
                         2,
                     )}</pre>
             </details>
+            {#if quote.launch_blocked}
+                <LaunchBlockers
+                    first={quote.launch_blocked}
+                    checks={quote.launch_blockers}
+                />
+            {/if}
             <div class="flex gap-2">
-                <Button size="sm" onclick={start} {disabled}>
-                    {busy ? "Starting…" : "Start training"}
-                </Button>
+                {#if quote.launch_blocked}
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        onclick={review}
+                        {disabled}
+                    >
+                        Recheck availability
+                    </Button>
+                {:else}
+                    <Button size="sm" onclick={start} {disabled}>
+                        {busy ? "Starting…" : "Start training"}
+                    </Button>
+                {/if}
                 <Button
                     size="sm"
                     variant="outline"

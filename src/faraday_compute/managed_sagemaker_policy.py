@@ -40,6 +40,7 @@ def policies(profile):
     def document(statements):
         return {"Version": "2012-10-17", "Statement": statements}
 
+    owned = {"StringEquals": {"aws:ResourceTag/faraday.compute/tenant": profile.tenant}}
     read_storage = [
         allow(
             ["s3:GetObject"],
@@ -49,14 +50,18 @@ def policies(profile):
         allow(
             ["s3:ListBucket"],
             bucket,
-            {"StringLike": {"s3:prefix": [root, root + "/", root + "/*"]}},
+            {
+                # A bare tenant name would also list tenants that start with that name.
+                "StringLike": {"s3:prefix": root + "/*"},
+                "StringEquals": {"s3:ResourceAccount": account},
+            },
         ),
         allow(["s3:GetBucketLocation"], bucket),
     ]
     cleanup = document(
         [
-            allow(["sagemaker:StopTrainingJob"], resources["training-job"]),
-            allow(["sagemaker:DeleteEndpoint"], resources["endpoint"]),
+            allow(["sagemaker:StopTrainingJob"], resources["training-job"], owned),
+            allow(["sagemaker:DeleteEndpoint"], resources["endpoint"], owned),
         ]
     )
     workload = document(
@@ -87,10 +92,20 @@ def policies(profile):
                 {
                     **tags,
                     "Bool": {"sagemaker:NetworkIsolation": "true"},
+                    "NumericEqualsIfExists": {"sagemaker:KeepAlivePeriod": 0},
                     "NumericLessThanEquals": {
                         "sagemaker:MaxRuntimeInSeconds": aws.max_training_seconds
                     },
                     "ForAllValues:StringEquals": {"sagemaker:InstanceTypes": aws.instance_types},
+                },
+            ),
+            allow(
+                ["sagemaker:UpdateTrainingJob"],
+                resources["training-job"],
+                {
+                    **owned,
+                    "NumericEquals": {"sagemaker:KeepAlivePeriod": 0},
+                    "BoolIfExists": {"sagemaker:EnableRemoteDebug": "false"},
                 },
             ),
             allow(
@@ -114,7 +129,23 @@ def policies(profile):
                 [resources["endpoint"], resources["endpoint-config"]],
                 tags,
             ),
-            allow(["sagemaker:AddTags"], list(resources.values()), tags),
+            # Tag only on creation. A standalone AddTags must never reassign ownership.
+            allow(
+                ["sagemaker:AddTags"],
+                list(resources.values()),
+                {
+                    **tags,
+                    "StringEquals": {
+                        **tags["StringEquals"],
+                        "sagemaker:TaggingAction": [
+                            "CreateTrainingJob",
+                            "CreateModel",
+                            "CreateEndpointConfig",
+                            "CreateEndpoint",
+                        ],
+                    },
+                },
+            ),
             allow(
                 [
                     "sagemaker:DescribeTrainingJob",
@@ -126,9 +157,9 @@ def policies(profile):
                 list(resources.values()),
             ),
             *cleanup["Statement"],
-            allow(["sagemaker:DeleteModel"], resources["model"]),
-            allow(["sagemaker:DeleteEndpointConfig"], resources["endpoint-config"]),
-            allow(["sagemaker:InvokeEndpoint"], resources["endpoint"]),
+            allow(["sagemaker:DeleteModel"], resources["model"], owned),
+            allow(["sagemaker:DeleteEndpointConfig"], resources["endpoint-config"], owned),
+            allow(["sagemaker:InvokeEndpoint"], resources["endpoint"], owned),
             allow(
                 ["scheduler:CreateSchedule", "scheduler:GetSchedule", "scheduler:DeleteSchedule"],
                 schedule,

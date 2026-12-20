@@ -1,6 +1,6 @@
 <script lang="ts">
     import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
-    import TrainingFiles from "#lib/components/studio/training-files.svelte";
+    import FieldDrawing from "#lib/components/studio/field-drawing.svelte";
     import { tick, untrack } from "svelte";
     import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
     import PlusIcon from "@lucide/svelte/icons/plus";
@@ -21,7 +21,6 @@
         NativeSelect,
         NativeSelectOption,
     } from "#lib/components/ui/native-select/index.js";
-    import * as Table from "#lib/components/ui/table/index.js";
     import * as Tabs from "#lib/components/ui/tabs/index.js";
     import { openNewPlan } from "#lib/features/plans/new-plan.ts";
     import PlanTable from "#lib/features/plans/plan-table.svelte";
@@ -30,13 +29,11 @@
     import DraftsPanel from "#lib/features/training/drafts-panel.svelte";
     import LocalLora from "#lib/features/training/local-lora.svelte";
     import ManagedAllowance from "#lib/features/training/managed-allowance.svelte";
-    import ManagedStatusBadge from "#lib/features/training/managed-status-badge.svelte";
     import {
         clearManagedFilters,
         managedAvailability,
         managedCheckedTime,
         managedListSummary,
-        managedMethodLabel,
         managedModelChoices,
         managedPendingNotice,
         matchingManagedRuns,
@@ -46,11 +43,10 @@
         startManagedListPolling,
     } from "#lib/features/training/managed.ts";
     import { trainingMethodOptions } from "#lib/features/training/methods.ts";
-    import { openManagedRun } from "#lib/features/training/open.ts";
+    import RunTable from "#lib/features/training/run-table.svelte";
     import RecordsPanel from "#lib/features/training/records-panel.svelte";
     import { openManagedRunForm } from "#lib/features/training/run-form.ts";
     import type { ManagedState } from "#lib/features/training/types.ts";
-    import { date, short } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { cn } from "#lib/utils.js";
 
@@ -208,7 +204,7 @@
     {:else if availability.kind === "local"}
         <p class="text-sm text-muted-foreground">{availability.message}</p>
     {:else}
-        <ManagedAllowance catalog={managed.catalog} />
+        <ManagedAllowance catalog={managed.catalog} showRuns />
     {/if}
 {/snippet}
 
@@ -372,23 +368,25 @@
                 {:else if !managed.error && !pending}
                     <section
                         aria-labelledby="no-runs"
-                        class="studio-appear mx-auto flex w-full max-w-lg flex-col items-center gap-3 py-10 text-center sm:py-16"
+                        class="mx-auto flex w-full max-w-lg flex-col items-center gap-2 py-10 text-center sm:py-16"
                     >
-                        <TrainingFiles compact />
+                        <FieldDrawing kind="training" />
                         <h2
                             id="no-runs"
-                            class="text-2xl font-semibold tracking-[-.025em]"
+                            class="text-xl leading-snug font-medium tracking-tight"
                         >
                             No training runs yet
                         </h2>
                         {#if studio.workspace?.workspace_role !== "viewer"}
-                            <p class="max-w-sm text-base text-muted-foreground">
+                            <p
+                                class="max-w-sm text-sm leading-relaxed text-muted-foreground"
+                            >
                                 {managed.catalog?.available
                                     ? "Choose a dataset or review a sample file."
                                     : "You can review a file before connecting compute."}
                             </p>
                             <Button
-                                class="mt-2 rounded-lg px-5"
+                                class="mt-2 min-h-9 rounded-md px-4"
                                 variant="outline"
                                 onclick={(event) =>
                                     void openUpload(event.currentTarget, true)}
@@ -402,77 +400,7 @@
                 <Card.Root size="sm">
                     <Card.Content>
                         {#if runs.length}
-                            <Table.Root data-stacked>
-                                <Table.Header>
-                                    <Table.Row>
-                                        <Table.Head>Run</Table.Head>
-                                        <Table.Head>Status</Table.Head>
-                                        <Table.Head>Base model</Table.Head>
-                                        <Table.Head>Evaluation</Table.Head>
-                                        <Table.Head>Created</Table.Head>
-                                    </Table.Row>
-                                </Table.Header>
-                                <Table.Body>
-                                    {#each runs as run (run.id)}
-                                        {@const evaluation =
-                                            run.progress?.evaluation}
-                                        <Table.Row>
-                                            <Table.Cell data-wide>
-                                                <div
-                                                    class="flex flex-col items-start"
-                                                >
-                                                    <Button
-                                                        variant="link"
-                                                        class="h-auto p-0"
-                                                        onclick={() =>
-                                                            openManagedRun(
-                                                                studio,
-                                                                run,
-                                                            )}
-                                                    >
-                                                        {run.request?.name ??
-                                                            run.id}
-                                                    </Button>
-                                                    <small
-                                                        class="font-mono text-xs text-muted-foreground"
-                                                    >
-                                                        {short(run.id)}
-                                                    </small>
-                                                </div>
-                                            </Table.Cell>
-                                            <Table.Cell data-label="Status">
-                                                <ManagedStatusBadge {run} />
-                                            </Table.Cell>
-                                            <Table.Cell
-                                                data-label="Base model"
-                                                data-wide
-                                            >
-                                                <div class="flex flex-col">
-                                                    <span>
-                                                        {run.request?.model ??
-                                                            ""}
-                                                    </span>
-                                                    <small
-                                                        class="text-xs text-muted-foreground"
-                                                    >
-                                                        {managedMethodLabel(
-                                                            run,
-                                                        )}
-                                                    </small>
-                                                </div>
-                                            </Table.Cell>
-                                            <Table.Cell data-label="Evaluation">
-                                                {evaluation
-                                                    ? `${evaluation.passed} / ${evaluation.total} passed`
-                                                    : "—"}
-                                            </Table.Cell>
-                                            <Table.Cell data-label="Created">
-                                                {date(run.created_at)}
-                                            </Table.Cell>
-                                        </Table.Row>
-                                    {/each}
-                                </Table.Body>
-                            </Table.Root>
+                            <RunTable {runs} />
                         {:else}
                             <EmptyState
                                 title="No matching runs"

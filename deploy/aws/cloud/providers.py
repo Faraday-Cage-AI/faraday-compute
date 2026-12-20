@@ -187,6 +187,7 @@ def start(job):
                 region=job["region"],
                 name=name(job),
                 shade_instance_type=job["sku"],
+                rental_type="on_demand",
                 auto_delete=dict(
                     date_threshold=stop, spend_threshold=f"{Decimal(job['hold_cents']) / 100:.2f}"
                 ),
@@ -239,23 +240,39 @@ def inspect(job, stop=False):
         if state == "running" and stop:
             client.stop_training_job(TrainingJobName=handle)
             return "stopping"
+        if not stop and (
+            row.get("EnableManagedSpotTraining")
+            or row["ResourceConfig"].get("KeepAlivePeriodInSeconds")
+            or row["ResourceConfig"].get("TrainingPlanArn")
+        ):
+            raise ValueError("Unexpected AWS capacity")
+        if state not in ("running", "stopping"):
+            lora.check_termination(row)
         return state
     if provider == "modal":
-        data = post(
-            job["host"],
-            "/",
-            modal_headers(job["host"]),
-            dict(action="stop" if stop else "status", job_id=job["job_id"], id=handle),
-        )
-        if data["id"] != handle or data["state"] not in (
-            "running",
-            "stopping",
-            "completed",
-            "stopped",
-            "failed",
-        ):
-            raise ValueError("Unexpected Modal status")
-        return data["state"]
+        headers = modal_headers(job["host"])
+
+        def check(action):
+            data = post(
+                job["host"],
+                "/",
+                headers,
+                dict(action=action, job_id=job["job_id"], id=handle),
+            )
+            if data["id"] != handle or data["state"] not in (
+                "running",
+                "stopping",
+                "completed",
+                "stopped",
+                "failed",
+            ):
+                raise ValueError("Unexpected Modal status")
+            return data["state"]
+
+        # A lost stop acknowledgment is ambiguous. Observe the original call before
+        # sending another stop. A stop acknowledgment alone is never a release.
+        current = check("status")
+        return check("stop") if stop and current == "running" else current
     if provider != "shadeform":
         raise ValueError("Invalid provider")
     path = "/v1/instances/" + handle
@@ -271,5 +288,7 @@ def inspect(job, stop=False):
     if stop:
         post(SHADE, path + "/delete", headers, {})
         return "stopping"
+    if data.get("rental_type") not in (None, "on_demand"):
+        raise ValueError("Unexpected rental terms")
     # An active rental does not prove that the model ran successfully.
     return {"pending": "submitted", "active": "running"}.get(state, "unconfirmed")

@@ -1,14 +1,17 @@
 """Start a fresh serving lease for an already evaluated SageMaker artifact."""
 
 import math
+import os
 import time
 from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
 
-from .managed_models import ManagedRunCreate, ServeSavedModel
+from .managed_models import EvaluateSavedModel, ManagedRunCreate, ServeSavedModel
 from .managed_sagemaker_models import L4_TYPES
 from .managed_sagemaker_storage import training_output_key
 from .managed_store import TERMINAL
+from .managed_weights import approved_export
+from .managed_workflow import harness
 from .model_snapshot import plain_path
 from .source_data import encode, sha
 from .store import Conflict
@@ -43,11 +46,74 @@ def warm_schedule(result, ready_at, seconds, idle):
     return {"ready_at": ready_at, "prewarm_at": ready_at - lead}
 
 
+def base_worker_approved(aws, override):
+    # An older serving image only understands training archives. Qualify a specific
+    # digest before issuing a spendable quote or staging a previously queued check.
+    image_digest = override or aws.serving_image.rsplit("@", 1)[1]
+    return os.getenv("FARADAY_SAGEMAKER_BASE_EVAL_DIGEST") == image_digest
+
+
+def require_base_worker(aws, override):
+    if not aws or not base_worker_approved(aws, override):
+        raise Conflict("The workspace needs a worker approved for base model evaluation")
+
+
+def base_identity(parent):
+    digest = parent["model"]["sha256"]
+    return {"kind": "base-model", "sha256": digest, "model_sha256": digest}
+
+
+def serving_archive_receipt(journal, db, parent, previous, aws):
+    """Validate the recorded publication, without reading S3 or starting a lease."""
+    identifier, result = parent["id"], parent["result"]
+    op = journal.operation(db, identifier, "candidate/Archive")
+    if not op or not op.get("receipt"):
+        raise Conflict("This model has no verified serving archive")
+    archive = op["contract"]
+    prefix = f"{aws.prefix}/{parent['tenant']}/runs/{identifier}/serving"
+    maximum = min(aws.max_artifact_bytes, 5 * 1024**3)
+    expected_key = f"{prefix}/{archive['sha256']}/model.tar.gz"
+    if "output_etag" in archive:
+        receipt = result.get("training_archive", {})
+        if (
+            not isinstance(receipt, dict)
+            or not previous.use_training_archive
+            or not aws.use_training_archive
+            or receipt.get("artifact_sha256") != result["artifact"]["sha256"]
+            or any(receipt.get(k) != archive[k] for k in ("bytes", "sha256", "output_etag"))
+        ):
+            raise Conflict("Saved model does not match the verified training output")
+        maximum = aws.max_artifact_bytes
+        expected_key = training_output_key(aws, parent["tenant"], identifier)
+    if (
+        archive not in result["candidate_operations"]
+        or archive["run_id"] != identifier
+        or archive["kind"] != "Archive"
+        or op["receipt"] != {**archive, "uid": archive["sha256"]}
+        or type(archive["bytes"]) is not int
+        or not 0 < archive["bytes"] <= maximum
+        or archive["key"] != expected_key
+    ):
+        raise Conflict("Saved serving archive does not match the published model")
+    return archive
+
+
 class SavedServing:
     def __init__(self, runs):
         self.runs = runs
 
-    def _review(self, db, identifier, seconds, requests, idle=0, ready_at=None, l4_only=False):
+    def _review(
+        self,
+        db,
+        identifier,
+        seconds,
+        requests,
+        idle=0,
+        ready_at=None,
+        l4_only=False,
+        *,
+        target=None,
+    ):
         runs, parent = self.runs, self.runs.journal.get(identifier, db)
         profile = runs.profile
         if (
@@ -58,45 +124,35 @@ class SavedServing:
         ):
             raise Conflict("Connect a managed SageMaker worker before starting inference")
         result, request = parent["result"], parent["request"]
+        previous, check = approved_export(runs, parent, db)
+        aws = profile.compute.aws
         if (
-            "serving_from" in parent
-            or parent["phase"] != "stopped"
-            or not result.get("cleanup_complete")
-            or result.get("artifact", {}).get("kind") != "causal-lm"
-            or result.get("evaluation", {}).get("gate_passed") is not True
+            aws.customer_preferences
+            and parent["source"]["evidence_kind"] == "customer"
+            and request["recipe"]["method"] == "grpo"
         ):
-            raise Conflict("Choose a stopped training run with a passing evaluation")
-        original = runs.artifact_access(parent, db=db)
-        aws, previous = profile.compute.aws, original.compute.aws
-        if (
-            not previous
-            or profile.project != original.project
-            or profile.compute.shared_root != original.compute.shared_root
-            or any(
-                getattr(aws, k) != getattr(previous, k)
-                for k in ("account_id", "region", "bucket", "prefix", "enable_thinking")
-            )
-            or parent["model"] not in [m.model_dump(mode="json") for m in profile.models]
-            or (aws.synthetic_only and parent["source"]["evidence_kind"] != "synthetic")
-            or (
-                aws.customer_sft_only
-                and parent["source"]["evidence_kind"] != "synthetic"
-                and (
-                    request["recipe"]["method"] != "sft" or request["source"]["kind"] != "datasets"
-                )
-            )
-        ):
-            raise Conflict("The current workspace cannot serve these saved weights")
+            training = ManagedRunCreate.model_validate(request)
+            model = next(m for m in profile.models if m.name == training.model)
+            runs.reward_binding(db, training, parent["source"], model)
         if (
             seconds > aws.max_serving_seconds
             or requests + request["evaluation"]["max_samples"] > 10000
         ):
             raise Conflict("Choose a shorter session or fewer requests")
+        if target:
+            if target not in {"base", "checkpoint"} or requests or idle or ready_at or l4_only:
+                raise Conflict("Evaluation leases cannot serve traffic")
+            if target == "base":
+                require_base_worker(aws, runs.serving_digest)
+            if not result["evaluation"].get("dataset_sha256"):
+                raise Conflict("No pinned test set is available for this model")
+            if parent["model"]["sha256"] == result["artifact"]["model_sha256"]:
+                raise Conflict("This checkpoint already has the original weights")
         if idle and not 10 <= idle < seconds:
             raise Conflict("Choose at least 10 idle seconds and less than the session limit")
         if idle > aws.idle_ceiling:
             raise Conflict(f"Choose an idle limit of at most {aws.idle_ceiling} seconds")
-        if not idle and ready_at is None:
+        if not target and not idle and ready_at is None:
             idle = aws.session_idle(seconds)
         if selected := request.get("instance_type"):
             if selected not in aws.instance_types or (l4_only and selected not in L4_TYPES):
@@ -107,33 +163,7 @@ class SavedServing:
             raise Conflict(
                 "This model already has a serving session. Open its run to check progress"
             )
-        op = runs.journal.operation(db, identifier, "candidate/Archive")
-        if not op or not op.get("receipt"):
-            raise Conflict("This model has no verified serving archive")
-        archive = op["contract"]
-        prefix = f"{aws.prefix}/{parent['tenant']}/runs/{identifier}/serving"
-        maximum = min(aws.max_artifact_bytes, 5 * 1024**3)
-        expected_key = f"{prefix}/{archive['sha256']}/model.tar.gz"
-        if "output_etag" in archive:
-            receipt = result.get("training_archive", {})
-            if (
-                not previous.use_training_archive
-                or not aws.use_training_archive
-                or receipt.get("artifact_sha256") != result["artifact"]["sha256"]
-                or any(receipt.get(k) != archive[k] for k in ("bytes", "sha256", "output_etag"))
-            ):
-                raise Conflict("Saved model does not match the verified training output")
-            maximum = aws.max_artifact_bytes
-            expected_key = training_output_key(aws, parent["tenant"], identifier)
-        if (
-            archive not in result["candidate_operations"]
-            or archive["run_id"] != identifier
-            or archive["kind"] != "Archive"
-            or op["receipt"] != {**archive, "uid": archive["sha256"]}
-            or not 0 < archive["bytes"] <= maximum
-            or archive["key"] != expected_key
-        ):
-            raise Conflict("Saved serving archive does not match the published model")
+        archive = serving_archive_receipt(runs.journal, db, parent, previous, aws)
         budget = runs.inference.budgets.summary(db, profile.inference_budget)
         per_request = Decimal(budget["config"]["reserve_per_request_usd"])
         if (
@@ -148,6 +178,8 @@ class SavedServing:
             + profile.compute.per_run_overhead_usd
         ).quantize(Decimal("0.000001"), rounding=ROUND_CEILING)
         runs.journal.check_capacity(db, profile, amount)
+        if requests:
+            runs.journal.check_monthly(db, profile, amount + requests * per_request)
         review = {
             "run_id": identifier,
             "artifact_sha256": result["artifact"]["sha256"],
@@ -165,15 +197,145 @@ class SavedServing:
             "cleanup_seconds": aws.cleanup_seconds,
             "inference_reserve_per_request_usd": str(per_request),
         }
+        if target:
+            review.update(
+                target=target,
+                base_sha256=parent["model"]["sha256"],
+                checkpoint_sha256=result["artifact"]["model_sha256"],
+                test_sha256=result["evaluation"]["dataset_sha256"],
+                metric=request["evaluation"]["metric"],
+                max_samples=request["evaluation"]["max_samples"],
+                max_concurrency=0,
+            )
         review.update(warm_schedule(result, ready_at, seconds, idle))
         if l4_only:
             review["l4_only"] = True
         if idle:
             review["idle_seconds"] = idle
+        # A new session runs the held-out check again, even with the same weights.
+        gate = harness(runs.settings, request["recipe"]["method"], check is not None)
         digest = sha(
-            encode([profile.model_dump(mode="json"), parent["digest"], budget["digest"], review])
+            encode(
+                [profile.model_dump(mode="json"), parent["digest"], budget["digest"], gate, review]
+            )
         )
         return parent, archive, {**review, "quote_sha256": digest}
+
+    @staticmethod
+    def _warm_offer(info, identifier, ready_at=None, l4_only=False):
+        state = info["serving"]
+        if state.get("evaluation_only"):
+            raise Conflict("An evaluation is in progress. Check the run before starting inference.")
+        if info.get("serving_session") or state.get("session_id"):
+            # A stopped or failed session can still own the slot while
+            # cleanup runs. Its missing hardware is not a GPU mismatch.
+            if not state.get("session_id"):
+                raise Conflict("The session is closing or unavailable. Check its run status.")
+            if l4_only and not state.get("l4_only") and state.get("instance") not in L4_TYPES:
+                raise Conflict("Existing session is not verified for L4")
+            if ready_at is not None and state.get("ready_at") != ready_at:
+                raise Conflict("A session already exists. Open it to review its limits")
+            if state["available"]:
+                action = "reuse"
+            elif state.get("session_phase") in {
+                "queued",
+                "staging",
+                "candidate",
+                "evaluating",
+            }:
+                action = "wait"
+            else:
+                raise Conflict("A session exists but cannot accept requests")
+            # Existing limits always win. Never return a start token here.
+            return {
+                "action": action,
+                "run_id": identifier,
+                "artifact_sha256": info["artifact_sha256"],
+                "serving": state,
+                "additional_compute_hold_usd": "0",
+            }
+        return None
+
+    def match(self, db, request, plan, source, check):
+        """Suggest one verified model in the preview snapshot. Never mint a start token."""
+        from .model_inventory import ModelInventory
+
+        if not self.runs.profile.compute.aws or "evaluation" not in plan["stages"]:
+            return {}
+        if check and check.minimum is None:
+            return {}
+        # Search beyond the recent runs page. Use the evaluation index to narrow
+        # candidates, then verify the signed-off inputs and journal independently.
+        rows = db.execute(
+            """SELECT id FROM managed_runs WHERE tenant=? AND phase IN ('serving','stopped')
+               AND CASE WHEN json_valid(body)
+                        THEN json_extract(body, '$.workflow.stages.evaluation') END=?
+               AND json_valid(body)
+               AND json_type(body,'$.serving_from') IS NULL
+               AND json_type(body,'$.result.evaluation.gate_passed')='true'
+               ORDER BY (phase='serving' OR id IN (
+                    SELECT CASE WHEN json_valid(body)
+                              THEN json_extract(body,'$.serving_from.run_id') END
+                    FROM managed_runs WHERE tenant=?
+                    AND phase IN ('queued','staging','candidate','evaluating','serving')
+               )) DESC, rowid DESC LIMIT 10""",
+            (self.runs.settings.tenant, plan["stages"]["evaluation"], self.runs.settings.tenant),
+        )
+        inventory = ModelInventory(self.runs)
+        choice = None
+        for row in rows:
+            try:
+                parent = self.runs.journal.get(row["id"], db)
+                receipt = parent["result"]["evaluation"]
+                if (
+                    "serving_from" in parent
+                    or parent["source"] != source
+                    or any(
+                        parent["workflow"]["stages"][s] != plan["stages"][s]
+                        for s in ("data", "training", "evaluation")
+                    )
+                    or receipt.get("gate_passed") is not True
+                    or receipt["dataset_sha256"] != plan["test_file_sha256"]
+                    or (check and not check.passes(receipt))
+                ):
+                    continue
+                info = inventory.describe(parent, db)
+                if info["kind"] != "causal-lm" or not info["access"]["allowed"]:
+                    continue
+                if parent["phase"] == "stopped" and not parent["result"].get("cleanup_complete"):
+                    continue
+                candidate = dict(
+                    run_id=parent["id"],
+                    artifact_sha256=info["artifact_sha256"],
+                    compute_hold_usd="0.000000",
+                )
+                if not request.serving_requests:
+                    return {"saved_model": dict(candidate, action="saved")}
+                if warm := self._warm_offer(info, parent["id"]):
+                    state = warm["serving"]
+                    session = self.runs.journal.get(state["session_id"], db)
+                    if session["workflow"]["stages"]["evaluation"] != plan["stages"]["evaluation"]:
+                        continue
+                    candidate.update(action=warm["action"], session_id=state["session_id"])
+                    if candidate["action"] == "reuse":
+                        return {"saved_model": candidate}
+                    if not choice or choice["action"] == "start":
+                        choice = candidate
+                elif not choice:
+                    _, _, quote = self._review(
+                        db, parent["id"], request.serving_seconds, request.serving_requests
+                    )
+                    candidate.update(
+                        action="start",
+                        compute_hold_usd=quote["max_serving_usd"],
+                        serving_seconds=request.serving_seconds,
+                        serving_requests=request.serving_requests,
+                    )
+                    choice = candidate
+            except (KeyError, TypeError, ValueError, Conflict, OSError):
+                # An unusable historical record never grants access or blocks a fresh preview.
+                continue
+        return {"saved_model": choice} if choice else {}
 
     def quote(
         self, identifier, seconds, requests, idle=0, prefer_warm=False, ready_at=None, l4_only=False
@@ -189,41 +351,8 @@ class SavedServing:
                 info = ModelInventory(self.runs).describe(parent, db)
                 if not info["access"]["allowed"]:
                     raise Conflict("The saved model is unavailable")
-                state = info["serving"]
-                if info.get("serving_session") or state.get("session_id"):
-                    # A stopped or failed session can still own the slot while
-                    # cleanup runs. Its missing hardware is not a GPU mismatch.
-                    if not state.get("session_id"):
-                        raise Conflict(
-                            "The session is closing or unavailable. Check its run status."
-                        )
-                    if (
-                        l4_only
-                        and not state.get("l4_only")
-                        and state.get("instance") not in L4_TYPES
-                    ):
-                        raise Conflict("Existing session is not verified for L4")
-                    if ready_at is not None and state.get("ready_at") != ready_at:
-                        raise Conflict("A session already exists. Open it to review its limits")
-                    if state["available"]:
-                        action = "reuse"
-                    elif state.get("session_phase") in {
-                        "queued",
-                        "staging",
-                        "candidate",
-                        "evaluating",
-                    }:
-                        action = "wait"
-                    else:
-                        raise Conflict("A session exists but cannot accept requests")
-                    # Existing limits always win. Never return a start token here.
-                    return {
-                        "action": action,
-                        "run_id": identifier,
-                        "artifact_sha256": info["artifact_sha256"],
-                        "serving": state,
-                        "additional_compute_hold_usd": "0",
-                    }
+                if warm := self._warm_offer(info, identifier, ready_at, l4_only):
+                    return warm
             quote = self._review(db, identifier, seconds, requests, idle, ready_at, l4_only)[2]
             if prefer_warm:
                 return {
@@ -233,11 +362,20 @@ class SavedServing:
                 }
             return quote
 
-    def submit(self, identifier, body: ServeSavedModel, actor):
+    def quote_evaluation(self, identifier, target, seconds):
+        with self.runs.store.connection() as db:
+            db.execute("BEGIN")
+            return self._review(db, identifier, seconds, 0, target=target)[2]
+
+    def submit(self, identifier, body: ServeSavedModel | EvaluateSavedModel, actor):
         runs = self.runs
+        target = body.target if isinstance(body, EvaluateSavedModel) else None
+        requests = 0 if target else body.serving_requests
         # Preserve idempotency for pre-idle-timeout requests.
         request_body = body.model_dump(mode="json", exclude_defaults=True)
-        digest = sha(encode({"serve": identifier, "request": request_body}))
+        digest = sha(
+            encode({"evaluate" if target else "serve": identifier, "request": request_body})
+        )
         with runs.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             existing = runs.journal.existing(db, body.id.hex, digest)
@@ -247,10 +385,11 @@ class SavedServing:
                 db,
                 identifier,
                 body.serving_seconds,
-                body.serving_requests,
-                body.idle_seconds,
-                body.ready_at,
-                body.l4_only,
+                requests,
+                0 if target else body.idle_seconds,
+                None if target else body.ready_at,
+                False if target else body.l4_only,
+                target=target,
             )
             if body.quote_sha256 != quote["quote_sha256"] or body.max_serving_usd != Decimal(
                 quote["max_serving_usd"]
@@ -262,7 +401,7 @@ class SavedServing:
                     "id": body.id,
                     "max_training_usd": 0,
                     "serving_seconds": body.serving_seconds,
-                    "serving_requests": body.serving_requests,
+                    "serving_requests": requests,
                     "max_serving_usd": body.max_serving_usd,
                 }
             )
@@ -274,6 +413,8 @@ class SavedServing:
                 "archive_bytes": archive["bytes"],
                 **warm_options(quote),
             }
+            if target:
+                link["evaluation_only"] = target
             if quote.get("idle_seconds"):
                 link["idle_seconds"] = quote["idle_seconds"]
             if "output_etag" in archive:
@@ -295,13 +436,18 @@ class SavedServing:
         if parent["result"]["evaluation"]["dataset_sha256"] != digest:
             raise Conflict("Held-out evaluation set changed")
         backend = runs.controller.backend
-        backend.storage.check_saved_archive(run)
+        target = link.get("evaluation_only")
+        if target:
+            if run["request"]["serving_requests"] or run["model"] != parent["model"]:
+                raise Conflict("The evaluation target changed")
+        if target != "base":
+            backend.storage.check_saved_archive(run)
         runs.controller.check(run["id"])
         plain_path(runs.files.folder(run["id"]) / "control").mkdir(
             mode=0o700, parents=True, exist_ok=True
         )
         return {
-            "artifact": parent["result"]["artifact"],
+            "artifact": base_identity(parent) if target == "base" else parent["result"]["artifact"],
             "candidate_url": backend.candidate_url(run),
             "lease_expires_at": int(time.time()) + run["request"]["serving_seconds"],
         }

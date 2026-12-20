@@ -4,6 +4,7 @@
     attached to the playground's endpoint when that endpoint has no budget yet.
 -->
 <script lang="ts">
+    import { resolve } from "$app/paths";
     import { onMount, untrack } from "svelte";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import * as Alert from "#lib/components/ui/alert/index.js";
@@ -49,8 +50,11 @@
 
 <div class="flex flex-col gap-4 text-sm">
     <p>
-        Choose how much this installation may reserve. Holds and recorded
-        charges count against the allowance. This does not cap your AWS bill.
+        These limits apply to attached endpoints.
+        <a class="text-primary underline" href={resolve("/(app)/budgets")}>
+            Workspace budgets
+        </a>
+        also cover training and evaluations. This does not cap your AWS bill.
     </p>
     <div>
         <Button onclick={() => openCreateBudget(studio)}>Create budget</Button>

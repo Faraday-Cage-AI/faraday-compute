@@ -174,6 +174,8 @@ def serve(context, headers, body):
         if name == "recommend_compute":
             fields = ("routes", "launch_enabled", "synthetic_only")
         output = {k: report[k] for k in fields}
+        if name == "recommend_compute" and report.get("warm_comparison"):
+            output["warm_comparison"] = report["warm_comparison"]
         return send(
             {"structuredContent": output, "content": [{"type": "text", "text": json.dumps(output)}]}
         )

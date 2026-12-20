@@ -28,7 +28,7 @@
             <Empty.Title>
                 <h2
                     id="workspace-gate-title"
-                    class="font-serif text-3xl font-normal tracking-tight"
+                    class="text-3xl font-semibold tracking-tight"
                 >
                     {gate.title}
                 </h2>

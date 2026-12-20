@@ -1,5 +1,6 @@
 import { tick } from "svelte";
 import type { Studio } from "#lib/state/studio.svelte.ts";
+import { fundingBlock } from "../funding.ts";
 import { inferenceKeyProvider } from "../key-provider.ts";
 import { openInferenceSetup } from "../open.ts";
 import {
@@ -132,6 +133,8 @@ export function inferenceBlocked(
     if (!budget) return "Set up a budget before sending a request.";
     if (!budget.enabled)
         return "This budget is paused. Review charges before resuming.";
+    const monthly = fundingBlock(endpoint);
+    if (monthly) return monthly;
     const canWait =
         !chat.stream &&
         budget.pending >= budget.config?.max_concurrency &&

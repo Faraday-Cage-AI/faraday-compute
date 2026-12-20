@@ -54,6 +54,53 @@ def approval(quote):
     }
 
 
+def transfer_client(api, settings, tmp_path, store):
+    config = tmp_path / "targets.json"
+    config.write_text(
+        json.dumps(
+            {
+                "tenant": settings.tenant,
+                "targets": {},
+                "checkpoint_stores": {"other": store.model_dump(mode="json")},
+            }
+        )
+    )
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "faraday_compute.mcp"],
+        env={
+            "FARADAY_URL": str(api.base_url),
+            "FARADAY_API_TOKEN": settings.token,
+            "FARADAY_MCP_TARGETS_FILE": str(config),
+        },
+    )
+    return Client(server)
+
+
+def copy_trained_adapter(settings, identifier, base, manifest):
+    """Exercise the same MCP server with optimizer-produced weights on local SFTP."""
+    root = settings.data_dir / "receiver"
+    root.mkdir()
+    route = {"run_id": identifier, "destination": "other"}
+
+    async def exercise():
+        async with destination(root, base) as store:
+            store = store.model_copy(update={"max_bytes": 1024 * 1024})
+            async with transfer_client(api, settings, root, store) as client:
+                quote = await tool(client, "quote_checkpoint_transfer", **route)
+                assert quote["base_sha256"] == base and quote["artifact_sha256"] == manifest
+                assert quote["starts_compute"] is False
+                receipt = await tool(client, "transfer_checkpoint", **approval(quote))
+                assert receipt["state"] == "copied"
+                assert (await tool(client, "checkpoint_status", **route))["state"] == "verified"
+                folder = root / "models" / receipt["checkpoint_sha256"]
+                assert {p.name for p in folder.iterdir()} == set(FILES)
+                return folder
+
+    with operator(settings) as api:
+        return asyncio.run(exercise())
+
+
 def test_real_mcp_copy_readback_and_reapproval(managed, output, tmp_path):
     runs, _ = managed
     settings = runs.settings
@@ -64,26 +111,7 @@ def test_real_mcp_copy_readback_and_reapproval(managed, output, tmp_path):
 
     async def exercise():
         async with destination(tmp_path, base) as store:
-            config = tmp_path / "targets.json"
-            config.write_text(
-                json.dumps(
-                    {
-                        "tenant": settings.tenant,
-                        "targets": {},
-                        "checkpoint_stores": {"other": store.model_dump(mode="json")},
-                    }
-                )
-            )
-            server = StdioServerParameters(
-                command=sys.executable,
-                args=["-m", "faraday_compute.mcp"],
-                env={
-                    "FARADAY_URL": str(api.base_url),
-                    "FARADAY_API_TOKEN": settings.token,
-                    "FARADAY_MCP_TARGETS_FILE": str(config),
-                },
-            )
-            async with Client(server) as c:
+            async with transfer_client(api, settings, tmp_path, store) as c:
                 found = await tool(c, "list_compute_targets")
                 assert found["targets"][0]["checkpoint_destinations"][0]["name"] == "other"
                 assert "private" not in str(found)

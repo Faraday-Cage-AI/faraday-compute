@@ -114,6 +114,12 @@ Cancel a pending invitation to issue a new one. Removing access blocks later wor
 
 The first configured address is the protected recovery administrator. Other configuration entries seed home administrators once. Revoking a seeded account in Studio persists across restarts. The installation token can administer every workspace. Use this for one trusted organization. Shared server processes, storage and host authority remain a single trust boundary.
 
+### Budgets and billing
+
+Use [Budgets](workspace-budgets.md) for monthly limits and project caps.
+Company admins can [choose a billing contact](workspace-billing.md) from active
+workspace admins. The optional Stripe portal supports test payments only.
+
 ### Workspace API
 
 Send directory requests to the installation root. Choose a workspace for all data, eval, training and inference calls by prefixing each path with `/w/{id}` for a named workspace. Home keeps the original `/v1/...` addresses. There is no global active-workspace setting.
@@ -195,6 +201,11 @@ to preserve their live source-permission link.
   keys. Inspect concurrent load-test batches, partial runs and request journals. Simulated reports
   are identified explicitly.
 - **Models:** list trained models with their method, evaluation result and inference status.
+  **Choose model columns** lets you show the run ID, base model, creation time, training steps,
+  project and archive size. Project and size require an accessible archive receipt. A dash means
+  the field is unavailable. **Reset columns** restores the default view. Studio remembers the
+  selected column names for each workspace in this tab until you close it. The preference
+  contains no model values or search text.
   Search runs on the server, and models ready for requests sort first. While a session starts
   or serves, its row refreshes every few seconds if the tab is visible and no form or detail is
   open. **Try model** opens Inference without sending a prompt. **Run batch** sends 2 to 32

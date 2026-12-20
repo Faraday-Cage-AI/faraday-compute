@@ -1,6 +1,7 @@
 """Freeze AWS create requests and independent cleanup before paid dispatch."""
 
 import json
+import re
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -30,9 +31,47 @@ def instance_order(aws, run, stage):
     return sorted(allowed, key=lambda name: Decimal(rates[name]))
 
 
-def job_name(backend, run, role):
+def check_run(backend, run):
+    if (
+        run.get("tenant") != backend.runs.profile.tenant
+        or run.get("tenant") != backend.runs.settings.tenant
+        or not re.fullmatch(r"[0-9a-f]{32}", run.get("id", ""))
+    ):
+        raise Conflict("AWS run is outside this workspace")
+
+
+def check_receipt(identifier, role, receipt):
+    if (
+        role not in ("training", "candidate")
+        or receipt.get("run_id") != identifier
+        or receipt.get("role") != role
+    ):
+        raise Conflict("AWS receipt is outside this run")
+
+
+def check_resource(backend, receipt):
+    """Match the exact durable intent before uploading, polling or deleting anything."""
+    identifier, role, kind = receipt["run_id"], receipt["role"], receipt["kind"]
+    check_receipt(identifier, role, receipt)
+    try:
+        with backend.runs.store.connection() as db:
+            db.execute("BEGIN")
+            operation = backend.runs.journal.operation(db, identifier, f"{role}/{kind}")
+    except KeyError:
+        raise Conflict("AWS operation is outside this workspace") from None
+    contract = {k: v for k, v in receipt.items() if k not in {"uid", "uncertain"}}
+    if not operation or contract != operation["contract"]:
+        raise Conflict("AWS operation differs from its approved contract")
+
+
+def resource_name(aws, identifier, role):
     suffix = "t" if role == "training" else "s"
-    return f"{backend.aws.prefix}-{run['id']}-{suffix}"
+    return f"{aws.prefix}-{identifier}-{suffix}"
+
+
+def job_name(backend, run, role):
+    check_run(backend, run)
+    return resource_name(backend.aws, run["id"], role)
 
 
 def envelope(backend, run, role, kind, request, deadline):
@@ -146,7 +185,8 @@ def training_contracts(backend, run, deadline):
 def serving_contracts(backend, run, deadline):
     aws = backend.aws
     name = job_name(backend, run, "candidate")
-    archive = backend.storage.serving_archive(run)
+    base = run.get("serving_from", {}).get("evaluation_only") == "base"
+    archive = backend.storage.base_inputs(run) if base else backend.storage.serving_archive(run)
     limits = json.loads(read_file(backend.runs.files.folder(run["id"]) / "control/limits.json"))
     limits["generation_timeout_seconds"] = min(limits["generation_timeout_seconds"], 25)
     if aws.enable_thinking is not None:
@@ -165,12 +205,26 @@ def serving_contracts(backend, run, deadline):
         limits["inference_batch_size"] = width
         if aws.continuous_batching:
             limits["continuous_batching"] = True
+            if aws.continuous_page_admission:
+                limits["continuous_page_admission"] = True
     # Freeze the operator selection at admission, including for a resumed run.
     image = aws.serving_image
     if "serving_digest" in run:
         image = image.split("@", 1)[0] + "@" + run["serving_digest"]
-    uri = backend.storage.uri(archive["key"])
-    source = {"ModelDataUrl": uri}
+    uri = backend.storage.uri(backend.storage.model_prefix(run) if base else archive["key"])
+    source = (
+        {
+            "ModelDataSource": {
+                "S3DataSource": {
+                    "S3Uri": uri,
+                    "S3DataType": "S3Prefix",
+                    "CompressionType": "None",
+                }
+            }
+        }
+        if base
+        else {"ModelDataUrl": uri}
+    )
     if "output_etag" in archive:
         source = {
             "ModelDataSource": {
@@ -191,6 +245,7 @@ def serving_contracts(backend, run, deadline):
             **source,
             "Environment": {
                 "FARADAY_ARTIFACT_SHA256": run["result"]["artifact"]["sha256"],
+                **({"FARADAY_EVALUATION_BASE_SHA256": run["model"]["sha256"]} if base else {}),
                 "FARADAY_SERVING_LIMITS": json.dumps(limits, separators=(",", ":")),
                 "HF_HUB_OFFLINE": "1",
                 "HF_DATASETS_OFFLINE": "1",

@@ -5,6 +5,7 @@ import shutil
 import signal
 import sys
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from ..config import Settings
 from ..source_data import encode
@@ -17,9 +18,9 @@ from .search import optimize
 
 
 def write(directory, run):
-    temp = directory / "progress.tmp"
-    temp.write_bytes(encode(run.model_dump(mode="json")))
-    os.replace(temp, directory / "progress.json")
+    with NamedTemporaryFile(dir=directory, delete=False) as temp:
+        temp.write(encode(run.model_dump(mode="json")))
+    os.replace(temp.name, directory / "progress.json")
 
 
 def prune(directory, keep=None):

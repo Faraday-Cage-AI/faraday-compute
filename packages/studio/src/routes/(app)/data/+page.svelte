@@ -60,6 +60,20 @@
     const noun = $derived(datasets ? "dataset" : "source");
     const emptyWorkspace = $derived(!snapshotCount && !datasetCount);
 
+    function versionName(artifact: DataArtifact) {
+        const label = artifact.name || "";
+        if (artifact.training_variants)
+            return (
+                label +
+                " · +" +
+                artifact.training_variants.added +
+                " training examples"
+            );
+        if (artifact.training_review)
+            return label + " · Review " + artifact.training_review.version;
+        return label;
+    }
+
     function open(artifact: DataArtifact) {
         openArtifact(studio, {
             kind: artifact.kind,
@@ -131,7 +145,7 @@
                                             class="h-auto p-0"
                                             onclick={() => open(artifact)}
                                         >
-                                            {artifact.name ?? ""}
+                                            {versionName(artifact)}
                                         </Button>
                                         <small
                                             class="text-xs text-muted-foreground"
@@ -168,7 +182,9 @@
                                     <Button
                                         variant="ghost"
                                         size="sm"
-                                        aria-label="Open {artifact.name ?? ''}"
+                                        aria-label="Open {versionName(
+                                            artifact,
+                                        )}"
                                         onclick={() => open(artifact)}
                                     >
                                         Open

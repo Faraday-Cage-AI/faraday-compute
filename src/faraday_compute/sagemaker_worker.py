@@ -98,16 +98,24 @@ def load_runtime(root: Path):
         raise ValueError("Use an unexpired serving lease of at most one day")
     if limits.generation_timeout_seconds > 25:
         raise ValueError("SageMaker candidates allow at most 25 seconds for generation")
-    manifest = strict_json(read_file(root / "run/training-artifact.json").decode())
-    if manifest.get("sha256") != digest:
-        raise ValueError("The archive does not match the reviewed artifact")
-    binding = TrainingBinding.model_validate(manifest["binding"])
+    base = os.environ.get("FARADAY_EVALUATION_BASE_SHA256")
+    if base is None:
+        manifest = strict_json(read_file(root / "run/training-artifact.json").decode())
+        if manifest.get("sha256") != digest:
+            raise ValueError("The archive does not match the reviewed artifact")
+        binding = TrainingBinding.model_validate(manifest["binding"])
+    elif base != digest:
+        raise ValueError("The base model does not match the reviewed snapshot")
 
     import torch
 
     if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
         raise RuntimeError("This deployment requires exactly one CUDA GPU")
-    runtime = TrainedModel(root / "run", binding, digest, limits)
+    runtime = (
+        TrainedModel.from_base(root, digest, limits)
+        if base is not None
+        else TrainedModel(root / "run", binding, digest, limits)
+    )
     if runtime.model.device.type != "cuda":
         raise RuntimeError("The model was not loaded on the GPU")
     runtime.runtime_load_ms = round((time.monotonic() - started) * 1000)

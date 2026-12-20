@@ -3,7 +3,10 @@ import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import FormHost from "#lib/components/studio/form-host.svelte";
 import { schemas } from "#lib/features/plans/testing/fixtures.ts";
-import { openNewLearningDraft } from "#lib/features/training/open.ts";
+import {
+    openNewLearningDraft,
+    openManagedRun,
+} from "#lib/features/training/open.ts";
 import { studioContext } from "#lib/state/context.ts";
 import type { Detail } from "#lib/state/types.ts";
 import { gotoCalls } from "#lib/test/app-navigation.ts";
@@ -26,6 +29,7 @@ import {
 import type { ArtifactManifest } from "./types.ts";
 
 vi.mock("#lib/features/training/open.ts", () => ({
+    openManagedRun: vi.fn(),
     openNewLearningDraft: vi.fn(() => true),
 }));
 
@@ -528,4 +532,115 @@ it("compares saves in the same group, resets on swap and hides stale deltas", as
     );
     h.studio.disconnect(false);
     await expect.element(view()).not.toBeInTheDocument();
+});
+
+it("requires confirmation before withdrawing a reviewed upload and blocks new use", async () => {
+    const h = await show({
+        manifest: datasetManifest({
+            reviewed_upload: true,
+            withdrawal_supported: true,
+        }),
+    });
+    const action = "/v1/data/datasets/" + datasetId + "/withdraw";
+    h.route = async (path) =>
+        path === action
+            ? h.response(200, {
+                  id: datasetId,
+                  source_eligibility: {
+                      state: "blocked",
+                      usable: false,
+                      reason: "Upload approval withdrawn.",
+                  },
+              })
+            : h.normal(path);
+    const button = (name: string) =>
+        page.getByRole("button", { name, exact: true });
+    await button("Data permissions & sources").click();
+    await button("Withdraw upload approval").click();
+    await button("Keep approval").click();
+    expect(h.calls.some((c) => c.path === action)).toBe(false);
+    await button("Withdraw upload approval").click();
+    await expect
+        .element(page.getByText("Active managed runs using this source"))
+        .toBeVisible();
+    await button("Confirm withdrawal").click();
+    await expect.element(button("Evaluate this dataset")).toBeDisabled();
+    await expect.element(button("Train with these examples")).toBeDisabled();
+    await expect.element(download("train.sft.jsonl")).toBeDisabled();
+    await expect
+        .element(button("Withdraw upload approval"))
+        .not.toBeInTheDocument();
+    const posts = h.calls.filter((c) => c.path === action);
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(String(posts[0].options.body))).toEqual({
+        snapshot_id: snapshotId,
+        confirm_withdrawal_and_stop: true,
+    });
+});
+
+it("explains a blocked source without loading its preview", async () => {
+    const manifest = snapshotManifest();
+    manifest.source_eligibility = {
+        state: "blocked",
+        usable: false,
+        reason: "Withdrawn",
+    };
+    const h = await show({ kind: "snapshots", manifest });
+    await expect.element(page.getByText(/Preview unavailable/)).toBeVisible();
+    expect(h.calls.some((c) => c.path.endsWith("/preview"))).toBe(false);
+});
+
+it("does not show another source's impact and lets operators retry a partial scan", async () => {
+    const h = await show({
+        manifest: datasetManifest({
+            reviewed_upload: true,
+            withdrawal_supported: true,
+        }),
+    });
+    let attempts = 0;
+    const path = "/v1/data/datasets/" + datasetId + "/impact";
+    h.route = async (url) =>
+        url === path
+            ? h.response(200, {
+                  dataset_id: datasetId,
+                  snapshot_id: ++attempts === 1 ? "wrong" : snapshotId,
+                  approved_by: "operator",
+                  checked_at: "2026-02-03T04:02:01Z",
+                  datasets: [{ id: datasetId }],
+                  environments: [],
+                  managed_runs: [
+                      {
+                          id: "e".repeat(32),
+                          name: "Priority orders",
+                          phase: "serving",
+                          endpoint: "managed-one",
+                          requires_review: true,
+                          checkpoint_sha256: "a".repeat(64),
+                      },
+                  ],
+                  errors: ["Some datasets could not be checked."],
+                  download_authorizations: [],
+              })
+            : h.normal(url);
+    const button = (name: string) =>
+        page.getByRole("button", { name, exact: true });
+    await button("Data permissions & sources").click();
+    expect(attempts).toBe(0);
+    await button("Review source use").click();
+    await expect
+        .element(page.getByText("Couldn’t check which runs"))
+        .toBeVisible();
+    await expect.element(button("Download report")).not.toBeInTheDocument();
+    await button("Check again").click();
+    await expect.element(page.getByText("Incomplete report.")).toBeVisible();
+    await expect
+        .element(button("Priority orders · serving · managed-one"))
+        .toBeVisible();
+    await expect.element(button("Download report")).toBeVisible();
+    await button("Priority orders · serving · managed-one").click();
+    expect(openManagedRun).toHaveBeenCalledWith(h.studio, {
+        id: "e".repeat(32),
+    });
+    expect(attempts).toBe(2);
+    expect(h.calls.some((c) => c.path.endsWith("/withdraw"))).toBe(false);
 });

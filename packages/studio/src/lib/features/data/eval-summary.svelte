@@ -108,6 +108,13 @@
                 ignoring numbers, spaces and capitalization. Try different phrasing
                 before relying on the score.
             </p>
+        {:else if c.new_wording !== undefined}
+            <p class="flex flex-wrap items-baseline justify-between gap-2">
+                <span>Development examples with new wording</span>
+                <strong class="tabular-nums">
+                    {c.new_wording} of {c.checked}
+                </strong>
+            </p>
         {/if}
         {#if report.group_counts.dev < 10 || report.group_counts.test < 10}
             <p class="text-muted-foreground">
@@ -125,8 +132,8 @@
                 approved development answers and rejected all {c.checked}
                 wrong answers.
                 {#if c.new_wording !== undefined}
-                    {c.new_wording} of {c.checked} development examples have new wording
-                    after normalizing numbers, whitespace and case.
+                    The wording check compares development prompts with training
+                    prompts after ignoring numbers, spaces and capitalization.
                 {/if}
                 {#if report.harbor}
                     Harbor {report.harbor.version} replayed {report.harbor

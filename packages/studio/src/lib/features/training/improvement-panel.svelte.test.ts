@@ -28,6 +28,7 @@ it("reviews limits, starts only the reviewed run and polls for a confirmation ve
         metric: "exact_match",
         min_accuracy_pct: 75,
         max_p95_ms: 50,
+        min_latency_reduction_pct: 15,
         required_count: 3,
         confirmation_count: 10,
         search_count: 25,
@@ -35,7 +36,13 @@ it("reviews limits, starts only the reviewed run and polls for a confirmation ve
         max_rank: 16,
         base_model_sha256: "b".repeat(64),
     };
-    const score = { total: 25, correct: 20, p50_ms: 10, p95_ms: 40 };
+    const score = {
+        total: 25,
+        correct: 20,
+        p50_ms: 10,
+        p95_ms: 40,
+        elapsed_ms: 355,
+    };
     const started = {
         plan,
         state: "running",
@@ -84,7 +91,14 @@ it("reviews limits, starts only the reviewed run and polls for a confirmation ve
     const button = (name: string) => page.getByRole("button", { name });
     await page.getByLabelText("Min. accuracy (%)").fill("75");
     await page.getByLabelText("p95 limit (ms)").fill("50");
+    const speed = page.getByLabelText("Time reduction on a tie (%)");
+    await speed.fill("100");
+    await expect.element(button("Review trials")).toBeDisabled();
+    await speed.fill("15");
     await button("Review trials").click();
+    await expect
+        .element(page.getByText(/cut p95 and total time by ≥\s+15%/))
+        .toBeVisible();
     await expect
         .element(page.getByText(/10\s+separate confirmation cases/))
         .toBeVisible();
@@ -104,6 +118,7 @@ it("reviews limits, starts only the reviewed run and polls for a confirmation ve
             trials: 3,
             min_accuracy_pct: 75,
             max_p95_ms: 50,
+            min_latency_reduction_pct: 15,
             draft_digest: draft.digest,
         }),
         { request: writes[0], approved_run_id: plan.run_id },
@@ -226,6 +241,67 @@ it("hides the control without a matching operator profile", async () => {
     await expect
         .element(page.getByText("Auto improve"))
         .not.toBeInTheDocument();
+});
+
+it("keeps the reviewed plan available after the worker explicitly refuses a start", async () => {
+    const h = connectHarness(createHarness());
+    const draft = savedDraft();
+    const root = "/v1/improvements";
+    const option = {
+        draft_digest: draft.digest,
+        step_limit: 100,
+        trial_limit: 4,
+    };
+    const plan = {
+        draft_digest: draft.digest,
+        run_id: "a".repeat(64),
+        method: "sft",
+        steps_per_trial: 10,
+        trials: 3,
+        metric: "exact_match",
+        confirmation_count: 10,
+        search_count: 25,
+        timeout_seconds: 300,
+        max_rank: 16,
+        base_model_sha256: "b".repeat(64),
+    };
+    let starts = 0;
+    const reads: string[] = [];
+    h.route = async (path) => {
+        if (path.startsWith(root + "?draft_id="))
+            return h.response(200, { items: [option] });
+        if (path === root + "/preview") return h.response(200, plan);
+        if (path === root + "?explain=true") {
+            starts++;
+            if (starts === 1)
+                return h.response(409, { detail: "Worker busy" }, false, {
+                    "X-Faraday-Request-Accepted": "false",
+                });
+            return h.response(202, {
+                plan,
+                state: "running",
+                phase: "training",
+                active_trial: 1,
+                history: [],
+            });
+        }
+        if (path.startsWith(root + "/")) reads.push(path);
+        return h.normal(path);
+    };
+    await render(ImprovementPanel, {
+        props: { draft },
+        context: studioContext(h.studio),
+    });
+    const button = (name: string) => page.getByRole("button", { name });
+    await button("Review trials").click();
+    await button("Start trials").click();
+    await expect.element(button("Start trials")).toBeEnabled();
+    await expect.element(button("Check original run")).not.toBeInTheDocument();
+    expect(starts).toBe(1);
+    expect(reads).toEqual([]);
+    await button("Start trials").click();
+    await expect.element(page.getByText(/Trial 1 of 3/)).toBeVisible();
+    expect(starts).toBe(2);
 });
 
 it("offers a retry when the catalog fails and recovers without starting a run", async () => {
@@ -506,3 +582,317 @@ it.each([
         expect(writes).toHaveLength(2);
     },
 );
+
+it("recovers a lost AWS submission on the same job and shows only verified regression evidence", async () => {
+    const h = connectHarness(createHarness());
+    const draft = savedDraft();
+    const id = "a".repeat(64),
+        root = "/v1/improvements",
+        caseId = "case-" + "b".repeat(40);
+    const preset = {
+        trials: 3,
+        patience: 2,
+        min_accuracy_pct: 75,
+        max_p95_ms: null,
+    };
+    const plan = {
+        ...preset,
+        draft_digest: draft.digest,
+        run_id: id,
+        method: "sft",
+        metric: "exact_match",
+        steps_per_trial: 36,
+        timeout_seconds: 500,
+        search_count: 32,
+        confirmation_count: 16,
+        max_rank: 8,
+        base_model_sha256: "f".repeat(64),
+        aws: {
+            job_name: "fc-auto-test",
+            instance_type: "ml.g5.4xlarge",
+            region: "us-east-1",
+            hold_cents: 73,
+            hourly_usd: "2.03",
+            runtime_seconds: 680,
+        },
+    };
+    let starts = 0,
+        reads = 0;
+    h.route = async (path, options) => {
+        if (path.startsWith(root + "?draft_id="))
+            return h.response(200, {
+                items: [
+                    {
+                        draft_digest: draft.digest,
+                        aws_preset: preset,
+                        step_limit: 90,
+                        trial_limit: 3,
+                    },
+                ],
+            });
+        if (path === root + "/preview") return h.response(200, plan);
+        if (options.method === "POST") {
+            starts++;
+            throw new TypeError("connection lost");
+        }
+        expect(path).toBe(root + "/" + id + "?explain=true");
+        if (++reads === 1)
+            return h.response(200, {
+                plan,
+                state: "running",
+                phase: "checking",
+                history: [],
+                status_issue: "aws_unconfirmed",
+            });
+        if (reads === 2)
+            return h.response(200, {
+                plan,
+                state: "running",
+                phase: "training",
+                history: [],
+            });
+        return h.response(200, {
+            plan,
+            state: "kept",
+            phase: "finished",
+            history: [],
+            case_refs: [
+                { position: 3, stage: "confirmation", case_id: caseId },
+            ],
+            confirmation: {
+                challenger: 2,
+                decision: "regression",
+                baseline: { total: 16, correct: 9 },
+                candidate: { total: 16, correct: 11 },
+                regressions: 1,
+                losses: [{ position: 3, reason: "incorrect" }],
+            },
+            diagnosis: {
+                trial: 2,
+                stage: "confirmation",
+                reason: "regression",
+                proposal: "Review missed decisions.",
+                stop_rule: "Stop after two missed gains.",
+                spend: {
+                    estimate_usd: "0.067667",
+                    previous_hold_cents: 73,
+                    note: "Review a new quote.",
+                },
+            },
+        });
+    };
+    await render(ImprovementPanel, {
+        props: { draft },
+        context: studioContext(h.studio),
+    });
+    const button = (name: string) => page.getByRole("button", { name });
+    await button("Review trials").click();
+    await button("Start paid AWS trials").click();
+    await expect
+        .element(page.getByText("AWS has not confirmed this job"))
+        .toBeVisible();
+    await expect
+        .element(button("Start paid AWS trials"))
+        .not.toBeInTheDocument();
+    await h.tick();
+    await expect
+        .element(page.getByText("Running training and evaluation"))
+        .toBeVisible();
+    await h.tick();
+    const analysis = page.getByRole("region", { name: "Run analysis" });
+    await expect
+        .element(analysis)
+        .toHaveTextContent("$0.0677 at the same rate and runtime");
+    await expect
+        .element(analysis)
+        .toHaveTextContent("Stop after two missed gains.");
+    await button("Inspect confirmation losses").click();
+    await expect.element(analysis.getByText(caseId)).toBeVisible();
+    expect(starts).toBe(1);
+    expect(reads).toBe(3);
+    expect(h.studio.polls.has("training.improvement")).toBe(false);
+});
+
+it("follows the accuracy bar to a lost tool choice and checks access again on reopen", async () => {
+    const h = connectHarness(createHarness());
+    const draft = savedDraft(),
+        id = "c".repeat(64),
+        caseId = "d".repeat(64);
+    const root = "/v1/improvements";
+    const loss = { position: 2, reason: "wrong_tool", step: 2 };
+    const score = { correct: 5, total: 10, p50_ms: 1, p95_ms: 4 };
+    const current = { ...score, correct: 4 };
+    let inspections = 0;
+    h.route = async (path, options) => {
+        expect(options.method).not.toBe("POST");
+        if (path.startsWith(root + "?draft_id="))
+            return h.response(200, {
+                items: [
+                    {
+                        draft_digest: draft.digest,
+                        trial_limit: 3,
+                        step_limit: 300,
+                        latest_run_id: id,
+                    },
+                ],
+            });
+        if (path === root + "/" + id + "?explain=true")
+            return h.response(200, {
+                plan: {
+                    run_id: id,
+                    draft_digest: draft.digest,
+                    metric: "replay",
+                },
+                phase: "finished",
+                state: "kept",
+                stop: "patience",
+                history: [
+                    {
+                        number: 2,
+                        parent: 1,
+                        decision: "regression",
+                        regressions: 1,
+                        score: current,
+                        settings: null,
+                        losses: [loss],
+                    },
+                ],
+                case_refs: [{ stage: "search", position: 2, case_id: caseId }],
+            });
+        expect(path).toBe(
+            root +
+                "/" +
+                id +
+                "/case?stage=search&trial=2&position=2&case_id=" +
+                caseId,
+        );
+        if (++inspections > 1)
+            return h.response(409, { detail: "private canary" });
+        return h.response(200, {
+            run_id: id,
+            case_id: caseId,
+            stage: "search",
+            trial: 2,
+            reference_trial: 1,
+            position: 2,
+            reference: score,
+            candidate: current,
+            failure: { ...loss, selected_call: 1 },
+            steps: [
+                {
+                    step: 1,
+                    tool: 1,
+                    arguments: 0,
+                    result: "string",
+                    fixture: "stock-full",
+                },
+                {
+                    step: 2,
+                    tool: 2,
+                    arguments: 1,
+                    result: "object",
+                    fixture: null,
+                },
+            ],
+        });
+    };
+    await render(ImprovementPanel, {
+        props: { draft },
+        context: studioContext(h.studio),
+    });
+    const click = (name: string) => page.getByRole("button", { name }).click();
+    await click("Inspect trial 2, 4/10 correct");
+    await expect.element(page.getByText(caseId)).toBeVisible();
+    expect(inspections).toBe(0);
+    await click("Compare checkpoints");
+    const detail = page.getByRole("region", { name: "Checkpoint comparison" });
+    await expect.element(detail).toHaveTextContent("Tool 2");
+    await expect.element(detail).toHaveTextContent("stock");
+    await expect.element(detail).toHaveTextContent("Values hidden");
+    await expect
+        .element(detail)
+        .toHaveTextContent("Token probabilities unavailable");
+    await click("Hide comparison");
+    await click("Compare checkpoints");
+    await expect.element(detail).not.toBeInTheDocument();
+    await expect
+        .element(page.getByText(/Could not verify this case/))
+        .toBeVisible();
+    await expect
+        .element(page.getByText(/private canary/))
+        .not.toBeInTheDocument();
+    expect(inspections).toBe(2);
+});
+
+it("opens prior trials for the same draft without exposing a new action", async () => {
+    const h = connectHarness(createHarness());
+    const draft = savedDraft(),
+        latest = "a".repeat(64),
+        older = "b".repeat(64);
+    const entry = (run_id: string) => ({
+        run_id,
+        trials: 3,
+        min_accuracy_pct: 80,
+        at: "2026-09-11T03:35:12+00:00",
+        state: "kept",
+    });
+    h.route = async (path, options) => {
+        expect(options.method).not.toBe("POST");
+        if (path.startsWith("/v1/improvements?draft_id=")) {
+            expect(path).toContain("&history=true");
+            return h.response(200, {
+                items: [
+                    {
+                        draft_digest: draft.digest,
+                        trial_limit: 3,
+                        step_limit: 300,
+                        latest_run_id: latest,
+                        runs: [entry(latest), entry(older)],
+                    },
+                ],
+            });
+        }
+        const old = path.includes(older);
+        return h.response(200, {
+            plan: {
+                run_id: old ? older : latest,
+                method: "sft",
+                draft_digest: draft.digest,
+                metric: "exact_match",
+            },
+            phase: "finished",
+            state: "kept",
+            stop: "patience",
+            history: old
+                ? [
+                      {
+                          number: 1,
+                          parent: 0,
+                          decision: "regression",
+                          regressions: 2,
+                          score: null,
+                          settings: null,
+                      },
+                  ]
+                : [],
+        });
+    };
+    await render(ImprovementPanel, {
+        props: { draft },
+        context: studioContext(h.studio),
+    });
+    const select = page.getByRole("combobox", { name: "Run history" });
+    await select.selectOptions(older);
+    await page.getByText("Trial 1 vs base · 2 lost passes").click();
+    await expect
+        .element(page.getByText("Only the total is available for this trial."))
+        .toBeVisible();
+    await expect
+        .element(page.getByRole("button", { name: "Review trials" }))
+        .not.toBeInTheDocument();
+    await select.selectOptions(latest);
+    await expect
+        .element(page.getByRole("button", { name: "Review trials" }))
+        .toBeEnabled();
+    expect(h.calls.every((c) => c.options.method !== "POST")).toBe(true);
+});

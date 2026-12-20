@@ -1,7 +1,8 @@
 """Dependency-free evaluation runner, also mounted into customer Kubernetes Jobs.
 
 Dataset rows: {"id": "case-1", "input": "...", "expected": "..."}.
-Only aggregate results are emitted. No prompts, completions, or credentials are logged.
+The CLI emits only aggregates. Managed synthetic checks may include test positions.
+No prompts, completions, case identifiers or credentials are logged.
 """
 
 import argparse
@@ -183,6 +184,8 @@ def evaluate(
     before_request=None,
     completion=None,
     batch_size: int = 1,
+    on_answer=None,
+    synthetic_diagnostics: bool = False,
 ) -> dict:
     if not api_key and completion is None:
         raise ValueError("Set FARADAY_INFERENCE_API_KEY")
@@ -199,6 +202,11 @@ def evaluate(
     if batch_size > 1 and completion is None:
         raise ValueError("Batching requires a managed evaluation worker")
     cases = load_cases(dataset, dataset_sha256, max_samples, metric)
+    # Index the selected file before length-based batching. Only a successfully
+    # scored answer can move a row out of the error set, even on a partial batch.
+    positions = {case["id"]: n for n, case in enumerate(cases, 1)} if synthetic_diagnostics else {}
+    unscored = set(positions.values())
+    incorrect = []
     passed, prompt_tokens, completion_tokens = 0, 0, 0
     failure_counts = Counter()
     latencies = []
@@ -291,7 +299,15 @@ def evaluate(
                 prompt_tokens += prompt
                 completion_tokens += output_tokens
                 answer = completed_answer(result)
-                passed += int(score_answer(answer, case["expected"], metric))
+                if on_answer is not None:
+                    on_answer(case, answer)
+                correct = score_answer(answer, case["expected"], metric)
+                passed += int(correct)
+                if positions:
+                    position = positions[case["id"]]
+                    unscored.remove(position)
+                    if not correct:
+                        incorrect.append(position)
             except EvaluationFailure as exc:
                 failure_counts[exc.kind] += 1
             except failures:
@@ -303,8 +319,15 @@ def evaluate(
         return round(latencies[max(0, math.ceil(len(latencies) * p) - 1)], 2)
 
     score = passed / len(cases)
+    diagnostics = {}
+    if positions and (unscored or incorrect):
+        diagnostics["synthetic_test_rows"] = {
+            "incorrect": sorted(incorrect),
+            "errors": sorted(unscored),
+        }
     return {
         "schema_version": 1,
+        **diagnostics,
         **({"worker_metrics": measurements} if measurements else {}),
         **(
             {

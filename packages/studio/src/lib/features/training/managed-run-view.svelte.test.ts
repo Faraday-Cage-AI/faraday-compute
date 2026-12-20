@@ -56,6 +56,50 @@ async function show(
     return view;
 }
 
+it("lets operators inspect synthetic misses separately from broken replies without rerunning", async () => {
+    const h = connectHarness(createHarness());
+    const run = managedRun("evaluation_failed");
+    run.progress.evaluation = {
+        passed: 3,
+        total: 6,
+        score: 0.5,
+        errors: 1,
+        min_score: 0.9,
+        metric: "exact_match",
+        gate_passed: false,
+        synthetic_test_rows: { incorrect: [1, 5], errors: [4] },
+    };
+    const view = await show(h, runId, { [runId]: run });
+    await view.getByText("Review failed synthetic cases (3)").click();
+    const panel = view.getByRole("region", { name: "Evaluation" });
+    await expect.element(panel.getByText("Wrong answers (2)")).toBeVisible();
+    await expect
+        .element(panel.getByText("1, 5", { exact: true }))
+        .toBeVisible();
+    await expect
+        .element(panel.getByText("Request or response errors (1)"))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("opens a run's export without starting compute and never treats a serving session as a new model", async () => {
+    const h = connectHarness(createHarness());
+    const run = servableRun();
+    const view = await show(h, runId, { [runId]: run });
+    await view.getByRole("button", { name: "View saved model" }).click();
+    expect(h.studio.detail?.key).toBe("trained-model:" + runId);
+    expect(writesOf(h.calls)).toHaveLength(0);
+    view.unmount();
+    const session = { ...run, id: sessionId, serving_from: runId };
+    const sessionView = await show(h, sessionId, { [sessionId]: session });
+    await expect
+        .element(sessionView.getByRole("button", { name: "Activity" }))
+        .toBeVisible();
+    await expect
+        .element(sessionView.getByRole("button", { name: "View saved model" }))
+        .not.toBeInTheDocument();
+});
+
 it("renders untrusted names as text, the compute details and a stop that cannot be repeated", async () => {
     const h = connectHarness(createHarness());
     const run: CheckedManagedRun = {
@@ -214,7 +258,7 @@ it("test_serving_performance_and_warm_session_shortcut_use_real_measurements", a
         .element(actions.getByRole("button", { name: "View session" }))
         .toBeVisible();
     await expect
-        .element(actions.getByRole("button", { name: "Serve again" }))
+        .element(actions.getByRole("button", { name: "Start inference" }))
         .not.toBeInTheDocument();
     await expect
         .element(view.getByRole("list", { name: "Stages" }))
@@ -576,5 +620,209 @@ it("explains a failed evaluation once and keeps its exact run available in MCP",
     await expect
         .poll(() => document.body.textContent)
         .toContain('"run_id":"' + runId + '"');
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+const stepsPath = "/v1/managed-runs/" + runId + "/training-steps";
+const fourth = {
+    step: 4,
+    bytes: 4096,
+    review_sha256: "2".repeat(64),
+    saved_at: "2026-12-12T11:04:00Z",
+};
+const retained = {
+    run_id: runId,
+    max_steps: 10,
+    items: [fourth],
+    next_before: null,
+};
+const verified = {
+    ...fourth,
+    run_id: runId,
+    remaining_steps: 6,
+    verified_at: "2026-12-12T12:00:00Z",
+    compute_reserved: false,
+};
+
+it("reads private steps only when asked, verifies the exact receipt and starts no job", async () => {
+    const h = connectHarness(createHarness());
+    const run = { ...managedRun("failed"), private_steps: true };
+    const view = await show(h, runId, { [runId]: run }, (url) => {
+        if (url === stepsPath)
+            return Promise.resolve(h.response(200, retained));
+        if (url === stepsPath + "/verify")
+            return Promise.resolve(h.response(200, verified));
+        return undefined;
+    });
+    const expand = view.getByRole("button", { name: "View saves" });
+    await expect.element(expand).toBeVisible();
+    expect(h.calls.some((c) => c.path.startsWith(stepsPath))).toBe(false);
+    await expand.click();
+    await view.getByRole("button", { name: "Verify step 4" }).click();
+    await expect
+        .element(view.getByText("Step 4 verified · 6 steps left"))
+        .toBeVisible();
+    const clipboard = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText: clipboard } });
+    await view.getByRole("button", { name: "Copy MCP arguments" }).click();
+    const selection = { step: 4, review_sha256: fourth.review_sha256 };
+    expect(JSON.parse(clipboard.mock.calls[0][0])).toEqual({
+        run_id: runId,
+        verify_step: selection,
+    });
+    const writes = writesOf(h.calls);
+    expect(writes.map((c) => c.path)).toEqual([stepsPath + "/verify"]);
+    expect(JSON.parse(String(writes[0].options.body))).toEqual(selection);
+});
+
+it("refuses another step or run returned after verification", async () => {
+    const h = connectHarness(createHarness());
+    const view = await show(
+        h,
+        runId,
+        { [runId]: { ...managedRun(), private_steps: true } },
+        (url) => {
+            if (url === stepsPath)
+                return Promise.resolve(h.response(200, retained));
+            if (url === stepsPath + "/verify")
+                return Promise.resolve(
+                    h.response(200, { ...verified, step: 8 }),
+                );
+            return undefined;
+        },
+    );
+    await view.getByRole("button", { name: "View saves" }).click();
+    await view.getByRole("button", { name: "Verify step 4" }).click();
+    await expect
+        .element(view.getByText(/Couldn’t verify this step/))
+        .toBeVisible();
+    expect(view.getByText("Copy MCP arguments").query()).toBeNull();
+});
+
+it("prices a complete page of private saves locally and drops it when access changes", async () => {
+    const h = connectHarness(createHarness());
+    let count = 0;
+    const view = await show(
+        h,
+        runId,
+        { [runId]: { ...managedRun(), private_steps: true } },
+        (url) => {
+            if (url === stepsPath)
+                return Promise.resolve(
+                    ++count === 1
+                        ? h.response(200, {
+                              ...retained,
+                              items: [{ ...fourth, bytes: 2 ** 30 }],
+                          })
+                        : h.response(409, { detail: "No longer approved" }),
+                );
+            return undefined;
+        },
+    );
+    await view.getByRole("button", { name: "View saves" }).click();
+    await view.getByText(/Private storage · 1 GiB · 1 save/).click();
+    const input = view.getByLabelText("USD per GiB-month");
+    await input.fill("0.024");
+    await expect.element(view.getByText("$0.024 per month")).toBeVisible();
+    await input.fill("-1");
+    expect(view.getByText("$0.024 per month").query()).toBeNull();
+    await expect.element(view.getByText(/Enter a rate/)).toBeVisible();
+    expect(h.calls.filter((c) => c.path.startsWith(stepsPath))).toHaveLength(1);
+    await view.getByRole("button", { name: "Refresh saves" }).click();
+    await expect
+        .element(view.getByText(/Couldn’t read the private saves/))
+        .toBeVisible();
+    expect(view.getByText(/Private storage/).query()).toBeNull();
+    expect(
+        view.getByRole("button", { name: "Verify step 4" }).query(),
+    ).toBeNull();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+const partial = {
+    ...retained,
+    max_steps: 40,
+    items: Array.from({ length: 25 }, (_, i) => ({
+        ...fourth,
+        step: 27 - i,
+        bytes: 2 ** 20,
+    })),
+    next_before: 3,
+};
+
+it("only requests the storage total on demand and never counts a page as the whole run", async () => {
+    const h = connectHarness(createHarness());
+    const view = await show(
+        h,
+        runId,
+        { [runId]: { ...managedRun(), private_steps: true } },
+        (url) => {
+            if (url === stepsPath)
+                return Promise.resolve(h.response(200, partial));
+            if (url === stepsPath + "?include_storage=true")
+                return Promise.resolve(
+                    h.response(200, {
+                        ...partial,
+                        storage: { count: 27, bytes: 27 * 2 ** 20 },
+                    }),
+                );
+            if (url === stepsPath + "?before=3")
+                return Promise.resolve(
+                    h.response(200, {
+                        ...retained,
+                        max_steps: 40,
+                        items: [
+                            { ...fourth, step: 2 },
+                            { ...fourth, step: 1 },
+                        ],
+                    }),
+                );
+            return undefined;
+        },
+    );
+    await view.getByRole("button", { name: "View saves" }).click();
+    await expect
+        .element(view.getByRole("button", { name: "Total all saves" }))
+        .toBeVisible();
+    expect(view.getByText(/Private storage/).query()).toBeNull();
+    await view.getByRole("button", { name: "Total all saves" }).click();
+    await expect
+        .element(view.getByText(/Private storage · 27 MiB · 27 saves/))
+        .toBeVisible();
+    await view.getByRole("button", { name: "Older steps" }).click();
+    await expect
+        .element(view.getByRole("button", { name: "Verify step 2" }))
+        .toBeVisible();
+    expect(view.getByText(/Private storage/).query()).toBeNull();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it.each([
+    null,
+    { count: 25, bytes: 25 * 2 ** 20 },
+    { count: 26, bytes: 1 },
+    { count: 99, bytes: 99 * 2 ** 20 },
+])("hides a missing or inconsistent storage total %j", async (storage) => {
+    const h = connectHarness(createHarness());
+    const view = await show(
+        h,
+        runId,
+        { [runId]: { ...managedRun(), private_steps: true } },
+        (url) => {
+            if (url === stepsPath)
+                return Promise.resolve(h.response(200, partial));
+            if (url === stepsPath + "?include_storage=true")
+                return Promise.resolve(
+                    h.response(200, { ...partial, storage }),
+                );
+            return undefined;
+        },
+    );
+    await view.getByRole("button", { name: "View saves" }).click();
+    await view.getByRole("button", { name: "Total all saves" }).click();
+    await expect
+        .element(view.getByText(/Couldn’t read the private saves/))
+        .toBeVisible();
+    expect(view.getByText(/Private storage/).query()).toBeNull();
     expect(writesOf(h.calls)).toHaveLength(0);
 });

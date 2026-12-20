@@ -2,17 +2,19 @@
 
 import re
 import tempfile
+from itertools import zip_longest
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import Field, StrictBool, field_validator
 from starlette.concurrency import run_in_threadpool
 
-from . import cpu_revisions, cpu_trial
+from . import cpu_revisions, cpu_trial, workspace_budget
 from .api_examples import SOURCE_EXAMPLES
 from .api_schema import json_request
+from .column_plan import PlanRequest, suggest_columns
 from .config import Settings
 from .connectors import strict_json
 from .dataset_checks import DatasetChecks
@@ -21,10 +23,10 @@ from .environment_api import comparison_keys
 from .environment_models import DatasetBenchmark
 from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
-from .learning_models import Actor, Contract, Name
+from .learning_models import Actor, Contract, Digest, Name
 from .record_practice import RecordPractice, practice_examples
 from .reviewed_uploads import MAX_UPLOAD, ReviewedUpload, build_reviewed, save_reviewed
-from .source_data import SourceStore
+from .source_data import SourceStore, encode, sha
 from .source_demo import run_data_demo
 from .source_eligibility import SourceEligibility
 from .source_models import DatasetSpec, SourceSpec
@@ -32,6 +34,12 @@ from .source_preview import preview_source
 from .store import Conflict
 from .synthetic_examples import DraftRecipe, SyntheticExamples, draft_recipe, synthetic_examples
 from .training_variants import VariantApproval, VariantRequest, generate
+from .upload_impact import upload_impact
+
+
+class WithdrawUpload(Contract):
+    snapshot_id: Digest
+    confirm_withdrawal_and_stop: StrictBool
 
 
 class EvalSuiteUpload(ReviewedUpload):
@@ -122,6 +130,11 @@ def data_router(
 
         return allowed
 
+    @router.post("/column-plan")
+    def column_plan(body: PlanRequest):
+        """Suggest a mapping with one approved model call using only headers and counts."""
+        return suggest_columns(environments.inference, body)
+
     @router.post("/synthetic-examples")
     def generate_examples(body: SyntheticExamples):
         """Preview an exact number of synthetic examples. No uploads, writes or model calls."""
@@ -189,6 +202,7 @@ def data_router(
         snapshot, dataset = await run_in_threadpool(
             save_reviewed, body, settings, request.app.state.managed_runs.profile, store
         )
+        await run_in_threadpool(eligibility.require, dataset)
         return {"snapshot": describe(snapshot), "dataset": describe(dataset)}
 
     @router.post(
@@ -203,6 +217,31 @@ def data_router(
     )
     async def practice_check(request: Request):
         return await run_in_threadpool(checks.run, await approved_rows(request))
+
+    @router.get("/datasets/{identifier}/impact")
+    def impact(identifier: Digest, request: Request):
+        """Workspace-only inventory of a reviewed source, excluding training content."""
+        if getattr(request.state, "workspace_role", "admin") == "viewer":
+            raise HTTPException(403, "An operator must review source use")
+        try:
+            return upload_impact(eligibility, request.app.state.managed_runs.journal, identifier)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "Dataset not found") from exc
+
+    @router.post("/datasets/{identifier}/withdraw")
+    def withdraw(identifier: Digest, body: WithdrawUpload, request: Request):
+        """Withdraw the source. Managed runs will stop when they recheck permission."""
+        if not body.confirm_withdrawal_and_stop:
+            raise HTTPException(422, "Confirm withdrawal and stopping affected managed runs")
+        try:
+            status = eligibility.withdraw_upload(
+                identifier,
+                body.snapshot_id,
+                request.state.principal.get("email") or "operator-token",
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "Dataset not found") from exc
+        return {"id": identifier, "source_eligibility": status}
 
     @router.post("/datasets/{identifier}/eval-check")
     def eval_check(identifier: str, request: Request):
@@ -269,6 +308,7 @@ def data_router(
         summary="Preview synthetic inputs from approved SFT training rows without writing data",
     )
     def preview_variants(identifier: str, body: VariantRequest, request: Request):
+        eligibility.require(store.metadata("datasets", identifier))
         return generate(
             store,
             identifier,
@@ -284,6 +324,7 @@ def data_router(
         summary="Save reviewed training variants in a new dataset with unchanged holdouts",
     )
     def apply_variants(identifier: str, body: VariantApproval, request: Request):
+        eligibility.require(store.metadata("datasets", identifier))
         dataset = generate(
             store,
             identifier,
@@ -295,22 +336,43 @@ def data_router(
         return {"dataset": describe(dataset)}
 
     @router.get("/workspace")
-    def workspace(request: Request):
-        artifacts, errors = [], []
-        truncated = False
-        for kind in ("snapshots", "datasets"):
-            for path in sorted((store.directory / kind).glob("*")):
+    def workspace(
+        request: Request,
+        offset: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=200)] = 200,
+        inventory: Annotated[str | None, Query(pattern=r"^[a-f0-9]{64}$")] = None,
+        kind: Literal["snapshots", "datasets"] | None = None,
+    ):
+        """Page verified entries. Pin the inventory when requesting additional pages."""
+
+        def recent(source):
+            entries = []
+            for path in (store.directory / source).glob("*"):
                 if not re.fullmatch(r"[a-f0-9]{64}", path.name):
                     continue
-                if len(artifacts) + len(errors) >= 200:
-                    truncated = True
-                    break
                 try:
-                    artifacts.append(describe(store.load(kind, path.name)))
-                except (OSError, ValueError, KeyError):
-                    errors.append(
-                        {"id": path.name, "kind": kind, "error": "Integrity check failed"}
-                    )
+                    stamp = path.lstat().st_mtime_ns
+                except OSError:
+                    stamp = 0  # Still account for unreadable entries during verification.
+                entries.append((stamp, path.name))
+            return [(source, name) for _, name in sorted(entries, reverse=True)]
+
+        # Interleave the two lists so a workspace full of sources can still
+        # open a just-saved dataset. Verify the contents only for this page.
+        pairs = zip_longest(recent("datasets"), recent("snapshots"))
+        entries = [entry for pair in pairs for entry in pair if entry is not None]
+        revision = sha(encode(entries))
+        if inventory is not None and inventory != revision:
+            raise Conflict("Saved data changed. Refresh the workspace before loading more.")
+        if kind:
+            entries = [entry for entry in entries if entry[0] == kind]
+        artifacts, errors = [], []
+        for source, identifier in entries[offset : offset + limit]:
+            try:
+                artifacts.append(describe(store.load(source, identifier)))
+            except (OSError, ValueError, KeyError):
+                errors.append({"id": identifier, "kind": source, "error": "Integrity check failed"})
+        following = offset + limit if offset + limit < len(entries) else None
         # Only the authenticated loopback UI needs this path to form a client command.
         # It is not part of the MCP workspace projection.
         link = {}
@@ -325,6 +387,13 @@ def data_router(
             link["private_mcp_directory"] = str(settings.data_dir)
             if settings.private_mcp_desktop and desktop_launcher_available(settings.data_dir):
                 link["private_mcp_desktop"] = True
+        if getattr(request.state, "workspace_role", "admin") == "admin":
+            try:
+                link.update(workspace_budget.notice(environments.store))
+            except (ValueError, DatabaseError):
+                # Keep Stop and other recovery actions reachable. Paid admissions
+                # continue to check the original ledger under the write lock.
+                link["budget_notice_unavailable"] = True
         return {
             **link,
             "tenant": settings.tenant,
@@ -334,8 +403,12 @@ def data_router(
             "workspace_role": getattr(request.state, "workspace_role", "admin"),
             "artifacts": artifacts,
             "errors": errors,
-            "limit": 200,
-            "truncated": truncated,
+            "inventory": revision,
+            "total": len(entries),
+            "offset": offset,
+            "limit": limit,
+            "next_offset": following,
+            "truncated": following is not None,
             "apply_enabled": settings.apply_enabled,
             "network_policy_verified": settings.network_policy_verified,
             "cluster_configured": bool(settings.context),
@@ -346,7 +419,8 @@ def data_router(
     def artifact(kind: str, identifier: str):
         try:
             manifest = store.load(kind, identifier)
-            return {**manifest, "source_eligibility": eligibility.inspect(manifest)}
+            flags = {"withdrawal_supported": True} if manifest.get("reviewed_upload") else {}
+            return {**manifest, **flags, "source_eligibility": eligibility.inspect(manifest)}
         except FileNotFoundError as exc:
             raise HTTPException(404, "Artifact not found") from exc
 
@@ -375,6 +449,7 @@ def data_router(
     @router.get("/snapshots/{identifier}/preview")
     def preview(identifier: str):
         try:
+            eligibility.require(store.metadata("snapshots", identifier))
             return preview_source(store, identifier)
         except FileNotFoundError as exc:
             raise HTTPException(404, "Source snapshot not found") from exc
@@ -435,6 +510,8 @@ def data_router(
     @router.post("/datasets", status_code=201)
     def build(body: DatasetSpec):
         try:
+            for snapshot in body.snapshot_ids:
+                eligibility.require(store.metadata("snapshots", snapshot))
             return describe(store.build(body))
         except FileNotFoundError as exc:
             raise HTTPException(404, "Source snapshot not found") from exc

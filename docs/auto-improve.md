@@ -7,8 +7,22 @@ runs the whole search on the configured worker. The default is local. An operato
 also prepare a [single AWS training job](aws-auto-improve.md) for synthetic SFT. Closing Studio leaves the worker running.
 Reopen the draft to see its latest run.
 
-A candidate must solve more development cases without breaking a previous success.
-A separate confirmation check can still reject it. A passing result saves a checkpoint
+By default a candidate must solve more development cases without losing a previous
+success. To keep looking for a faster checkpoint even after a perfect score, set
+**Time reduction on a tie (%)**. For example, 15 requires both p95 and total
+evaluation time to drop at least 15% on an accuracy tie. Both scores must include
+a correct answer and no previously correct case may fail. The same rules apply
+again at confirmation and on the reserved final test. A higher score still wins
+under the existing accuracy and p95 limits. These timings measure the evaluation
+worker and do not establish a saving on a hosting bill.
+
+Use `min_latency_reduction_pct` (1–99) in the API or MCP preview. Omit the field
+to keep existing approvals unchanged. AWS requires an exact matching preset.
+Studio checks each saved run against the original draft revision in the active
+workspace before reading results or contacting AWS. A private dispatcher can
+belong to only one workspace.
+
+A separate confirmation check can still reject a candidate. A passing result saves a checkpoint
 for review. Deployment and final test evaluation are separate decisions.
 
 Studio shows how many correct answers each split needs before you start.
@@ -20,7 +34,59 @@ breaks a previous success cannot displace that leader even with a higher score.
 MCP returns `accuracy_gap` when a completed trial missed its accuracy target.
 For the same breakdown over HTTP, use `GET /v1/improvements/{run_id}?explain=true`
 or add `?explain=true` when starting a run to cover a previously completed plan.
-The default HTTP response and saved run stay unchanged.
+The explanation leaves the saved verdict unchanged.
+
+## Review a stalled search
+
+In **Training → Drafts → Auto improve**, open **Run history** to switch between
+up to 30 runs of the same draft revision. Previous runs are read-only. The latest
+run keeps its original trial history, source, price and limits.
+
+If a busy worker explicitly refuses a start, Studio keeps the reviewed plan
+available. You can try again when the worker is free. If the response is lost,
+Studio checks the original run ID and never repeats the submission automatically.
+
+**Run analysis** explains why a candidate was rejected. Expand a lost pass to
+check its position and the first failed step. A search trial is compared with
+its parent. Confirmation compares the proposed checkpoint with the baseline
+on separate development groups. A new synthetic worker records up to 32 lost
+passes per comparison. Customer runs and older receipts show aggregate counts.
+Final tests and required checks never contribute examples to this view.
+
+Select an underlined accuracy bar or the loss count next to **Confirmation**.
+Choose **Compare checkpoints** on an example. A search trial is paired with
+the previous leader. Confirmation uses the original baseline. The pass and
+failure belong to that case. Correct counts and p95 cover the whole split.
+You can see this comparison after the rejected checkpoint has been removed.
+
+The operator checks the current source, permissions, revision and case ID
+each time you open the comparison. Only built-in synthetic fixtures with
+matching inputs and results show field values. Other synthetic workflows show
+numbered tools, argument counts and result types. The first mismatched tool
+is identified by its position in the recorded workflow, or marked unlisted.
+No generated answers, token text or tool arguments are saved to the receipt.
+
+For synthetic local SFT or GRPO workflows, operators can opt into
+`"record_token_probability": true` on the replay profile. This changes the
+profile digest, so review a new plan. The worker records the position and
+probability of the least confident greedy token in the first failed action,
+excluding EOS. Positions start at one within that action. This diagnostic
+signal cannot establish which token caused the failure. The extra scoring work
+counts toward measured latency. Default profiles, managed AWS SFT and older
+receipts do not collect token probabilities.
+
+The suggested change is a hypothesis to test. For example, a regression can
+suggest an untried lower learning rate while holding the examples and rank fixed.
+An experiment with new examples should keep the other settings unchanged.
+Review the new plan separately. Reusing a billable duration and hourly rate
+estimates compute only. The previous hold cannot fund another job.
+
+Use `GET /v1/improvements?draft_id=<uuid>&history=true` to list that revision's
+runs, then `GET /v1/improvements/<run_id>?explain=true` to inspect one.
+`losses` positions start at one within search or confirmation. `case_refs` maps
+those positions to development IDs only when the current authorized source and
+plan still match. No prompt, reply, tool arguments or expected answer crosses
+this interface.
 
 ## Try it on a CPU
 
@@ -85,7 +151,7 @@ gradient. Intervals are distinct from optimizer step counts.
    fit provides the baseline and consumes a trial. Each fit starts from the same
    pinned weights with a fixed seed. The search varies learning rate, LoRA rank
    and, for RL, the KL penalty around the best settings so far. Failed reward
-   checks consume trials. Search stops on a perfect score, exhausted settings,
+   checks consume trials. Search stops on a perfect score by default, exhausted settings,
    patience, trial budget or wall-clock deadline.
 3. Every case counts, including malformed and truncated completions. Any lost
    correct case or p95 violation vetoes the proposed step. An intermediate gain
@@ -368,6 +434,7 @@ limits for another attempt.
 Results live under `$FARADAY_DATA_DIR/<tenant>/improvements/<run_id>/`. The
 recommended local `trial-<number>/` contains the adapter, merged snapshot and verified
 training receipt. The receipt remains in `requires_evaluation`. Rejected trial
-folders are removed. Run summaries expose aggregate scores and hashes. Treat
+folders are removed. Run summaries expose scores, hashes and the bounded synthetic
+regression evidence described above. Treat
 retained weights and local records as private workspace data under the operator's
 retention policy.

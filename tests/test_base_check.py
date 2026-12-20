@@ -1,0 +1,278 @@
+"""Check the full managed lifecycle without provider calls or customer data."""
+
+from decimal import Decimal
+from uuid import uuid4
+
+import pytest
+from test_checkpoint_comparison import second, update_record
+from test_managed_sagemaker import aws_managed as aws_managed
+from test_managed_sagemaker import stopped_model as stopped_model
+
+from faraday_compute import workspace_budget
+from faraday_compute.checkpoint_comparison import compare_base, compare_models
+from faraday_compute.managed_models import EvaluateSavedModel
+from faraday_compute.managed_serving import SavedServing
+from faraday_compute.model_inventory import ModelInventory
+from faraday_compute.store import Conflict
+
+
+@pytest.fixture
+def approved(stopped_model, monkeypatch):
+    runs, cloud, parent = stopped_model
+    worker = runs.profile.compute.aws.serving_image.split("@")[1]
+    monkeypatch.setenv("FARADAY_SAGEMAKER_BASE_EVAL_DIGEST", worker)
+    return runs, cloud, parent
+
+
+def review(runs, parent, target):
+    quote = SavedServing(runs).quote_evaluation(parent, target, 900)
+    assert quote["target"] == target
+    assert quote["serving_requests"] == 0 and quote["max_concurrency"] == 0
+    assert quote["base_sha256"] != quote["checkpoint_sha256"]
+    return EvaluateSavedModel(
+        id=uuid4(),
+        **{k: quote[k] for k in ("target", "quote_sha256", "serving_seconds", "max_serving_usd")},
+    )
+
+
+def start(runs, parent, target):
+    saved = SavedServing(runs)
+    body = review(runs, parent, target)
+    submitted = saved.submit(parent, body, "test")
+    child = submitted["id"]
+    assert saved.submit(parent, body, "test") == submitted
+    assert submitted["evaluation_only"] == target
+    assert {c["stage"] for c in submitted["compute"]} == {"serving"}
+    assert submitted["request"]["serving_requests"] == 0
+    assert ModelInventory(runs).get(parent)["serving"]["evaluation_only"] == target
+    with pytest.raises(Conflict):
+        saved.quote(parent, 60, 2, prefer_warm=True)
+    with pytest.raises(Conflict):
+        review(runs, parent, target)
+    return child
+
+
+def finish(runs, cloud, child, *, passes=True):
+    for _ in range(3):
+        runs.controller.tick(child)
+    record = runs.journal.get(child)
+    assert record["phase"] == "candidate", record["result"].get("reason")
+    ops = {op["kind"]: op for op in record["result"]["candidate_operations"]}
+    assert "Schedule" in ops and "Job" in ops
+    model = ops["Model"]["request"]
+    assert model["EnableNetworkIsolation"] is True
+    c = model["PrimaryContainer"]
+    if record["serving_from"]["evaluation_only"] == "base":
+        digest = record["model"]["sha256"]
+        assert c["Environment"]["FARADAY_EVALUATION_BASE_SHA256"] == digest
+        assert "ModelDataUrl" not in c
+        source = c["ModelDataSource"]["S3DataSource"]
+        assert source["CompressionType"] == "None"
+        assert source["S3DataType"] == "S3Prefix"
+        prefix = (
+            f"/runs/{child}/data/weights/{digest}/"
+            if record["request"].get("weights_from")
+            else f"/models/{digest}/"
+        )
+        assert source["S3Uri"].endswith(prefix)
+        assert all(prefix in f["key"] for f in ops["Inputs"]["files"])
+        assert "Archive" not in ops
+    else:
+        assert "FARADAY_EVALUATION_BASE_SHA256" not in c["Environment"]
+        assert "Archive" in ops and "Inputs" not in ops
+    endpoint = next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "endpoint")
+    cloud.objects[endpoint].update(
+        EndpointStatus="InService",
+        ProductionVariants=[
+            {"InstancePools": [{"InstanceType": "ml.g6.xlarge", "CurrentInstanceCount": 1}]}
+        ],
+    )
+    for _ in range(3):
+        runs.controller.tick(child)
+    assert runs.get(child)["phase"] == "stopping"
+    cloud.objects.pop(endpoint)
+    for _ in range(5):
+        runs.controller.tick(child)
+    result = runs.get(child)
+    assert result["phase"] == ("stopped" if passes else "evaluation_failed")
+    assert "endpoint" not in result["progress"]
+    assert "training" not in result["progress"]
+    assert not any(name == "create_training_job" for name, _ in cloud.calls)
+
+
+@pytest.mark.parametrize("target", ["base", "checkpoint"])
+def test_monthly_budget_distinguishes_evaluation_holds_and_charges_from_serving(approved, target):
+    runs, cloud, parent = approved
+    before = workspace_budget.read(runs.store)
+    child = start(runs, parent, target)
+    pending = workspace_budget.read(runs.store)
+    assert pending["usage"]["serving"] == before["usage"]["serving"]
+    held = Decimal(pending["usage"]["evaluation"]["held_usd"])
+    assert held == Decimal(pending["held_usd"]) - Decimal(before["held_usd"]) > 0
+    finish(runs, cloud, child)
+    runs.journal.reconcile(child, "serving", Decimal("0.05"), "synthetic", 0, "admin")
+    settled = workspace_budget.read(runs.store)
+    assert settled["usage"]["evaluation"] == {"held_usd": "0.000000", "recorded_usd": "0.050000"}
+    assert settled["usage"]["serving"] == before["usage"]["serving"]
+
+
+def test_separate_base_and_checkpoint_receipts(approved):
+    runs, cloud, parent = approved
+    assert compare_base(runs, parent)["comparison"] is None
+    original = runs.get(parent)
+    base = start(runs, parent, "base")
+    assert not cloud.calls
+    finish(runs, cloud, base)
+    cloud.calls.clear()
+    report = compare_base(runs, parent)["comparison"]
+    assert report["baseline"]["run_id"] == base
+    assert not report["candidate"]["has_recheck"]
+    assert report["difference"]["accuracy_points"] == 0
+    assert report["candidate"]["evaluation_run_id"] == parent
+    with pytest.raises(Conflict):
+        runs.export(base)
+    with pytest.raises(KeyError):
+        ModelInventory(runs).get(base)
+    with pytest.raises(Conflict):
+        compare_base(runs, base)
+    with pytest.raises(Conflict):
+        SavedServing(runs).quote(base, 900, 1)
+    assert not cloud.calls
+    child = start(runs, parent, "checkpoint")
+    finish(runs, cloud, child)
+    latest = compare_base(runs, parent, True)["comparison"]
+    assert latest["candidate"]["evaluation_run_id"] == child
+    assert latest["baseline"] == report["baseline"]
+    assert compare_base(runs, parent)["comparison"]["candidate"]["evaluation_run_id"] == parent
+    assert runs.get(parent) == original
+    assert [m["id"] for m in ModelInventory(runs).list()["items"]] == [parent]
+
+
+def test_new_base_is_never_used_as_latest_checkpoint(approved, aws_managed, monkeypatch):
+    runs, cloud, parent = approved
+    child = start(runs, parent, "base")
+    finish(runs, cloud, child)
+    other = second(aws_managed, monkeypatch)
+    assert compare_models(runs, parent, other, True)["baseline"]["evaluation_run_id"] == parent
+
+
+def test_only_approved_base_images_and_fresh_quotes(stopped_model, monkeypatch):
+    runs, cloud, parent = stopped_model
+    monkeypatch.delenv("FARADAY_SAGEMAKER_BASE_EVAL_DIGEST", raising=False)
+    with pytest.raises(Conflict, match="worker approved"):
+        review(runs, parent, "base")
+    monkeypatch.setenv(
+        "FARADAY_SAGEMAKER_BASE_EVAL_DIGEST", runs.profile.compute.aws.serving_image.split("@")[1]
+    )
+    body = review(runs, parent, "base")
+    for change in ({"target": "checkpoint"}, {"serving_seconds": 901}, {"max_serving_usd": 0}):
+        with pytest.raises(Conflict):
+            SavedServing(runs).submit(parent, body.model_copy(update=change), "ops")
+    runs.serving_digest = "sha256:" + "a" * 64
+    with pytest.raises(Conflict):
+        SavedServing(runs).submit(parent, body, "ops")
+    assert not cloud.calls and len(runs.list()["items"]) == 1
+
+
+def test_changed_model_before_allocation(approved):
+    runs, cloud, parent = approved
+    child = start(runs, parent, "base")
+    path = runs.files.model_folder(runs.journal.get(parent)["model"])
+    (path / "config.json").write_text("changed")
+    for _ in range(5):
+        runs.controller.tick(child)
+    assert runs.get(child)["phase"] in {"failed", "attention"}
+    assert not any(name.startswith("create") for name, _ in cloud.calls)
+
+
+def test_wrong_base_identity_cannot_be_scored(approved):
+    runs, cloud, parent = approved
+    child = start(runs, parent, "base")
+    finish(runs, cloud, child)
+    update_record(runs, child, lambda r: r["model"].update(sha256="f" * 64))
+    with pytest.raises(Conflict):
+        compare_base(runs, parent)
+
+
+def test_recheck_mcp_approval_to_recorded_comparison(approved, settings, monkeypatch):
+    import asyncio
+
+    from test_workspace_mcp import approval, operator, refused, stdio, tool
+
+    from faraday_compute import api
+
+    runs, cloud, parent = approved
+    # Serve the real API against a manually driven controller. Only AWS and
+    # model completions are substituted. No background controller can race this test.
+    monkeypatch.setattr(api, "ManagedRuns", lambda *args: runs)
+    monkeypatch.setattr(api, "ManagedController", lambda *args: runs.controller)
+    monkeypatch.setattr(runs.controller, "start", lambda: None)
+    monkeypatch.setattr(runs.controller, "close", lambda: None)
+    with operator(settings) as http:
+        path = f"/v1/managed-runs/{parent}/recheck"
+        assert http.get(path).status_code == 422
+        assert http.get(path + "?target=typo").status_code == 422
+
+        async def exercise():
+            async with stdio(http, settings, max_hold="0.01") as tiny:
+                low = await tool(tiny, "quote_recheck", run_id=parent, target="base")
+                assert low["inspect_only"] and "approval_digest" not in low
+            async with stdio(http, settings, max_hold="3") as client:
+                empty = await tool(client, "compare_base", run_id=parent)
+                assert empty["comparison"] is None
+                plan = await tool(client, "quote_recheck", run_id=parent, target="base")
+                await refused(client, "start_recheck", **approval(plan, approved=False))
+                await refused(client, "start_recheck", **approval(plan, max_hold_usd="0"))
+                await refused(client, "start_serving", **approval(plan))
+                assert len(runs.list()["items"]) == 1
+                status = await tool(client, "start_recheck", **approval(plan))
+                child = status["id"]
+                assert status["evaluation_only"] == "base" and status["phase"] == "queued"
+                await refused(client, "start_recheck", **approval(plan))
+                assert not cloud.calls and len(runs.list()["items"]) == 2
+                finish(runs, cloud, child)
+                cloud.calls.clear()
+                score = await tool(client, "compare_base", run_id=parent)
+                assert score["comparison"]["baseline"]["run_id"] == child
+                assert score["comparison"]["difference"]["accuracy_points"] == 0
+                assert not cloud.calls
+
+        asyncio.run(exercise())
+
+
+def test_failed_base_is_scored_and_keeps_original_checkpoint(approved, monkeypatch):
+    runs, cloud, parent = approved
+    child = start(runs, parent, "base")
+
+    def wrong(body):
+        return {
+            "choices": [
+                {"finish_reason": "stop", "message": {"role": "assistant", "content": "wrong"}}
+            ],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 3},
+        }
+
+    monkeypatch.setattr(runs.controller.backend, "completion", lambda _: wrong)
+    finish(runs, cloud, child, passes=False)
+    result = compare_base(runs, parent)["comparison"]
+    assert result["baseline"]["gate_passed"] is False
+    assert result["baseline"]["scores"]["estimated_usd_per_correct"] is None
+    assert result["difference"]["accuracy_points"] == 100
+    assert result["candidate"]["gate_passed"] is True
+    assert result["difference"]["estimated_usd_per_correct"] is None
+
+
+def test_worker_removed_between_staging_and_start(approved, monkeypatch):
+    runs, cloud, parent = approved
+    assert runs.catalog()["evaluation_only"] == {"base": True, "checkpoint": True}
+    child = start(runs, parent, "base")
+    for _ in range(2):
+        runs.controller.tick(child)
+    assert runs.get(child)["phase"] == "candidate"
+    monkeypatch.delenv("FARADAY_SAGEMAKER_BASE_EVAL_DIGEST")
+    assert runs.catalog()["evaluation_only"] == {"base": False, "checkpoint": True}
+    for _ in range(5):
+        runs.controller.tick(child)
+    assert not any(name.startswith("create") for name, _ in cloud.calls)
+    assert runs.get(child)["phase"] in {"failed", "attention"}
+    assert compare_base(runs, parent)["comparison"] is None

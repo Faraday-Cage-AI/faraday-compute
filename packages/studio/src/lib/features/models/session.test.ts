@@ -55,6 +55,9 @@ describe("model sessions", () => {
             session: "d".repeat(32),
         });
 
+        c.serving.funded_requests = 2;
+        expect(modelSessionStatus(c, catalog, now).detail).toMatch(/^2 left /);
+        delete c.serving.funded_requests;
         c.serving.hourly_usd = "1.515";
         c.serving.idle_expires_at = now / 1000 + 30;
         expect(modelSessionStatus(c, catalog, now).detail).toBe(
@@ -83,8 +86,29 @@ describe("model sessions", () => {
         expect(sortModelsBySession(items, now)).toEqual(items);
     });
 
+    it("never marks a missing or malformed evaluation as passed or ready to start", () => {
+        for (const gate of [undefined, 1, "false"]) {
+            const model = trainedModel();
+            // Simulate a legacy operator response outside the typed contract.
+            Object.assign(model.evaluation!, { gate_passed: gate });
+            expect(modelEvaluationLabel(model)).toEqual({
+                label: "Not scored",
+                tone: null,
+            });
+            expect(
+                modelSessionAction(model, sagemakerCatalog(), now).kind,
+            ).toBe("view");
+        }
+    });
+
     it("labels methods and evaluations as the list shows them", () => {
         expect(modelMethodLabel({ method: "sft" })).toBe("SFT · LoRA");
+        expect(modelMethodLabel({ method: "sft_env" })).toBe(
+            "Workflow SFT · LoRA",
+        );
+        expect(modelMethodLabel({ method: "grpo_env" })).toBe(
+            "Harbor RL · LoRA",
+        );
         expect(modelMethodLabel({ method: "custom" })).toBe("custom");
         expect(modelEvaluationLabel(trainedModel())).toEqual({
             label: "4 / 4 passed",

@@ -187,11 +187,7 @@
     /* Sidebar widths, set here because the CSP blocks the registry's inline styles. */
     [data-slot="sidebar-wrapper"] {
         --sidebar-width: 15.5rem;
-        --sidebar-width-icon: 3rem;
-    }
-    /* Keep the same room for navigation inside the floating rail's outer padding. */
-    [data-slot="sidebar"][data-variant="floating"] {
-        --sidebar-width: 16.5rem;
+        --sidebar-width-icon: 3.5rem;
     }
     [data-slot="sidebar"][data-mobile="true"] {
         --sidebar-width: 18rem;

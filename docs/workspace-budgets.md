@@ -1,0 +1,188 @@
+# Monthly workspace budgets
+
+Open **Studio → Budgets** to review current usage. A workspace admin can
+select **Set monthly budget** or **Edit budget**, enter a USD limit, review
+the effect on the balance and save. With company sign-in, admins can open the
+same editor on [Billing](workspace-billing.md) even when online payments are off.
+
+The balance updates automatically while the page is visible. Choose **Refresh**
+to check immediately. Admins can review the last ten revisions in **Budget history**.
+
+A workspace starts without a monthly cap. Existing operator allowances, endpoint
+limits and application permissions continue to apply. Setting the cap to zero
+blocks new paid reservations. Lowering the cap preserves charges, holds and
+active jobs. Stopping a job still requires the normal stop action.
+
+## Why a larger budget can still block a run
+
+When a managed profile is configured, admins can see its **Compute allowance**
+on **Budgets**. Choose **Review in Training** to inspect reserved runs. The
+operator sets this allowance across the life of the profile. It does not
+reset each month. If the workspace has $40 left but the profile has $3,
+a $5 compute reservation still fails. A lower project limit or a separate
+request allowance can also block a launch.
+
+The admin API and MCP `list_budgets` return this summary as `compute_profile`
+alongside the monthly amounts. The two views can include the same charges
+and holds. Never add the totals together.
+
+## What the balance covers
+
+- Faraday subtracts recorded charges, outstanding holds and the storage reserve
+  from the monthly limit. A $20 limit with $4 recorded, $3 held and $2 reserved
+  for storage leaves $11. The fixed reserve covers storage you estimate yourself.
+  You can also reserve a full month of SageMaker serving archives automatically.
+- Training, GPU serving, saved-model evaluation sessions and metered inference
+  requests share this balance. Evaluation requests use the inference ledger.
+  Each launch checks the full plan. Compute is held at launch and individual
+  requests are held at dispatch. A preview does not guarantee capacity for
+  future calls. Other work can consume the remaining balance in between.
+- Add up to 32 optional project limits using exact project IDs from the managed
+  profile or inference budget. A project with $2 left can reserve at most $2 of
+  the $11 above. Projects without their own limit still share the workspace cap.
+  Either the operator or the endpoint can impose a tighter limit.
+- The next reset occurs at 00:00 UTC. Days 29–31 fall on the last day of
+  shorter months when necessary. Changing the reset day preserves the current
+  period's charges. For a first limit, the selected reset day sets the start
+  of the period. The preview includes charges since then, even if that date
+  falls in the previous month. Holds count across resets until reconciled.
+  The ledger counts a confirmed charge once at its latest reconciliation.
+- Studio warns admins at 80% committed and when a limit runs out. The banner
+  shows the workspace or project with the least left and counts other warnings.
+  **Review budget** opens the full breakdown. These are in-app notices.
+- Studio checks every 30 seconds while visible and when a hidden tab returns.
+  Edits pause automatic checks so a new balance cannot overwrite a draft.
+  Usage can change while you edit. If a background check fails, Studio marks
+  the displayed amounts as stale and disables editing until a read succeeds.
+- If a request is blocked, review the workspace and project balances, then
+  check **Inference → Manage → Budgets** for the endpoint allowance.
+  Ask a workspace admin about monthly limits and an operator about provider
+  holds. An outstanding hold can only be settled using verified cost evidence.
+
+Provider invoices may include usage outside Faraday or charges above the
+original holds. Use provider controls for account-wide spend.
+
+## See where the money is committed
+
+Admins can open **Budgets → Project spending** before setting a limit. Expand
+a project to see recorded costs and holds for training, GPU serving, saved
+model evaluations and inference requests. Finished jobs can still have holds.
+They remain reserved until the operator reconciles the provider charges.
+The active and finished amounts divide the compute holds already shown.
+Request holds stay in the inference row.
+
+Select **Set limit** beside a project to fill in its exact ID. For a new project,
+use **Add project** in either budget editor. The preview includes existing holds,
+charges in the selected period and the proposed archive rate. The smaller of
+the project and workspace balances determines monthly headroom. A fixed storage
+reserve applies once at the workspace level. Project limits share the available
+balance, so two projects can compete for the same funds. Saving does not
+reserve those funds for a project. Provider and endpoint allowances still apply.
+
+For example, a $10 workspace cap with $2 set aside for storage, $4 in finished
+compute holds and a $0.10 inference hold leaves $3.90. A $5 cap on the inference
+project would allow $3.90 more across both monthly limits. Setting its cap to
+$0.10 instead blocks new paid requests for that project.
+
+## Reserve space for model archives
+
+In **Budgets → Edit budget**, enter the **Archive rate** in USD per GiB-month.
+This setting is optional. If the operator supplied a positive estimate in
+**Models**, you can copy it into the budget. Review the rate before saving.
+The budget remembers the saved value independently. Leave the rate blank for
+a fixed allowance alone. Avoid including the same archives in both figures.
+
+For example, with $11 left and a rate of $0.25 per GiB-month, 2 GiB of
+published archives leave $10.50. A new job with a 4 GiB archive ceiling
+needs another $1 of headroom alongside compute and requests. If the job
+publishes a 1 GiB model, the reserve drops by $0.75. The same archive counts
+against its project's cap and the overall cap. The fixed allowance is only
+subtracted at workspace level.
+
+- Training admission holds the largest serving file the profile permits.
+  A verified publication replaces the ceiling with its byte count. Stopping
+  before an upload can start releases its reserve. An uncertain upload keeps
+  its ceiling. Serving or evaluating the same model adds no second archive.
+- Existing runs count when you enable the rate. Reservations carry across
+  resets. The budget rounds the aggregate for each limit up to a microdollar.
+  Per-run previews round up separately and include that maximum in the
+  reviewed workflow and MCP approval amount.
+- These are monthly estimates from the managed journal. Faraday does not
+  poll S3, infer deletion, prorate retention or charge a payment method.
+  Withdrawing source access does not prove deletion. Private optimizer
+  state, raw uploads, additional copies, transfers and other providers need
+  a separate allowance. [Models](model-inventory.md) lists only accessible
+  archives, while Budgets counts all commitments in the workspace.
+
+## API, CLI and MCP
+
+Read `GET /v1/workspace-budget` in the intended workspace. Admins can read
+`GET /v1/workspace-budget/notice` for just the most urgent alert and the count of
+other affected limits. The API returns `{"alert": null}` when no limits need
+attention. Application keys have no access to this route. Admins can preview
+a proposed reset day with `GET /v1/workspace-budget/preview?reset_day=15`.
+The response includes the revision, covered dates, charges and holds. Previewing
+does not change the policy or reserve money. Usage can change before saving. For a named
+workspace prefix the route with `/w/{workspace}`. Admins can include
+`?history=true`. Use the returned `revision` as `expected_revision` on
+`POST /v1/workspace-budget`. Send the complete policy, including all projects.
+A first policy might look like this.
+
+```json
+{
+  "expected_revision": 0,
+  "limit_usd": "20.00",
+  "reset_day": 1,
+  "storage_reserve_usd": "2.00",
+  "projects": [{"project": "pilot", "limit_usd": "5.00"}]
+}
+```
+
+Use up to six decimal places for USD amounts. For automatic archive reserves,
+add `"archive_usd_per_gib_month": "0.25"` to the policy. Supply a positive
+decimal string below 10000 with up to eight decimal places. When editing
+an existing rate, include it or send explicit `null` to turn it off. Read
+`archive_bytes` for total published and pending bytes, `archive_pending_bytes`
+for the portion held at its ceiling and `archive_reserve_usd` for the additional
+reserve. If the service cannot reconstruct an old hold, it blocks automatic
+pricing until the operator checks the managed journal.
+
+Admin reads and successful changes also include `project_usage`, ordered by
+committed amount, with project ID as the tie breaker. Each item covers one
+project with activity, a configured limit or an archive. `projects` still lists
+only configured limits. The `active_compute_held_usd` and
+`finished_compute_held_usd` fields exclude request holds. Add
+`&include_projects=true` to the reset-day preview to get the same breakdown
+for that period. These reports use the same ledger snapshot as the total.
+An unavailable archive inventory omits project byte counts.
+
+A stale edit returns HTTP 409. Reload the current
+revision and review the intervening changes before trying again. Application
+keys cannot read or change workspace budgets. A monthly refusal during inference
+returns HTTP 429 with code `monthly_budget` before the request is sent.
+
+Local operators can inspect the configured workspace with
+`faraday managed workspace-budget` and apply a reviewed policy file with
+`faraday managed workspace-budget --set-from policy.json`. The
+[workspace MCP server](workspace-mcp.md) includes a read-only monthly summary in
+`list_budgets`. Use Studio or the admin API to change a limit.
+
+## Checking performance with a long request history
+
+The operator keeps daily inference totals for each shared budget. Database
+triggers index the latest charge date and update the totals in the same
+transaction as the underlying receipt, request or correction. `faraday db
+migrate` and `faraday db import-sqlite` build the totals from existing receipts,
+so allow time for a one-time scan on upgrade. A mismatched receipt count uses
+the original receipts for reads and triggers a rebuild on operator startup or
+the next budget write.
+Application and endpoint limits still check their own usage directly.
+
+Run `uv run python scripts/benchmark_budget.py` in a checkout to compare versions.
+It creates temporary workspaces with up to 50,000 synthetic receipts against the
+same shared budget. One quarter remain on hold. It checks the shared and monthly
+balances after a series of requests on a new endpoint. Each line reports 21
+timed requests after four warmups, with p50 and p95 in milliseconds. Admission
+includes the database transaction and the endpoint, application and monthly
+checks. Settlement and reading the monthly balance are timed separately.
+The benchmark makes no model calls and measures no GPU or network time.

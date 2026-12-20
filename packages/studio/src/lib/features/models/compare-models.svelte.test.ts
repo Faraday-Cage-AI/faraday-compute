@@ -1,0 +1,479 @@
+import { expect, it } from "vitest";
+import { page } from "vitest/browser";
+import { render } from "vitest-browser-svelte";
+import {
+    sagemakerCatalog,
+    writesOf,
+} from "#lib/features/training/testing/fixtures.ts";
+import { studioContext } from "#lib/state/context.ts";
+import type { Detail } from "#lib/state/types.ts";
+import {
+    connectHarness,
+    createHarness,
+    deferred,
+    response,
+} from "#lib/test/studio-harness.ts";
+import CompareModels from "./compare-models.svelte";
+import { openModelComparison, type Comparison } from "./comparison.ts";
+import { trainedModel } from "./testing/fixtures.ts";
+
+const a = trainedModel("a");
+const b = { ...trainedModel("b"), model_sha256: "d".repeat(64) };
+const c = { ...trainedModel("c"), model_sha256: "e".repeat(64) };
+const choose = page.getByRole("combobox", { name: "Candidate" });
+const root = "/v1/trained-models";
+const prefix = `${root}/${a.id}/compare/`;
+const bPath = `${prefix}${b.id}?latest=false`;
+function report(verified = true): Comparison {
+    const side = (m: typeof a) => ({
+        run_id: m.id,
+        evaluation_run_id: m.id,
+        model_sha256: m.model_sha256!,
+        test_sha256: "7".repeat(64),
+        grader_sha256: verified ? "2".repeat(64) : null,
+        metric: "exact_match",
+        settings_sha256: "3".repeat(64),
+        gate_passed: m.id === a.id,
+        latency_unit: "case" as const,
+        has_recheck: false,
+        receipt_verified: verified,
+        scores: {
+            passed: m.id === a.id ? 4 : 3,
+            total: 4,
+            errors: 0,
+            p50_ms: 20,
+            p95_ms: 90,
+            estimated_usd_per_correct: m.id === a.id ? "0.000042" : null,
+        },
+    });
+    return {
+        baseline: side(a),
+        candidate: side(b),
+        latest: false,
+        reasons: verified ? [] : ["missing_grader"],
+        difference: verified
+            ? {
+                  p50_ms: 0,
+                  p95_ms: 0,
+                  accuracy_points: -25,
+                  estimated_usd_per_correct: null,
+              }
+            : null,
+    };
+}
+
+function show(
+    route: (url: string) => Response | Promise<Response> | undefined,
+) {
+    const h = connectHarness(createHarness());
+    h.studio.managed.catalog = sagemakerCatalog();
+    h.route = async (url) => {
+        const custom = route(url);
+        if (custom) return custom;
+        if (url === root + "?kind=causal-lm&limit=50")
+            return response(200, {
+                items: [a, b, c],
+                errors: [],
+                filters: { kind: "causal-lm" },
+                next_cursor: null,
+            });
+        if (url === root + "/" + a.id) return response(200, a);
+        return h.normal(url);
+    };
+    openModelComparison(h.studio, a.id);
+    render(CompareModels, {
+        props: { detail: h.studio.detail as Detail },
+        context: studioContext(h.studio),
+    });
+    return h;
+}
+
+it("compares saved scores, keeps unknown cost distinct from zero, and swaps directions", async () => {
+    const first = report(),
+        reverse = report();
+    [reverse.baseline, reverse.candidate] = [first.candidate, first.baseline];
+    reverse.difference!.accuracy_points = 25;
+    const h = show((url) =>
+        url === bPath
+            ? response(200, first)
+            : url === `${root}/${b.id}/compare/${a.id}?latest=false`
+              ? response(200, reverse)
+              : undefined,
+    );
+    await choose.selectOptions(b.id);
+    await expect.element(page.getByText("-25 pp")).toBeVisible();
+    for (const side of ["baseline", "candidate"]) {
+        await expect
+            .element(
+                page.getByRole("button", {
+                    name: "View run for " + side,
+                    exact: true,
+                }),
+            )
+            .toBeVisible();
+    }
+    await expect
+        .element(page.getByRole("table").getByText("$0.000042"))
+        .toBeVisible();
+    await expect
+        .element(page.getByText("3 / 4", { exact: false }))
+        .toBeVisible();
+    await page.getByRole("button", { name: "Swap models" }).click();
+    await expect.element(page.getByText("+25 pp")).toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("keeps legacy scores unranked and opens only the eligible model's quote", async () => {
+    const h = show((url) =>
+        url === bPath ? response(200, report(false)) : undefined,
+    );
+    await choose.selectOptions(b.id);
+    await expect
+        .element(page.getByText("A grader version was never recorded."))
+        .toBeVisible();
+    await expect
+        .element(page.getByText("Change", { exact: true }))
+        .not.toBeInTheDocument();
+    await expect
+        .element(page.getByRole("button", { name: "Review cost · Candidate" }))
+        .not.toBeInTheDocument();
+    expect(h.studio.form).toBeNull();
+    await page.getByRole("button", { name: "Review cost · Baseline" }).click();
+    await expect
+        .poll(() =>
+            h.calls.some((x) =>
+                x.path.startsWith(`/v1/managed-runs/${a.id}/serve?`),
+            ),
+        )
+        .toBe(true);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("never replaces an access denial with a delayed result", async () => {
+    const old = deferred<Response>();
+    const h = show((url) =>
+        url === bPath
+            ? old.wait()
+            : url.startsWith(prefix)
+              ? response(409, { detail: "Access withdrawn" })
+              : undefined,
+    );
+    await choose.selectOptions(b.id);
+    await expect.poll(() => old.requested).toBe(true);
+    await choose.selectOptions(c.id);
+    await expect.element(page.getByRole("alert")).toBeVisible();
+    old.resolve(response(200, report()));
+    await expect.element(page.getByRole("alert")).toBeVisible();
+    await expect.element(page.getByRole("table")).not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("shows a newer evaluation separately and keeps the original available", async () => {
+    const first = report(false),
+        current = report();
+    first.baseline.has_recheck = current.baseline.has_recheck = true;
+    current.latest = true;
+    current.baseline.evaluation_run_id = "f".repeat(32);
+    const h = show((url) =>
+        url.startsWith(prefix)
+            ? response(200, url === bPath ? first : current)
+            : undefined,
+    );
+    await choose.selectOptions(b.id);
+    await page.getByRole("button", { name: "Use latest rechecks" }).click();
+    await expect.element(page.getByText("-25 pp")).toBeVisible();
+    await expect
+        .element(page.getByText("Recheck", { exact: true }))
+        .toBeVisible();
+    await page.getByRole("button", { name: "Show originals" }).click();
+    await expect
+        .element(page.getByText("Results can’t be ranked"))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it.each(["receipt", "grader", "accuracy"])(
+    "rejects a change with invalid %s evidence",
+    async (field) => {
+        const invalid = report();
+        if (field === "receipt") invalid.candidate.receipt_verified = false;
+        if (field === "grader")
+            invalid.candidate.grader_sha256 = "b".repeat(64);
+        if (field === "accuracy") invalid.difference!.accuracy_points = 50;
+        const h = show((url) =>
+            url === bPath ? response(200, invalid) : undefined,
+        );
+        await choose.selectOptions(b.id);
+        await expect.element(page.getByRole("alert")).toBeVisible();
+        await expect.element(page.getByRole("table")).not.toBeInTheDocument();
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);
+
+const checkpoint = {
+    ...a,
+    base_sha256: b.model_sha256,
+    evaluation: { ...a.evaluation!, dataset_sha256: "7".repeat(64) },
+};
+const basePath = `${prefix}base?latest=true`;
+const checkPath = `/v1/managed-runs/${a.id}/recheck`;
+const checkButton = page.getByRole("button", { name: "Review base check" });
+const startButton = page.getByRole("button", { name: "Start evaluation" });
+function baseReply(scored: boolean) {
+    const scores = report();
+    const pair = {
+        ...scores,
+        baseline: scores.candidate,
+        candidate: scores.baseline,
+        latest: true,
+        difference: { ...scores.difference!, accuracy_points: 25 },
+    };
+    return {
+        run_id: a.id,
+        base_sha256: b.model_sha256,
+        checkpoint_sha256: a.model_sha256,
+        test_sha256: "7".repeat(64),
+        latest: true,
+        comparison: scored ? pair : null,
+    };
+}
+function checkQuote(target: "base" | "checkpoint", mismatch = false) {
+    return response(200, {
+        run_id: a.id,
+        base_sha256: b.model_sha256,
+        checkpoint_sha256: a.model_sha256,
+        test_sha256: (mismatch ? "9" : "7").repeat(64),
+        artifact_sha256: a.artifact_sha256,
+        quote_sha256: "4".repeat(64),
+        serving_seconds: 900,
+        serving_requests: 0,
+        cleanup_seconds: 1800,
+        target,
+        max_samples: 4,
+        max_serving_usd: "1.136250",
+    });
+}
+function pairScreen(deferredCheck?: ReturnType<typeof deferred<Response>>) {
+    const h = show((url) => {
+        if (url === root + "?kind=causal-lm&limit=50")
+            return response(200, {
+                items: [checkpoint, b, c],
+                errors: [],
+                filters: { kind: "causal-lm" },
+                next_cursor: null,
+            });
+        if (url === bPath) return response(200, report(false));
+        if (url === checkPath + "?target=checkpoint&serving_seconds=900")
+            return deferredCheck
+                ? deferredCheck.wait()
+                : checkQuote("checkpoint");
+        if (url === checkPath) {
+            const posted = JSON.parse(
+                String(writesOf(h.calls)[0].options.body),
+            );
+            return response(202, {
+                id: posted.id.replaceAll("-", ""),
+                revision: 1,
+                progress: {},
+                compute: [],
+                serving_from: a.id,
+                phase: "queued",
+                evaluation_only: "checkpoint",
+                request: { serving_requests: 0 },
+            });
+        }
+        return undefined;
+    });
+    h.studio.managed.catalog = sagemakerCatalog({
+        evaluation_only: { base: false, checkpoint: true },
+    });
+    return h;
+}
+
+const checkBaseline = page.getByRole("button", {
+    name: "Review evaluation · Baseline",
+});
+it("offers an evaluation-only quote without a base worker or opening an inference session", async () => {
+    const h = pairScreen();
+    await choose.selectOptions(b.id);
+    await expect.element(checkBaseline).toBeVisible();
+    await expect
+        .element(
+            page.getByRole("button", { name: "Review evaluation · Candidate" }),
+        )
+        .not.toBeInTheDocument();
+    expect(h.calls.some((x) => x.path.includes("/recheck"))).toBe(false);
+    await checkBaseline.click();
+    await expect
+        .element(page.getByText("Baseline · owned-a · tiny"))
+        .toBeVisible();
+    await expect
+        .element(page.getByText("$1.136250 maximum hold", { exact: false }))
+        .toBeVisible();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await checkBaseline.click();
+    await startButton.click();
+    await expect.poll(() => h.studio.detail?.key).toMatch(/^managed-run:/);
+    const writes = writesOf(h.calls);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].path).toBe(checkPath);
+    expect(JSON.parse(String(writes[0].options.body))).toEqual({
+        id: expect.any(String),
+        target: "checkpoint",
+        serving_seconds: 900,
+        max_serving_usd: "1.136250",
+        quote_sha256: "4".repeat(64),
+    });
+    expect(h.calls.some((x) => x.path.includes("/serve"))).toBe(false);
+});
+it("drops a late quote when the checkpoint selection changes", async () => {
+    const late = deferred<Response>();
+    const h = pairScreen(late);
+    await choose.selectOptions(b.id);
+    await checkBaseline.click();
+    await expect.element(page.getByText("Checking cost…")).toBeVisible();
+    await choose.selectOptions("");
+    late.resolve(checkQuote("checkpoint"));
+    await choose.selectOptions(b.id);
+    await expect.element(checkBaseline).toBeVisible();
+    await expect.element(startButton).not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+function baseScreen(scored = false, approved = true, mismatch = false) {
+    const h = show((url) => {
+        if (url === root + "?kind=causal-lm&limit=50")
+            return response(200, {
+                items: [checkpoint],
+                errors: [],
+                filters: { kind: "causal-lm" },
+                next_cursor: null,
+            });
+        if (url === basePath) return response(200, baseReply(scored));
+        if (url === checkPath + "?target=base&serving_seconds=900")
+            return checkQuote("base", mismatch);
+        if (url === checkPath) {
+            const posted = JSON.parse(
+                String(writesOf(h.calls)[0].options.body),
+            );
+            return response(202, {
+                id: posted.id.replaceAll("-", ""),
+                revision: 1,
+                progress: {},
+                compute: [],
+                serving_from: a.id,
+                phase: "queued",
+                evaluation_only: "base",
+                request: { serving_requests: 0 },
+            });
+        }
+        return undefined;
+    });
+    h.studio.managed.catalog = sagemakerCatalog({
+        evaluation_only: { base: approved, checkpoint: true },
+    });
+    return h;
+}
+
+const selectBase = () =>
+    page.getByRole("button", { name: "Original base" }).click();
+
+it("compares one checkpoint with its untuned base without buying a recheck", async () => {
+    const h = baseScreen(true);
+    await selectBase();
+    await expect.element(page.getByText("+25 pp")).toBeVisible();
+    await expect
+        .element(page.getByRole("columnheader", { name: "Base" }))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    expect(h.calls.some((x) => x.path.includes("/recheck"))).toBe(false);
+});
+
+it("shows an absent score and requires a separate confirmation of the exact hold", async () => {
+    const h = baseScreen();
+    await selectBase();
+    await expect.element(page.getByText("No base score yet")).toBeVisible();
+    await checkButton.click();
+    await expect
+        .element(page.getByText("$1.136250 maximum hold", { exact: false }))
+        .toBeVisible();
+    await expect
+        .element(page.getByText(/4 held-out cases.*extra 30m 00s/s))
+        .toBeVisible();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await checkButton.click();
+    await startButton.click();
+    await expect.poll(() => h.studio.detail?.key).toMatch(/^managed-run:/);
+    const writes = writesOf(h.calls);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].path).toBe(checkPath);
+    expect(JSON.parse(String(writes[0].options.body))).toEqual({
+        id: expect.any(String),
+        target: "base",
+        serving_seconds: 900,
+        quote_sha256: "4".repeat(64),
+        max_serving_usd: "1.136250",
+    });
+});
+
+it("blocks an estimate that names a different test file", async () => {
+    const h = baseScreen(false, true, true);
+    await selectBase();
+    await checkButton.click();
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("The estimate changed.");
+    await expect.element(startButton).not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("explains an unavailable worker without showing a paid action", async () => {
+    const h = baseScreen(false, false);
+    await selectBase();
+    await expect
+        .element(
+            page.getByText("This workspace needs an approved worker", {
+                exact: false,
+            }),
+        )
+        .toBeVisible();
+    await expect.element(checkButton).not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("keeps latest scores selected when changing the checkpoint against its base", async () => {
+    const other = {
+        ...checkpoint,
+        id: c.id,
+        name: c.name,
+        model_sha256: c.model_sha256,
+    };
+    const next = `${root}/${other.id}/compare/base?latest=true`;
+    const h = show((url) => {
+        if (url === root + "?kind=causal-lm&limit=50")
+            return response(200, {
+                items: [checkpoint, other],
+                errors: [],
+                filters: { kind: "causal-lm" },
+                next_cursor: null,
+            });
+        if (url === basePath) return response(200, baseReply(true));
+        if (url === next)
+            return response(200, {
+                ...baseReply(false),
+                run_id: other.id,
+                checkpoint_sha256: other.model_sha256,
+            });
+        return undefined;
+    });
+    await selectBase();
+    await expect.element(page.getByText("+25 pp")).toBeVisible();
+    await page
+        .getByRole("combobox", { name: "Checkpoint" })
+        .selectOptions(other.id);
+    await expect.element(page.getByText("No base score yet")).toBeVisible();
+    expect(h.calls.at(-1)?.path).toBe(next);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});

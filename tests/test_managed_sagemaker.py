@@ -1,6 +1,7 @@
 """Exercise AWS dispatch, recovery, isolation and cleanup without paid resources."""
 
 import copy
+import hashlib
 import io
 import json
 import runpy
@@ -139,6 +140,15 @@ class Cloud:
                 if key not in self.objects or (self.hidden and resource == "training_job"):
                     raise error("ResourceNotFoundException")
                 return copy.deepcopy(self.objects[key])
+            if operation == "update_training_job":
+                model = self.session.get_service_model("sagemaker")
+                validate_parameters(request, model.operation_model("UpdateTrainingJob").input_shape)
+                assert request == {
+                    "TrainingJobName": name,
+                    "ResourceConfig": {"KeepAlivePeriodInSeconds": 0},
+                }
+                self.objects[key]["ResourceConfig"].update(request["ResourceConfig"])
+                return {}
             if operation == "stop_training_job":
                 self.objects[key]["TrainingJobStatus"] = "Stopped"
                 return {}
@@ -262,7 +272,14 @@ def test_managed_example_preserves_reviewed_request(aws_managed, tmp_path, metho
         with TestClient(app, base_url="https://different.test") as other:
             with pytest.raises(ValueError, match="another workspace"):
                 execute(other, SimpleNamespace(action="submit", plan=plan))
+        # Reusing the same registered model name for new weights invalidates the plan.
+        original = runs.profile
+        runs.profile = copy.deepcopy(original)
+        runs.profile.models[0].sha256 = "f" * 64
+        with pytest.raises(Conflict, match="Compute settings changed"):
+            invoke("submit")
         assert not runs.list()["items"] and not cloud.calls
+        runs.profile = original
         run = invoke("submit")
         assert run["request"] == preview["request"]
         assert invoke("submit") == invoke("status") == run
@@ -488,11 +505,13 @@ def test_schema_bound_isolated_training_arms_guard_first_and_excludes_heldout(aw
     assert len([x for x in cloud.calls if x[0] == "create_training_job"]) == 1
 
 
-def test_sft_thinking_mode_is_bound_to_the_training_contract(aws_managed):
+@pytest.mark.parametrize("method", ["sft", "dpo"])
+def test_thinking_mode_is_bound_to_the_training_contract(aws_managed, method):
     from faraday_compute.training_artifact import binding_for
 
-    runs, backend, _, _ = aws_managed
+    runs, backend, _, request = aws_managed
     backend.aws.enable_thinking = False
+    request.recipe.method = method
     run = staged(aws_managed)
     path = runs.files.folder(run["id"]) / "control/training.json"
     config = json.loads(path.read_text())
@@ -547,6 +566,106 @@ def test_definite_throttle_can_retry_but_retry_intent_is_committed_first(aws_man
     with runs.store.connection() as db:
         assert runs.journal.operation(db, run["id"], "training/Job")["receipt"] is not None
     assert len([x for x in cloud.calls if x[0] == "create_training_job"]) == 2
+
+
+def quota_error(code=400, retries=0):
+    return ClientError(
+        {
+            "Error": {"Code": "ResourceLimitExceeded", "Message": "private AWS limit details"},
+            "ResponseMetadata": {"HTTPStatusCode": code, "RetryAttempts": retries},
+        },
+        "CreateTrainingJob",
+    )
+
+
+def test_quota_wait_survives_restart_then_retries_same_training_job(aws_managed, monkeypatch):
+    runs, _, cloud, _ = aws_managed
+    run = staged(aws_managed)
+    key = run["id"]
+    cloud.create_error = quota_error()
+    runs.controller.tick(key)
+    public = runs.get(key)
+    assert public["phase"] == "training"
+    assert public["progress"]["provider_status"] == "quota_wait"
+    assert "private AWS" not in json.dumps(public)
+    op = runs.controller.job_operation(run, "training")
+    assert op["state"] == "rejected" and op["quota"] and op["receipt"] is None
+    restarted = ManagedController(runs, SageMakerBackend(runs, Session(cloud)))
+    cloud.create_error = None
+    monkeypatch.setattr(time, "time", lambda: op["retry_at"] - 1)
+    restarted.tick(key)
+    assert sum(name == "create_training_job" for name, _ in cloud.calls) == 1
+    monkeypatch.setattr(time, "time", lambda: op["retry_at"] + 1)
+    restarted.tick(key)
+    jobs = [body for name, body in cloud.calls if name == "create_training_job"]
+    assert len(jobs) == 2 and jobs[0] == jobs[1]
+    assert restarted.job_operation(run, "training")["receipt"]
+    assert runs.get(key)["progress"]["provider_status"] == "allocating"
+    assert runs.get(key)["compute"] == run["compute"]
+    assert sum(name == "create_schedule" for name, _ in cloud.calls) == 1
+
+
+@pytest.mark.parametrize("outcome", ["stop", "deadline", "exhausted"])
+def test_quota_refusal_cleans_up_without_a_second_hold(aws_managed, monkeypatch, outcome):
+    runs, _, cloud, _ = aws_managed
+    run = staged(aws_managed)
+    key = run["id"]
+    cloud.create_error = quota_error()
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    for i in range(8 if outcome == "exhausted" else 1):
+        runs.controller.tick(key)
+        op = runs.controller.job_operation(run, "training")
+        assert op["rejections"] == i + 1 and op["state"] == "rejected"
+        assert op["retry_at"] - now == min(90, 15 * 2**i)
+        now = op["retry_at"]
+    if outcome == "stop":
+        runs.stop(key, "test")
+    elif outcome == "deadline":
+        now = run["result"]["training_deadline"]
+    for _ in range(3):
+        runs.controller.tick(key)
+    end = runs.journal.get(key)
+    assert end["phase"] == ("stopped" if outcome == "stop" else "failed")
+    assert end["result"]["cleanup_complete"]
+    assert end["compute"] == run["compute"]
+    assert sum(name == "delete_schedule" for name, _ in cloud.calls) == 1
+    assert not any(name == "stop_training_job" for name, _ in cloud.calls)
+    assert sum(name == "create_training_job" for name, _ in cloud.calls) == (
+        8 if outcome == "exhausted" else 1
+    )
+
+
+def test_ambiguous_retry_after_quota_keeps_guard(aws_managed, monkeypatch):
+    runs, _, cloud, _ = aws_managed
+    run = staged(aws_managed)
+    key = run["id"]
+    cloud.create_error = quota_error()
+    runs.controller.tick(key)
+    op = runs.controller.job_operation(run, "training")
+    monkeypatch.setattr(time, "time", lambda: op["retry_at"] + 1)
+    cloud.create_error = None
+    cloud.accept_then_timeout = cloud.hidden = True
+    runs.controller.tick(key)
+    assert runs.controller.job_operation(run, "training")["state"] == "intent"
+    runs.controller.tick(key)
+    runs.stop(key, "test")
+    runs.controller.tick(key)
+    assert runs.get(key)["phase"] == "stopping"
+    assert not any(name == "delete_schedule" for name, _ in cloud.calls)
+    assert sum(name == "create_training_job" for name, _ in cloud.calls) == 2
+
+
+@pytest.mark.parametrize("status,retries", [(500, 0), (400, 1)])
+def test_uncertain_quota_response_never_authorizes_retry(aws_managed, status, retries):
+    runs, _, cloud, _ = aws_managed
+    run = staged(aws_managed)
+    cloud.create_error = quota_error(status, retries)
+    for _ in range(3):
+        runs.controller.tick(run["id"])
+    assert runs.get(run["id"])["phase"] == "attention"
+    assert runs.controller.job_operation(run, "training")["state"] == "intent"
+    assert sum(name == "create_training_job" for name, _ in cloud.calls) == 1
 
 
 def test_cancel_confirms_terminal_job_before_removing_guard_and_keeps_cost_hold(aws_managed):
@@ -665,10 +784,11 @@ def test_untrusted_artifact_cannot_escape_or_expand_unbounded(tmp_path, name, ki
     assert not (tmp_path / "escape").exists()
 
 
-def exported(fixture):
+def exported(fixture, *, weights="synthetic artifact contract fixture"):
     from faraday_compute.training_artifact import TrainingBinding, finalize
 
     runs, backend, cloud, _ = fixture
+    previous = set(cloud.objects)
     run = staged(fixture)
     runs.controller.tick(run["id"])
     run = runs.journal.get(run["id"])
@@ -677,10 +797,24 @@ def exported(fixture):
     model, adapter = root / "merged", root / "adapter"
     model.mkdir()
     adapter.mkdir()
-    for name in ("config.json", "tokenizer_config.json", "tokenizer.json", "model.safetensors"):
+    for name in ("config.json", "tokenizer_config.json", "tokenizer.json"):
         (model / name).write_text("synthetic artifact contract fixture")
+    (model / "model.safetensors").write_text(weights)
     (adapter / "adapter_config.json").write_text("{}")
     (adapter / "adapter_model.safetensors").write_text("synthetic adapter")
+    workflow = {}
+    if binding.method == "sft_env":
+        folder = runs.files.sources._folder("environments", run["source"]["id"])
+        examples = [
+            json.loads(line) for line in (folder / "train.grpo.jsonl").read_text().splitlines()
+        ]
+        workflow = {
+            "rows": len(examples),
+            "learning_kind": "workflow_supervision",
+            "environment_spec_sha256": examples[0]["environment_spec_sha256"],
+            "evidence_kind": examples[0]["evidence_kind"],
+            "chat_template_sha256": hashlib.sha256(b"synthetic chat template").hexdigest(),
+        }
     finalize(
         root,
         binding,
@@ -695,12 +829,13 @@ def exported(fixture):
             "exported": True,
             "model_path": str(model),
             "adapter_path": str(adapter),
+            **workflow,
         },
     )
     job = next(
         value
         for key, value in cloud.objects.items()
-        if isinstance(key, tuple) and key[0] == "training_job"
+        if isinstance(key, tuple) and key[0] == "training_job" and key not in previous
     )
     job["TrainingJobStatus"] = "Completed"
     job["ResourceConfig"].update(SelectedInstanceType="ml.g5.xlarge", SelectedInstanceCount=1)
@@ -742,13 +877,18 @@ def evaluating(aws_managed, monkeypatch, pass_gate=True, *, prepared=None):
 
     runs, backend, cloud, _ = aws_managed
     run, job = prepared or exported(aws_managed)
+    previous = set(cloud.objects)
     for _ in range(5):
         runs.controller.tick(run["id"])
         if runs.get(run["id"])["phase"] == "candidate":
             break
     assert runs.get(run["id"])["phase"] == "candidate"
     runs.controller.tick(run["id"])
-    endpoint_key = next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "endpoint")
+    endpoint_key = next(
+        k
+        for k in cloud.objects
+        if isinstance(k, tuple) and k[0] == "endpoint" and k not in previous
+    )
     cloud.objects[endpoint_key]["EndpointStatus"] = "InService"
     cloud.objects[endpoint_key]["ProductionVariants"] = [
         {"InstancePools": [{"InstanceType": "ml.g6.xlarge", "CurrentInstanceCount": 1}]}
@@ -1050,6 +1190,15 @@ def test_training_export_eval_gate_iam_publication_and_endpoint_cleanup(
     runs.controller.tick(run["id"])
     current = runs.journal.get(run["id"])
     assert current["result"]["evaluation"]["gate_passed"] is pass_gate
+    report = runs.get(run["id"])["progress"]["evaluation"]
+    assert current["source"]["evidence_kind"] == "synthetic"
+    if pass_gate:
+        assert "synthetic_test_rows" not in report
+    else:
+        assert report["synthetic_test_rows"] == {
+            "incorrect": list(range(1, report["total"] + 1)),
+            "errors": [],
+        }
     if pass_gate:
         assert current["phase"] == "serving"
         with runs.store.connection() as db:
@@ -1072,6 +1221,18 @@ def test_training_export_eval_gate_iam_publication_and_endpoint_cleanup(
         < names.index("delete_model")
     )
     assert sum(Decimal(x["held_usd"]) for x in runs.get(run["id"])["compute"]) == 4
+
+
+def test_customer_evaluation_stays_aggregate_only(aws_managed, monkeypatch):
+    runs, *_ = aws_managed
+    run, _ = evaluating(aws_managed, monkeypatch, pass_gate=False)
+    candidate = runs.journal.get(run["id"])
+    # Use the same test fixture and exercise the private reporting branch only.
+    candidate["source"]["evidence_kind"] = "customer"
+    runs.controller.evaluate_and_publish(candidate)
+    report = runs.get(run["id"])["progress"]["evaluation"]
+    assert report["passed"] == 0 < report["total"]
+    assert "synthetic_test_rows" not in report
 
 
 def test_last_request_stops_worker_only_after_settlement(aws_managed, monkeypatch):
@@ -1463,6 +1624,35 @@ def review_session(runs, parent, seconds=900, requests=3):
             for k in ("serving_seconds", "serving_requests", "max_serving_usd", "quote_sha256")
         },
     )
+
+
+def test_endpoint_quota_retry_keeps_its_lease_and_existing_model(stopped_model, monkeypatch):
+    runs, cloud, parent = stopped_model
+    key = SavedServing(runs).submit(parent, review_session(runs, parent), "operator")["id"]
+    create = cloud.create_endpoint
+    attempts = []
+
+    def quota_once(**kwargs):
+        attempts.append(kwargs)
+        if len(attempts) == 1:
+            raise quota_error()
+        return create(**kwargs)
+
+    monkeypatch.setattr(cloud, "create_endpoint", quota_once)
+    for _ in range(3):
+        runs.controller.tick(key)
+    run = runs.get(key)
+    assert run["phase"] == "candidate" and run["progress"]["provider_status"] == "quota_wait"
+    op = runs.controller.job_operation(run, "candidate")
+    assert op["state"] == "rejected" and op["quota"]
+    monkeypatch.setattr(time, "time", lambda: op["retry_at"] + 1)
+    runs.controller.tick(key)
+    after = runs.get(key)
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert sum(name == "create_model" for name, _ in cloud.calls) == 1
+    assert after["compute"] == run["compute"]
+    assert after["progress"]["lease_expires_at"] == run["progress"]["lease_expires_at"]
+    assert after["progress"]["provider_status"] == "allocating"
 
 
 @pytest.mark.parametrize(
@@ -1935,7 +2125,28 @@ def test_serving_quote_pins_cost_model_and_budget(stopped_model):
     assert not cloud.calls
 
 
-def test_continuous_worker_is_operator_selected_and_bounded(aws_managed, monkeypatch):
+def test_paged_admission_is_limited_to_new_continuous_profiles(aws_managed):
+    _, backend, _, _ = aws_managed
+    aws = backend.aws
+    assert "continuous_page_admission" not in aws.model_dump()
+    with pytest.raises(ValueError, match="Page admission"):
+        type(aws).model_validate({**aws.model_dump(), "continuous_page_admission": True})
+    aws.inference_batch_size = aws.evaluation_batch_size = 32
+    aws.serving_attention = "sdpa"
+    aws.continuous_batching = True
+    req = {"serving_requests": 48, "recipe": {"max_length": 512}, "evaluation": {"max_tokens": 32}}
+    run = {"request": req}
+    assert aws.inference_width(run) == 15
+    aws.continuous_page_admission = True
+    assert aws.inference_width(run) == 32 and aws.evaluation_width(run) == 15
+    req["serving_requests"] = 7
+    assert aws.inference_width(run) == 7
+    req["recipe"]["max_length"] = 4096
+    assert aws.inference_width(run) == 1
+
+
+@pytest.mark.parametrize("paged", [False, True])
+def test_continuous_worker_is_operator_selected_and_bounded(aws_managed, monkeypatch, paged):
     runs, backend, cloud, request = aws_managed
     aws = backend.aws
     assert "continuous_batching" not in aws.model_dump()
@@ -1944,6 +2155,7 @@ def test_continuous_worker_is_operator_selected_and_bounded(aws_managed, monkeyp
     aws.inference_batch_size = 8
     aws.serving_attention = "sdpa"
     aws.continuous_batching = True
+    aws.continuous_page_admission = paged
     bounded = request.model_copy(update={"serving_requests": 3})
     run, _ = evaluating((runs, backend, cloud, bounded), monkeypatch)
     runs.controller.tick(run["id"])
@@ -1951,6 +2163,7 @@ def test_continuous_worker_is_operator_selected_and_bounded(aws_managed, monkeyp
     env = contract["PrimaryContainer"]["Environment"]
     limits = json.loads(env["FARADAY_SERVING_LIMITS"])
     assert limits["inference_batch_size"] == 3 and limits["continuous_batching"] is True
+    assert ("continuous_page_admission" in limits) is paged
     assert limits["serving_attention"] == "sdpa"
 
 
@@ -2597,6 +2810,33 @@ def test_packed_receipt_failure_cannot_publish_half_a_batch(packed_model, monkey
     assert all(r["status"] == "pending" for r in service.requests())
 
 
+def test_packed_session_needs_monthly_room_for_the_entire_batch(packed_model):
+    from decimal import Decimal
+
+    from faraday_compute import workspace_budget as monthly
+    from faraday_compute.inference_packed import dispatch_batch
+
+    service, batch, calls = packed_model
+    # Leave space for all but one item above existing compute and inference holds.
+    current = monthly.read(service.store)
+    config = service.endpoint(batch.model)["budget"]["config"]
+    per_item = Decimal(config["reserve_per_request_usd"])
+    spent = Decimal(current["recorded_usd"]) + Decimal(current["held_usd"])
+    policy = monthly.Change(
+        limit_usd=spent + per_item * (len(batch.items) - 1),
+        storage_reserve_usd=Decimal("0"),
+        reset_day=1,
+        expected_revision=0,
+        projects=[],
+    )
+    monthly.save(service.store, policy, "admin")
+    before = service.endpoint(batch.model)
+    with pytest.raises(InferenceError, match="Monthly workspace") as error:
+        dispatch_batch(service, batch)
+    assert error.value.status == 429
+    assert service.endpoint(batch.model) == before and not service.requests() and not calls
+
+
 def test_packed_session_reservation_failure_rolls_back_every_item(packed_model, monkeypatch):
     from faraday_compute.inference_packed import dispatch_batch
 
@@ -3077,6 +3317,13 @@ def test_pin_is_bound_to_the_run_and_both_aws_stages(aws_managed, monkeypatch):
         ),
     )
     assert backend.candidate_ready(runs.journal.get(run["id"]))
+    variant = endpoint["ProductionVariants"][0]
+    variant["CapacityReservationConfig"] = {
+        "CapacityReservationPreference": "capacity-reservations-only"
+    }
+    with pytest.raises(Conflict, match="on-demand"):
+        backend.candidate_ready(runs.journal.get(run["id"]))
+    del variant["CapacityReservationConfig"]
 
     # A confirmed mismatch must clean up the owned endpoint, including its run slot.
     endpoint["ProductionVariants"][0]["InstancePools"][0]["CurrentInstanceCount"] = 2
@@ -3093,6 +3340,51 @@ def test_pin_is_bound_to_the_run_and_both_aws_stages(aws_managed, monkeypatch):
     assert failed["phase"] == "failed" and failed["result"]["cleanup_complete"]
 
 
+@pytest.mark.parametrize(
+    "field,value", [("TrainingPlanArn", "unapproved"), ("KeepAlivePeriodInSeconds", 600)]
+)
+def test_unapproved_capacity_cannot_publish_training_artifacts(aws_managed, field, value):
+    runs, _, cloud, _ = aws_managed
+    run, job = exported(aws_managed)
+    job["ResourceConfig"][field] = value
+    if field == "KeepAlivePeriodInSeconds":
+        job["WarmPoolStatus"] = {"Status": "Available"}
+    runs.controller.tick(run["id"])
+    assert "artifact" not in runs.journal.get(run["id"])["result"]
+    assert runs.get(run["id"])["phase"] == "stopping"
+    if field == "KeepAlivePeriodInSeconds":
+        for _ in range(2):
+            runs.controller.tick(run["id"])
+            assert runs.get(run["id"])["phase"] == "stopping"
+        assert [
+            args["TrainingJobName"]
+            for action, args in cloud.calls
+            if action == "update_training_job"
+        ] == [job["TrainingJobName"]]
+        assert job["ResourceConfig"][field] == 0
+        job["WarmPoolStatus"] = {"Status": "Terminated"}
+    for _ in range(4):
+        runs.controller.tick(run["id"])
+    failed = runs.journal.get(run["id"])
+    assert failed["phase"] == "failed" and failed["result"]["cleanup_complete"]
+    assert not any(name == "create_endpoint" for name, _ in cloud.calls)
+
+
+@pytest.mark.parametrize("status", [None, "InUse", "Reused", "Unknown"])
+def test_uncertain_or_transferred_warm_pool_is_never_released(aws_managed, status):
+    runs, _, cloud, _ = aws_managed
+    run, job = exported(aws_managed)
+    job["ResourceConfig"]["KeepAlivePeriodInSeconds"] = 60
+    if status:
+        job["WarmPoolStatus"] = {"Status": status}
+    if status == "Reused":
+        job["WarmPoolStatus"]["ReusedByJob"] = "other-job"
+    for _ in range(3):
+        runs.controller.tick(run["id"])
+    assert runs.get(run["id"])["phase"] == "stopping"
+    assert not any(action == "update_training_job" for action, _ in cloud.calls)
+
+
 def test_wrong_gpu_cannot_publish_training_artifacts(aws_managed):
     runs, backend, cloud, original = aws_managed
     request = original.model_copy(update={"instance_type": "ml.g6.xlarge"})
@@ -3106,3 +3398,230 @@ def test_wrong_gpu_cannot_publish_training_artifacts(aws_managed):
     failed = runs.journal.get(run["id"])
     assert failed["phase"] == "failed" and failed["result"]["cleanup_complete"]
     assert not any(name == "create_endpoint" for name, _ in cloud.calls)
+
+
+def late_upload(fixture, monkeypatch):
+    runs, backend, cloud, request = fixture
+    fixture = (runs, backend, cloud, request.model_copy(update={"serving_requests": 0}))
+    run, job, key = direct_output(fixture, monkeypatch)
+    ident = run["id"]
+    deadline = run["result"]["training_deadline"]
+    when = datetime.fromtimestamp(deadline, UTC)
+    job["SecondaryStatusTransitions"] = [
+        {
+            "Status": "Uploading",
+            "StartTime": when - timedelta(seconds=20),
+            "EndTime": when + timedelta(seconds=30),
+        }
+    ]
+    runs.controller.save(ident, result={"provider_status": "saving_weights"})
+    runs.controller.stopping(ident, "Training deadline reached")
+    for _ in range(5):
+        runs.controller.tick(ident)
+    runs.controller.tick(ident)
+    failed = runs.journal.get(ident)
+    assert failed["phase"] == "failed" and failed["result"]["cleanup_complete"]
+    receipt = backend.storage.collect(failed, job)
+    return (
+        failed,
+        job,
+        key,
+        dict(
+            cap=Decimal(4),
+            artifact_sha256=receipt["artifact_sha256"],
+            revision=failed["revision"],
+            confirm_evaluation=True,
+        ),
+    )
+
+
+@pytest.mark.parametrize("passes", [True, False])
+def test_late_upload_uses_same_job_and_original_evaluation_only(aws_managed, monkeypatch, passes):
+    from faraday_compute.managed_upload import recover_upload
+
+    runs, backend, cloud, request = aws_managed
+    failed, job, _, options = late_upload(aws_managed, monkeypatch)
+    ident = failed["id"]
+    with pytest.raises(Conflict, match="Invalid managed run transition"):
+        runs.controller.save(ident, phase="verifying")
+    now = recover_upload(runs, ident, **options)
+    assert now["phase"] == "verifying" and now["compute"] == failed["compute"]
+    assert "cleanup_complete" not in now["result"]
+    assert now["result"]["upload_recovery"]["previous_digest"] == failed["digest"]
+    with pytest.raises(Conflict):
+        recover_upload(runs, ident, **options)
+    _, key = evaluating(aws_managed, monkeypatch, pass_gate=passes, prepared=(now, job))
+    for _ in range(3):
+        runs.controller.tick(ident)
+    assert cloud.objects[key]["EndpointStatus"] == "Deleting"
+    cloud.objects.pop(key)
+    for _ in range(6):
+        runs.controller.tick(ident)
+    latest = runs.journal.get(ident)
+    assert latest["phase"] == ("stopped" if passes else "evaluation_failed")
+    assert latest["result"]["evaluation"]["gate_passed"] is passes
+    assert latest["result"]["cleanup_complete"] and latest["compute"] == failed["compute"]
+    assert "endpoint" not in latest["result"]
+    assert sum(name == "create_training_job" for name, _ in cloud.calls) == 1
+    assert sum(name == "create_endpoint" for name, _ in cloud.calls) == 1
+    assert sum(e["action"] == "upload_recovered" for e in runs.journal.events(ident)) == 1
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "cap",
+        "fingerprint",
+        "stop",
+        "deadline",
+        "billing",
+        "paused",
+        "revision",
+        "candidate",
+        "confirm",
+        "pending",
+        "usage",
+        "not_isolated",
+        "hold_changed_during_read",
+        "invalid_amount",
+        "missing_fingerprint",
+    ],
+)
+def test_late_upload_rejects_changed_authority(aws_managed, monkeypatch, change):
+    from faraday_compute.managed_upload import recover_upload
+
+    runs, backend, cloud, _ = aws_managed
+    failed, job, _, options = late_upload(aws_managed, monkeypatch)
+    ident = failed["id"]
+
+    def settle():
+        runs.journal.reconcile(ident, "serving", Decimal(0), "observed no spend", 0, "test")
+
+    if change == "invalid_amount":
+        options["cap"] = Decimal("sNaN")
+    if change == "missing_fingerprint":
+        options["artifact_sha256"] = None
+    if change == "cap":
+        options["cap"] += Decimal("0.01")
+    if change == "fingerprint":
+        options["artifact_sha256"] = "0" * 64
+    if change == "confirm":
+        options["confirm_evaluation"] = False
+    if change == "pending":
+        job["TrainingJobStatus"] = "Stopping"
+    if change == "usage":
+        del job["BillableTimeInSeconds"]
+    if change == "not_isolated":
+        job["EnableNetworkIsolation"] = False
+    if change == "revision":
+        options["revision"] -= 1
+    if change == "billing":
+        settle()
+    if change == "paused":
+        monkeypatch.setattr(runs, "placement_blocked", lambda: True)
+    if change == "deadline":
+        job["SecondaryStatusTransitions"] = []
+    if change == "stop":
+        latest = runs.controller.save(ident, stop=True)
+        options["revision"] = latest["revision"]
+    if change == "candidate":
+        with runs.store.connection() as db:
+            # A partial endpoint intent must block recovery even when its body is unreadable.
+            db.execute(
+                "INSERT INTO managed_operations VALUES(?,?,?)", (ident, "candidate/Job", "{}")
+            )
+    if change == "hold_changed_during_read":
+        read = backend.observe
+
+        def observe(*args):
+            seen = read(*args)
+            settle()
+            return seen
+
+        monkeypatch.setattr(backend, "observe", observe)
+    with pytest.raises(Conflict):
+        recover_upload(runs, ident, **options)
+    assert runs.journal.get(ident)["phase"] == "failed"
+    assert not any(n == "create_endpoint" for n, _ in cloud.calls)
+
+
+def test_aws_staging_and_recovery_refuse_other_tenants_before_io(aws_managed):
+    runs, backend, cloud, _ = aws_managed
+    run = staged(aws_managed)
+    foreign = {**run, "tenant": runs.profile.tenant + "-east"}
+    old_calls = list(cloud.calls)
+    with pytest.raises(Conflict, match="workspace"):
+        backend.contracts(foreign, "training", run["result"]["training_deadline"], None)
+    with pytest.raises(Conflict, match="workspace"):
+        backend.candidate_url(foreign)
+    contract = backend.storage.inputs(run)
+    contract["files"][-1]["key"] = f"{backend.aws.prefix}/{foreign['tenant']}/models/foreign"
+    with pytest.raises(Conflict, match="workspace"):
+        backend.storage.ensure_inputs(contract)
+    assert cloud.calls == old_calls
+
+    receipt = runs.controller.dispatch(run, "training", run["result"]["training_deadline"])
+    old_calls = list(cloud.calls)
+    for fn in (backend.observe, backend.remove):
+        with pytest.raises(Conflict, match="outside this run"):
+            fn(uuid4().hex, "training", receipt)
+        with pytest.raises(Conflict, match="outside this run"):
+            fn(run["id"], "candidate", receipt)
+        altered = copy.deepcopy(receipt)
+        altered["request"]["Tags"][1]["Value"] = foreign["tenant"]
+        with pytest.raises(Conflict, match="contract"):
+            fn(run["id"], "training", altered)
+    with pytest.raises(Conflict, match="contract"):
+        backend.ensure(contract, allow_create=True)
+    # The same provider, role and receipt cannot be polled through another tenant's journal.
+    journal = backend.runs.journal
+    other = type(journal)(runs.store, foreign["tenant"])
+    replacement = copy.copy(runs)
+    replacement.journal = other
+    isolated = SageMakerBackend(replacement, Session(cloud))
+    with pytest.raises(Conflict, match="workspace"):
+        isolated.observe(run["id"], "training", receipt)
+    assert cloud.calls == old_calls
+
+
+def test_aws_role_documents_scope_listing_and_resource_use(aws_managed):
+    from faraday_compute.managed_sagemaker_policy import policies
+
+    runs, backend, _, _ = aws_managed
+    policy = policies(runs.profile)
+    for role in ("workload", "execution"):
+        (statement,) = [s for s in policy[role]["Statement"] if "s3:ListBucket" in s["Action"]]
+        assert statement["Condition"] == {
+            "StringLike": {"s3:prefix": f"{backend.aws.prefix}/{runs.profile.tenant}/*"},
+            "StringEquals": {"s3:ResourceAccount": backend.aws.account_id},
+        }
+    for role in ("workload", "cleanup"):
+        for rule in policy[role]["Statement"]:
+            for action in rule["Action"]:
+                if action.startswith(("sagemaker:Delete", "sagemaker:Invoke", "sagemaker:Stop")):
+                    assert rule["Condition"]["StringEquals"] == {
+                        "aws:ResourceTag/faraday.compute/tenant": runs.profile.tenant
+                    }
+                if action == "sagemaker:CreateTrainingJob":
+                    assert rule["Condition"]["NumericEqualsIfExists"] == {
+                        "sagemaker:KeepAlivePeriod": 0
+                    }
+                if action == "sagemaker:UpdateTrainingJob":
+                    assert rule["Condition"] == {
+                        "StringEquals": {
+                            "aws:ResourceTag/faraday.compute/tenant": runs.profile.tenant
+                        },
+                        "NumericEquals": {"sagemaker:KeepAlivePeriod": 0},
+                        "BoolIfExists": {"sagemaker:EnableRemoteDebug": "false"},
+                    }
+                if action == "sagemaker:AddTags":
+                    assert set(rule["Condition"]["StringEquals"]["sagemaker:TaggingAction"]) == {
+                        "CreateModel",
+                        "CreateTrainingJob",
+                        "CreateEndpoint",
+                        "CreateEndpointConfig",
+                    }
+    with pytest.raises(ValueError, match="distinct workload"):
+        type(backend.aws).model_validate(
+            {**backend.aws.model_dump(), "execution_role_arn": backend.aws.cleanup_role_arn}
+        )

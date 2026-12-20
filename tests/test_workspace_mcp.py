@@ -8,6 +8,7 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import replace
+from decimal import Decimal
 from uuid import UUID
 
 import httpx
@@ -20,8 +21,10 @@ from test_managed_runs import create_budget, profile
 from test_synthetic_suites import RECIPE
 
 from faraday_compute.api import create_app
+from faraday_compute.compute_policy import CLOUD_REQUIRED, cloud_only
 from faraday_compute.inference import InferenceService
 from faraday_compute.inference_models import InferenceSetup
+from faraday_compute.managed_controller import ManagedController
 from faraday_compute.mcp.operator import Operator
 from faraday_compute.mcp.server import call
 from faraday_compute.source_data import SourceStore, sha
@@ -36,6 +39,23 @@ REVIEW = {
     "approved_for_training_and_evaluation": True,
     "approve_retained_copy": True,
 }
+
+
+def managed_operator_settings(settings, aws_managed, tmp_path, monkeypatch):
+    runs, backend, _, _ = aws_managed
+    path = tmp_path / "managed.json"
+    path.write_text(runs.profile.model_dump_json())
+    settings = replace(settings, managed_profile=path)
+
+    # Serve the real authenticated API with an inert worker and the fake cloud.
+    def controller(managed):
+        worker = ManagedController(managed, backend)
+        worker.accepting = lambda: True
+        worker.start = lambda: None
+        return worker
+
+    monkeypatch.setattr("faraday_compute.api.ManagedController", controller)
+    return settings
 
 
 @contextmanager
@@ -75,6 +95,7 @@ def stdio(api, settings, workspace="home", *, max_hold="0.05"):
                 "FARADAY_API_TOKEN": settings.token,
                 "FARADAY_WORKSPACE": workspace,
                 "FARADAY_MCP_MAX_HOLD_USD": max_hold,
+                **({"FARADAY_CLOUD_ONLY": "1"} if cloud_only() else {}),
             },
         )
     )
@@ -186,6 +207,21 @@ def test_stdio_training_admission_binds_the_expanded_request(settings):
     async def exercise():
         async with stdio(api, settings) as client:
             catalog = await tool(client, "training_catalog")
+            if cloud_only():
+                # This fixture is local-only. A restricted operator must not quote or admit it.
+                assert not catalog["available"] and catalog["reason"] == CLOUD_REQUIRED
+                await refused(
+                    client,
+                    "quote_training",
+                    name="tiny-test",
+                    dataset=dataset["dataset"]["id"],
+                    model="tiny",
+                    method="sft",
+                )
+                assert api.get("/v1/managed-runs").json()["items"] == []
+                return
+            assert catalog["compute_holds"]["finished"]["run_count"] == 0
+            assert catalog["compute_holds"]["active_usd"] == "0.000000"
             assert catalog["instance_choices"] == ["auto"]
             assert catalog["models"][0]["name"] == "tiny"
             opts = dict(
@@ -402,6 +438,7 @@ def test_instance_pin_is_catalog_only_and_rechecked_before_single_submission(set
     changed = False
     error = False
     drop_pin = True
+    blocked_plan = {}
 
     def handle(request):
         if request.url.path == "/v1/session":
@@ -415,6 +452,7 @@ def test_instance_pin_is_catalog_only_and_rechecked_before_single_submission(set
                     "available": True,
                     "models": [{"name": "tiny", "sha256": "a" * 64}],
                     "compute_rate": {"instance_types": advertised},
+                    **({"execution": "aws-sagemaker"} if pin.startswith("ml.") else {}),
                 },
             )
         body = json.loads(request.content)
@@ -429,6 +467,7 @@ def test_instance_pin_is_catalog_only_and_rechecked_before_single_submission(set
                     "reserved": False,
                     "compute_hold_usd": "2",
                     "inference_hold_usd": "0.50" if changed else "0.25",
+                    **blocked_plan,
                 },
             )
         assert request.url.path == "/v1/managed-runs"
@@ -454,11 +493,59 @@ def test_instance_pin_is_catalog_only_and_rechecked_before_single_submission(set
             ).is_error
             assert not prepared
             assert (await call(op, "quote_training", opts)).is_error
+            if cloud_only() and not pin.startswith("ml."):
+                # The opaque pool has no explicit provider. Never reach prepare on this host.
+                assert not prepared and not submitted
+                assert (await call(op, "training_catalog", {})).structured_content[
+                    "reason"
+                ] == CLOUD_REQUIRED
+                return
             drop_pin = False
             quote = (await call(op, "quote_training", opts)).structured_content
             assert quote["request"]["instance_type"] == pin
+            assert quote["host_limit"] == {"status": "starts_disabled", "max_hold_usd": None}
+            assert quote["next_action"] == "review_host_limit"
+            assert quote["inspect_only"] and "approval_digest" not in quote and not op.pending
+            for cap, shortfall in (("0.01", "2.240000"), ("2.249999", "0.000001")):
+                op.max_hold = Decimal(cap)
+                blocked = (await call(op, "quote_training", opts)).structured_content
+                assert blocked["host_limit"]["status"] == "exceeds_limit"
+                assert blocked["host_limit"]["shortfall_usd"] == shortfall
+                assert blocked["inspect_only"] and not blocked["reserved"]
+                assert "approval_digest" not in blocked and not op.pending and not submitted
+            op.max_hold = Decimal("2.25")
+            for scope in ("project", "workspace"):
+                blocked_plan["launch_blocked"] = {
+                    "reason": scope,
+                    "available_usd": "0.050000",
+                    "required_usd": "2.250000",
+                }
+                plan = await call(op, "quote_training", {**opts, "inspect_only": True})
+                assert plan.structured_content["launch_blocked"] == blocked_plan["launch_blocked"]
+                assert "approval_digest" not in plan.structured_content
+                assert (await call(op, "quote_training", opts)).is_error
+                assert not op.pending and not submitted
+            first = blocked_plan["launch_blocked"]
+            detail = {**first, "over_limit_usd": "0.000000", "shortfall_usd": "2.200000"}
+            for bad in (
+                [],
+                [detail, detail],
+                [{"reason": "active_runs"}],
+                [first],
+                [{**detail, "shortfall_usd": "0.000000"}],
+                [detail, {"reason": "active_runs", "required_usd": "0.000000"}],
+            ):
+                blocked_plan["launch_blockers"] = bad
+                assert (await call(op, "quote_training", {**opts, "inspect_only": True})).is_error
+            del blocked_plan["launch_blocked"]
+            assert (await call(op, "quote_training", opts)).is_error
+            assert not op.pending and not submitted
+            blocked_plan.clear()
+            quote = (await call(op, "quote_training", opts)).structured_content
+            assert quote["host_limit"]["status"] == "within_limit"
             args = approval(quote)
-            assert (await call(op, "start_training", args)).is_error  # Disabled by default.
+            op.max_hold = 0
+            assert (await call(op, "start_training", args)).is_error
             op.max_hold = 3
             assert (await call(op, "start_training", {**args, "instance_type": "auto"})).is_error
             changed = True
@@ -607,6 +694,27 @@ def test_stopping_requires_exact_workspace_and_boolean_approval_without_retries(
     asyncio.run(exercise())
 
 
+def test_mcp_synthetic_diagnostics_require_consistent_numeric_positions():
+    from faraday_compute.mcp.training import evaluation_fields
+
+    rows = {"incorrect": [1, 3], "errors": [4]}
+    report = {"passed": 1, "errors": 1, "total": 4, "synthetic_test_rows": rows}
+    assert evaluation_fields(report) == report
+    for bad in (
+        {"incorrect": [True, 3]},
+        {"errors": [0]},
+        {"errors": [5]},
+        {"errors": ["secret"]},
+        {"errors": [1]},
+        {"incorrect": [3, 3]},
+        {"incorrect": [3, 1]},
+        {"incorrect": []},
+        {"prompt": "secret"},
+    ):
+        value = evaluation_fields({**report, "synthetic_test_rows": rows | bad})
+        assert "synthetic_test_rows" not in value
+
+
 def test_evaluation_projections_keep_only_verified_counts():
     from faraday_compute.mcp.serving import model_info
     from faraday_compute.mcp.training import status
@@ -633,3 +741,59 @@ def test_evaluation_projections_keep_only_verified_counts():
     for invalid in ({"private": 2}, {"timeout": 2.0}, {"timeout": 1}, ["private"]):
         report["failure_counts"] = invalid
         assert all("failure_counts" not in projection for projection in exposed())
+
+
+def test_stdio_can_reach_datasets_beyond_the_mixed_inventory_limit(settings):
+    store = SourceStore(settings.data_dir / settings.tenant / "sources")
+    ids = {
+        store._write("datasets", {"counts": {"train": i}}, {"train.sft.jsonl": b"{}"})["id"]
+        for i in range(203)
+    }
+    for i in range(201):
+        store._write("snapshots", {"record_count": i}, {"records.jsonl": b"{}"})
+
+    async def exercise():
+        async with stdio(api, settings) as client:
+            preview = await tool(client, "preview_synthetic", **RECIPE, pairs=True, count=16)
+            saved = await tool(client, "save_data", **REVIEW, preview_id=preview["preview_id"])
+            ids.add(saved["dataset"]["id"])
+            ids.add(saved["evaluation"]["environment_id"])
+            seen = []
+            after = 0
+            pin = None
+            while after is not None:
+                result = await tool(client, "workspace", offset=after, limit=50, inventory=pin)
+                pin = result["inventory"]
+                assert result["operator_truncated"] and result["integrity_errors"] == 0
+                seen.extend(row["id"] for row in result["items"])
+                after = result["next_offset"]
+                assert after is None or after == len(seen) <= len(ids)
+            assert len(seen) == len(ids) and set(seen) == ids
+            assert seen[-1] == saved["evaluation"]["environment_id"]
+            store._write("snapshots", {"record_count": 404}, {"records.jsonl": b"{}"})
+            await refused(client, "workspace", offset=50, inventory=pin)
+
+    with operator(settings) as api:
+        asyncio.run(exercise())
+
+
+def test_workspace_pin_detects_retained_environment_without_a_new_dataset(settings):
+    async def exercise():
+        async with stdio(api, settings) as client:
+            page = await tool(client, "workspace", limit=1)
+            first = api.get("/v1/data/workspace").raise_for_status().json()
+            api.post(
+                "/v1/environments/from-dataset",
+                json={"dataset": dataset, "approve_retained_copy": True},
+            ).raise_for_status()
+            assert first["inventory"] == api.get("/v1/data/workspace").json()["inventory"]
+            await refused(client, "workspace", offset=1, inventory=page["inventory"])
+            fresh = await tool(client, "workspace", limit=1)
+            assert fresh["inventory"] != page["inventory"]
+            more = await tool(client, "workspace", offset=1, inventory=fresh["inventory"])
+            assert len(more["items"]) == 1 and more["items"][0]["dataset_id"] == dataset
+            assert more["next_offset"] is None
+
+    with operator(settings) as api:
+        dataset = api.post("/v1/data/demo").raise_for_status().json()["dataset"]["id"]
+        asyncio.run(exercise())

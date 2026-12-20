@@ -24,9 +24,11 @@ dependencies = [
 [project.scripts]
 faraday = "faraday_compute.cli:app"
 faraday-mcp = "faraday_compute.mcp:main"
+faraday-studio-mcp = "faraday_compute.mcp.account:main"
 faraday-private-mcp = "faraday_compute.mcp.private:main"
 
 [project.optional-dependencies]
+billing = ["stripe==17.2.0"]
 mcp = [
     "asyncssh>=2.22,<3",
     "httpx>=0.28,<1",
@@ -49,6 +51,7 @@ telemetry = [
 
 [dependency-groups]
 dev = [
+    "stripe==17.2.0",
     "mcp>=2.3,<3",
     "httpx>=0.28,<1",
     "pytest>=8,<10",
@@ -78,6 +81,7 @@ artifacts = ["src/faraday_compute/studio/**"]
 # Hatch does not apply the nested Studio .gitignore when building the source archive.
 exclude = [
     "/packages/studio/.svelte-kit/",
+    "/packages/studio/static/media/",
     "/packages/studio/.vitest-attachments/",
     "/packages/studio/**/__screenshots__/",
     "/packages/studio/test-results/",

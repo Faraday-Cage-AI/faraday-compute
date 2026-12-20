@@ -123,19 +123,21 @@ class ComparisonRuns:
         if count >= MAX_ACTIVE:
             raise ComparisonAdmission(run_id, issues=[issue("queue_full")])
 
-    def resume_plan(self, identifier, spec, run_id):
+    def resume_plan(self, identifier, spec, run_id, *, retry=False):
         with self.store.connection() as db:
             db.execute("BEGIN")
-            plan, _, _ = environment_resume.preview(self.service, db, identifier, spec, run_id)
+            plan, _, _ = environment_resume.preview(
+                self.service, db, identifier, spec, run_id, retry=retry
+            )
             return plan
 
-    def _resume(self, identifier, spec, approved_plan, run_id, actor):
+    def _resume(self, identifier, spec, approved_plan, run_id, actor, *, retry):
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             self._check_worker(db, run_id)
             try:
                 plan, report, body = environment_resume.preview(
-                    self.service, db, identifier, spec, run_id
+                    self.service, db, identifier, spec, run_id, retry=retry
                 )
             except (ValueError, KeyError, FileNotFoundError) as error:
                 raise ComparisonAdmission(run_id, issues=preflight_issues(error)) from None
@@ -144,7 +146,7 @@ class ComparisonRuns:
             if plan["blockers"]:
                 raise ComparisonAdmission(run_id, issues=plan["issues"])
             # The original final-test claim, journal, cases and first approval stay in place.
-            self._event(body, "resume_approved", actor)
+            self._event(body, "retry_approved" if retry else "resume_approved", actor)
             body["events"][-1].update(approval_digest=approved_plan, **plan["resume"])
             body.update(reason=None, finished_at=None, issues=[])
             report.update(status="queued", resume=plan["resume"])
@@ -165,6 +167,7 @@ class ComparisonRuns:
         *,
         provider_keys=None,
         resume_run_id=None,
+        retry=False,
     ):
         run_id = str(uuid.UUID(run_id))
         with self._guard:
@@ -173,7 +176,7 @@ class ComparisonRuns:
             if resume_run_id:
                 if run_id != str(resume_run_id):
                     raise ComparisonAdmission(run_id, issues=[issue("resume_unavailable")])
-                self._resume(identifier, spec, approved_plan, run_id, actor)
+                self._resume(identifier, spec, approved_plan, run_id, actor, retry=retry)
             else:
                 self._admit(identifier, spec, approved_plan, run_id, actor)
             if provider_keys:

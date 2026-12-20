@@ -5,6 +5,8 @@
 -->
 <script lang="ts">
     import { onMount } from "svelte";
+    import { ApiError } from "#lib/api/errors.ts";
+    import TrialReview, { type Review, type Loss } from "./trial-review.svelte";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import { Badge } from "#lib/components/ui/badge/index.js";
     import { Button } from "#lib/components/ui/button/index.js";
@@ -20,11 +22,20 @@
         trial_limit: number;
         step_limit: number;
         latest_run_id: string | null;
+        runs?: {
+            run_id: string;
+            at: string;
+            state: string;
+            trials: number;
+            min_accuracy_pct: number;
+        }[];
+        has_older_runs?: boolean;
         aws_preset?: {
             order_balance?: "v1";
             trials: number;
             patience: number;
             min_accuracy_pct: number;
+            min_latency_reduction_pct?: number;
             max_p95_ms: number | null;
         };
     }
@@ -63,6 +74,7 @@
         timeout_seconds: number;
         patience: number;
         min_accuracy_pct: number;
+        min_latency_reduction_pct?: number;
         max_p95_ms: number | null;
         metric: string;
         base_model_sha256: string;
@@ -74,8 +86,9 @@
         correct: number;
         p50_ms: number;
         p95_ms: number;
+        elapsed_ms: number;
     }
-    interface Run {
+    interface Run extends Review {
         order_coverage?: OrderCoverage;
         plan: Plan;
         state: "running" | "failed" | "timed_out" | "recommended" | "kept";
@@ -83,7 +96,7 @@
         phase: string;
         billable_seconds?: number | null;
         estimated_compute_usd?: string;
-        status_issue?: "aws_access_required";
+        status_issue?: "aws_access_required" | "aws_unconfirmed";
         active_trial: number | null;
         recommended_trial: number | null;
         artifact_sha256: string | null;
@@ -98,6 +111,8 @@
         };
         history: {
             number: number;
+            parent?: number | null;
+            losses?: Loss[];
             score: Score | null;
             decision: string;
             regressions: number;
@@ -110,6 +125,8 @@
             contrast_intervals: number | null;
         }[];
         confirmation: {
+            challenger: number;
+            losses?: Loss[];
             baseline: Score;
             candidate: Score;
             required?: Score;
@@ -126,6 +143,7 @@
         onAvailable?: (digest: string) => void;
     } = $props();
     const studio = useStudio();
+    let trialReview = $state<TrialReview>();
     const root = "/v1/improvements";
     const poll = "training.improvement";
     const statusUrl = (id: string) => root + "/" + id + "?explain=true";
@@ -146,15 +164,68 @@
     let trials = $state(3);
     let minimum = $state<number | undefined>();
     let ceiling = $state<number | undefined>();
+    let reduction = $state<number | undefined>();
     let problem = $state("");
     let loadError = $state("");
     let loading = $state(true);
     let reviewing = $state(false);
     let testing = $state(false);
+    let opening = $state(false);
+    let uncertain = $state("");
+    let starting = $state(false);
+    const archived = $derived(
+        !!run &&
+            !!option?.latest_run_id &&
+            option.latest_run_id !== run.plan.run_id,
+    );
+    const previous = $derived(
+        option?.runs?.filter((item) => item.run_id !== option?.latest_run_id) ??
+            [],
+    );
+
+    async function readRun(id: string) {
+        const result = await studio.api<Run>(statusUrl(id));
+        if (
+            result.plan.run_id !== id ||
+            result.plan.draft_digest !== draft.digest
+        )
+            throw new Error("The saved run does not match this draft.");
+        return result;
+    }
+
+    async function reopen(id: string) {
+        if (
+            !current() ||
+            opening ||
+            testing ||
+            reviewing ||
+            starting ||
+            preview ||
+            !id
+        )
+            return;
+        opening = true;
+        try {
+            const result = await readRun(id);
+            if (!current()) return;
+            if (uncertain === id && option) option.latest_run_id = id;
+            follow(result);
+        } catch {
+            if (current())
+                problem = uncertain
+                    ? "Could not confirm the submission. Check this run again before starting another job."
+                    : "Could not open that run. Try again.";
+        } finally {
+            opening = false;
+        }
+    }
 
     function follow(result: Run) {
         if (!current() || result.plan.draft_digest !== draft.digest) return;
+        studio.polls.stop(poll);
         run = result;
+        uncertain = "";
+        problem = "";
         preview = undefined;
         if (result.state !== "running") return;
         studio.polls.start(poll, {
@@ -163,9 +234,7 @@
             run: async (tick) => {
                 if (!current() || !tick.active) return null;
                 try {
-                    const next = await studio.api<Run>(
-                        statusUrl(result.plan.run_id),
-                    );
+                    const next = await readRun(result.plan.run_id);
                     if (!current() || !tick.active) return null;
                     run = next;
                     problem = "";
@@ -186,7 +255,10 @@
         loadError = "";
         try {
             const catalog = await studio.api<{ items: Option[] }>(
-                root + "?draft_id=" + encodeURIComponent(draft.id),
+                root +
+                    "?draft_id=" +
+                    encodeURIComponent(draft.id) +
+                    "&history=true",
             );
             const item = catalog.items?.find(
                 (i) => i.draft_digest === draft.digest,
@@ -197,9 +269,9 @@
             orderBalance = item.aws_preset?.order_balance === "v1";
             trials = item.aws_preset?.trials ?? Math.min(3, item.trial_limit);
             minimum = item.aws_preset?.min_accuracy_pct;
+            reduction = item.aws_preset?.min_latency_reduction_pct;
             ceiling = item.aws_preset?.max_p95_ms ?? undefined;
-            if (item.latest_run_id)
-                follow(await studio.api<Run>(statusUrl(item.latest_run_id)));
+            if (item.latest_run_id) follow(await readRun(item.latest_run_id));
         } catch {
             if (current())
                 loadError = option
@@ -228,11 +300,14 @@
             patience: option?.aws_preset?.patience ?? Math.min(3, trials),
             min_accuracy_pct: minimum ?? 0,
             max_p95_ms: ceiling ?? null,
+            ...(reduction == null
+                ? {}
+                : { min_latency_reduction_pct: reduction }),
         };
     }
 
     async function review() {
-        if (viewer || !current()) return;
+        if (viewer || !current() || opening || archived || uncertain) return;
         reviewing = true;
         try {
             const url =
@@ -250,19 +325,43 @@
         if (
             viewer ||
             !current() ||
+            starting ||
+            opening ||
+            archived ||
+            uncertain ||
             !preview ||
             preview.draft_digest !== draft.digest
         )
             return;
-        follow(
-            await studio.post<Run>(root + "?explain=true", {
+        const id = preview.run_id;
+        starting = true;
+        try {
+            const result = await studio.post<Run>(root + "?explain=true", {
                 request: request(),
-                approved_run_id: preview.run_id,
+                approved_run_id: id,
                 ...(preview.aws
                     ? { approved_hold_cents: preview.aws.hold_cents }
                     : {}),
-            }),
-        );
+            });
+            if (!current()) return;
+            if (
+                result.plan.run_id !== id ||
+                result.plan.draft_digest !== draft.digest
+            )
+                throw new Error("Unexpected run.");
+            if (option) option.latest_run_id = id;
+            follow(result);
+        } catch (error) {
+            if (!current()) return;
+            if (error instanceof ApiError && error.notAccepted) throw error;
+            // A lost response after a paid submission is never a reason to POST again.
+            preview = undefined;
+            run = undefined;
+            uncertain = id;
+        } finally {
+            starting = false;
+        }
+        if (uncertain === id) await reopen(id);
     }
 
     const valid = $derived(
@@ -273,6 +372,10 @@
                 (Number.isInteger(minimum) &&
                     minimum >= 0 &&
                     minimum <= 100)) &&
+            (reduction == null ||
+                (Number.isInteger(reduction) &&
+                    reduction >= 1 &&
+                    reduction <= 99)) &&
             (ceiling == null ||
                 (Number.isInteger(ceiling) &&
                     ceiling >= 1 &&
@@ -332,6 +435,50 @@
                 {option.aws_preset ? "AWS SageMaker" : "Local worker"}
             </Badge>
         </div>
+        {#if option.latest_run_id && previous.length && run && !preview}
+            <label class="flex min-w-0 flex-col gap-1 text-xs">
+                Run history
+                <select
+                    class="h-9 w-full max-w-full min-w-0 rounded-md border bg-background px-2"
+                    disabled={opening ||
+                        testing ||
+                        reviewing ||
+                        starting ||
+                        run.state === "running"}
+                    value={run.plan.run_id}
+                    onchange={(e) => {
+                        const choice = e.currentTarget.value;
+                        e.currentTarget.value = run?.plan.run_id ?? "";
+                        void reopen(choice);
+                    }}
+                >
+                    <option value={option.latest_run_id}>Latest run</option>
+                    {#each previous as item (item.run_id)}
+                        <option value={item.run_id}>
+                            {new Date(item.at).toLocaleString()} · {item.trials} trials
+                            · {item.min_accuracy_pct}% target · {short(
+                                item.run_id,
+                            )}
+                        </option>
+                    {/each}
+                </select>
+                {#if option.has_older_runs}Showing the 30 most recent runs for
+                    this revision.{/if}
+            </label>
+        {/if}
+        {#if uncertain}
+            <div class="space-y-2" role="status">
+                <p>Submission unconfirmed. Charges may continue.</p>
+                <ActionButton
+                    size="sm"
+                    variant="outline"
+                    disabled={opening}
+                    action={() => reopen(uncertain)}
+                >
+                    Check original run
+                </ActionButton>
+            </div>
+        {/if}
         {#if reviewed?.order_balance || option.aws_preset?.order_balance}
             <p class="text-xs text-muted-foreground">
                 Order balance · Stock − Reserved − Order. Training, scoring and
@@ -392,7 +539,14 @@
                 </p>
             {/if}
             <div aria-live="polite">
-                {#if run.status_issue === "aws_access_required"}
+                {#if run.status_issue === "aws_unconfirmed"}
+                    <strong>AWS has not confirmed this job</strong>
+                    <p class="mt-1 text-xs">
+                        Last update · {awsPhases[run.phase] ??
+                            labelStatus(run.phase)}. Studio will check the same
+                        job again. Charges may continue.
+                    </p>
+                {:else if run.status_issue === "aws_access_required"}
                     <strong>AWS updates paused</strong>
                     <p class="text-xs text-muted-foreground">
                         Last update · {awsPhases[run.phase] ??
@@ -511,12 +665,16 @@
                     <span class="break-all">{run.plan.aws.job_name}</span>
                 </p>
             {/if}
-            {#if (run.plan.min_accuracy_pct && !run.accuracy_gap) || run.plan.max_p95_ms}
+            {#if (run.plan.min_accuracy_pct && !run.accuracy_gap) || run.plan.max_p95_ms || run.plan.min_latency_reduction_pct}
                 <p class="text-xs text-muted-foreground">
                     Run limits{#if run.plan.min_accuracy_pct && !run.accuracy_gap}
                         · Accuracy ≥ {run.plan
                             .min_accuracy_pct}%{/if}{#if run.plan.max_p95_ms}
                         · p95 ≤ {run.plan.max_p95_ms} ms{/if}
+                    {#if run.plan.min_latency_reduction_pct}
+                        · On a tie, cut p95 and total time by ≥ {run.plan
+                            .min_latency_reduction_pct}%
+                    {/if}
                 </p>
             {/if}
             {#if run.history.length}
@@ -526,6 +684,9 @@
                             <Table.Head>Trial</Table.Head>
                             <Table.Head>Correct</Table.Head>
                             <Table.Head>p50 / p95</Table.Head>
+                            {#if run.plan.min_latency_reduction_pct}
+                                <Table.Head>Total ms</Table.Head>
+                            {/if}
                             <Table.Head>Result</Table.Head>
                         </Table.Row>
                     </Table.Header>
@@ -534,7 +695,48 @@
                             <Table.Row>
                                 <Table.Cell>{t.number || "Base"}</Table.Cell>
                                 <Table.Cell>
-                                    {t.score ? fraction(t.score) : "—"}
+                                    {#if t.score}
+                                        {@const pct =
+                                            (100 * t.score.correct) /
+                                            t.score.total}
+                                        {@const correct = fraction(t.score)}
+                                        {#snippet bar()}
+                                            {correct}
+                                            <span
+                                                class="mt-1 block h-1 w-full min-w-12 overflow-hidden rounded bg-muted"
+                                                aria-hidden="true"
+                                            >
+                                                <span
+                                                    class="block h-full rounded"
+                                                    class:bg-primary={!t.regressions}
+                                                    class:bg-destructive={!!t.regressions}
+                                                    style:width={pct + "%"}
+                                                ></span>
+                                            </span>
+                                        {/snippet}
+                                        {#if t.regressions}
+                                            <button
+                                                type="button"
+                                                class="w-full cursor-pointer rounded py-1 text-left text-primary underline underline-offset-2"
+                                                aria-label={"Inspect trial " +
+                                                    t.number +
+                                                    ", " +
+                                                    fraction(t.score) +
+                                                    " correct"}
+                                                onclick={() =>
+                                                    trialReview?.reveal(
+                                                        "search",
+                                                        t.number,
+                                                    )}
+                                            >
+                                                {@render bar()}
+                                            </button>
+                                        {:else}
+                                            {@render bar()}
+                                        {/if}
+                                    {:else}
+                                        —
+                                    {/if}
                                 </Table.Cell>
                                 <Table.Cell>
                                     {t.score
@@ -544,6 +746,13 @@
                                           " ms"
                                         : "—"}
                                 </Table.Cell>
+                                {#if run.plan.min_latency_reduction_pct}
+                                    <Table.Cell>
+                                        {t.score
+                                            ? t.score.elapsed_ms.toFixed(1)
+                                            : "—"}
+                                    </Table.Cell>
+                                {/if}
                                 <Table.Cell>
                                     {labels[t.decision]}{t.regressions
                                         ? " · " + t.regressions
@@ -559,8 +768,25 @@
                     Confirmation · {fraction(run.confirmation.baseline)} → {fraction(
                         run.confirmation.candidate,
                     )} correct
+                    {#if run.plan.min_latency_reduction_pct && run.confirmation.baseline.correct === run.confirmation.candidate.correct}
+                        · p95 {run.confirmation.baseline.p95_ms.toFixed(1)} → {run.confirmation.candidate.p95_ms.toFixed(
+                            1,
+                        )} ms · Total {run.confirmation.baseline.elapsed_ms.toFixed(
+                            1,
+                        )} → {run.confirmation.candidate.elapsed_ms.toFixed(1)} ms
+                    {/if}
                     {#if run.confirmation.regressions}
-                        · {run.confirmation.regressions} lost{/if}
+                        {@const challenger = run.confirmation.challenger}
+                        ·
+                        <button
+                            type="button"
+                            class="cursor-pointer text-primary underline underline-offset-2"
+                            aria-label="Inspect confirmation losses"
+                            onclick={() =>
+                                trialReview?.reveal("confirmation", challenger)}
+                        >
+                            {run.confirmation.regressions} lost
+                        </button>{/if}
                 </p>
                 {#if run.confirmation.required}
                     {@const score = run.confirmation.required}
@@ -572,7 +798,10 @@
                     </p>
                 {/if}
             {/if}
-            {#if run.state === "recommended" && run.artifact_sha256 && !run.plan.aws && run.plan.method !== "reward"}
+            {#key run.plan.run_id}
+                <TrialReview {run} bind:this={trialReview} />
+            {/key}
+            {#if !archived && !opening && run.state === "recommended" && run.artifact_sha256 && !run.plan.aws && run.plan.method !== "reward"}
                 {#key run.plan.run_id}
                     <FinalTestPanel
                         runId={run.plan.run_id}
@@ -613,11 +842,16 @@
             </details>
         {/if}
         {#if problem}<p role="alert" class="text-destructive">{problem}</p>{/if}
-        {#if viewer}
+        {#if archived}
+            <p class="text-xs text-muted-foreground">
+                Viewing a previous run. Return to the latest run to review new
+                trials.
+            </p>
+        {:else if viewer}
             <p class="text-xs text-muted-foreground">
                 Ask a workspace operator to start trials.
             </p>
-        {:else if run?.state !== "running" && !(run?.plan.aws && option.aws_preset)}
+        {:else if !opening && !uncertain && run?.state !== "running" && !(run?.plan.aws && option.aws_preset)}
             {#if preview}
                 {#if preview.aws}
                     <p class="font-medium">
@@ -663,18 +897,24 @@
                         )}/{preview.confirmation_count} in confirmation){/if}
                     {#if preview.max_p95_ms}
                         · p95 ≤ {preview.max_p95_ms} ms{/if}
+                    {#if preview.min_latency_reduction_pct}
+                        · On a tie, cut p95 and total time by ≥ {preview.min_latency_reduction_pct}%
+                        with no lost cases
+                    {/if}
                 </p>
                 <div class="flex items-center gap-2">
                     <ActionButton
                         size="sm"
                         action={start}
-                        disabled={preview.run_id === run?.plan.run_id}
+                        disabled={starting ||
+                            preview.run_id === run?.plan.run_id}
                     >
                         {preview.aws ? "Start paid AWS trials" : "Start trials"}
                     </ActionButton>
                     <Button
                         variant="outline"
                         size="sm"
+                        disabled={starting}
                         onclick={() => (preview = undefined)}
                     >
                         {preview.aws ? "Back" : "Edit limits"}
@@ -746,6 +986,18 @@
                                 max={3600000}
                                 placeholder="Optional"
                                 bind:value={ceiling}
+                                disabled={reviewing}
+                            />
+                        </label>
+                        <label class="flex flex-col gap-1 text-xs">
+                            Time reduction on a tie (%)
+                            <input
+                                type="number"
+                                class="h-8 w-28 rounded-md border bg-background px-2"
+                                min={1}
+                                max={99}
+                                placeholder="Optional"
+                                bind:value={reduction}
                                 disabled={reviewing}
                             />
                         </label>

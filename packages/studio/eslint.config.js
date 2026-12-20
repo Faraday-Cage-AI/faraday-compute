@@ -95,6 +95,7 @@ export default defineConfig(
     {
         // Tests, end-to-end checks and tool configuration run outside the browser app.
         files: [
+            "scripts/prepare-media.mjs",
             "e2e/**",
             "*.config.{js,ts}",
             "src/**/*.{test,spec}.{js,ts}",

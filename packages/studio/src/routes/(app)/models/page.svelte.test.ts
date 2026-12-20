@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import FormHost from "#lib/components/studio/form-host.svelte";
 import {
@@ -77,6 +77,22 @@ async function show({ items = [], route, setup, details }: Options = {}) {
 
 const rowButtons = (name: RegExp) =>
     page.getByRole("button", { name }).elements().length;
+
+it("distinguishes same-name checkpoints and their actions by creation time", async () => {
+    const items = ["a", "b"].map((id, i) => ({
+        ...trainedModel(id),
+        name: "harbor-sft",
+        created_at: `2026-12-13T0${i}:00:00Z`,
+    }));
+    const h = await show({ items });
+    const names = page.getByRole("button", { name: /^harbor-sft/ });
+    await expect.element(names).toHaveLength(2);
+    const labels = names.elements().map((el) => el.textContent?.trim());
+    expect(labels[0]).not.toBe(labels[1]);
+    expect(labels.join(" ")).not.toContain("aaaaaa");
+    await names.nth(1).click();
+    expect(h.studio.detail?.key).toBe("trained-model:" + items[1].id);
+});
 
 it("shows the empty inventory with the search box and the way to training", async () => {
     await show();
@@ -212,7 +228,11 @@ it("says when no model matches the search", async () => {
         .element(page.getByRole("heading", { name: "No matching models" }))
         .toBeVisible();
     await expect
-        .element(page.getByText("Search by name, base model or run ID."))
+        .element(
+            page.getByText(
+                "Try a different name, dataset, run ID or weight hash.",
+            ),
+        )
         .toBeVisible();
 });
 
@@ -836,3 +856,153 @@ for (const [failSecond, mixed] of [
         }
     });
 }
+
+it("combines checkpoint filters with search and resets without starting a session", async () => {
+    const filters = {
+        base_model: "tiny",
+        kind: "causal-lm",
+        evaluation: "passed",
+        method: "sft",
+    };
+    const h = await show({
+        items: [trainedModel()],
+        route: (url) => {
+            if (!url.includes("evaluation=passed")) return;
+            return new Response(
+                JSON.stringify({ ...inventoryPage([], queryOf(url)), filters }),
+                { headers: { "Content-Type": "application/json" } },
+            );
+        },
+    });
+    await expect
+        .element(page.getByRole("button", { name: "owned-a", exact: true }))
+        .toBeVisible();
+    await page.getByRole("button", { name: "Filters", exact: true }).click();
+    await page.getByRole("combobox", { name: "Base model" }).fill("tiny");
+    await page
+        .getByRole("combobox", { name: "Model type" })
+        .selectOptions("causal-lm");
+    await page
+        .getByRole("combobox", { name: "Training method" })
+        .selectOptions("sft");
+    await page
+        .getByRole("combobox", { name: "Evaluation result" })
+        .selectOptions("passed");
+    await page
+        .getByRole("searchbox", { name: "Find a model" })
+        .fill("acme + q");
+    await runTimer(h.timers, modelSearchDelay);
+    await expect
+        .element(page.getByRole("heading", { name: "No matching models" }))
+        .toBeVisible();
+    const q = new URL(h.calls.at(-1)!.path, "https://studio.test").searchParams;
+    expect(Object.fromEntries(q)).toEqual({
+        ...filters,
+        query: "acme + q",
+        limit: "50",
+    });
+    await page.getByRole("button", { name: "Filters (4)" }).click();
+    await page
+        .getByRole("button", { name: "Clear search and filters" })
+        .click();
+    await runTimer(h.timers, modelSearchDelay);
+    await expect
+        .element(page.getByRole("button", { name: "owned-a", exact: true }))
+        .toBeVisible();
+    expect(h.calls.at(-1)?.path).toBe("/v1/trained-models?limit=50&query=");
+    expect(writesOf(h.calls)).toEqual([]);
+});
+
+it("retains the archive rate across pages and resets it for a new workspace", async () => {
+    const saved = (id: string) => ({
+        ...trainedModel(id),
+        storage: { project: "project", archive_bytes: 2 ** 30 },
+    });
+    const more = deferred<Response>();
+    const h = await show({
+        route: (url) => {
+            if (!url.startsWith("/v1/trained-models?")) return undefined;
+            return url.includes("before=80")
+                ? more.wait()
+                : response(200, inventoryPage([saved("a")], "", 80));
+        },
+    });
+    await page.getByText("Archive storage").click();
+    const rate = page.getByLabelText("USD per GiB-month");
+    await rate.fill("0.025");
+    await expect.element(page.getByText("$0.025 per month")).toBeVisible();
+    await page.getByRole("button", { name: "Load more" }).click();
+    await expect.poll(() => more.requested).toBe(true);
+    more.resolve(response(200, inventoryPage([saved("b")])));
+    await expect.element(page.getByText("2 GiB · 2 of 2 shown")).toBeVisible();
+    await expect.element(rate).toHaveValue("0.025");
+    await expect.element(page.getByText("$0.05 per month")).toBeVisible();
+    h.studio.epoch++;
+    await expect.element(rate).toHaveValue("");
+    expect(writesOf(h.calls)).toEqual([]);
+});
+
+it("keeps visible checkpoint columns in this workspace and only shows verified archive fields", async () => {
+    await page.viewport(1280, 800);
+    const saved = {
+        ...trainedModel("a"),
+        storage: { project: "release-checks", archive_bytes: 2 ** 30 },
+        created_at: "2026-11-23T14:00:00Z",
+    };
+    const hidden = {
+        ...trainedModel("b"),
+        storage: { project: "withdrawn-project", archive_bytes: 2 ** 31 },
+        access: { allowed: false },
+    };
+    const h = await show({ items: [saved, hidden] });
+    await expect
+        .element(page.getByRole("button", { name: "owned-a", exact: true }))
+        .toBeVisible();
+    const header = (name: string) =>
+        page.getByRole("columnheader", { name, exact: true });
+    const menu = page.getByRole("button", { name: "Choose model columns" });
+    await expect.element(header("Method")).toBeVisible();
+    await expect.element(header("Project")).not.toBeInTheDocument();
+    const reads = h.calls.length;
+    await menu.click();
+    for (const name of [
+        "Method",
+        "Run ID",
+        "Project",
+        "Archive size",
+        "Created",
+        "Base model",
+        "Training steps",
+    ]) {
+        await page.getByRole("menuitemcheckbox", { name, exact: true }).click();
+    }
+    await userEvent.keyboard("{Escape}");
+    await expect.element(header("Project")).toBeVisible();
+    await expect.element(header("Method")).not.toBeInTheDocument();
+    const row = page.getByRole("row").filter({ hasText: "owned-a" });
+    await expect.element(row).toHaveTextContent("release-checks");
+    await expect.element(row).toHaveTextContent("1 GiB");
+    await expect.element(row).toHaveTextContent(saved.id);
+    await expect.element(row).toHaveTextContent("80");
+    const denied = page.getByRole("row").filter({ hasText: "owned-b" });
+    await expect.element(denied).not.toHaveTextContent("withdrawn-project");
+    await expect.element(denied).not.toHaveTextContent("2 GiB");
+    const prefs = h.storage;
+    h.studio.modelInventory.error = "Refresh failed";
+    await expect.element(row).not.toHaveTextContent("release-checks");
+    await expect.element(row).not.toHaveTextContent("1 GiB");
+    h.studio.modelInventory.error = "";
+    await expect.element(row).toHaveTextContent("release-checks");
+    expect(prefs.size).toBe(1);
+    expect([...prefs.values()][0]).not.toMatch(/release-checks|owned|aaaaaaaa/);
+    h.studio.workspaceId = "ws-0000000000000001";
+    await expect.element(header("Project")).not.toBeInTheDocument();
+    await expect.element(header("Method")).toBeVisible();
+    h.studio.workspaceId = "home";
+    await expect.element(header("Project")).toBeVisible();
+    await menu.click();
+    await page.getByRole("menuitem", { name: "Reset columns" }).click();
+    await expect.element(header("Project")).not.toBeInTheDocument();
+    await expect.element(header("Method")).toBeVisible();
+    expect(h.calls).toHaveLength(reads);
+});

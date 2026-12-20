@@ -93,8 +93,41 @@ def benchmark():
         return archive.read("benchmark.html")
 
 
+# Same-origin, versioned readers only. Stay below the Lambda response limit
+# after base64 encoding. Do not broaden the page policy to allow WebAssembly.
+MEDIA = {
+    "index.js": "text/javascript",
+    "ocr-worker.js": "text/javascript",
+    "speech-worker.js": "text/javascript",
+    "wasm/whisper-node.js": "text/javascript",
+    "pdf.worker.mjs": "text/javascript",
+    "tesseract-core-lstm.wasm.js": "text/javascript",
+    "eng.traineddata.gz": "application/gzip",
+    "model.json": JSON,
+    "runtime.bin": "application/octet-stream",
+    **{f"speech-{n}.bin": "application/octet-stream" for n in range(11)},
+}
+
+
 def static(path):
     name = path.removeprefix("/studio/")
+    if name.startswith("media/v1/"):
+        reader = name.removeprefix("media/v1/")
+        file = STATIC / name
+        if (
+            reader not in MEDIA
+            or not file.is_file()
+            or STATIC not in file.resolve().parents
+            or file.stat().st_size > 4 * 1024 * 1024
+        ):
+            return error(404)
+        result = response(200, file.read_bytes(), MEDIA[reader])
+        if reader in ("ocr-worker.js", "speech-worker.js"):
+            result["headers"]["content-security-policy"] = (
+                "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; "
+                "connect-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'"
+            )
+        return result
     if not (name.startswith("_app/") or name in ("faraday-logo.svg", "faraday-coil.svg")):
         return None
     file = STATIC / name
@@ -191,6 +224,7 @@ def roster(probe=None, windows=1, idle=0):
         providers=resources,
         training=rows,
         routes=routing.routes(resources, windows, idle),
+        warm_comparison=routing.warm_comparison(),
         launch_enabled=False,
         synthetic_only=True,
     )
@@ -326,7 +360,12 @@ def authorized(path, method, actor, headers, event, body):
         return response(
             200,
             views.cloud(
-                actor, state["providers"], state["training"], state["routes"], jobs("list_jobs", {})
+                actor,
+                state["providers"],
+                state["training"],
+                state["routes"],
+                jobs("list_jobs", {}),
+                state.get("warm_comparison"),
             ),
             HTML,
         )

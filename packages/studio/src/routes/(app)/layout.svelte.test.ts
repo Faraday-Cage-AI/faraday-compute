@@ -70,7 +70,12 @@ it("groups the sidebar navigation in the original order", async () => {
         "Environments",
         "Evaluations",
     ]);
-    expect(names("Workspace settings")).toEqual(["Reviews", "Deployment"]);
+    expect(names("Workspace settings")).toEqual([
+        "Reviews",
+        "Budgets",
+        "Billing",
+        "Deployment",
+    ]);
     expect(names("Resources")).toEqual(["Developer tools"]);
     await expect.element(screen.getByText("Data & evaluation")).toBeVisible();
 });
@@ -377,4 +382,83 @@ it("opens and closes the phone navigation from the header", async () => {
     navigated();
     await expect.element(sheet).not.toBeInTheDocument();
     await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+});
+
+function pagedHarness() {
+    const h = createHarness();
+    const inventory = "d".repeat(64);
+    const workspace = {
+        tenant: "synthetic",
+        inventory,
+        total: 3,
+        errors: [],
+        artifacts: [{ kind: "datasets", id: "first" }],
+        offset: 0,
+        next_offset: 1,
+        truncated: true,
+    };
+    const second = {
+        ...workspace,
+        offset: 1,
+        next_offset: null,
+        truncated: false,
+        errors: [{ kind: "snapshots", id: "failed" }],
+        artifacts: [{ kind: "snapshots", id: "next" }],
+    };
+    const reply = deferred<Response>();
+    h.route = async (path) =>
+        path === "/v1/data/workspace"
+            ? h.response(200, { ...workspace })
+            : path === "/v1/data/workspace?offset=1&inventory=" + inventory
+              ? reply.wait()
+              : h.normal(path);
+    return { h, second, reply };
+}
+
+it("appends verified pages once and reports failures from later pages", async () => {
+    const { h, reply, second } = pagedHarness();
+    const screen = await renderLayout(h);
+    await screen.getByRole("button", { name: "Load more data" }).click();
+    await expect
+        .element(screen.getByRole("button", { name: "Loading…" }))
+        .toBeDisabled();
+    reply.resolve(h.response(200, second));
+    await expect
+        .element(screen.getByText(/failed integrity checks/))
+        .toBeVisible();
+    expect(h.studio.workspace?.artifacts?.map((row) => row.id)).toEqual([
+        "first",
+        "next",
+    ]);
+    await expect
+        .element(screen.getByRole("button", { name: "Load more data" }))
+        .not.toBeInTheDocument();
+});
+
+it("keeps saved data intact when a page no longer matches the workspace", async () => {
+    const { h, reply, second } = pagedHarness();
+    const screen = await renderLayout(h);
+    await screen.getByRole("button", { name: "Load more data" }).click();
+    reply.resolve(h.response(200, { ...second, inventory: "a".repeat(64) }));
+    await expect
+        .element(screen.getByText(/Couldn't load more data/))
+        .toBeVisible();
+    expect(h.studio.workspace?.artifacts?.length).toBe(1);
+    await screen.getByRole("button", { name: "Refresh data" }).click();
+    await expect
+        .element(screen.getByRole("button", { name: "Load more data" }))
+        .toBeEnabled();
+});
+
+it("discards pages that arrive after refreshing the workspace", async () => {
+    const { h, reply, second } = pagedHarness();
+    const screen = await renderLayout(h);
+    await screen.getByRole("button", { name: "Load more data" }).click();
+    h.route = async (path) => h.normal(path);
+    await h.studio.refresh();
+    reply.resolve(h.response(200, second));
+    await expect
+        .element(screen.getByRole("button", { name: "Loading…" }))
+        .not.toBeInTheDocument();
+    expect(h.studio.workspace?.artifacts).toEqual([]);
 });

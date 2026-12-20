@@ -135,7 +135,8 @@ def test_rule_or_synthetic_reward_cannot_be_labeled_human_rlhf(output):
 
 
 def test_training_contract_is_checked_before_loading_weights(output):
-    from faraday_compute.training import train
+    from faraday_compute.compute_policy import CLOUD_REQUIRED, cloud_only
+    from faraday_compute.training import train, verify_training_inputs
 
     _, binding, _ = output
     spec = {
@@ -148,6 +149,10 @@ def test_training_contract_is_checked_before_loading_weights(output):
     config = {**spec, "artifact_binding": binding.model_dump(), "output_path": "unused"}
     config["max_steps"] += 1
     with pytest.raises(ValueError, match="authorized artifact binding"):
+        verify_training_inputs(config)
+    with pytest.raises(
+        ValueError, match=CLOUD_REQUIRED if cloud_only() else "authorized artifact binding"
+    ):
         train(config)
 
 

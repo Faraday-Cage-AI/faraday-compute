@@ -1,28 +1,49 @@
 """Saved model inventory and one-shot, warm-first serving quotes."""
 
 from decimal import Decimal
+from typing import Literal
 from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
 from pydantic import Field, StrictBool, TypeAdapter
 
+from ..checkpoint_comparison import BaseCheck, Comparison
 from ..learning_models import Contract, Digest
-from ..managed_models import ServeSavedModel
+from ..managed_models import EvaluateSavedModel, ServeSavedModel
+from ..model_inventory import ModelFilters
 from ..source_data import encode, sha
 from ..training_metrics import MetricsSnapshot
-from .operator import Problem, dollars, fields, money
+from .operator import Problem, dollars, fields, host_limit, money
 from .training import Run, evaluation_fields, status
 
 SESSION = (
     "session_id session_phase model available state expires_at idle_seconds idle_expires_at "
     "instance hourly_usd startup_ms requests_remaining budget_requests_remaining "
-    "request_hold_usd max_output_tokens max_concurrency max_batch_size in_flight ready_at l4_only"
+    "funded_requests funding_limit "
+    "request_hold_usd max_output_tokens max_concurrency max_batch_size in_flight "
+    "ready_at l4_only evaluation_only"
 )
 
 
-class Inventory(Contract):
+class Inventory(ModelFilters):
+    query: str = Field("", max_length=120)
     before: int | None = Field(None, strict=True, ge=1, le=2**63 - 1)
     limit: int = Field(20, strict=True, ge=1, le=50)
+
+
+class Compare(Contract):
+    baseline: UUID
+    candidate: UUID
+    latest: StrictBool = False
+
+
+class Base(Run):
+    latest: StrictBool = False
+
+
+class Recheck(Run):
+    target: Literal["base", "checkpoint"]
+    serving_seconds: int = Field(900, ge=1, le=86400, strict=True)
 
 
 class Serving(Run):
@@ -37,11 +58,20 @@ def model_info(info):
     return {
         **fields(
             info,
-            "id name created_at updated_at phase base_model method kind "
+            "id name created_at updated_at phase base_model base_sha256 method kind "
             "artifact_sha256 model_sha256 original_startup_ms serving_session "
-            "serving_from files_verified_now",
+            "serving_from weights_from files_verified_now",
         ),
         "access": fields(info["access"], "allowed state"),
+        **(
+            {
+                "storage": fields(
+                    info["storage"], "project archive_bytes usd_per_gib_month estimated_monthly_usd"
+                )
+            }
+            if info["access"].get("allowed") is True and info.get("storage")
+            else {}
+        ),
         "source": fields(info["source"], "id kind name evidence_kind"),
         "training": fields(info["training"], "steps training_loss learning_kind"),
         "evaluation": evaluation_fields(info.get("evaluation") or {}),
@@ -50,12 +80,21 @@ def model_info(info):
 
 
 async def list_models(op, args):
-    """List trained models and serving capacity. Page with before=next_cursor. No GPU start."""
-    result = await op.request("trained-models?" + urlencode(args.model_dump(exclude_none=True)))
+    """Find saved weights by run, name, dataset or digest. Combine exact filters across pages.
+    Keep the same filters with before=next_cursor. A passed evaluation does not imply current
+    access or a live session. Storage covers recorded serving archives only. No GPU start.
+    """
+    options = args.model_dump(exclude_none=True)
+    if not args.query:
+        options.pop("query")
+    result = await op.request("trained-models?" + urlencode(options))
+    wanted = args.model_dump(include=set(ModelFilters.model_fields), exclude_none=True)
+    if result.get("filters", {}) != wanted or result.get("query", "") != args.query:
+        raise Problem("The compute target did not confirm these filters. Refresh the operator.")
     return {
         "items": [model_info(m) for m in result["items"]],
         "integrity_errors": len(result["errors"]),
-        **fields(result, "next_cursor checked_at"),
+        **fields(result, "next_cursor checked_at query filters"),
     }
 
 
@@ -65,6 +104,115 @@ async def model_status(op, args):
     if UUID(result["id"]) != args.run_id:
         raise Problem("Model ID mismatch. Check the workspace.")
     return model_info(result)
+
+
+async def compare_models(op, args):
+    """Compare two saved training run IDs without new compute. Set latest to include rechecks.
+    Only report changes when difference is present. Costs estimate timed evaluation only.
+    """
+    if args.baseline == args.candidate:
+        raise Problem("Choose two different saved models.")
+    response = Comparison.model_validate(
+        await op.request(
+            f"trained-models/{args.baseline}/compare/{args.candidate}?latest={str(args.latest).lower()}"
+        )
+    )
+    if (
+        response.baseline.run_id != args.baseline.hex
+        or response.candidate.run_id != args.candidate.hex
+        or response.latest != args.latest
+    ):
+        raise Problem("Saved model comparison mismatch. Check the workspace.")
+    return response.model_dump(mode="json")
+
+
+async def compare_base(op, args):
+    """Read the latest untuned base check against this saved model without spending.
+    Use latest for the newest graded checkpoint recheck. A missing comparison needs a
+    separately approved evaluation. Never claim improvement without a difference.
+    """
+    reply = BaseCheck.model_validate(
+        await op.request(
+            f"trained-models/{args.run_id}/compare/base?latest={str(args.latest).lower()}"
+        )
+    )
+    if reply.run_id != args.run_id.hex or reply.latest != args.latest:
+        raise Problem("The base comparison belongs to another model or evaluation.")
+    return reply.model_dump(mode="json")
+
+
+async def _recheck_plan(op, args):
+    params = urlencode(args.model_dump(exclude={"run_id"}))
+    quote = await op.request(f"managed-runs/{args.run_id}/recheck?{params}")
+    if (
+        UUID(quote["run_id"]) != args.run_id
+        or quote["target"] != args.target
+        or quote["serving_requests"] != 0
+        or quote["serving_seconds"] != args.serving_seconds
+    ):
+        raise Problem("The quote does not match the evaluation request.")
+    digest = TypeAdapter(Digest)
+    hold = money(quote["max_serving_usd"])
+    if hold <= 0:
+        raise Problem("No compute hold was provided for this evaluation.")
+    return {
+        "action": "evaluate_only",
+        "training_run_id": str(args.run_id),
+        **{
+            k: digest.validate_python(quote[k])
+            for k in (
+                "base_sha256",
+                "checkpoint_sha256",
+                "artifact_sha256",
+                "test_sha256",
+                "quote_sha256",
+            )
+        },
+        **fields(
+            quote,
+            "target serving_seconds serving_requests metric max_samples "
+            "cleanup_seconds instance_type hourly_usd gpu_rates",
+        ),
+        "total_hold_usd": dollars(hold),
+    }
+
+
+async def quote_recheck(op, args):
+    """Quote one private, automatic-stop evaluation of a checkpoint or its original base.
+    No training, inference traffic, reservation or new compute. Show the exact hold.
+    """
+    return _preview(op, "recheck", args, await _recheck_plan(op, args))
+
+
+async def start_recheck(op, args):
+    """May spend money. Require approval of the exact quote_recheck and total USD hold.
+    Check training_status with this run ID, then compare_base with the training run ID.
+    """
+    options = op.approve("recheck", args)["args"]
+    current = await _recheck_plan(op, options)
+    proof = sha(
+        encode([op.workspace, op.tenant, op.target, {**current, "run_id": str(args.run_id)}])
+    )
+    if proof != args.approval_digest:
+        raise Problem("The evaluation changed. Review a new quote.")
+    body = EvaluateSavedModel(
+        id=args.run_id,
+        target=options.target,
+        quote_sha256=current["quote_sha256"],
+        serving_seconds=options.serving_seconds,
+        max_serving_usd=Decimal(current["total_hold_usd"]),
+    )
+    result = await op.request(
+        f"managed-runs/{options.run_id}/recheck", body.model_dump(mode="json")
+    )
+    if (
+        UUID(result["id"]) != args.run_id
+        or UUID(result["serving_from"]) != options.run_id
+        or result.get("evaluation_only") != options.target
+        or result["request"]["serving_requests"]
+    ):
+        raise Problem("Evaluation response mismatch. Inspect the run before starting another.")
+    return status(result)
 
 
 async def training_metrics(op, args):
@@ -127,15 +275,29 @@ async def serving_plan(op, args):
 async def quote_serving(op, args):
     """Prefer reuse of a warm model. Use the original training run ID. Only start needs approval.
     No compute is reserved. Review the idle limit, optional ready_at (Unix seconds), and holds.
+    A start over the host limit returns an inspection without an approval digest.
     """
     plan = await serving_plan(op, args)
     if plan["action"] != "start":
         return plan
+    return _preview(op, "serving", args, plan)
+
+
+def _preview(op, kind, args, plan):
+    limit = host_limit(op.max_hold, plan["total_hold_usd"])
+    if limit["status"] != "within_limit":
+        return {
+            **plan,
+            "host_limit": limit,
+            "inspect_only": True,
+            "next_action": "review_host_limit",
+            "run_id": None,
+        }
     identifier = uuid4()
     plan["run_id"] = str(identifier)
     plan["approval_digest"] = sha(encode([op.workspace, op.tenant, op.target, plan]))
-    op.remember("serving", {"args": args, **plan}, identifier)
-    return plan
+    op.remember(kind, {"args": args, **plan}, identifier)
+    return {**plan, "host_limit": limit}
 
 
 async def start_serving(op, args):

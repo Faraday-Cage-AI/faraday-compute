@@ -1,18 +1,21 @@
 """Prepare the compact Studio recipe. Admit only the exact expanded operator request."""
 
 import re
-from typing import ClassVar
+from decimal import Decimal
+from typing import Annotated, ClassVar, Literal
+from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
-from pydantic import Field, StrictBool
+from pydantic import Field, StrictBool, TypeAdapter
 
 from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..evaluator import valid_failure_counts
 from ..learning_models import Contract, Digest
 from ..managed_models import ManagedRunCreate, ManagedRunOptions
+from ..managed_recovery import CheckedStep, StepChoice, StepPage
 from ..source_data import encode, sha
 from ..trace_redaction import redact
-from .operator import Problem, dollars, fields, money
+from .operator import OperatorConflict, Problem, dollars, fields, host_limit, money
 
 
 class Compute(Contract):
@@ -25,6 +28,10 @@ class Compute(Contract):
 
 class Training(ManagedRunOptions):
     id: ClassVar[None] = None  # The bridge assigns a fresh idempotency key for each quote.
+    inspect_only: StrictBool = False
+    compare_to: UUID | None = Field(
+        default=None, description="Earlier managed run to compare settings with."
+    )
     instance_type: str | None = Field(
         default=None, description="Choose only from instance_choices. Omit for automatic placement."
     )
@@ -32,6 +39,139 @@ class Training(ManagedRunOptions):
 
 class Run(Contract):
     run_id: UUID
+
+
+class RunStatus(Run):
+    compare_to: UUID | None = None
+    include_steps: StrictBool = False
+    include_step_storage: StrictBool = False
+    before_step: int | None = Field(default=None, strict=True, ge=1, le=10000)
+    verify_step: StepChoice | None = None
+
+
+Stage = Literal["data", "training", "evaluation", "deployment", "budget"]
+Amount = Annotated[str, Field(pattern=r"^[0-9]{1,16}\.[0-9]{6}$")]
+
+
+class Limits(Contract):
+    training: Amount
+    evaluation_and_serving: Amount
+    requests: Amount
+    combined: Amount
+    archive: Amount | None = None
+
+
+class Workflow(Contract):
+    version_sha256: Digest
+    stages: dict[Stage, Digest]
+    profile_sha256: Digest
+    model_sha256: Digest
+    training_file_sha256: Digest
+    test_file_sha256: Digest | None
+    harness_sha256: Digest | None
+    engine: Literal["text", "harbor", "reward"]
+    raw_order_check: StrictBool
+    metric: Literal["exact_match", "json_match", "contains"] | None
+    minimum: float | None = Field(ge=0, le=1)
+    limits_usd: Limits
+    serving_requests: int = Field(ge=0, le=10000)
+
+
+class Blocker(Contract):
+    reason: Literal["active_runs", "compute", "requests", "workspace", "project"]
+    available_usd: Amount | None = None
+    required_usd: Amount | None = None
+
+
+class RunSlotBlock(Contract):
+    reason: Literal["active_runs"]
+
+
+class BudgetBlock(Contract):
+    reason: Literal["compute", "requests", "workspace", "project"]
+    available_usd: Amount
+    required_usd: Amount
+    over_limit_usd: Amount
+    shortfall_usd: Amount
+
+
+launch_checks = TypeAdapter(
+    Annotated[list[RunSlotBlock | BudgetBlock], Field(min_length=1, max_length=5)]
+)
+
+
+def review_blocks(preview, inspect_only):
+    """Accept first-failure responses from older operators. Never approve a blocked plan."""
+    if "launch_blocked" not in preview and "launch_blockers" not in preview:
+        return
+    if not inspect_only:
+        raise Problem("Training is unavailable. Check capacity and budgets in Studio.")
+    first = Blocker.model_validate(preview.get("launch_blocked")).model_dump(exclude_none=True)
+    preview["launch_blocked"] = first
+    if "launch_blockers" not in preview:
+        return
+    checks = launch_checks.validate_python(preview["launch_blockers"])
+    if checks[0].model_dump(include=set(Blocker.model_fields)) != first or len(
+        {block.reason for block in checks}
+    ) != len(checks):
+        raise Problem("Inconsistent training limits. Refresh the preview.")
+    for block in checks:
+        if isinstance(block, BudgetBlock):
+            available = Decimal(block.available_usd)
+            excess = Decimal(block.over_limit_usd)
+            gap = Decimal(block.required_usd) - available + excess
+            if (available and excess) or gap <= 0 or gap != Decimal(block.shortfall_usd):
+                raise Problem("Inconsistent budget check. Refresh the preview.")
+    preview["launch_blockers"] = [block.model_dump() for block in checks]
+
+
+class SavedModel(Contract):
+    action: Literal["saved", "start", "wait", "reuse"]
+    run_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    artifact_sha256: Digest
+    compute_hold_usd: Amount
+    session_id: str | None = Field(None, pattern=r"^[a-f0-9]{32}$")
+    serving_seconds: int | None = Field(None, strict=True, ge=1, le=86400)
+    serving_requests: int | None = Field(None, strict=True, ge=1, le=9999)
+
+
+def reviewed_match(data, run):
+    match = SavedModel.model_validate(data)
+    session = match.action in {"wait", "reuse"}
+    start = match.action == "start"
+    if (
+        match.run_id == run.id.hex
+        or (match.action == "saved") != (run.serving_requests == 0)
+        or (match.session_id is not None) != session
+        or (money(match.compute_hold_usd) > 0) != start
+        or match.serving_seconds != (run.serving_seconds if start else None)
+        or match.serving_requests != (run.serving_requests if start else None)
+    ):
+        raise Problem("The saved model suggestion does not match this review.")
+    return match.model_dump(exclude_none=True)
+
+
+class Changes(Contract):
+    run_id: UUID
+    version_sha256: Digest
+    profile_changed: StrictBool
+    changed: list[Stage] = Field(max_length=5)
+
+
+def workflow_fields(record, compare_to=None):
+    if "workflow" not in record and not compare_to:
+        return {}
+    plan = Workflow.model_validate(record["workflow"])
+    action = record["next_action"]
+    if not re.fullmatch("[a-z_]{1,40}", action):
+        raise Problem("Unexpected workflow action.")
+    result = {"workflow": plan.model_dump(exclude_unset=True), "next_action": action}
+    if compare_to:
+        changes = Changes.model_validate(record.get("workflow_changes"))
+        if changes.run_id != UUID(str(compare_to)):
+            raise Problem("The workflow comparison refers to a different run.")
+        result["workflow_changes"] = {**changes.model_dump(), "run_id": changes.run_id.hex}
+    return result
 
 
 async def training_catalog(op, args):
@@ -62,8 +202,10 @@ async def training_catalog(op, args):
         **fields(
             catalog,
             "available reason profile execution project synthetic_only customer_sft_only "
-            "customer_uploads training_options reward_models time_limits compute_allowance "
-            "inference_allowance short_answers auto_recipe session_defaults idle_limit_seconds "
+            "customer_preferences customer_uploads training_options reward_models "
+            "time_limits compute_allowance "
+            "compute_holds inference_allowance short_answers auto_recipe session_defaults "
+            "idle_limit_seconds "
             "save_after_evaluation local_lora local_dataset_lora",
         ),
         "models": [fields(m, "name sha256 kind methods repository") for m in catalog["models"]],
@@ -84,13 +226,44 @@ async def prepare(op, options):
     pin = options.get("instance_type")
     if pin and pin not in catalog["instance_choices"]:
         raise Problem("Choose an advertised instance type from training_catalog or omit it.")
-    preview = await op.request("managed-runs/prepare", options)
+    try:
+        body = options.copy()
+        compare_to = body.pop("compare_to", None)
+        query = {"compare_to": str(UUID(compare_to))} if compare_to else {}
+        if body.pop("inspect_only", False):
+            query["include_blocked"] = "true"
+        suffix = "?" + urlencode(query) if query else ""
+        preview = await op.request("managed-runs/prepare" + suffix, body)
+    except OperatorConflict as exc:
+        # A conflict can also mean capacity or permissions. Only report the catalog fact.
+        allowance = catalog.get("compute_allowance")
+        if not isinstance(allowance, dict) or allowance.get("available_usd") is None:
+            raise
+        available = dollars(money(allowance["available_usd"]))
+        raise OperatorConflict(
+            f"{exc} Available compute allowance at preview: USD {available}. "
+            "No reservation was made. Use inspect_only to review all limits before retrying."
+        ) from exc
+    if "profile_sha256" in preview and preview["profile_sha256"] != catalog.get("compute", {}).get(
+        "profile_sha256"
+    ):
+        raise Problem("Compute settings changed. Check training_catalog and request a new quote.")
+    review_blocks(preview, options.get("inspect_only", False))
     request = preview["request"]
     # Operators predating instance selection omit this field entirely.
     run = ManagedRunCreate.model_validate(
         {k: v for k, v in request.items() if k != "instance_type"}
     )
     selected = next((m for m in catalog["models"] if m["name"] == run.model), None)
+    if options.get("full_test_split"):
+        counts = preview.get("counts")
+        total = counts.get("test") if isinstance(counts, dict) else None
+        if (
+            type(total) is not int
+            or run.recipe.method not in {"sft", "dpo", "grpo"}
+            or run.evaluation.max_samples != total
+        ):
+            raise Problem("The operator did not confirm full test coverage. Request a new quote.")
     if (
         not selected
         or preview["reserved"] is not False
@@ -104,6 +277,44 @@ async def prepare(op, options):
     ):
         raise Problem("Operator returned a different run or allowance. Request a new quote.")
     total = money(preview["compute_hold_usd"]) + money(preview["inference_hold_usd"])
+    reviewed = workflow_fields(preview, compare_to)
+    if reviewed and "archive" in reviewed["workflow"]["limits_usd"]:
+        total += money(reviewed["workflow"]["limits_usd"]["archive"])
+    snapshot = selected["sha256"]
+    start = run.weights_from
+    if options.get("start_from"):
+        expected = UUID(options["start_from"]).hex
+        saved = await op.request(f"trained-models/{expected}")
+        if (
+            not start
+            or not reviewed
+            or start.run_id != expected
+            or start.catalog_sha256 != snapshot
+            or saved.get("id") != expected
+            or saved.get("model_sha256") != start.model_sha256
+            or saved.get("artifact_sha256") != start.artifact_sha256
+            or saved.get("source", {}).get("id") != run.source.id
+            or saved.get("access", {}).get("allowed") is not True
+            or saved.get("evaluation", {}).get("dataset_sha256") != start.test_sha256
+            or saved["evaluation"].get("gate_passed") is not True
+            or reviewed["workflow"]["test_file_sha256"] != start.test_sha256
+            or run.serving_requests != 0
+        ):
+            raise Problem("The preview does not match the selected checkpoint.")
+        snapshot = start.model_sha256
+    elif start:
+        raise Problem("Unexpected checkpoint in the training preview.")
+    if reviewed and (
+        reviewed["workflow"]["model_sha256"] != snapshot
+        or reviewed["workflow"]["profile_sha256"] != preview.get("profile_sha256")
+        or money(reviewed["workflow"]["limits_usd"]["combined"]) != total
+    ):
+        raise Problem("Unexpected model or budget. Review the workflow again.")
+    # An existing session may change while the user reviews training. It
+    # can only be started under a separate serving approval.
+    suggestion = {}
+    if "saved_model" in preview:
+        suggestion["saved_model"] = reviewed_match(preview.pop("saved_model"), run)
     contract = {
         "workspace": op.workspace,
         "compute_target": op.target,
@@ -111,9 +322,11 @@ async def prepare(op, options):
         **fields(catalog, "profile project execution compute_rate compute"),
         "base_model": selected,
         **preview,
+        **reviewed,
     }
     return {
         **contract,
+        **suggestion,
         "run_id": options["id"],
         "approval_digest": sha(encode(contract)),
         "total_hold_usd": dollars(total),
@@ -122,7 +335,17 @@ async def prepare(op, options):
 
 async def quote_training(op, args):
     """Preview a managed LoRA job and holds. Use dataset ID, or environment ID for *_env.
-    No reservation. Review the expanded request, placement, serving and both holds.
+    Set full_test_split for all held-out text cases on a new SFT, DPO or GRPO run.
+    For a new SFT optimizer on the same dataset, set start_from to the saved run ID.
+    This uses its merged weights and held-out cases with zero serving requests.
+    No reservation. Review the request, stages and limits. Use compare_to for changes
+    against a saved run. For saved_model, use model_status with its run_id or
+    quote_serving with its run_id, serving_seconds and serving_requests for action
+    start. Never start training to reuse a model. Training approval always retrains.
+    inspect_only returns a read-only plan even when compute or budget is busy.
+    launch_blockers lists overlapping limits. Never add shortfalls. Ask admins about
+    workspace/project caps, operators about compute/requests, or wait for a run slot.
+    Check host_limit before seeking approval. A blocked plan has no approval digest.
     """
     options = args.model_dump(mode="json", exclude_unset=True, exclude_none=True)
     if options.get("instance_type") == "auto":
@@ -134,38 +357,81 @@ async def quote_training(op, args):
     run_id = uuid4()
     options["id"] = str(run_id)
     quote = await prepare(op, options)
-    op.remember("training", {**quote, "options": options}, run_id)
+    limit = host_limit(op.max_hold, quote["total_hold_usd"])
+    blocked = limit["status"] != "within_limit"
+    if args.inspect_only or blocked:
+        quote.pop("approval_digest")
+        quote["inspect_only"] = True
+        if blocked and "launch_blocked" not in quote:
+            quote["next_action"] = "review_host_limit"
+        elif quote.get("next_action", "").startswith("approve_"):
+            quote["next_action"] = "request_quote"
+    else:
+        if (review := quote.get("raw_order_review")) and review.get("min_score") is None:
+            raise Problem(
+                "The workspace needs an approved raw order minimum score. No GPU reserved."
+            )
+        op.remember("training", {**quote, "options": options}, run_id)
     return {
         **fields(
             quote,
             "profile project execution compute_rate compute base_model adapter recommendation "
             "training_file idle_seconds serving_weights save_after_evaluation counts data_origin "
+            "raw_order_review workflow workflow_changes saved_model next_action launch_blocked "
+            "launch_blockers inspect_only "
             "reserved run_id approval_digest compute_hold_usd inference_hold_usd total_hold_usd",
         ),
+        "host_limit": limit,
         "request": {k: v for k, v in quote["request"].items() if k != "feedback_ref"},
     }
 
 
 def summary(run):
     return {
-        **fields(run, "id phase created_at updated_at stop_requested serving_from"),
-        **fields(run["request"], "name model source instance_type"),
+        **fields(run, "id phase created_at updated_at stop_requested serving_from evaluation_only"),
+        **fields(run["request"], "name model source instance_type weights_from"),
         "method": run["request"]["recipe"]["method"],
     }
+
+
+def _valid_test_rows(report):
+    """Only pass through one-based positions that agree with the managed score."""
+    rows = report.get("synthetic_test_rows")
+    if not isinstance(rows, dict) or set(rows) != {"incorrect", "errors"}:
+        return False
+    total, passed, errors = (report.get(k) for k in ("total", "passed", "errors"))
+    if not all(type(n) is int for n in (total, passed, errors)) or not 0 <= passed < total <= 1000:
+        return False
+    for key, size in (("errors", errors), ("incorrect", total - passed - errors)):
+        group = rows[key]
+        if not isinstance(group, list) or len(group) != size:
+            return False
+        if not all(type(n) is int and 1 <= n <= total for n in group):
+            return False
+        if group != sorted(set(group)):
+            return False
+    return set(rows["incorrect"]).isdisjoint(rows["errors"])
 
 
 def evaluation_fields(report, *, timings=False):
     keys = "metric total passed errors score min_score gate_passed"
     result = fields(report, keys + (" latency_ms tokens" if timings else ""))
+    if isinstance(report.get("raw_orders"), dict):
+        result["raw_orders"] = fields(
+            report["raw_orders"], "total checked false_release missed_ship invalid min_score"
+        )
     if valid_failure_counts(report):
         result["failure_counts"] = report["failure_counts"]
+    if _valid_test_rows(report):
+        result["synthetic_test_rows"] = report["synthetic_test_rows"]
     return result
 
 
-def status(run):
+def status(run, compare_to=None):
     progress = run["progress"]
     return {
         **summary(run),
+        **workflow_fields(run, compare_to),
         **fields(run, "compute compute_estimates idle_seconds"),
         **fields(
             progress,
@@ -186,6 +452,7 @@ async def start_training(op, args):
         "managed-runs",
         quote["request"],
         profile_sha256=quote.get("compute", {}).get("profile_sha256"),
+        workflow_sha256=quote.get("workflow", {}).get("version_sha256"),
     )
     if UUID(result["id"]) != args.run_id:
         raise Problem("Training receipt mismatch.")
@@ -193,8 +460,66 @@ async def start_training(op, args):
 
 
 async def training_status(op, args):
-    """Read the phase, stop reason, observed compute, evaluation gate and serving endpoint."""
-    return status(await op.request(f"managed-runs/{args.run_id}"))
+    """Read progress, costs and release checks. Use include_steps to list private SFT saves.
+    If present, synthetic_test_rows lists one-based test positions before batching.
+    Keep incorrect answers separate from errors. Missing positions are not a passing score.
+    Set include_step_storage for the total count and bytes from all private save receipts.
+    Use before_step for older saves or verify_step with the exact step and review_sha256
+    from a listing to check its files. Verification cannot start a worker or spend funds.
+    """
+    prior = args.compare_to
+    suffix = f"?compare_to={prior}" if prior else ""
+    run = await op.request(f"managed-runs/{args.run_id}" + suffix)
+    if UUID(run["id"]) != args.run_id:
+        raise Problem("Unexpected training run. Check the workspace and run ID.")
+    result = status(run, prior)
+    if run.get("private_steps") is True:
+        result["private_steps"] = True
+    root = f"managed-runs/{args.run_id}/training-steps"
+    if args.include_steps or args.include_step_storage or args.before_step is not None:
+        query = {}
+        if args.before_step is not None:
+            query["before"] = str(args.before_step)
+        if args.include_step_storage:
+            query["include_storage"] = "true"
+        page = StepPage.model_validate(
+            await op.request(root + ("?" + urlencode(query) if query else ""))
+        )
+        if page.run_id != args.run_id.hex:
+            raise Problem("Training steps do not match this run.")
+        if args.include_step_storage:
+            storage = page.storage
+            records = len(page.items)
+            size = sum(item.bytes for item in page.items)
+            if (
+                storage is None
+                or storage.count >= page.max_steps
+                or storage.count < records
+                or storage.bytes < size + (storage.count - records)
+                or (storage.count == records and storage.bytes != size)
+                or (page.next_before is not None and storage.count == records)
+                or (
+                    args.before_step is None
+                    and page.next_before is None
+                    and storage.count != records
+                )
+            ):
+                raise Problem("Could not verify the private save total. Refresh the training run.")
+        result["training_steps"] = page.model_dump(mode="json", exclude_unset=True)
+    if args.verify_step is not None:
+        selection = args.verify_step
+        checked = CheckedStep.model_validate(
+            await op.request(root + "/verify", selection.model_dump(mode="json"))
+        )
+        if (
+            checked.run_id != args.run_id.hex
+            or checked.step != selection.step
+            or checked.review_sha256 != selection.review_sha256
+            or checked.compute_reserved is not False
+        ):
+            raise Problem("The verified step differs from the selection.")
+        result["verified_step"] = checked.model_dump(mode="json")
+    return result
 
 
 async def stop_training(op, args):

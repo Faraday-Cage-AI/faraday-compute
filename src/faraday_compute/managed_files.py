@@ -67,6 +67,14 @@ class ManagedFiles:
     def model_folder(self, model):
         return plain_path(self.root / "models" / model["sha256"])
 
+    def starting_folder(self, run):
+        start = run["request"].get("weights_from")
+        if start is None:
+            return self.model_folder(run["model"])
+        if start["model_sha256"] != run["model"]["sha256"] or start["run_id"] == run["id"]:
+            raise Conflict("Starting weights do not match this run")
+        return plain_path(self.folder(start["run_id"]) / "output" / "merged")
+
     def reward_input(self, run):
         if binding := run.get("reward_binding"):
             return self.folder(binding["run_id"]) / "output" / "merged", binding
@@ -80,7 +88,7 @@ class ManagedFiles:
         manifest = self.sources.load(source["kind"], source["id"])
         if manifest["files"].get(source["file"]) != source["sha256"]:
             raise Conflict("The approved training file changed")
-        base = self.model_folder(run["model"])
+        base = self.starting_folder(run)
         aws = self.profile.compute.backend == "aws-sagemaker"
         # SageMakerStorage.inputs hashes the full snapshot against the pinned
         # digest before the first AWS operation. Avoid reading it twice over EFS.
@@ -111,7 +119,7 @@ class ManagedFiles:
         }
         if (
             aws
-            and request["recipe"]["method"] == "sft"
+            and request["recipe"]["method"] in {"sft", "dpo"}
             and self.profile.compute.aws.enable_thinking is not None
         ):
             # Train with the same assistant prefix that the serving worker uses.

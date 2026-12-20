@@ -29,9 +29,23 @@ export interface ManagedRewardModel {
     [key: string]: unknown;
 }
 
+export interface ManagedComputeHolds {
+    active_usd: string;
+    finished: {
+        total_usd: string;
+        training_usd: string;
+        serving_usd: string;
+        run_count: number;
+        items: { run_id: string; held_usd: string }[];
+    };
+}
+
 /** What the tenant may still spend on managed compute. */
 export interface ManagedComputeAllowance {
     available_usd?: string;
+    held_usd?: string;
+    limit_usd?: string;
+    recorded_charges_usd?: string;
     active_runs: number;
     max_active_runs: number;
     /** No more runs can be recorded. */
@@ -62,9 +76,12 @@ export interface ManagedComputeRate {
 }
 
 export interface ManagedCatalog {
+    compute?: { profile_sha256?: string; [key: string]: unknown };
     local_lora?: boolean;
     local_dataset_lora?: boolean;
     save_after_evaluation?: boolean;
+    start_from_weights?: boolean;
+    evaluation_only?: { base: boolean; checkpoint: boolean };
     idle_limit_seconds?: number;
     short_answers?: boolean;
     models: unknown[];
@@ -86,11 +103,13 @@ export interface ManagedCatalog {
     compute_rate?: ManagedComputeRate;
     time_limits?: { training_seconds?: number; serving_seconds?: number };
     compute_allowance?: ManagedComputeAllowance;
+    compute_holds?: ManagedComputeHolds;
     inference_allowance?: ManagedInferenceAllowance | null;
     /** Only synthetic preferences may train a reward model. */
     synthetic_only?: boolean;
     auto_recipe?: boolean;
     customer_sft_only?: boolean;
+    customer_preferences?: boolean;
     /** Trained reward models. Without it, reward models are listed in `models`. */
     reward_models?: ManagedRewardModel[];
     [key: string]: unknown;
@@ -98,6 +117,7 @@ export interface ManagedCatalog {
 
 /** What a run was asked to do, as the API echoes it back. */
 export interface ManagedRunRequestRecord {
+    weights_from?: StartingWeights;
     instance_type?: string;
     name: string;
     model: string;
@@ -114,6 +134,14 @@ export interface ManagedRunRequestRecord {
 
 /** A held-out evaluation result of a run or trained model. */
 export interface ManagedEvaluationResult {
+    raw_orders?: {
+        total: number;
+        checked: number;
+        false_release: number;
+        missed_ship: number;
+        invalid: number;
+        min_score: number;
+    };
     execution_contract?: { engine: string; version: string };
     model_requests?: number;
     latency_ms?: { p50: number; p95: number };
@@ -125,6 +153,7 @@ export interface ManagedEvaluationResult {
     metric?: string;
     errors?: number;
     failure_counts?: Record<string, number>;
+    synthetic_test_rows?: { incorrect: number[]; errors: number[] };
     batches?: number;
     batch_size?: number;
     evaluation_elapsed_ms?: number;
@@ -202,7 +231,67 @@ interface InferenceWindow {
     effective_usd_per_million: string;
 }
 
+export type CapacityBlock =
+    | { reason: "active_runs" }
+    | {
+          reason: "compute" | "requests" | "workspace" | "project";
+          shortfall_usd?: string;
+          over_limit_usd?: string;
+          available_usd: string;
+          required_usd: string;
+      };
+
+/** Advisory match only. A fresh serving quote is required before any new hold. */
+export type SavedModelMatch = {
+    run_id: string;
+    artifact_sha256: string;
+    compute_hold_usd: string;
+} & (
+    | { action: "start"; serving_seconds: number; serving_requests: number }
+    | { action: "reuse" | "wait"; session_id: string }
+    | { action: "saved" }
+);
+
+export interface StartingWeights {
+    run_id: string;
+    catalog_sha256: string;
+    model_sha256: string;
+    artifact_sha256: string;
+    test_sha256: string;
+}
+
+export interface ManagedWorkflow {
+    version_sha256: string;
+    profile_sha256: string;
+    training_file_sha256: string;
+    model_sha256: string;
+    test_file_sha256: string | null;
+    harness_sha256: string | null;
+    engine: "text" | "harbor" | "reward";
+    raw_order_check: boolean;
+    metric: string | null;
+    minimum: number | null;
+    serving_requests: number;
+    stages: {
+        data: string;
+        training: string;
+        evaluation?: string;
+        deployment?: string;
+        budget: string;
+    };
+    limits_usd: {
+        training: string;
+        evaluation_and_serving: string;
+        requests: string;
+        combined: string;
+        archive?: string;
+    };
+}
+
 export interface ManagedRun extends WarmSchedule {
+    private_steps?: boolean;
+    workflow?: ManagedWorkflow;
+    next_action?: string;
     inference_cost?: {
         startup_estimated_usd?: string;
         graded?: {
@@ -242,6 +331,7 @@ export interface ManagedRun extends WarmSchedule {
     };
     /** Set on inference sessions: the run whose saved weights this session serves. */
     serving_from?: string;
+    evaluation_only?: "base" | "checkpoint";
     progress?: ManagedProgress;
     [key: string]: unknown;
 }
@@ -252,6 +342,9 @@ export type CheckedManagedRun = ManagedRun &
 
 /** A submission whose response was interrupted. */
 export interface ManagedPending {
+    workflow?: string;
+    /** Retry against the reviewed model and compute settings, even after a refresh. */
+    profile?: string;
     /** The run ID the client chose, as submitted. */
     id: string;
     /** The serialized body, sent again unchanged by a retry. */
@@ -303,6 +396,7 @@ export type ManagedServeOffer =
     | ManagedServeQuote
     | {
           action: "reuse" | "wait";
+          artifact_sha256?: string;
           run_id: string;
           serving: WarmSchedule & { session_id: string };
           additional_compute_hold_usd: string;

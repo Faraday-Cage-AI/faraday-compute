@@ -25,6 +25,7 @@ from .environment_models import (
     EnvironmentSpec,
     EnvironmentSubmission,
 )
+from .environment_regrade import Grader, SaveRegrade, regrade, regrade_capture
 from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
 from .inference_api import RUN_KEY_HEADERS, read_personal_key
@@ -89,6 +90,16 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
     @router.get("/reports/{run_id}")
     def report(run_id: UUID):
         return service.report(str(run_id))
+
+    @router.get("/reports/{run_id}/regrades")
+    def preview_regrade(run_id: UUID, grader: Grader = "text-v1"):
+        """Preview changes and see saved grades. No answers or model calls."""
+        return regrade(service, str(run_id), grader)
+
+    @router.post("/reports/{run_id}/regrades")
+    def save_regrade(run_id: UUID, body: SaveRegrade):
+        """Save an approved development scorecard without changing the original grades."""
+        return regrade(service, str(run_id), body.grader, save=body)
 
     @router.get("/reports/{run_id}/paired-comparison")
     def paired_comparison(run_id: UUID, baseline: Name | None = None):
@@ -195,13 +206,17 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
     @router.post("/{identifier}/benchmark-plan")
     def plan(identifier: str, body: EnvironmentReview, request: Request):
         comparison_keys(request)
-        spec = EnvironmentBenchmark.model_validate(body.model_dump(exclude={"resume_run_id"}))
+        spec = EnvironmentBenchmark.model_validate(
+            body.model_dump(exclude={"resume_run_id", "retry_timeouts"})
+        )
         plan = (
-            comparisons.resume_plan(identifier, spec, str(body.resume_run_id))
+            comparisons.resume_plan(
+                identifier, spec, str(body.resume_run_id), retry=body.retry_timeouts
+            )
             if body.resume_run_id
             else service.plan(identifier, spec)
         )
-        return {**plan, "worker": comparisons.status()}
+        return {**plan, "worker": comparisons.status(), "regrade_capture": regrade_capture(plan)}
 
     @router.post(
         "/{identifier}/runs",
@@ -231,7 +246,9 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
         idempotency_key: Annotated[UUID, Header()],
     ):
         spec = EnvironmentBenchmark.model_validate(
-            body.model_dump(exclude={"approved", "approved_plan", "resume_run_id"})
+            body.model_dump(
+                exclude={"approved", "approved_plan", "resume_run_id", "retry_timeouts"}
+            )
         )
         actor = request.state.principal.get("email") or "operator-token"
         try:
@@ -243,6 +260,7 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
                 actor,
                 provider_keys=comparison_keys(request, spec.personal_providers),
                 resume_run_id=body.resume_run_id,
+                retry=body.retry_timeouts,
             )
         except ComparisonAdmission as error:
             return JSONResponse(

@@ -6,8 +6,10 @@ import { connectHarness, createHarness } from "#lib/test/studio-harness.ts";
 import {
     sagemakerCatalog,
     managedRun,
+    servableRun,
     writesOf,
 } from "#lib/features/training/testing/fixtures.ts";
+import type { ManagedWorkflow } from "#lib/features/training/types.ts";
 import UploadTrainer from "./upload-trainer.svelte";
 import { practiceOrders } from "./upload.ts";
 import { endpoint } from "../environments/comparisons/testing/fixtures.ts";
@@ -19,10 +21,13 @@ function show(
     compact = false,
     stale = false,
     wrongRecipe = false,
+    rawOrderMinimum?: number | null,
+    plan?: ManagedWorkflow,
 ) {
     const h = connectHarness(createHarness());
     const close = vi.fn();
     const catalog = sagemakerCatalog({
+        compute: { profile_sha256: "c".repeat(64) },
         compute_rate: {
             hourly_usd: "1.50",
             instance_types: ["ml.g6.xlarge", "ml.g5.xlarge"],
@@ -54,6 +59,7 @@ function show(
         counts: { train: 37, dev: 10, test: 12 },
     };
     let activeDataset = dataset;
+    let first = true;
     h.route = async (url, options) => {
         if (
             url === "/v1/data/datasets/" + activeDataset.id + "/eval-check" ||
@@ -107,22 +113,35 @@ function show(
         if (
             url ===
             "/v1/data/datasets/" + dataset.id + "/training-variants/preview"
-        )
+        ) {
+            const { recipe: requested } = JSON.parse(String(options.body));
+            const recipe = requested === "auto" ? "format-v1" : requested;
             return h.response(200, {
                 dataset: dataset.id,
-                recipe: JSON.parse(String(options.body)).recipe,
+                recipe,
                 training_rows: 37,
                 max_additions: 941,
                 variants: [
                     {
                         id: "e".repeat(64),
                         source_row: 2,
-                        original: "Order 1 has an active hold.",
-                        prompt: '{"request":"Order 1 has an active hold."}',
+                        ...(recipe === "reservation-v1"
+                            ? {
+                                  original:
+                                      "Stock 110 | QA A | Reserved 10 | Order 100",
+                                  original_answer: "ship",
+                                  prompt: "Stock 110 | QA A | Reserved 11 | Order 100",
+                              }
+                            : {
+                                  original: "Order 1 has an active hold.",
+                                  original_answer: "hold",
+                                  prompt: '{"request":"Order 1 has an active hold."}',
+                              }),
                         answer: "hold",
                     },
                 ],
             });
+        }
         if (url === "/v1/data/datasets/" + dataset.id + "/training-variants") {
             const child = {
                 ...dataset,
@@ -130,7 +149,7 @@ function show(
                 counts: { ...dataset.counts, train: 38 },
                 training_variants: {
                     source_dataset: dataset.id,
-                    recipe: "format-v1",
+                    recipe: JSON.parse(String(options.body)).recipe,
                     added: 1,
                 },
             };
@@ -144,7 +163,7 @@ function show(
                 name: dataset.name,
                 files: { "dev.tasks.jsonl": "e".repeat(64) },
             });
-        if (url === "/v1/managed-runs/prepare") {
+        if (url === "/v1/managed-runs/prepare?include_blocked=true") {
             const {
                 id,
                 model,
@@ -165,8 +184,31 @@ function show(
                           ? "dpo"
                           : "sft"
                     : method;
+            const blocked = plan && first;
+            first = false;
             return h.response(200, {
+                profile_sha256: "c".repeat(64),
+                ...(plan
+                    ? {
+                          workflow: plan,
+                          next_action: blocked
+                              ? "recheck_capacity"
+                              : "approve_training_and_serving",
+                      }
+                    : {}),
+                ...(blocked
+                    ? {
+                          launch_blocked: {
+                              reason: "compute",
+                              available_usd: "0.41",
+                              required_usd: "2.37",
+                          },
+                      }
+                    : {}),
                 recommendation: { method: resolved, adapter: "lora" },
+                ...(rawOrderMinimum !== undefined
+                    ? { raw_order_review: { min_score: rawOrderMinimum } }
+                    : {}),
                 request: {
                     id,
                     model,
@@ -237,7 +279,7 @@ it("projects only approved examples and asks separately before paying for AWS", 
     expect(posts.map((p) => p.path)).toEqual([
         "/v1/data/reviewed-uploads",
         "/v1/data/datasets/" + "d".repeat(64) + "/eval-check",
-        "/v1/managed-runs/prepare",
+        "/v1/managed-runs/prepare?include_blocked=true",
     ]);
     const data = String(posts[0].options.body);
     expect(data).not.toMatch(/private-account|buyer@|Order 1 has|omit/);
@@ -248,6 +290,30 @@ it("projects only approved examples and asks separately before paying for AWS", 
     await vi.waitFor(() => expect(detail).toHaveBeenCalledOnce());
     expect(close).toHaveBeenCalledOnce();
     expect(writesOf(h.calls)).toHaveLength(4);
+    expect(
+        new Headers(writesOf(h.calls).at(-1)?.options.headers).get(
+            "X-Faraday-Profile-SHA256",
+        ),
+    ).toBe("c".repeat(64));
+});
+it("requires another review when the profile changes before an upload starts", async () => {
+    const { h, detail } = show();
+    await pick();
+    await page.getByLabelText("Reviewer").fill("Reviewer");
+    await page.getByLabelText("Approval reference").fill("Approved policy");
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    h.studio.managed.catalog!.compute = { profile_sha256: "d".repeat(64) };
+    await button("Start training on AWS").click();
+    await expect
+        .element(page.getByText(/Compute settings changed/))
+        .toBeVisible();
+    await expect.element(button("Review run")).toBeEnabled();
+    expect(
+        writesOf(h.calls).filter((c) => c.path === "/v1/managed-runs"),
+    ).toHaveLength(0);
+    expect(detail).not.toHaveBeenCalled();
 });
 it("resets the quote when the GPU changes and submits only the reviewed placement", async () => {
     const { h, detail } = show();
@@ -279,6 +345,18 @@ it("resets the quote when the GPU changes and submits only the reviewed placemen
             .instance_type,
     ).toBe("ml.g5.xlarge");
 });
+it("shows the missing shipment threshold before reserving a GPU", async () => {
+    const { h } = show(true, false, false, false, null);
+    await button("Try a messy sample").click();
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    await expect.element(page.getByText(/Training is blocked/)).toBeVisible();
+    await expect.element(button("Start training on AWS")).toBeDisabled();
+    expect(writesOf(h.calls).at(-1)?.path).toBe(
+        "/v1/managed-runs/prepare?include_blocked=true",
+    );
+});
+
 it("keeps a real file on device in synthetic-only workspaces", async () => {
     const { h } = show(true);
     await pick();
@@ -540,12 +618,13 @@ it("reviews generated inputs and replaces the original quote before launch", asy
     expect(posts.map((p) => p.path)).toEqual([
         "/v1/data/reviewed-uploads",
         "/v1/data/datasets/" + "d".repeat(64) + "/eval-check",
-        "/v1/managed-runs/prepare",
+        "/v1/managed-runs/prepare?include_blocked=true",
         "/v1/data/datasets/" + "d".repeat(64) + "/training-variants/preview",
         "/v1/data/datasets/" + "d".repeat(64) + "/training-variants",
         "/v1/data/datasets/" + "f".repeat(64) + "/eval-check",
-        "/v1/managed-runs/prepare",
+        "/v1/managed-runs/prepare?include_blocked=true",
     ]);
+    expect(JSON.parse(String(posts[3].options.body)).recipe).toBe("auto");
     expect(JSON.parse(String(posts[4].options.body))).toEqual({
         selected: ["e".repeat(64)],
         recipe: "format-v1",
@@ -591,7 +670,7 @@ it("blocks stale checks and retries the exact dataset without resaving or spendi
         "/v1/data/reviewed-uploads",
         path,
         path,
-        "/v1/managed-runs/prepare",
+        "/v1/managed-runs/prepare?include_blocked=true",
     ]);
 });
 
@@ -759,4 +838,301 @@ it("suggests SFT on sparse feedback and switches to RLHF only for confirmed pair
         method: "auto",
         model: "preference",
     });
+});
+
+it("cancels and replaces ERP imports without applying late worker messages", async () => {
+    const workers: TestWorker[] = [];
+    class TestWorker {
+        onmessage?: (event: MessageEvent) => void;
+        postMessage = vi.fn();
+        terminate = vi.fn();
+        constructor() {
+            workers.push(this);
+        }
+        send(data: unknown) {
+            this.onmessage?.(new MessageEvent("message", { data }));
+        }
+    }
+    vi.stubGlobal("Worker", TestWorker);
+    const { h } = show();
+    const choose = page.getByLabelText(/CSV, TSV/);
+    const zip = new File(["archive"], "erp.zip");
+    await choose.upload(zip);
+    const bar = page.getByRole("progressbar", { name: "ERP-Bench import" });
+    await expect.element(bar).toBeVisible();
+    workers[0].send({ progress: { done: 45, total: 300 } });
+    await expect.element(bar).toHaveAttribute("value", "45");
+    await page.getByRole("button", { name: "Cancel import" }).click();
+    expect(workers[0].terminate).toHaveBeenCalledOnce();
+    await choose.upload(zip);
+    await page.getByLabelText("Replacement ZIP or data file").upload(zip);
+    expect(workers[1].terminate).toHaveBeenCalledOnce();
+    workers[0].send({ error: "Stale archive" });
+    workers[1].send({ progress: { done: 200, total: 300 } });
+    await expect.element(bar).not.toHaveAttribute("value");
+    workers[2].send({ progress: { done: 5, total: 20 } });
+    await expect.element(bar).toHaveAttribute("value", "5");
+    h.studio.epoch++;
+    await expect.poll(() => workers[2].terminate.mock.calls.length).toBe(1);
+    workers[2].send({ error: "Stale workspace" });
+    await expect.element(bar).not.toBeInTheDocument();
+    await expect
+        .element(page.getByText(/Stale archive|Stale workspace/))
+        .not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("recovers from an invalid ZIP in the worker and permits a new selection", async () => {
+    const { h } = show();
+    const choose = page.getByLabelText(/CSV, TSV/);
+    await choose.upload(new File(["invalid"], "bad.zip"));
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("Cannot read this ZIP");
+    await expect.element(choose).toBeEnabled();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("recognizes a Harbor component, then reviews an ERP folder locally and clears approval on task change", async () => {
+    const { h } = show();
+    await page
+        .getByLabelText(/CSV, TSV/)
+        .upload(new File(["{}"], "scenario_data.json"));
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("complete ERP-Bench folder");
+    const files = [1, 2, 3].flatMap((id) => {
+        const instruction = "- Demo: 3 units due in 2 days";
+        return Object.entries({
+            "task.toml": 'schema_version = "1.1"',
+            "instruction.md": instruction,
+            "environment/scenario_data.json": JSON.stringify({
+                instruction,
+                scenario_number: id,
+                customers: [
+                    {
+                        name: "Demo",
+                        ref: "demo",
+                        email: "private@example.invalid",
+                    },
+                ],
+            }),
+            "solution/optimal_plan.json": JSON.stringify({
+                allocations: [
+                    {
+                        ref: "demo",
+                        demand: 3,
+                        deadline: 2,
+                        stock_allocated: 1,
+                        purchase_units: 2,
+                        assembly_units: 0,
+                        fulfilled_demand: 3,
+                    },
+                ],
+            }),
+        }).map(([name, content]) =>
+            Object.defineProperty(
+                new File([content], name),
+                "webkitRelativePath",
+                { value: "archive/" + id + "_easy_pattern_" + id + "/" + name },
+            ),
+        );
+    });
+    const input = page.getByLabelText("Choose ERP-Bench folder").element();
+    Object.defineProperty(input, "files", { value: files });
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    await expect.element(page.getByText("3 ready")).toBeVisible();
+    await expect.element(page.getByText(/3 rows · Company data/)).toBeVisible();
+    await page.getByLabelText("Reviewer").fill("Reviewer");
+    await page.getByLabelText("Approval reference").fill("Policy");
+    const consent = page.getByRole("checkbox");
+    await consent.click();
+    await expect.element(button("Save and check evals")).toBeEnabled();
+    await page.getByRole("radio", { name: /Audit a plan/ }).click();
+    await expect.element(consent).not.toBeChecked();
+    await expect.element(button("Save and check evals")).toBeDisabled();
+    await page.getByLabelText("Find a task").selectOptions("2");
+    await expect.element(page.getByText(/Order brief 3/)).toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("clears the previous selection before approving a changed shipment decision", async () => {
+    const { h } = show(true);
+    await button("Try a messy sample").click();
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    await button("Preview examples").click();
+    const row = page.getByRole("checkbox", { name: "Use variant of row 2" });
+    await row.click();
+    await page
+        .getByRole("combobox", { name: "Change", exact: true })
+        .selectOptions("reservation-v1");
+    await expect.element(page.getByText(/Reserved 11/)).toBeVisible();
+    await expect.element(page.getByText("Proposed answer")).toBeVisible();
+    await expect.element(page.getByText(/ship →/)).toBeVisible();
+    await expect.element(button("Approve 0 for training")).toBeDisabled();
+    await row.click();
+    await button("Approve 1 for training").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const mutations = writesOf(h.calls).filter((p) =>
+        p.path.endsWith("/training-variants"),
+    );
+    expect(mutations).toHaveLength(1);
+    expect(JSON.parse(String(mutations[0].options.body))).toMatchObject({
+        recipe: "reservation-v1",
+        selected: ["e".repeat(64)],
+    });
+});
+
+it("shows the plan at capacity and requires a separate start after rechecking", async () => {
+    const plan: ManagedWorkflow = {
+        version_sha256: "1".repeat(64),
+        profile_sha256: "c".repeat(64),
+        model_sha256: "2".repeat(64),
+        training_file_sha256: "3".repeat(64),
+        test_file_sha256: "4".repeat(64),
+        harness_sha256: "5".repeat(64),
+        engine: "text",
+        metric: "exact_match",
+        minimum: 0.9,
+        raw_order_check: false,
+        serving_requests: 32,
+        limits_usd: {
+            training: "1.20",
+            evaluation_and_serving: "1.17",
+            requests: "0.32",
+            combined: "2.69",
+        },
+        stages: {
+            data: "d",
+            training: "t",
+            evaluation: "e",
+            deployment: "s",
+            budget: "b",
+        },
+    };
+    const { h, detail } = show(false, false, false, false, undefined, plan);
+    const prior = managedRun("stopped");
+    prior.workflow = {
+        ...plan,
+        stages: { ...plan.stages, evaluation: "old", deployment: "old" },
+    };
+    const matching = { ...servableRun(), id: "f".repeat(32), workflow: plan };
+    h.studio.managed.items = [prior, matching];
+    await pick();
+    await page.getByLabelText("Reviewer").fill("Reviewer");
+    await page.getByLabelText("Approval reference").fill("Approved policy");
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    await expect
+        .element(
+            page.getByText(
+                "Compute needs $2.37. $0.41 is available. Nothing reserved.",
+            ),
+        )
+        .toBeVisible();
+    await expect
+        .element(button("Start training on AWS"))
+        .not.toBeInTheDocument();
+    await page.getByText("Run plan · $2.69 limit").click();
+    await expect
+        .element(page.getByText("$1.17", { exact: true }))
+        .toBeVisible();
+    await page.getByLabelText("Compare settings").selectOptions(prior.id);
+    await expect
+        .element(page.getByText("Changed · Evaluation, Serving"))
+        .toBeVisible();
+    await expect
+        .element(page.getByText(/Starting this run trains again/))
+        .toBeVisible();
+    await expect.element(button("Review saved model")).not.toBeInTheDocument();
+    await page.getByLabelText("Compare settings").selectOptions(matching.id);
+    await expect.element(button("Review saved model")).toBeEnabled();
+    await button("Recheck availability").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    expect(
+        writesOf(h.calls).filter((c) => c.path === "/v1/managed-runs"),
+    ).toHaveLength(0);
+    await button("Start training on AWS").click();
+    await vi.waitFor(() => expect(detail).toHaveBeenCalledOnce());
+    const submitted = writesOf(h.calls).filter(
+        (c) => c.path === "/v1/managed-runs",
+    );
+    expect(submitted).toHaveLength(1);
+    expect(
+        new Headers(submitted[0].options.headers).get(
+            "X-Faraday-Workflow-SHA256",
+        ),
+    ).toBe(plan.version_sha256);
+});
+
+it("lets a model suggest unfamiliar fields from counts and checks the projection before upload", async () => {
+    const { h } = show();
+    h.studio.endpoints = [
+        endpoint(
+            "field-planner",
+            {},
+            {
+                enabled: true,
+                digest: "c".repeat(64),
+                budget: {
+                    can_dispatch: true,
+                    digest: "b".repeat(64),
+                    config: { reserve_per_request_usd: "0.01" },
+                },
+            },
+        ),
+    ];
+    vi.spyOn(h.studio, "refreshWorkspace").mockResolvedValue(undefined);
+    const original = h.route!;
+    h.route = async (url, options) => {
+        if (url === "/v1/data/column-plan") {
+            const sent = JSON.parse(String(options.body));
+            return h.response(200, {
+                request_id: sent.request_id,
+                model_requests: 1,
+                mapping: {
+                    group: "Lot",
+                    prompt: "Product",
+                    answer: "Disposition",
+                },
+                extras: ["OnHand", "Demand"],
+            });
+        }
+        return original(url, options);
+    };
+    const file = [
+        "Lot,Product,OnHand,Demand,Disposition,password",
+        "5681,private-widget,60,58,ship,private-canary",
+        "5682,private-mount,70,78,hold,private-canary",
+        "5683,private-panel,80,80,ship,private-canary",
+        "5683,private-panel,80,80,ship,private-canary",
+    ].join("\n");
+    await page.getByLabelText(/CSV, TSV/).upload(new File([file], "raw.csv"));
+    await page.getByText("Suggest columns with a model").click();
+    await page
+        .getByLabelText("Column suggestion model")
+        .selectOptions("field-planner");
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await button("Suggest fields · 1 request").click();
+    await expect.element(page.getByText(/3 usable · 1 excluded/)).toBeVisible();
+    const requests = writesOf(h.calls);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].path).toBe("/v1/data/column-plan");
+    const serialized = String(requests[0].options.body);
+    expect(serialized).not.toMatch(/private|ship|hold|5681|raw.csv|password/);
+    expect(JSON.parse(serialized)).toMatchObject({
+        approve_one_request: true,
+        columns: [
+            { name: "Lot", present: 4, distinct: 3 },
+            { name: "Product" },
+            { name: "OnHand" },
+            { name: "Demand" },
+            { name: "Disposition" },
+        ],
+    });
+    await button("Use suggested fields").click();
+    await expect.element(page.getByText("3 ready")).toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(1);
+    await expect.element(button("Save and check evals")).toBeDisabled();
 });

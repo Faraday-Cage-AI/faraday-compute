@@ -403,6 +403,11 @@ def test_measured_route_respects_cost_quality_and_expiry(cloud):
 
     assert choose()["profile"] == "fixed"
     assert choose(windows=10)["profile"] == "continuous"
+    for field in ("rental_type", "capacity_type"):
+        for rejected in ("spot", "reserved", None):
+            option[field] = rejected
+            assert choose(windows=10)["profile"] == "fixed"
+        del option[field]
     assert choose(idle=60)["profile"] == "continuous"
     assert select(work, {"aws"}, today=day, windows=10)["choice"]["profile"] == "fixed"
     assert select(work, {"aws", "modal"}, today=date(2026, 12, 25))["choice"] is None
@@ -429,6 +434,17 @@ def test_measured_route_respects_cost_quality_and_expiry(cloud):
     )
     choice = select(training, {"aws", "modal"}, today=day)["choice"]
     assert choice["provider"] == "modal" and not choice["passed_eval"]
+    training["options"][0]["best_correct"] = 90
+    choice = select(training, {"aws", "modal"}, today=day)["choice"]
+    assert choice["provider"] == "aws" and choice["passed_eval"]
+    training["options"][1]["best_correct"] = 91
+    choice = select(training, {"aws", "modal"}, today=day)["choice"]
+    assert choice["provider"] == "modal" and choice["passed_eval"]
+    for changes in (dict(unsafe=2), dict(unsafe=0.5), dict(p95_ms=501), dict(p95_ms=None)):
+        trial = dict(
+            training, options=[training["options"][0], dict(training["options"][1], **changes)]
+        )
+        assert select(trial, {"aws", "modal"}, today=day)["choice"]["provider"] == "aws"
     training["options"] = [dict(baseline, best_correct=79, seconds=290)]
     assert select(training, {"aws"}, today=day)["choice"] is None
     training["options"] = [dict(baseline, best_correct=79, seconds=170)]
@@ -494,6 +510,11 @@ def test_import_locks_repeats_to_the_same_gpu_and_counts_overhead_once(cloud):
     data = {"models": {}, "repeat8": {"4b": job}, "repeat15": {"4b": job}}
     routes = extract(data, {"jobs": []}, "2026-12-17", "2026-12-18")
     assert len(routes) == 2 and routes[0]["options"][0]["overhead_s"] == 16
+    assert {r["concurrency"] for r in routes} == {8, 15}
+    for route in routes:
+        for option in route["options"]:
+            assert option["model"] == route["model"] == "4b"
+            assert option["concurrency"] == route["concurrency"]
     data["models"]["4b"] = dict(job, name="different", instance="other")
     with pytest.raises(ValueError, match="Incompatible"):
         extract(data, {"jobs": []}, "2026-12-17", "2026-12-18")
@@ -554,3 +575,142 @@ def test_modal_identity_only(cloud, monkeypatch):
     assert "ssm:" not in str(resources["GatewayRole"])
     with pytest.raises(ValueError):
         build(layer.replace("123456789012", "000000000000"))
+
+
+def test_rank_only_comparable_gpu_measurements(cloud):
+    from datetime import date
+
+    from deploy.aws.cloud.routing import select
+
+    day = date(2026, 12, 19)
+    known = dict(
+        id="good",
+        provider="aws",
+        sku="L40S",
+        workload_id="orders",
+        model="adapter-v2",
+        concurrency=8,
+        memory_gib=48,
+        region="us-east-1",
+        measured_on=day.isoformat(),
+        isolated=True,
+        qualified=True,
+        failures=0,
+        hourly_usd=2,
+        seconds=60,
+        billing_increment_s=1,
+        minimum_s=60,
+        transfer_usd=0,
+        other_usd=0,
+        overhead_s=60,
+        batching="fixed",
+        p95_ms=200,
+        correct=98,
+        unsafe=1,
+    )
+    work = dict(
+        id="orders",
+        label="test",
+        operation="inference",
+        samples=100,
+        model="adapter-v2",
+        concurrency=8,
+        min_memory_gib=48,
+        min_window_s=60,
+        regions=["us-east-1"],
+        min_correct=90,
+        max_unsafe=1,
+        max_p95_ms=500,
+    )
+
+    def rank(*options, policy=work):
+        return select(
+            dict(policy, options=options), {"aws", "modal"}, today=day, windows=2, idle=30
+        )
+
+    cheap = dict(known, id="candidate", provider="modal", hourly_usd=1)
+    assert rank(known, cheap)["choice"]["profile"] == "candidate"
+    for delta in (
+        {"seconds": 0},
+        {"seconds": 59.99},
+        {"correct": 94.5},
+        {"correct": 100},
+        {"correct": True},
+        {"unsafe": 0.5},
+        {"failures": False},
+        {"batching": None},
+        {"sku": None},
+        {"concurrency": True},
+        {"concurrency": 4},
+        {"memory_gib": 24},
+        {"model": "adapter-v1"},
+        {"region": "us-west-2"},
+        {"measured_on": "2026-12-11"},
+    ):
+        bad = dict(cheap, **delta)
+        result = rank(bad, known)
+        assert result["eligible"] == 1 and result["choice"]["profile"] == "good", delta
+        assert rank(bad)["choice"] is None
+    for field in ("model", "concurrency", "memory_gib", "id", "seconds", "sku", "batching"):
+        assert rank({k: v for k, v in cheap.items() if k != field})["choice"] is None
+    # Repeating a short measurement or adding idle time cannot meet a sustained floor.
+    assert rank(dict(cheap, seconds=30))["choice"] is None
+    # A legacy study without a duration requirement still needs measured work.
+    legacy = {k: v for k, v in work.items() if k != "min_window_s"}
+    assert rank(dict(cheap, seconds=0), policy=legacy)["choice"] is None
+    assert rank(None, known)["choice"]["profile"] == "good"
+    chosen = rank(known)["choice"]
+    assert chosen["total_usd"] == pytest.approx(210 * 2 / 3600)
+    assert chosen["warm_usd_per_1k_correct"] == pytest.approx((60 * 2 / 3600) * 1000 / 98)
+    assert chosen["cold_usd_per_1k_correct"] == pytest.approx((210 * 2 / 3600) * 1000 / 196)
+
+    # The cheaper GPU loses on delivered cost when each window incurs an extra fee.
+    priced = dict(work, require_window_cost=True)
+    free = dict(known, per_window_usd=0)
+    fees = dict(cheap, per_window_usd=0.04)
+    assert rank(free, fees, policy=priced)["choice"]["profile"] == "good"
+    assert rank(cheap, policy=priced)["choice"] is None
+    for missing in (None, False, -1, float("inf"), float("nan")):
+        assert rank(dict(cheap, per_window_usd=missing))["choice"] is None
+
+    plan = dict(fees, minimum_s=250, billing_increment_s=60, transfer_usd=0.02, other_usd=0.01)
+    chosen = rank(plan)["choice"]
+    assert chosen["costs"] == pytest.approx(
+        dict(
+            billable_seconds=250,
+            work_usd=120 / 3600,
+            overhead_usd=60 / 3600,
+            idle_usd=30 / 3600,
+            billing_floor_usd=40 / 3600,
+            fixed_usd=0.03,
+            usage_usd=0.08,
+        )
+    )
+    assert chosen["total_usd"] == pytest.approx(250 / 3600 + 0.03 + 0.08)
+    assert chosen["warm_usd_per_1k_correct"] == pytest.approx((60 / 3600 + 0.04) * 1000 / 98)
+    assert chosen["cold_usd_per_1k_correct"] == pytest.approx(chosen["total_usd"] * 1000 / 196)
+    assert rank(dict(plan, minimum_s=60))["choice"]["costs"]["billable_seconds"] == 240
+
+    from deploy.aws.cloud import views
+
+    html = views.recommendations([rank(plan)], {})
+    assert "Estimated bill" in html and "250 seconds billed" in html
+    assert "Usage fees $0.080000" in html and "One-time fees $0.030000" in html
+
+
+def test_media_assets_are_scoped_and_bounded(cloud, tmp_path, monkeypatch):
+    monkeypatch.setattr(cloud, "STATIC", tmp_path)
+    media = tmp_path / "media/v1"
+    media.mkdir(parents=True)
+    for name, mime in cloud.MEDIA.items():
+        asset = media / name
+        asset.parent.mkdir(parents=True, exist_ok=True)
+        asset.write_bytes(b"reader")
+        out = cloud.dispatch(event("/studio/media/v1/" + name))
+        assert out["statusCode"] == 200 and out["headers"]["content-type"] == mime
+        worker = name in {"speech-worker.js", "ocr-worker.js"}
+        assert ("'wasm-unsafe-eval'" in out["headers"]["content-security-policy"]) == worker
+    (media / "extra.js").write_bytes(b"private")
+    assert cloud.static("/studio/media/v1/extra.js")["statusCode"] == 404
+    (media / "speech-0.bin").write_bytes(bytes(4 * 1024 * 1024 + 1))
+    assert cloud.static("/studio/media/v1/speech-0.bin")["statusCode"] == 404

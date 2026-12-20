@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .managed_files import read_file
+from .managed_sagemaker_contracts import check_run
 from .model_snapshot import inspect_model, plain_path, regular_digest
 from .source_data import encode, sha
 from .store import Conflict
@@ -129,16 +130,45 @@ class SageMakerStorage:
         return f"s3://{self.aws.bucket}/{key}"
 
     def prefix(self, run):
+        check_run(self.backend, run)
         return f"{self.aws.prefix}/{run['tenant']}/runs/{run['id']}"
+
+    def model_prefix(self, run):
+        check_run(self.backend, run)
+        if run["request"].get("weights_from"):
+            # Keep private weights with this run's inputs, outside the catalog cache.
+            return f"{self.prefix(run)}/data/weights/{run['model']['sha256']}/"
+        return f"{self.aws.prefix}/{run['tenant']}/models/{run['model']['sha256']}/"
 
     def channels(self, run):
         prefix = self.prefix(run)
         channels = {"control": f"{prefix}/control/", "data": f"{prefix}/data/"}
-        channels["model"] = f"{self.aws.prefix}/{run['tenant']}/models/{run['model']['sha256']}/"
+        if run["request"].get("weights_from"):
+            channels["data"] += "examples/"
+        channels["model"] = self.model_prefix(run)
         if run["request"].get("reward_model"):
             _, reward = self.runs.files.reward_input(run)
             channels["reward"] = f"{self.aws.prefix}/{run['tenant']}/models/{reward['sha256']}/"
         return channels
+
+    def base_inputs(self, run):
+        """Recheck the original model snapshot before constructing a model-only channel."""
+        digest = run["model"]["sha256"]
+        if (
+            run["serving_from"].get("evaluation_only") != "base"
+            or run["request"]["serving_requests"]
+            or run["result"]["artifact"]["sha256"] != digest
+        ):
+            raise Conflict("Only the reviewed base may run on this evaluation lease")
+        root = self.runs.files.starting_folder(run)
+        snapshot = inspect_model(root, digest)
+        prefix = self.model_prefix(run)
+        files = []
+        for name, item in snapshot["files"].items():
+            if item["bytes"] > 5 * 1024**3:
+                raise Conflict("AWS input shards must not exceed 5 GiB")
+            files.append({"path": str(root / name), "key": prefix + name, **item})
+        return {"kind": "Inputs", "run_id": run["id"], "role": "candidate", "files": files}
 
     def inputs(self, run):
         folder = self.runs.files.folder(run["id"])
@@ -166,7 +196,7 @@ class SageMakerStorage:
         add(
             folder / "inputs/train.jsonl", channels["data"] + "train.jsonl", run["source"]["sha256"]
         )
-        models = [(self.runs.files.model_folder(run["model"]), run["model"], "model")]
+        models = [(self.runs.files.starting_folder(run), run["model"], "model")]
         if "reward" in channels:
             models.append((*self.runs.files.reward_input(run), "reward"))
         for root, model, channel in models:
@@ -177,7 +207,13 @@ class SageMakerStorage:
                 record(root / name, channels[channel] + name, item["sha256"], item["bytes"])
         return {"kind": "Inputs", "run_id": run["id"], "role": "training", "files": entries}
 
+    def _check_key(self, key):
+        root = f"{self.aws.prefix}/{self.runs.profile.tenant}/"
+        if not key.startswith(root) or any(part in ("", ".", "..") for part in key.split("/")):
+            raise Conflict("AWS upload is outside this workspace")
+
     def upload(self, path, key, digest, size):
+        self._check_key(key)
         client = self.backend.client("s3")
         target = {"Bucket": self.aws.bucket, "Key": key, "ExpectedBucketOwner": self.aws.account_id}
         checksum = base64.b64encode(bytes.fromhex(digest)).decode()
@@ -247,12 +283,15 @@ class SageMakerStorage:
             body.close()
 
     def ensure_inputs(self, contract):
+        # Reject the whole manifest before staging even its first object.
+        for item in contract["files"]:
+            self._check_key(item["key"])
         for item in contract["files"]:
             self.upload(plain_path(Path(item["path"])), item["key"], item["sha256"], item["bytes"])
         return {
             "kind": "Inputs",
             "run_id": contract["run_id"],
-            "role": "training",
+            "role": contract["role"],
             "uid": sha(encode(contract)),
         }
 
@@ -349,6 +388,8 @@ class SageMakerStorage:
     def checked_output(self, run, source, digest, size, etag):
         if not self.aws.use_training_archive or not 0 < size <= self.aws.max_artifact_bytes:
             raise Conflict("Direct serving is outside the profile limits")
+        check_run(self.backend, run)
+        check_run(self.backend, {"tenant": run["tenant"], "id": source})
         key = training_output_key(self.aws, run["tenant"], source)
         try:
             head = self.backend.client("s3").head_object(

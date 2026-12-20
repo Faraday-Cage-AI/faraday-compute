@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 
 from faraday_compute.api import create_app
 from faraday_compute.cli import app
+from faraday_compute.compute_policy import CLOUD_REQUIRED, cloud_only
 from faraday_compute.environment_data import EnvironmentStore
 from faraday_compute.environment_demo import example
 from faraday_compute.model_snapshot import inspect_model
@@ -20,7 +21,7 @@ from faraday_compute.reward_artifact import write_manifest
 from faraday_compute.service import Service
 from faraday_compute.source_demo import run_data_demo
 from faraday_compute.store import Conflict
-from faraday_compute.training import train
+from faraday_compute.training import train, verify_training_inputs
 from faraday_compute.training_draft_models import (
     BOUND_FIELDS,
     TrainingDraftCreate,
@@ -229,8 +230,11 @@ def test_symlinks_overlap_and_drift_are_rejected(make_inputs, local_model, tmp_p
 def test_model_integrity_is_checked_before_training_imports(local_model, monkeypatch):
     digest = inspect_model(local_model)["sha256"]
     (local_model / "model.safetensors").write_bytes(b"corrupt")
+    config = {"method": "sft", "base_model_path": str(local_model), "base_model_sha256": digest}
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
-        train({"method": "sft", "base_model_path": str(local_model), "base_model_sha256": digest})
+        verify_training_inputs(config)
+    with pytest.raises(ValueError, match=CLOUD_REQUIRED if cloud_only() else "SHA-256 mismatch"):
+        train(config)
     (local_model / "unsafe").symlink_to(local_model / "config.json")
     with pytest.raises(ValueError, match="symbolic links"):
         inspect_model(local_model)

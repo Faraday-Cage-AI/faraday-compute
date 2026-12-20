@@ -4,6 +4,10 @@
     import ChevronDown from "@lucide/svelte/icons/chevron-down";
     import { onDestroy, tick } from "svelte";
     import FolderInputIcon from "@lucide/svelte/icons/folder-input";
+    import {
+        droppedSource,
+        type DropSource,
+    } from "#lib/features/data/erp-files.ts";
     import UploadTrainer from "#lib/features/data/upload-trainer.svelte";
     import {
         requestExamples,
@@ -33,10 +37,10 @@
         trainingReadiness,
     } from "#lib/features/overview/overview.ts";
     import RecentRecords from "#lib/features/overview/recent-records.svelte";
-    import RecentRuns from "#lib/features/overview/recent-runs.svelte";
+    import RunTable from "#lib/features/training/run-table.svelte";
     import DraftsPanel from "#lib/features/training/drafts-panel.svelte";
     import { trainingRecordItems } from "#lib/features/training/records.ts";
-    import { pageIcons } from "#lib/shell/page-icons.ts";
+    import PageIcon from "#lib/shell/page-icon.svelte";
     import { useStudio } from "#lib/state/context.ts";
 
     const studio = useStudio();
@@ -80,7 +84,7 @@
         picker: boolean;
         epoch: number;
         stock?: Generated;
-        file?: File;
+        file?: DropSource;
         repair?: number;
     } | null>(null);
     let target = $state<HTMLElement>();
@@ -115,12 +119,12 @@
         if (epoch === undefined) return;
         event.preventDefault();
         if (epoch !== studio.epoch || !acceptsDrop()) return;
-        const files = event.dataTransfer?.files;
-        if (files?.length !== 1) {
+        const file = event.dataTransfer && droppedSource(event.dataTransfer);
+        if (!file) {
             studio.notify("Drop one file at a time.", true);
             return;
         }
-        void edit("upload", { file: files[0] });
+        void edit("upload", { file });
     }
     async function edit(
         start: Start = "upload",
@@ -128,7 +132,7 @@
             file,
             picker = false,
             repair,
-        }: { file?: File; picker?: boolean; repair?: number } = {},
+        }: { file?: DropSource; picker?: boolean; repair?: number } = {},
     ) {
         const epoch = studio.epoch,
             token = ++revision;
@@ -201,9 +205,11 @@
         role="status"
     >
         <FolderInputIcon class="mx-auto size-10 stroke-[1.25] text-primary" />
-        <p class="font-serif text-3xl">Drop a file to review</p>
+        <p class="text-3xl font-semibold tracking-tight">
+            Drop a file to review
+        </p>
         <p class="text-muted-foreground">
-            CSV, TSV, JSON or JSONL · Up to 1 MiB
+            CSV, TSV, JSON or JSONL · Up to 1 MiB · ERP-Bench folder or ZIP
         </p>
     </div>
 {/if}
@@ -222,7 +228,8 @@
 
 {#snippet viewTraining()}
     <Button variant="ghost" size="sm" href={resolve("/(app)/training")}>
-        <pageIcons.training
+        <PageIcon
+            name="training"
             class="text-muted-foreground"
             data-icon="inline-start"
         />View training
@@ -243,7 +250,10 @@
     >
         <UploadTrainer
             stock={editor.stock}
-            initialFile={editor.file}
+            initialFile={editor.file instanceof File ? editor.file : undefined}
+            initialFolder={editor.file instanceof File
+                ? undefined
+                : editor.file}
             initialPaste={editor.start === "paste"}
             generate={editor.start === "generate" || !!editor.stock}
             initialOrders={editor.start === "orders"}
@@ -322,7 +332,7 @@
             {#if runs.length || studio.trainingDrafts.items.length}
                 <Panel title={trainingPanelTitle(studio)} action={viewTraining}>
                     {#if runs.length}
-                        <RecentRuns {runs} />
+                        <RunTable {runs} />
                     {:else}
                         <DraftsPanel />
                     {/if}
@@ -432,7 +442,8 @@
                                     aria-label="Open inference"
                                     class="group flex items-center gap-2 after:absolute after:inset-0 hover:text-primary"
                                 >
-                                    <pageIcons.inference
+                                    <PageIcon
+                                        name="inference"
                                         class="size-4 text-muted-foreground"
                                     />Inference
                                     <ChevronRight
@@ -455,7 +466,8 @@
                                     aria-label="Pending reviews"
                                     class="group flex items-center gap-2 after:absolute after:inset-0 hover:text-primary"
                                 >
-                                    <pageIcons.reviews
+                                    <PageIcon
+                                        name="reviews"
                                         class="size-4 text-muted-foreground"
                                     />Pending reviews
                                     <ChevronRight
@@ -498,8 +510,10 @@
                             size="sm"
                             href={resolve("/(app)/evals")}
                         >
-                            <pageIcons.evals data-icon="inline-start" />Compare
-                            models
+                            <PageIcon
+                                name="evals"
+                                data-icon="inline-start"
+                            />Compare models
                         </Button>
                     </div>
                 </Panel>

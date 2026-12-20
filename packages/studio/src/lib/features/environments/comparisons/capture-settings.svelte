@@ -12,6 +12,10 @@
     const studio = useStudio();
     const modelLabel = $derived(modelLabels(studio));
     let { plan }: { plan: ComparisonPlan } = $props();
+    const settings = $derived(Object.values(plan.regrade_capture ?? {}));
+    const missing = $derived(
+        settings.filter((s) => s !== "output_requested").length,
+    );
 </script>
 
 {#if !plan.capture_contracts}
@@ -33,14 +37,29 @@
                         {captureSummary(capture)}
                     </small>
                 </div>
-                <Badge variant="secondary">Evaluation evidence</Badge>
+                {#if plan.regrade_capture?.[name]}
+                    <Badge variant="secondary">
+                        {plan.regrade_capture[name] === "output_requested"
+                            ? "Output requested"
+                            : "Scores only"}
+                    </Badge>
+                {/if}
             </div>
         {/each}
+        {#if missing}
+            <p class="text-sm">
+                {missing === settings.length
+                    ? "Changing the grader will require a new run."
+                    : "Models marked Scores only will need a new run if you change the grader."}
+                To reuse answers, enable output capture with evaluation permission
+                before starting.
+            </p>
+        {/if}
         <p class="text-xs text-muted-foreground">
-            Captured comparison requests stay out of training approval and
-            managed exports. Capture is best-effort; reports can link only to
-            records that reached the inbox. This does not change provider
-            logging or its retention.
+            {#if settings.length > missing}Only saved, unredacted answers with
+                current permission can be regraded.{/if}
+            Comparison traces stay out of training and managed exports. Provider logging
+            is unchanged.
         </p>
     </section>
 {/if}

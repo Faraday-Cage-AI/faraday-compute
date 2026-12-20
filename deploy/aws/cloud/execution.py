@@ -81,6 +81,7 @@ def public(job):
     result = {key: job[key] for key in PUBLIC}
     for field in (
         "stage",
+        "cancel",
         "selected_sku",
         "billable_seconds",
         "compute_usd",
@@ -90,41 +91,75 @@ def public(job):
         "routes",
         "qualify_all",
         "selected_provider",
+        "reconciliation",
     ):
         if field in job:
             result[field] = job[field]
     return result
 
 
+def request_stop(job, now):
+    """Persist a stop before contacting the provider, even if a poll wins the first CAS."""
+    for _ in range(3):
+        if job["state"] in TERMINAL or job.get("cancel"):
+            return job
+        if job["state"] == "queued":
+            job = ledger.transition(
+                job["job_id"], job, state="stopped", stage="Cancelled before launch", updated=now
+            )
+        else:
+            job = ledger.transition(
+                job["job_id"],
+                job,
+                cancel=True,
+                state="stopping",
+                updated=now,
+                stage="Stop requested",
+            )
+    if job["state"] not in TERMINAL and not job.get("cancel"):
+        raise ledger.Conflict
+    return job
+
+
 def inspect(job, stop=False):
-    if job.get("recipe") == fleet.WORK:
-        return public(fleet.advance(job, stop))
+    now = int(time.time())
+    if stop or now >= job["stop_at"] or job["state"] == "stopping":
+        job = request_stop(job, now)
     if job["state"] in TERMINAL:
         return public(job)
-    now = int(time.time())
+    if job.get("recipe") == fleet.WORK:
+        if stop:
+            return public(job)
+        return public(fleet.advance(job))
     if job["state"] == "queued":
-        if stop or now >= job["dispatch_before"]:
+        if now >= job["dispatch_before"]:
             job = ledger.transition(
                 job["job_id"], job, state="stopped", stage="Cancelled before launch", updated=now
             )
         return public(job)
     if not job.get("handle"):
-        # An interrupted create is ambiguous. Never spend again to find out.
+        # Never retry a create on the strength of a lost acknowledgment.
         return dict(public(job), state="unconfirmed" if now - job["created"] > 30 else job["state"])
     updates = {}
+    cancel = job.get("cancel") is True or job["state"] == "stopping"
     try:
-        cancel = stop or now >= job["stop_at"]
         if job.get("recipe") == lora.WORKLOAD:
             state, updates = lora.inspect(job, cancel)
         else:
             state = providers.inspect(job, stop=cancel)
     except Exception:
-        # An unknown state must also block other launches in the persistent ledger.
         state = "unconfirmed"
+    if cancel and state not in TERMINAL:
+        if state == "unconfirmed":
+            updates["stage"] = "Stop pending · provider unavailable"
+        else:
+            state = "stopping"
+            updates["stage"] = "Awaiting provider shutdown"
     changed = state != job["state"] or any(job.get(k) != v for k, v in updates.items())
-    if changed and not (
-        job["state"] == "stopping" and state in ("submitted", "running", "unconfirmed")
-    ):
+    if cancel and state in TERMINAL and "stage" not in updates:
+        updates["stage"] = "Provider confirmed " + state
+        changed = True
+    if changed:
         job = ledger.transition(job["job_id"], job, state=state, updated=now, **updates)
     return public(job)
 
@@ -184,7 +219,11 @@ def preview(workload, jobs, now):
     # Keep historical evidence available even when the workspace is unfunded.
     # Estimates can never authorize a launch.
     report["estimate"] = routing.select(work, {"aws"})["choice"]
-    if any(j["state"] in ("unconfirmed", "submitting") for j in jobs.values()):
+    if any(
+        j["state"] in ("unconfirmed", "submitting", "stopping")
+        or (j.get("cancel") and j["state"] not in TERMINAL)
+        for j in jobs.values()
+    ):
         return dict(report, reason="Reconcile the pending submission first"), None
     if sum(j["state"] not in TERMINAL for j in jobs.values()) >= 2:
         return dict(report, reason="Two jobs are already active"), None
@@ -203,18 +242,26 @@ def preview(workload, jobs, now):
     runtime = {}
     cache = {}
     for item in work["options"]:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            report["excluded"].append(dict(profile="Unknown profile", reason="Incomplete evidence"))
+            continue
         key = item["id"]
         if key in options:
             raise ValueError("Duplicate profile")
         options[key] = item
         binding = ticket["profiles"].get(key)
         rejection = "Missing approved worker"
-        if binding and item["provider"] in config["providers"]:
+        if binding and item.get("provider") in config["providers"]:
             rejection = "Evidence, worker or budget mismatch"
             try:
                 bind(work, item, binding)
                 if binding["hold_cents"] > left:
                     rejection = "Over available budget"
+                elif excluded := routing.select(dict(work, options=[item]), {item["provider"]})[
+                    "rejected"
+                ]:
+                    # Eliminate mismatched measurements before checking live capacity.
+                    rejection = excluded[0]["reason"]
                 else:
                     rejection = "Provider check failed"
                     details = providers.preflight(
@@ -337,7 +384,24 @@ def start(job):
         pass
     else:
         changes = dict(state="submitted", handle=handle)
-    return ledger.transition(job["job_id"], job, updated=int(time.time()), **changes)
+    saved = ledger.transition(job["job_id"], job, updated=int(time.time()), **changes)
+    # Stop may have won while a create was in flight. Keep its intent and attach only
+    # the handle from this original, single-use claim so the next sweep can stop it.
+    if (
+        saved.get("cancel")
+        and not saved.get("handle")
+        and saved["state"] not in TERMINAL
+        and changes.get("handle")
+        and saved["quote"] == job["quote"]
+    ):
+        saved = ledger.transition(
+            job["job_id"],
+            saved,
+            handle=changes["handle"],
+            state="stopping",
+            updated=int(time.time()),
+        )
+    return saved
 
 
 def sweep(jobs, etag, now):

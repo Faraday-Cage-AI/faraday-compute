@@ -168,4 +168,11 @@ class Local:
                 }
                 for row in cases
             ]
-        return score(path, p, self.inputs.plan.metric, cases, required_count=required_count)
+        return score(
+            path,
+            p,
+            self.inputs.plan.metric,
+            cases,
+            required_count=required_count,
+            explain=self.inputs.plan.evidence_kind == "synthetic",
+        )

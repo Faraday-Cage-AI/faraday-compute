@@ -50,6 +50,7 @@ export function inferenceCatalogState(entry: CatalogEntry): CatalogStatus {
         !e ||
         !e.budget?.enabled ||
         !e.budget.can_dispatch ||
+        e.funded_requests === 0 ||
         !e.requests_remaining
     )
         return "Needs attention";

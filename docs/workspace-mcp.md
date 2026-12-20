@@ -9,6 +9,77 @@ changing the Studio selection leaves the MCP process pinned to its original work
 For an IAM-only benchmark deployment with a frozen budget and workload, see
 [Private comparison MCP](private-comparison-mcp.md).
 
+## Use several Studio workspaces from one client
+
+Use `faraday-studio-mcp` for the Studio directory. It connects to one installation
+over stdio. It starts in read-only mode, with no local compute, credential tools,
+automatic retries of writes or cross-installation transfers. The existing
+`faraday-mcp` and Private Studio connections keep their single-workspace behavior.
+
+Install the MCP extra as below. Choose **one** host identity.
+
+- For company sign-in, set `FARADAY_URL` to the HTTPS Studio origin,
+  `FARADAY_MCP_AUTH=cloudflare`, and `FARADAY_MCP_EMAIL` to your company email.
+  Sign in outside chat with `cloudflared access login --quiet --app "$FARADAY_URL"`.
+  Set `FARADAY_CLOUDFLARED` to the trusted binary path if needed. This requires
+  an Access application that accepts CLI tokens. A browser-bound cookie will
+  not work. Keep browser binding enabled where required. When access expires
+  sign in again and restart the client. A failed login never selects an
+  installation credential.
+- An installation administrator can run the command on a trusted host with
+  `FARADAY_MCP_AUTH=operator`, `FARADAY_URL` and the existing
+  `FARADAY_API_TOKEN_FILE` configured. This identity can read **all** workspaces,
+  including member lists. Use only with a trusted operator client. Keep secrets
+  on the host and out of client config, arguments, prompts and recordings.
+
+Ask the client to run `list_workspaces`. Use the returned `id` as
+`workspace_id` on every subsequent call. Multiple chats can use different
+workspaces. The server checks the directory on each call. A missing workspace
+or pending invitation never routes to home.
+
+> In the home workspace, check list_compute_targets. Check my dataset with
+> check_dataset, then use quote_training. Stop before reserving compute.
+> If the quote is blocked, show the available allowance from training_catalog.
+> For an existing job use training_status and training_metrics with the same ID.
+
+To train again on a passing SFT model, use `model_status` to get its saved run
+and dataset IDs. Pass the run ID as `start_from` to `quote_training` with a
+new `name`, the original `dataset`, `method="sft"`, `max_steps` and
+`serving_requests=0`. The run starts at step zero from the verified merged
+weights and keeps the evaluation fixed. Show the checkpoint and combined
+hold, then use `start_training` only with the exact approved quote. See
+[Train again from a saved model](model-inventory.md#train-again-from-a-saved-model).
+
+The host can opt into workflow writes with `FARADAY_MCP_READ_ONLY=0`.
+Starts that require a hold also require `FARADAY_MCP_MAX_HOLD_USD`, a ceiling
+per action. Existing Studio budget and approval checks still apply. A host
+allowance alone never approves a quote. Restarting discards pending approvals.
+
+`starts_enabled` reports whether the host has a positive spending ceiling.
+An explicit zero ceiling still permits approved free local trials. Check the target's
+`managed_training_available` and `customer_preflight` separately. For
+`quote_training` or a new session in `quote_serving`, check `host_limit`.
+It compares the **combined** compute and request hold to this connection's
+ceiling. A $2.25 hold on a $0.01 connection shows a $2.24 shortfall even
+if Studio has enough budget. `starts_disabled` and `exceeds_limit` return
+an inspection without an approval digest. Keep the selected workspace and
+target, review the limit with the operator, then get a fresh quote. Never
+increase limits or switch accounts automatically. `within_limit` still
+requires workspace capacity and explicit approval of the exact quote.
+
+For directory changes the host must additionally set `FARADAY_MCP_ALLOW_ADMIN=1`.
+Use `list_workspace_members` to get an existing member ID as an administrator.
+Call `preview_workspace_change` with the workspace ID and one change, for example
+`{"action":"invite","email":"teammate@example.com","role":"viewer"}`.
+Other actions are `create` from home with a name, `accept` for the signed-in
+invitee, `set_role` with member ID and role, and `remove` with member ID.
+Review the exact workspace, target and change with the user before sending
+`apply_workspace_change` with the same workspace ID, preview ID, approval digest
+and `approved: true`. The preview expires in five minutes. Refresh the directory
+afterwards. If a response is lost, inspect membership before trying again.
+Approvals bind requests to previews. They do not authenticate a human.
+Enforce human confirmation for writes in the MCP client.
+
 ## Connect to the open Private Studio on a Mac
 
 This optional connection shares the running Studio operator, its home datasets and
@@ -33,7 +104,7 @@ the run again. Closing Studio stops the link and can interrupt a running trial.
    that its fixed, owner-controlled launcher is installed and executable.
 3. Copy **Ask your agent** to check the selected dataset. The prompt includes
    the dataset ID and workspace, with no row text. For a new dataset, call
-   `list_compute_targets` and `next_step` or start with `preview_paste`.
+   `list_compute_targets` and `next_step` or start with `inspect_data` for an approved export.
 4. Check `local_lora_status` and `quote_local_lora` for the saved dataset.
    Review any replacement and the exact training recipe before starting.
    After training, check `active_model` before predicting, grading or switching.
@@ -54,8 +125,9 @@ use a shorter private directory when setting up a new installation.
 
 ### Preview a messy file
 
-Use `preview_paste` with `clean: true` and explicit column names for an
-approved, sanitized CSV, TSV, JSON or JSONL export. The default is strict.
+Use [`inspect_data`](#prepare-an-export-with-an-agent) to check an approved,
+sanitized CSV, TSV, JSON or JSONL export. Call `preview_paste` with `clean: true`
+and override any ambiguous column names. The default is strict.
 For example, map `group_column` to `group` if that is your group header.
 The optional cleanup mode skips incomplete records and keeps the first of
 identical examples. If a normalized prompt has different answers, rejected
@@ -217,6 +289,11 @@ predictions. Scoring changes neither the selection nor the development
 counts used to approve a switch. Refresh the review after every switch.
 
 Call `workspace` to check the ID, tenant, name, available datasets and environments.
+For large workspaces pass `next_offset` as `offset` and repeat the first page's
+`inventory` until `next_offset` is null. Restart the list if the saved data changes.
+Datasets come before environments. An integrity failure counts toward the page
+size, so follow the offset even when a page is empty. `operator_truncated` still
+flags incomplete checks on the operator's mixed source list or environment list.
 Call [`find_open_models`](open-models.md) with a family like `Inkling` or an exact
 `owner/model` ID to see setup options, registered endpoints and approved training snapshots.
 Use `training_catalog` and `list_endpoints` to inspect compute and inference separately.
@@ -459,7 +536,14 @@ job. Set retention on the entire dedicated prefix, including partial uploads.
 Ask your client to call `capabilities` to see tools grouped by workflow, the connected
 workspace and the configured maximum hold. The catalog lists what the bridge can
 request. Use `training_catalog`, `list_budgets` and `list_endpoints` to find out
-what the workspace can actually run.
+what the workspace can actually run. The `workspace` field in `list_budgets`
+shows the [monthly balance and project limits](workspace-budgets.md) separately
+from the endpoint allowances. Revision zero means no monthly limit is configured.
+For admins, `workspace.project_usage` lists per-project commitments, including
+uncapped projects. Its `items` and `next_offset` use the same `limit` and
+`offset` arguments as the top-level page. Follow the nested cursor to read
+more projects even when there are no more inference budgets. Finished compute
+holds are still reserved. Only an operator can settle them with billing evidence.
 
 The [example client](../examples/mcp_inventory.py) starts a real stdio server and
 uses the same environment variables as the configuration above. It checks 200
@@ -491,6 +575,65 @@ The client offers to stop the session. If interrupted, check the printed run ID 
 Studio and stop it there. Quitting the client leaves the operator in control of the lease.
 Use a single frozen test comparison to report quality on unseen cases.
 
+For a saved model, call `compare_base` with its training `run_id`. Use
+`latest=true` to include a newer checkpoint score. If evidence is missing,
+`quote_recheck` takes that training ID, `target` (`base` or `checkpoint`) and
+a time limit in `serving_seconds`. Show the exact hold and test digest. A quote
+over the host cap is for inspection only. With approval of this exact quote,
+call `start_recheck` with the new quote's `run_id`, `approval_digest`,
+`approved=true` and `max_hold_usd`. Follow that ID with `training_status`.
+Keep the same compute target throughout. The check stops after grading.
+Call `compare_base` again with the original training ID. Report a change only
+when `comparison.difference` is present.
+
+
+## Prepare an export with an agent
+
+Try this request with a sanitized sample in a trusted client.
+
+> Inspect the export. Group related records, identify the input and reviewed
+> answer, and show me excluded rows and the training method. Stop if there is
+> no reliable answer. Wait for approval before saving. Then preview ten
+> training examples and show me what changed.
+
+Call `inspect_data` with the following synthetic sample. The MCP client receives
+the paste. The tool returns column names and counts, a proposed mapping where
+possible, and no cell values. The operator receives no rows during this step.
+
+```json
+{
+  "evidence_kind": "synthetic",
+  "content": "Case ID;Question;Approved Answer\nA;Route a broken unit;repair\nB;Request a quote;sales\nC;Check delivery;support\nC;Check delivery;support"
+}
+```
+
+Pass the same arguments with `clean: true` to `preview_paste`. This sample
+keeps three answers, reports duplicate record 4 and suggests SFT. Review the
+mapping and excluded records. For unfamiliar fields, set `group_column`,
+`prompt_column`, `answer_column` and any `extra_columns` known at prediction
+time. Use `independent_questions: true` only for unrelated examples without a
+group identifier. Never use a unique row ID to split related conversations.
+
+- One answer per input suggests SFT. Omitting `rejected_column` in cleanup
+  mode detects preference pairs. DPO needs three usable groups and is suggested
+  when at least half the usable answers have pairs. Set `rejected_column` to a
+  specific field to require pairs, or to `null` to use answers only.
+- Text chat exports can use `messages`, or paired `chosen` and `rejected`
+  conversations with identical context. The final assistant message is the
+  answer. Review tool calls as traces. Use transcripts, captions or OCR text
+  for media. This workflow trains on text.
+- Check `training_catalog` before `quote_training` with `method: "auto"`.
+  Human review of pairs for reward training requires separate confirmation.
+  A recommendation never launches a job.
+
+In the full workspace MCP, after [review and save](#preview-review-and-save),
+call `preview_training_variants` with the saved SFT `dataset_id`, `recipe: "auto"`
+and `limit: 10` (1–20). Allow `include_customer_examples: true` only on a client
+approved to see those inputs and labels. Inspect each original and proposed
+answer. After approval, pass the returned `preview_id`, `selected` candidate
+IDs, `approved_by` and `approved_for_training: true` to `save_training_variants`.
+This creates a new dataset and verifies both development and test file hashes.
+Use the new ID when quoting training. Keep the original for comparison.
 
 ## Preview, review and save
 
@@ -506,6 +649,37 @@ For a first run, ask the client to call `preview_synthetic` with this input.
 This calls the [numeric generator](synthetic-data.md) without invoking a model.
 Choose `pairs: true` to add rejected answers. Each generator `offset` starts a
 separate preview. For pasted input, call `preview_paste` with a table or JSON.
+
+To check whether a model can answer the same question in different words,
+add a `wording_test` to the MCP preview. The following recipe keeps 201 training
+pairs and 57 development cases unchanged. It appends 120 new questions after
+the 62 original tests.
+
+```json
+{
+  "task": "compare", "left": "Stock", "right": "Demand",
+  "yes": "yes", "no": "no", "count": 320, "seed": 2612197,
+  "edge_percent": 50, "pairs": true,
+  "wording_test": { "style": "stock_request", "count": 120 }
+}
+```
+
+Use `style: "fields"` for other comparisons. Each block of 24 gives every
+sentence pattern three positive and three negative answers. New values use
+the next seed and exclude all original pairs. The MCP server reserves the
+questions as one test group and rejects a changed split. For tiny sets,
+`shares_test_group: true` means the new questions share an existing test
+group to keep the original split stable. Use a worksheet,
+zero offset and at most 1,000 rows including the additional tests.
+
+Review the pages with `review_data`. Save the original preview ID with
+`save_data` after approval. Reimporting rows through a different file
+format can change the group IDs. Compare the saved counts with
+`wording_test.counts` and request `full_test_split: true` in `quote_training`.
+For this recipe, confirm 182 evaluation cases before starting.
+`first_test_row` and `last_test_row` refer to one-based positions in the
+test file. Use them with `training_status.evaluation.synthetic_test_rows`
+to separate failures on the new questions from the original set.
 
 ```json
 {
@@ -583,12 +757,36 @@ additions persist in the new version. Use its ID with `check_dataset` and
 1. Choose a compatible method and model from `training_catalog`. Call
    `quote_training` with a short lowercase job `name`, `dataset` ID, `method`
    and optionally the model, LoRA settings, metric and `serving_requests`.
+   Set `full_test_split: true` on new SFT, DPO or GRPO text runs to check the
+   whole test split in one evaluation. The usual short form checks up to 100
+   cases, with separate full coverage rules for raw orders. The full option
+   checks that `request.evaluation.max_samples` matches `counts.test` and
+   refuses more than 1,000 cases. Verify that count and the time and spend
+   limits before approval. For evaluation without hosting, set
+   `serving_requests: 0`.
    For `sft_env` or `grpo_env` pass the environment ID as `dataset`.
    Method `auto` delegates selection to the operator. Choose an `instance_type`
    only from `instance_choices`. Without `compute_rate.instance_types` the
    only option is `auto`, which omits the field. GPU rates alone imply no
    placement choice. Review the expanded request, time limits, compute hold
    and inference hold. A quote reserves nothing.
+   For a read-only plan, add `inspect_only: true`. This works even if all
+   slots are busy or a budget is short. It returns no approval digest.
+   Review each entry in `launch_blockers` or use `launch_blocked` for older
+   operators. A money check's `shortfall_usd` includes existing commitments
+   over the cap. Never sum overlapping limits. Check the separate `host_limit`
+   and `next_action`, then request a fresh quote before approving.
+   Supply an earlier managed run ID in `compare_to` on `quote_training` or
+   `training_status` to see changed stages and profile changes.
+   `workflow.limits_usd` counts the shared evaluation and serving GPU once.
+   If `saved_model` is present, you can skip training. For `saved`, inspect
+   `model_status` with its `run_id`. For `reuse` or `wait`, use
+   `training_status` with its `session_id` as the run ID. For `start`, call
+   `quote_serving` with the suggested `run_id`, `serving_seconds` and
+   `serving_requests`. Check the artifact digest and show the current quote.
+   Starting a session needs its own approval. A training approval always
+   launches a separate training run. A change in the suggested session alone
+   does not invalidate training approval. Capacity and cost are checked again.
 2. Follow the start procedure below. Use `training_status` with the run ID to
    check the phase, evaluation gate and compute holds. A benchmark requires a
    serving endpoint. If a job passes and serves, use its `endpoint.model`
@@ -631,7 +829,7 @@ clears it. No write retries automatically.
 Use `list_runs` with `kind` set to `training` or `benchmark` for recent IDs.
 For a saved dataset pass `kind="benchmark"` and `dataset_id` to see model
 scores across runs. Follow `next_offset` until it is null. This read-only
-view is also in **Data → select a dataset → Model results**. Compare rows
+view is also in **Evaluations → Datasets → View results**. Compare rows
 across runs only when their `comparison_group` values match and are non-null.
 `benchmark_status` reports aggregate coverage, pass rates, latency, token
 estimates, holds and recorded charges. Missing charges remain unknown.
@@ -655,6 +853,72 @@ Use a new explicit approval with `start_benchmark`. The original approval will
 be rejected. This continues the existing run and preserves its test claim.
 A manual stop, changed model or altered policy cannot qualify. An attempted
 request with an unknown outcome will never be replayed.
+
+### Change the grader without paying for new answers
+
+Open a completed development report in Studio and expand **Regrade saved answers**.
+Choose a grader, preview the changes, then save a separate scorecard. Each changed
+trial links to the original request. Changing a grader measures the same answers
+under another rule. It cannot establish a model improvement.
+
+| Grader | What counts as a match |
+| --- | --- |
+| `text-v1` | Exact text after trimming leading and trailing whitespace |
+| `label-v1` | Same label after folding case and collapsing whitespace |
+| `json-v1` | Same JSON structure and types, independent of object field order. Duplicate keys and nonfinite values fail. The references must all be valid JSON. |
+
+For runs with several models, compare `matched_rows`. Every model is scored on the
+same task IDs and repetitions with eligible answers from all models. Zero matched
+trials means there is no comparison. The per-model `rows` and `changes` still
+cover all eligible answers so a missing response cannot hide a reviewable change.
+
+For MCP, call `preview_regrade` with the `run_id` and `grader`. Review the
+per-model counts, exclusions and changed trials. After approval call
+`save_regrade` with the returned `preview_id`, `approval_digest` and
+`approved: true`. Preview again to retrieve saved scorecards. The API also supports
+`GET /v1/environments/reports/{run_id}/regrades?grader=label-v1` and
+`POST /v1/environments/reports/{run_id}/regrades` with the grader, approval digest
+and explicit approval. On the operator host, use `faraday env regrade RUN_ID --grader label-v1`
+and add `--approve-digest DIGEST` to save that preview.
+
+Before starting a development comparison, check the per-model `regrade_capture`
+field in `plan_benchmark` or the API plan. With `capture_off`, `metadata_only` or
+`output_excluded`, the original scores remain available. A new grader would
+require a new run. With `output_requested`, reuse depends on the saved output
+and current permissions. The preview never turns recording on. Only enable output
+capture for approved data. Final tests and prompt searches have no regrade plan.
+
+When answers are unavailable, `preview_regrade` breaks down that count in
+`unavailable_by_reason`. Unusable answers from endpoints that requested output
+share one `not_available` count. This keeps the reason a particular trace was
+removed private. Changing settings cannot recover an old answer.
+
+Use fixed-prompt, direct-answer or JSON-action development comparisons. The
+operator checks the final answer captured by the host against the original
+grade and task. Output capture needs evaluation rights. Unavailable, expired,
+withdrawn, rejected or redacted answers are excluded. Saved scorecards contain
+scores and identifiers only and are hidden if any included answer becomes
+unavailable. No regrade writes a training label, calls a model or opens a final test.
+
+### Retry confirmed timeouts
+
+A direct-answer development run can finish with missing scores if a provider
+reports HTTP 408 or 504. It continues the other approved measured tasks without
+retrying the failed request. Other failures still stop dispatch. If
+`benchmark_status` includes `retryable_timeouts`, choose **Review timeouts**
+in Studio or call `plan_benchmark` with the exact original options,
+`resume_run_id` set to the same run and `retry_timeouts: true`. The API uses
+the same fields on the plan and run routes. Check the failed request IDs,
+counts per model and additional hold, then obtain fresh approval before
+`start_benchmark`. A prior timeout might still be billed.
+
+One retry pass is allowed within the 256-request cumulative limit. It preserves
+all original receipts, holds and answered trials. The report keeps the replaced
+timeout cases in `original_timeouts`. Task latency sums both attempts, excluding
+the approval wait. Resumed batch throughput stays unavailable. Wrong answers,
+unconfirmed deliveries, local disconnects, stopped runs and final tests never
+qualify. The operator rechecks the journal, source, budget and endpoints
+before dispatch.
 
 ## Run the complete local check
 
@@ -723,6 +987,22 @@ test. The Mac dataset-only connection does not expose the training tools.
    ready and the user approves the comparison.
 
 ## Test a recommended checkpoint
+
+For an earlier experiment, call `improvement_drafts` with `draft_id` to get
+the 30 most recent runs of that revision. Open the selected `run_id` with
+`improvement_status`. Report any `diagnosis` with its proposed change,
+estimate basis and stop condition. Match `case_refs` by both stage and position.
+For a recorded loss, call `inspect_improvement_case` on the same target. Send
+`run_id`, the trial number as `trial`, and the matching `stage`, `position` and
+`case_id` from `case_refs`. Use the challenger number for confirmation. This
+read checks the source again and makes no model calls. Compare `reference`
+and `candidate` on that split. A zero `failure.selected_call` means an unlisted
+tool. Missing token evidence means no probability was recorded. Never infer
+the contents of a masked step. The operator endpoint is
+`GET /v1/improvements/{run_id}/case?stage=search&trial=2&position=1&case_id={case_id}`.
+
+If `status_issue` is `aws_unconfirmed` or `aws_access_required`, the worker
+may still be running. Recheck the same ID and never repeat the start call.
 
 On a configured [Auto improve](auto-improve.md) operator, use the same
 `compute_target` throughout. Use the full operator connection for these tools.
@@ -793,6 +1073,23 @@ selection, its `approved_plan`, `confirm_workspace`, `acknowledge_copy: true`
 and `approved: true`. The operator rechecks the sources. `environment_status`
 shows eligibility. `verify_environment` replays reference paths without making
 model requests. A successful replay verifies the task package, not model quality.
+
+## Inspect archive sizes
+
+`list_models` and `model_status` include [recorded archive sizes](model-inventory.md#estimate-archive-storage)
+in `storage` when the operator can verify a publication receipt and source access.
+Only report a monthly estimate if a rate is available. Keep missing records
+unknown, and follow `next_cursor` before aggregating a project's exports.
+
+## Compare saved scores
+
+Use `list_models` to choose two accessible language model exports. Call
+`compare_models` with their original training run IDs in `baseline` and
+`candidate`. Set `latest=true` to include rechecks. This is read-only.
+Report changes only when `difference` is present. Otherwise show the available
+totals and explain `reasons`. Never infer a zero cost from missing evidence.
+See [saved model comparisons](model-inventory.md#compare-two-saved-language-models)
+for latency units, receipt checks and the scope of the cost estimate.
 
 ## Serve or reuse a saved model
 
@@ -1013,3 +1310,21 @@ visible tokens. GPU and overhead assumptions use USD per hour. Review overloads,
 latency and false positives alongside the margin.
 
 Use `compare_serving_capacity` for [structured CPU capacity and projected AWS costs](serving-traffic.md#size-the-operator-with-measured-traffic). It reads the home operator and starts no resources.
+
+### Inspect a private training save
+
+Call `training_status` with the original `run_id` and `include_steps=true`.
+For older entries pass `before_step` from `training_steps.next_before`.
+Set `include_step_storage=true` to include the page and a run-wide count
+and byte total in `training_steps.storage`. Read this total once per run.
+It includes receipts outside the current page and excludes serving archives.
+The receipt total is a record of saved bytes. A file check is separate.
+
+For a specific entry, use the same tool with `run_id` and `verify_step`
+containing its exact `step` and `review_sha256`. Studio can copy these
+arguments after a successful check.
+
+Read `verified_step.remaining_steps` and `verified_step.verified_at`.
+This operation verifies the retained bytes. It cannot reserve compute,
+download an optimizer or resume a job. A missing or mismatched save requires a
+new review. See [operator storage and permissions](managed-runs.md#review-a-retained-step-in-studio).

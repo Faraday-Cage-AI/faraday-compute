@@ -4,7 +4,7 @@ import json
 import uuid
 from decimal import Decimal
 
-from . import comparison_traces, dataset_history, prompt_search
+from . import comparison_traces, dataset_history, environment_timeouts, prompt_search
 from .comparison_protocol import comparison_contract, comparison_session
 from .config import Settings
 from .environment_accounting import project_requests
@@ -18,11 +18,13 @@ from .environment_runtime import (
 )
 from .environment_schedule import batches, selected_tasks
 from .inference import InferenceService
+from .inference_budget import micro
 from .inference_models import ChatRequest
 from .provider_config import personal_destination
 from .source_data import encode, sha
 from .source_eligibility import SourceEligibility
 from .store import Conflict, now
+from .workspace_budget import BudgetExceeded, require_funds
 
 
 class EnvironmentService:
@@ -200,7 +202,18 @@ class EnvironmentService:
                 if not fits:
                     issues.append(issue("context_limit", endpoint=name))
                     break
+        # Combine all endpoints, including different budgets under the same project.
+        projects = {
+            e["budget"]["config"]["name"]: e["budget"]["config"]["project"]
+            for e in endpoints
+            if e["budget"]
+        }
+        required_by_project = {}
         for name, item in reservations.items():
+            project = projects[name]
+            required_by_project[project] = required_by_project.get(project, 0) + micro(
+                item["reserved_usd"]
+            )
             if item["max_concurrency"] < spec.concurrency:
                 issues.append(issue("comparison_budget_concurrency", budget=name))
             if not item["enabled"]:
@@ -208,6 +221,12 @@ class EnvironmentService:
             if item["reserved_usd"] > Decimal(item["available_usd"]):
                 issues.append(issue("budget_allowance", budget=name))
             item["reserved_usd"] = str(item["reserved_usd"])
+        with self.store.connection() as db:
+            db.execute("BEGIN")
+            try:
+                require_funds(db, required_by_project)
+            except BudgetExceeded as exc:
+                issues.append(issue("monthly_budget", budget=exc.scope))
         body = {
             "environment_id": identifier,
             **({"dataset_id": manifest["dataset_id"]} if manifest.get("dataset_id") else {}),
@@ -372,6 +391,22 @@ class EnvironmentService:
                 pass
             else:
                 report["continuation_available"] = True
+        if (
+            control
+            and control.get("state") == "completed"
+            and not control.get("stop_requested_at")
+            and not report.get("original_timeouts")
+            and any(
+                a.get("failure_code") in environment_timeouts.TIMEOUTS
+                for a in report.get("request_attempts", [])
+            )
+        ):
+            try:
+                details, _, _ = environment_timeouts.schedule(report, self, db)
+            except (KeyError, ValueError, TypeError):
+                pass
+            else:
+                report["retryable_timeouts"] = details["remaining_requests"]
         if report["plan"]["spec"].get("prompt_search"):
             report["comparison_metrics"] = prompt_search.baseline_metrics(report)
             report["prompt_search"] = prompt_search.results(report)
@@ -416,7 +451,10 @@ class EnvironmentService:
         if prepared and prepared.get("resume"):
             from .environment_resume import remaining
 
-            details, _, _ = remaining(prepared)
+            if prepared.get("original_timeouts"):
+                details = environment_timeouts.check_dispatch(self, prepared)
+            else:
+                details, _, _ = remaining(prepared)
             if details != prepared["resume"]:
                 raise ComparisonBlocked([issue("resume_unavailable")])
             limits = details["remaining_by_model"]

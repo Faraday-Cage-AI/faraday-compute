@@ -4,6 +4,41 @@ The first platform task is local ingestion and dataset preparation. It runs with
 provider account, network access or customer-system writes. Live ERP/GitHub synchronization,
 permission-aware serving and automatic training remain separate implementation tasks.
 
+## Bring documents or recordings into Studio
+
+In **Data → Upload and train**, choose the files together. For automatic label
+matching include a UTF-8 CSV with a row for each filename. You can also fill the
+fields in the browser.
+
+```csv
+file,group,answer
+invoice.pdf,case-1,review
+ticket.png,case-2,support
+call.wav,case-3,repair
+```
+
+Studio reads TXT, PDFs including scanned pages, PNG/JPEG/WebP and English speech
+in browser-decodable WAV, MP3, M4A, OGG, MP4 and WebM files. AIFF support covers
+16-bit big-endian PCM. For video, review the soundtrack transcript. This produces
+text examples. The model does not learn from pixels, motion or speaker identity.
+
+Select up to 50 files, 32 MiB per file, 24 PDF pages, 24 megapixels per image,
+and six minutes per recording. A failed read, missing answer or conflict needs
+correction or explicit exclusion. Review near-matches before combining files.
+Use the same group for the same case and supply at least three independent groups.
+Only the text you choose to submit goes to the workspace. Studio downloads
+readers from its own origin on demand. The first speech import loads about 32 MiB.
+The [local MCP tool](media-mcp.md) uses an explicitly configured host directory.
+
+The Studio build downloads a checksum-pinned English Whisper Tiny model. For
+offline builds set `FARADAY_WHISPER_MODEL` to the local `ggml-tiny.en-q5_1.bin`
+file with the SHA-256 in `packages/studio/scripts/prepare-media.mjs`. A damaged
+file fails the build. CI reuses the speech model across jobs and verifies the
+checksum even on cache hits. If the origin rate-limits a cold build, the downloader
+honors a requested delay up to 90 seconds per retry. A longer delay stops the build.
+Run the offline download checks with `node --test scripts/speech-weights.test.mjs`
+from `packages/studio`. Regenerate readers with `npm run build` in `packages/studio`.
+
 ## Run the complete local example
 
 From the repository root:
@@ -155,4 +190,65 @@ Synthetic-only AWS profiles reject company uploads. To allow supervised training
 dedicated workspace that also runs synthetic Harbor workflows, provision a new reviewed
 profile with `compute.aws.synthetic_only` false and `compute.aws.customer_sft_only` true.
 This restricts company training to dataset SFT. Harbor, preference and reward runs
-remain synthetic. No profile setting replaces tenant isolation or data authorization.
+remain synthetic under this policy.
+
+For a separately authorized mixed workspace, set `compute.aws.synthetic_only`
+and `compute.aws.customer_sft_only` to false and `compute.aws.customer_preferences`
+to true on a new reviewed profile. Preserve the tenant, project, spending controls
+and dataset review. For DPO, add a `rejected` column to each chosen answer.
+Reward training requires human review with evidence. GRPO requires the completed
+human reward run for that same dataset. Company Harbor tasks, raw traces and
+unreviewed uploads are excluded. Existing SFT-only profiles retain their scope.
+Use `training_catalog` to check the active policy and compatible models before
+requesting a quote. No profile setting replaces data authorization.
+
+## Import ERP-Bench in Studio
+
+Download [ERP-Bench 1.0.0](https://hub.harborframework.com/orgs/agentic-labs/datasets/erp-bench)
+with the Harbor CLI.
+
+    harbor download agentic-labs/erp-bench
+
+Open **Data → Upload and train → Choose ERP-Bench folder**. Select the entire
+download, or drop the folder or a ZIP (up to 64 MiB). The
+[repository ZIP](https://github.com/agentic-labs/erp-bench/archive/refs/heads/main.zip)
+also works. Studio uses the standard tasks when both the standard and UI versions
+of a scenario are present. A single folder lets you inspect a task. Saving requires
+at least three independent task patterns.
+
+Studio scans the files in your browser and shows how many tasks it has read.
+Choose **Cancel import** to stop or **Choose another file** to replace the
+current selection with a ZIP or data file. To switch to a folder, cancel first.
+Opening a different workspace cancels the import. Nothing is saved during preview.
+
+Choose **Read orders** for the order count, units and earliest deadline, or
+**Audit a plan** for stock, purchases, builds and unmet demand. The latter includes
+proposed quantities as input. Open a task to review the exact prompt and expected JSON.
+Studio checks the brief against the scenario and matches allocations by customer
+reference, quantity and deadline. A missing file or inconsistent plan stops the import.
+
+Review and approve the examples to save a dataset. Each task pattern stays together
+in one split. Only the pinned public set of 300 projected tasks is recognized
+automatically as synthetic. Modified or partial imports follow company data controls.
+Files stay local. Studio sends the reviewed rows and approval details to the workspace.
+
+These exercises measure structured order reading and plan arithmetic. The original
+ERP-Bench score requires an agent operating Odoo and the benchmark's own verifier.
+Studio never starts Odoo or runs uploaded scripts.
+
+## Review where an upload is used
+
+Open **Data → Datasets** and select the original dataset. Under **Data permissions & sources**, choose **Review source use**. Open an active run to inspect it, or choose **Download report** to keep a JSON copy. Studio checks again when you open the withdrawal confirmation. An incomplete scan never prevents you from withdrawing approval.
+
+An operator can request the same report with `GET /v1/data/datasets/{dataset_id}/impact`. It links the exact source snapshot to prepared datasets, generated variants, retained evaluation environments, managed training runs, checkpoint digests and serving sessions. It includes the declared approver, run submitters and the first withdrawal decision. Approval does not establish legal ownership. A null retention date means Studio has no scheduled deletion for this upload.
+
+Studio records file authorizations from this release onward. These include requests for data, adapters and model weights. They do not confirm a completed transfer. Review earlier downloads, backups and external copies separately. Keep the report private because it contains project names, operator identities and internal IDs.
+
+## Withdraw approval for a reviewed upload
+
+In Studio, open the original dataset under **Data → Datasets**. Expand **Data permissions & sources**, choose **Withdraw upload approval** and confirm. The confirmation applies to that exact source snapshot in this workspace, including versions with added training rows and evaluation environments built from it.
+
+Operators can also send `POST /v1/data/datasets/{dataset_id}/withdraw` with
+`{"snapshot_id":"<original snapshot ID>","confirm_withdrawal_and_stop":true}`. Read the snapshot ID from the original dataset manifest's `sources[0].id`. A repeated request keeps the first actor and timestamp.
+
+Studio retains the original files and history for audit. New managed training submissions, grader checks and downloads that depend on this snapshot are blocked. This includes submissions based on earlier quotes. At the next permission check, the controller starts stopping active managed runs that use the snapshot. This can discard training progress. Check the run's cleanup status. Withdrawal cannot recover prior compute charges, recall exported copies or identify a separate import as the same data.

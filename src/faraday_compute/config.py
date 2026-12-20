@@ -41,12 +41,17 @@ class Settings:
     local_dataset_lora: bool = False
     private_mcp: bool = False
     private_mcp_desktop: bool = False
+    archive_usd_per_gib_month: str | None = None
     database_url: str = field(default_factory=database_url_from_env, repr=False)
     database_schema: str = field(
         default_factory=lambda: os.getenv("FARADAY_DATABASE_SCHEMA", "").strip() or "home"
     )
 
     def __post_init__(self):
+        if self.archive_usd_per_gib_month is not None and not re.fullmatch(
+            r"(?:0|[1-9][0-9]{0,3})(?:\.[0-9]{1,8})?", self.archive_usd_per_gib_month
+        ):
+            raise ValueError("Use a nonnegative decimal USD rate per GiB-month for archives")
         if self.workflow_engine not in {"recorded", "harbor"}:
             raise ValueError("FARADAY_WORKFLOW_ENGINE must be recorded or harbor")
         if not re.fullmatch(r"home|ws_[0-9a-f]{16}|tmp_[0-9a-f]{16}", self.database_schema):
@@ -70,6 +75,7 @@ class Settings:
             token = token.strip()
         return cls(
             data_dir=Path(os.getenv("FARADAY_DATA_DIR", ".faraday")),
+            archive_usd_per_gib_month=os.getenv("FARADAY_ARCHIVE_USD_PER_GIB_MONTH") or None,
             tenant=os.getenv("FARADAY_TENANT", "demo"),
             token=token,
             context=os.getenv("FARADAY_KUBE_CONTEXT", ""),

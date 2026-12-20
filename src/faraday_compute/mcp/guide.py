@@ -61,7 +61,29 @@ async def predict(op):
             "inference",
             [("list_endpoints", {})],
         )
-    model = enabled[0]["name"]
+    only = enabled[0]
+    if only.get("funding_limit") == "unavailable":
+        return (
+            "Check monthly usage",
+            "Ask a workspace admin to verify usage in Budgets before requesting a quote.",
+            "inference",
+            [("list_endpoints", {})],
+        )
+    if only.get("requests_remaining") == 0:
+        return (
+            "Review the endpoint limit",
+            "This endpoint has no request slots left. Review its limits in Studio.",
+            "inference",
+            [("list_endpoints", {})],
+        )
+    if only.get("funded_requests") == 0 or only["budget"].get("enabled") is False:
+        return (
+            "Review the inference budget",
+            "Check the shared allowance and monthly limits. A hold must fit before sending.",
+            "inference",
+            [("list_budgets", {})],
+        )
+    model = only["name"]
     return (
         "Check the enabled endpoint",
         "Check readiness first. The quote uses a synthetic prompt and sends no model request.",
@@ -243,13 +265,14 @@ async def prepare(op, goal):
         )
     return (
         "Check data and preview LoRA training",
-        "Review the split first. Check placement, serving and both holds in the quote.",
+        "Review the split, saved_model and host_limit. Only request a fresh quote without "
+        "inspect_only when both the workspace and host allow the full hold.",
         "training",
         [
             check,
             (
                 "quote_training",
-                {"dataset": dataset, "method": "auto", "name": "first-run"},
+                {"dataset": dataset, "method": "auto", "name": "first-run", "inspect_only": True},
             ),
         ],
     )
@@ -371,7 +394,7 @@ async def next_step(op, args):
             for name, inputs in calls
         ],
         "per_action_hold_usd": str(op.max_hold) if op.max_hold is not None else None,
-        "starts_enabled": op.max_hold is not None,
+        "starts_enabled": bool(op.max_hold),
         "reserved": False,
         "model_requests": 0,
     }

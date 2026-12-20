@@ -16,18 +16,28 @@ def now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def record_download(db, tenant, kind, identifier, filename, actor):
+    """Permission granted by the operator. This is not a delivery receipt."""
+    db.execute(
+        "INSERT INTO download_authorizations VALUES (?,?,?,?,?,?)",
+        (tenant, kind, identifier, filename, actor, now()),
+    )
+
+
 class Store:
     """One workspace's durable state. State transitions and audit entries commit together."""
 
-    def __init__(self, settings, *, schema: str | None = None):
-        # Artifacts still live under the data directory; only state moved to Postgres.
-        settings.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    def __init__(self, settings, *, schema: str | None = None, read_only=False):
+        self.read_only = read_only
+        if not read_only:
+            # Artifacts still live under the data directory; only state moved to Postgres.
+            settings.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.database = database(settings.database_url)
         self.schema = schema or settings.database_schema
 
     @contextmanager
     def connection(self, *, timeout=10):
-        with self.database.connect(self.schema, timeout=timeout) as db:
+        with self.database.connect(self.schema, timeout=timeout, read_only=self.read_only) as db:
             yield db
 
     def lock(self, name: str):

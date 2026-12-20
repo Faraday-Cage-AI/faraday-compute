@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { pages } from "#lib/navigation.ts";
-import {
-    searchGroups,
-    searchLimit,
-    searchWorkspace,
-    type SearchSource,
-} from "./search.ts";
+import { searchGroups, searchWorkspace, type SearchSource } from "./search.ts";
 
 const empty: SearchSource = {
     plans: [],
@@ -46,7 +41,7 @@ describe("searchWorkspace", () => {
                 type: "sft plan",
             },
         ]);
-        expect(results).toHaveLength(searchLimit);
+        expect(results).toHaveLength(pages.length + 1);
     });
 
     it("labels each record type", () => {
@@ -161,10 +156,40 @@ describe("searchWorkspace", () => {
     it("names a heading for every action in result order", () => {
         expect(searchGroups.map((group) => group.heading)).toEqual([
             "Pages",
+            "Trained models",
+            "Training runs",
             "Plans",
             "Data",
             "Corrections",
             "Lesson sets",
         ]);
     });
+});
+
+it("keeps long identifiers searchable without using them as labels", () => {
+    const id = "managed-" + "1".repeat(26) + "ca019f";
+    const uuid = "00000000-1111-2222-3333-444444a134ef";
+    const source = {
+        ...empty,
+        plans: [{ id }],
+        workspace: {
+            artifacts: [
+                { id: uuid, name: uuid },
+                { id: "csv", name: "shipment-2026.csv" },
+                { id: "release", name: "baseline-0123456789abcdef" },
+            ],
+        },
+    };
+    expect(searchWorkspace(source, "  " + id + "  ")).toMatchObject([
+        { id, name: "Plan · CA019F" },
+    ]);
+    expect(searchWorkspace(source, uuid)).toMatchObject([
+        { id: uuid, name: "Data file · A134EF" },
+    ]);
+    expect(searchWorkspace(source, "shipment")[0]?.name).toBe(
+        "shipment-2026.csv",
+    );
+    expect(searchWorkspace(source, "release")[0]?.name).toBe(
+        "baseline-0123456789abcdef",
+    );
 });

@@ -528,3 +528,84 @@ def test_internal_prefix_gaps_never_change_width(worker, monkeypatch):
         lambda *_: pytest.fail("A padded prefix cannot be split"),
     )
     assert len(worker.evaluate_batch(requests, reuse_prefix=True)) == 8
+
+
+def test_frozen_order_adapter_preserves_absolute_positions_and_cache(worker, monkeypatch):
+    """Exercise real Qwen attention on CPU with uneven suffix lengths and repeated calls."""
+    from pathlib import Path
+
+    from peft import LoraConfig, get_peft_model
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from deploy.qualification.replica import inference_kernels
+
+    torch = worker.torch
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(147)
+        net = get_peft_model(
+            worker.model,
+            LoraConfig(
+                task_type="CAUSAL_LM",
+                r=2,
+                lora_alpha=2,
+                target_modules=["q_proj", "v_proj"],
+                init_lora_weights=False,
+            ),
+        ).eval()
+    tok = SimpleNamespace(
+        pad_token_id=0,
+        encode=lambda label, **_: [4 if label == "ship" else 7],
+        apply_chat_template=lambda messages, **_: list(map(int, messages[0]["content"].split())),
+    )
+    common = "1 2 3 4 5 6 7 8 "
+    prompts = [common + last for last in ("9", "10 11", "12 13 14", "15 16 17 18")] * 4
+    reference, candidate = inference_kernels(net, tok, prompts)
+    assert reference is not candidate
+    shapes = []
+    vectors = []
+
+    def record(_, args, kwargs, result):
+        vectors.append(result.last_hidden_state[:, -1, :].clone())
+
+    decoder = net.get_base_model().model
+    mlp = decoder.layers[0].mlp
+
+    def width(_, args):
+        shapes.append(args[0].shape[1])
+
+    with (
+        decoder.register_forward_hook(record, with_kwargs=True),
+        mlp.register_forward_pre_hook(width),
+    ):
+        # A default zero-B adapter would make a lost adapter indistinguishable from success.
+        with net.disable_adapter():
+            reference(prompts)
+        reference(prompts)
+        assert not torch.allclose(vectors[-2], vectors[-1])
+        for group, lengths in [
+            (prompts, [12, 12, 4]),
+            (prompts[::-1], [12, 4]),
+            (["31 32"] * 16, [2, 2]),
+            ([common + "20 21"] * 16, [10, 10]),
+            (prompts[:4], [12, 12]),
+            ([row.replace("1 ", "2 ", 1) for row in prompts], [12, 12]),
+            (prompts, [12, 4]),
+        ]:
+            shapes.clear()
+            expected = reference(group)[0]
+            original = vectors[-1]
+            assert expected == candidate(group)[0]
+            assert shapes == lengths
+            torch.testing.assert_close(original, vectors[-1], atol=2e-5, rtol=2e-5)
+
+        def interrupt(*args):
+            raise RuntimeError("interrupted")
+
+        with (
+            mlp.register_forward_pre_hook(interrupt),
+            pytest.raises(RuntimeError, match="interrupted"),
+        ):
+            candidate(prompts)
+        shapes.clear()
+        reference(prompts)
+        assert shapes == [12]

@@ -3,13 +3,14 @@ from threading import Event
 from typing import Annotated
 
 import yaml
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from . import billing, workspace_budget
 from .access import OperatorAuthentication
 from .api_schema import register_json_models
 from .body_limit import InferenceBodyLimit
@@ -231,6 +232,52 @@ def create_app(
         api.include_router(study_router(settings.tenant))
         api.mount("/w", children)
 
+    api.include_router(billing.billing_router(directory, HOME if home else settings.tenant))
+
+    def budget_admin(request: Request):
+        return (
+            request.state.principal["method"] == "operator_token"
+            or getattr(request.state, "workspace_role", None) == "admin"
+        )
+
+    @api.get("/v1/workspace-budget", tags=["Workspaces"])
+    def monthly_budget(request: Request, history: bool = False):
+        admin = budget_admin(request)
+        summary = workspace_budget.read(
+            inference.store, history=history and admin, include_projects=admin, managed=managed
+        )
+        if settings.archive_usd_per_gib_month and budget_admin(request):
+            summary["suggested_archive_usd_per_gib_month"] = settings.archive_usd_per_gib_month
+        return summary
+
+    @api.get("/v1/workspace-budget/notice", tags=["Workspaces"])
+    def monthly_budget_notice(request: Request):
+        if not budget_admin(request):
+            raise HTTPException(403, "Budget notices are for workspace admins.")
+        return {"alert": workspace_budget.notice(inference.store).get("budget_alert")}
+
+    @api.get("/v1/workspace-budget/preview", tags=["Workspaces"])
+    def preview_monthly_budget(
+        request: Request,
+        reset_day: Annotated[int, Query(ge=1, le=31)],
+        include_projects: bool = False,
+    ):
+        if not budget_admin(request):
+            raise HTTPException(403, "Ask a workspace admin to preview budget changes.")
+        return workspace_budget.preview(
+            inference.store, reset_day, include_projects=include_projects
+        )
+
+    @api.post("/v1/workspace-budget", tags=["Workspaces"])
+    def change_monthly_budget(request: Request, body: workspace_budget.Change):
+        if not budget_admin(request):
+            raise HTTPException(403, "Ask a workspace admin to change the monthly budget.")
+        actor = request.state.principal["email"] or "operator-token"
+        summary = workspace_budget.save(inference.store, body, actor, managed=managed)
+        if settings.archive_usd_per_gib_month:
+            summary["suggested_archive_usd_per_gib_month"] = settings.archive_usd_per_gib_month
+        return summary
+
     @api.get("/v1/session")
     def session(request: Request):
         return {"role": "operator", **request.state.principal, "tenant": settings.tenant}
@@ -287,7 +334,11 @@ def create_app(
     def inference_error(_, exc):
         return JSONResponse(
             status_code=exc.status,
-            content={"detail": str(exc), "request_id": exc.request_id},
+            content={
+                "detail": str(exc),
+                "request_id": exc.request_id,
+                **({"code": exc.code} if exc.code == "monthly_budget" else {}),
+            },
             headers={"X-Faraday-Request-ID": exc.request_id} if exc.request_id else {},
         )
 

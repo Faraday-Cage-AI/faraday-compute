@@ -2,6 +2,14 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import FormHost from "#lib/components/studio/form-host.svelte";
+import {
+    dataset,
+    datasetId,
+    datasetManifest,
+    requested,
+    snapshot,
+} from "#lib/features/data/testing/fixtures.ts";
+import type { Workspace } from "#lib/features/data/types.ts";
 import { startModelComparison } from "#lib/features/environments/comparisons/actions.ts";
 import {
     comparison,
@@ -24,7 +32,11 @@ import type {
 import { plan } from "#lib/features/plans/testing/fixtures.ts";
 import type { Plan } from "#lib/features/plans/types.ts";
 import { studioContext } from "#lib/state/context.ts";
-import { connectHarness, createHarness } from "#lib/test/studio-harness.ts";
+import {
+    connectHarness,
+    createHarness,
+    deferred,
+} from "#lib/test/studio-harness.ts";
 import Page from "./+page.svelte";
 
 vi.mock("#lib/features/environments/comparisons/actions.ts", () => ({
@@ -43,6 +55,7 @@ afterEach(() => {
 });
 
 interface Setup {
+    workspace?: Partial<Workspace>;
     workflows?: EnvironmentReport[];
     reports?: EvaluationReport[];
     plans?: Plan[];
@@ -52,7 +65,7 @@ interface Setup {
 }
 
 function show(setup: Setup = {}) {
-    const h = connectHarness(createHarness());
+    const h = connectHarness(createHarness(), setup.workspace);
     Object.assign(h.studio, {
         page: "evals",
         environments: environments([environment("a", "order-review")]),
@@ -74,6 +87,165 @@ const panel = () => page.getByRole("tabpanel");
 const actions = () => page.getByRole("group", { name: "Evaluations actions" });
 const tools = () =>
     page.getByRole("button", { name: "Quality, cost and load tests" });
+
+const manifestPath = (id: string) => `/v1/data/artifacts/datasets/${id}`;
+const scorePath = (id: string) =>
+    `/v1/environments/datasets/${id}/benchmarks?offset=0&limit=10`;
+const datasetButton = (name: RegExp) => panel().getByRole("button", { name });
+
+it("finds an exact dataset version, loads only that version and makes no model requests", async () => {
+    const other = "ba".repeat(32);
+    const artifacts = [
+        snapshot(),
+        dataset(),
+        dataset({ id: other, project: "shipping" }),
+    ];
+    const h = show({ workspace: { artifacts, workspace_role: "operator" } });
+    h.route = async (url) => {
+        if (url === manifestPath(other))
+            return h.response(200, datasetManifest({ id: other }));
+        if (url === scorePath(other))
+            return h.response(200, {
+                dataset_id: other,
+                next_offset: null,
+                model_requests_made: 0,
+                items: [
+                    {
+                        id: "held-out",
+                        metric: "exact_match",
+                        split: "test",
+                        split_size: 3,
+                        unique_tasks: 3,
+                        comparison_group: "same-tasks",
+                        grader: "g1",
+                        repetitions: 1,
+                        status: "completed",
+                        created_at: "2026-12-18T09:30:00Z",
+                        rows: ["small", "large"].map((endpoint, i) => ({
+                            endpoint,
+                            model: endpoint,
+                            revision: i
+                                ? "ab".repeat(20) + "+" + "cd".repeat(32)
+                                : "v1",
+                            complete: true,
+                            passed: 2 + i,
+                            planned_cases: 3,
+                            completed_cases: 3,
+                            pass_rate: (2 + i) / 3,
+                            p50_ms: 120,
+                            p95_ms: 220,
+                            recorded_usd: null,
+                            usd_per_correct: null,
+                            tokens: null,
+                            warmup_trials: 1,
+                        })),
+                    },
+                ],
+            });
+        return h.normal(url);
+    };
+    await tab("Datasets 2").click();
+    const search = page.getByRole("searchbox", { name: "Search datasets" });
+    await search.fill("shipping");
+    expect(datasetButton(/support-evals ops/).elements()).toHaveLength(0);
+    expect(h.calls).toEqual([]);
+    await datasetButton(/support-evals shipping/).click();
+    const scores = panel().getByRole("table", { name: "Saved scores" });
+    await expect.element(scores).toBeVisible();
+    expect(scores.element().textContent).toContain("66.7%");
+    expect(scores.element().textContent).toContain("100.0%");
+    expect(scores.element().textContent).toContain("abababab + cdcdcdcd");
+    expect(scores.element().textContent).not.toContain("Unknown est.");
+    await expect
+        .element(
+            panel().getByText(/rates\. Tokens and charges include warm-ups/),
+        )
+        .toBeVisible();
+    await expect.element(datasetButton(/^Compare models$/)).toBeVisible();
+    h.studio.workspace = {
+        ...h.studio.workspace!,
+        artifacts: artifacts.map((a) => ({ ...a })),
+    };
+    await datasetButton(/^View dataset$/).click();
+    expect(h.studio.detail?.params).toEqual({ kind: "datasets", id: other });
+    expect(h.calls.map((c) => [c.options.method ?? "GET", c.path])).toEqual([
+        ["GET", manifestPath(other)],
+        ["GET", scorePath(other)],
+    ]);
+});
+
+it("drops late dataset responses and withholds scores for a withdrawn source", async () => {
+    const other = "ba".repeat(32);
+    const h = show({
+        workspace: {
+            artifacts: [dataset(), dataset({ id: other, name: "withdrawn" })],
+        },
+    });
+    const gate = deferred<Response>();
+    h.route = async (url) => {
+        if (url === manifestPath(datasetId)) return gate.wait();
+        if (url === manifestPath(other))
+            return h.response(
+                200,
+                datasetManifest({
+                    id: other,
+                    source_eligibility: {
+                        state: "blocked",
+                        usable: false,
+                        reason: "A source trace was withdrawn.",
+                        traces: [],
+                    },
+                }),
+            );
+        return h.normal(url);
+    };
+    await tab("Datasets 2").click();
+    await datasetButton(/support-evals/).click();
+    await expect.poll(() => gate.requested).toBe(true);
+    await datasetButton(/withdrawn/).click();
+    gate.resolve(h.response(200, datasetManifest()));
+    await expect.element(panel().getByRole("alert")).toBeVisible();
+    expect(requested(h, scorePath(datasetId))).toBe(false);
+    expect(requested(h, scorePath(other))).toBe(false);
+    expect(datasetButton(/^Compare models$/).elements()).toHaveLength(0);
+});
+
+it("rejects mismatched manifests and leaves new comparisons out of viewer results", async () => {
+    const h = show({
+        workspace: { artifacts: [dataset()], workspace_role: "viewer" },
+    });
+    let retry = false;
+    h.route = async (url) => {
+        if (url === manifestPath(datasetId))
+            return h.response(
+                200,
+                datasetManifest({ id: retry ? datasetId : "another-version" }),
+            );
+        if (url === scorePath(datasetId))
+            return h.response(200, {
+                dataset_id: datasetId,
+                next_offset: null,
+                items: [],
+                model_requests_made: 0,
+            });
+        return h.normal(url);
+    };
+    await tab("Datasets 1").click();
+    await datasetButton(/support-evals/).click();
+    await expect.element(panel().getByRole("alert")).toBeVisible();
+    expect(requested(h, scorePath(datasetId))).toBe(false);
+    retry = true;
+    await datasetButton(/support-evals/).click();
+    await datasetButton(/support-evals/).click();
+    await expect
+        .element(panel().getByText(/No comparisons saved/))
+        .toBeVisible();
+    expect(datasetButton(/^Compare models$/).elements()).toHaveLength(0);
+    h.studio.epoch++;
+    await expect
+        .element(datasetButton(/support-evals/))
+        .toHaveAttribute("aria-expanded", "false");
+});
 
 it("test_comparison_search_and_status_do_not_treat_partial_runs_as_success", async () => {
     const h = show({

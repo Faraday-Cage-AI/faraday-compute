@@ -124,6 +124,10 @@ def test_unreviewed_expired_and_mismatched_artifacts_never_load_weights(tmp_path
     with pytest.raises(ValueError, match="25 seconds"):
         load_runtime(tmp_path)
     setup_limits(monkeypatch)
+    with monkeypatch.context() as patch:
+        patch.setenv("FARADAY_EVALUATION_BASE_SHA256", "b" * 64)
+        with pytest.raises(ValueError, match="base model"):
+            load_runtime(tmp_path)
     (tmp_path / "run").mkdir()
     (tmp_path / "run/training-artifact.json").write_text(json.dumps({"sha256": "b" * 64}))
     with pytest.raises(ValueError, match="reviewed artifact"):

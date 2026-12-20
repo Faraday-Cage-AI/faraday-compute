@@ -1,5 +1,5 @@
 import type { Studio } from "#lib/state/studio.svelte.ts";
-import type { ModelInventory, TrainedModel } from "./types.ts";
+import type { ModelFilters, ModelInventory, TrainedModel } from "./types.ts";
 
 /** Milliseconds between typing in the model search and reading the first page. */
 export const modelSearchDelay = 250;
@@ -13,10 +13,13 @@ export const modelSessionRetryDelay = 12000;
 
 export function newModelInventory(): ModelInventory {
     return {
+        awaiting: [],
+        trainingError: false,
         items: [],
         errors: [],
         next_cursor: null,
         query: "",
+        filters: {},
         checked_at: null,
         loaded: false,
         loading: false,
@@ -45,6 +48,7 @@ export function validateInventoryModel(model: unknown): TrainedModel {
 }
 
 interface InventoryPage {
+    filters?: ModelFilters;
     items: unknown[];
     errors: unknown[];
     query: string;
@@ -52,13 +56,22 @@ interface InventoryPage {
     checked_at: unknown;
 }
 
-function validInventoryPage(page: unknown, query: string): InventoryPage {
+function validInventoryPage(
+    page: unknown,
+    query: string,
+    filters: ModelFilters,
+): InventoryPage {
     const p = page as Partial<InventoryPage> | null;
     if (
         !p ||
         !Array.isArray(p.items) ||
         !Array.isArray(p.errors) ||
         p.query !== query ||
+        // An older operator may silently ignore unfamiliar query parameters.
+        Object.keys(p.filters ?? {}).length !== Object.keys(filters).length ||
+        Object.entries(filters).some(
+            ([key, value]) => p.filters?.[key as keyof ModelFilters] !== value,
+        ) ||
         (p.next_cursor !== null &&
             (!Number.isInteger(p.next_cursor) || (p.next_cursor as number) < 1))
     )
@@ -66,16 +79,18 @@ function validInventoryPage(page: unknown, query: string): InventoryPage {
     return p as InventoryPage;
 }
 
-/** Loads the first page of trained models, or the next page when appending. */
+/** Returns true only when this page was applied to the current inventory. */
 export async function refreshModelInventory(
     studio: Studio,
     append = false,
-): Promise<void> {
+): Promise<boolean> {
     const s = studio.modelInventory;
     const epoch = studio.epoch;
     const query = s.query.trim();
+    const filters = s.filters;
+    const extra = new URLSearchParams(filters).toString();
     const before = append ? s.next_cursor : null;
-    if (append && (!before || s.loading || s.error)) return;
+    if (append && (!before || s.loading || s.error)) return false;
     const request = ++s.request;
     const current = () =>
         epoch === studio.epoch &&
@@ -87,11 +102,19 @@ export async function refreshModelInventory(
     s.error = "";
     s.sessionError = false;
     try {
+        if (
+            filters.base_model &&
+            !/^[a-z][a-z0-9-]{0,62}$/.test(filters.base_model)
+        ) {
+            s.error =
+                "Use the registered base model name, such as qwen-4b. Use search for partial names.";
+            return false;
+        }
         const page = await studio.api(
-            `/v1/trained-models?limit=50&query=${encodeURIComponent(query)}${before ? `&before=${before}` : ""}`,
+            `/v1/trained-models?limit=50&query=${encodeURIComponent(query)}${extra ? `&${extra}` : ""}${before ? `&before=${before}` : ""}`,
         );
-        if (!current()) return;
-        const valid = validInventoryPage(page, query);
+        if (!current()) return false;
+        const valid = validInventoryPage(page, query, filters);
         const models = valid.items.map(validateInventoryModel);
         s.items = [
             ...new Map(
@@ -102,11 +125,13 @@ export async function refreshModelInventory(
         s.next_cursor = valid.next_cursor;
         s.checked_at = valid.checked_at;
         s.loaded = true;
+        return true;
     } catch {
         if (current())
             s.error = s.items.length
                 ? "Refresh failed. Showing the last saved list; open a model to check its current status."
                 : "Models could not be loaded. Refresh to try again.";
+        return false;
     } finally {
         if (current()) {
             s.loading = false;
@@ -122,13 +147,20 @@ const searchTimers = new WeakMap<Studio, unknown>();
  * in flight at once, so a late reply for an earlier query cannot replace it, then reads
  * the first page after `modelSearchDelay`.
  */
-export function searchModelInventory(studio: Studio, query: string): void {
+export function searchModelInventory(
+    studio: Studio,
+    query: string,
+    filters: ModelFilters = studio.modelInventory.filters,
+): void {
     const timers = studio.env.timers;
     timers.clearTimeout(searchTimers.get(studio));
     studio.polls.stop(modelSessionPoll);
     const s = studio.modelInventory;
     Object.assign(s, {
         query,
+        filters: Object.fromEntries(
+            Object.entries(filters).filter(([, value]) => value),
+        ),
         items: [],
         errors: [],
         next_cursor: null,
@@ -242,4 +274,23 @@ export function watchModelSessions(studio: Studio): void {
                 : null;
         },
     });
+}
+
+/** A palette read must not change the list, its filters, or session polling. */
+export async function readSearchPage(studio: Studio, before?: number) {
+    const page = validInventoryPage(
+        await studio.api(
+            "/v1/trained-models?limit=100&query=" +
+                (before ? "&before=" + before : ""),
+        ),
+        "",
+        {},
+    );
+    if (before && page.next_cursor && page.next_cursor >= before)
+        throw new Error("The model history did not advance.");
+    return {
+        items: page.items.map(validateInventoryModel),
+        next: page.next_cursor,
+        skipped: page.errors.length,
+    };
 }

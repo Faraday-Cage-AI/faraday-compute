@@ -2,8 +2,10 @@
 
 import hashlib
 import os
+import re
 import stat
 from pathlib import Path
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -12,13 +14,16 @@ from starlette.background import BackgroundTask
 
 from .db import DatabaseError
 from .managed_models import (
+    EvaluateSavedModel,
     ManagedDraftRunCreate,
     ManagedRunCreate,
     ManagedRunOptions,
     ServeSavedModel,
 )
+from .managed_recovery import CheckedStep, StepChoice, StepPage, list_steps, verified_checkpoint
 from .managed_serving import SavedServing
 from .model_snapshot import plain_path
+from .store import record_download
 
 
 def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
@@ -28,9 +33,9 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     def actor(request):
         return request.state.principal.get("email") or "operator-token"
 
-    def call(fn, *args):
+    def call(fn, *args, **kwargs):
         try:
-            return fn(*args)
+            return fn(*args, **kwargs)
         except (DatabaseError, OSError):
             raise HTTPException(
                 503, "Could not confirm the operation. Check this run before retrying"
@@ -46,21 +51,50 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
         return result
 
     @router.post("/prepare")
-    def prepare(body: ManagedRunOptions | ManagedRunCreate):
+    def prepare(
+        body: ManagedRunOptions | ManagedRunCreate,
+        request: Request,
+        compare_to: UUID | None = None,
+        include_blocked: bool = False,
+    ):
         """Check a compact LoRA recipe or a complete run. No reservation or GPU allocation."""
-        return call(runs.prepare, body)
+        runs.check_profile(profile_header(request, launching=False))
+        # The serialized request contains a model name, not its underlying snapshot.
+        # Carry the host's exact model and placement revision alongside the quote.
+        return {
+            **call(runs.prepare, body, compare_to.hex if compare_to else None, include_blocked),
+            "profile_sha256": runs.profile_sha256(),
+        }
 
     @router.get("")
     def listing():
         return call(runs.list)
 
+    def profile_header(request: Request, *, launching=True):
+        # A pre-update Studio tab must refresh before spending. Direct API clients
+        # can still submit without a prior quote. Stop and lookup stay available.
+        pinned = request.headers.getlist("X-Faraday-Profile-SHA256")
+        browser_launch = launching and request.state.principal.get("method") == "cloudflare_access"
+        if not pinned and not browser_launch:
+            return None
+        if len(pinned) != 1 or not re.fullmatch(r"[0-9a-f]{64}", pinned[0]):
+            raise HTTPException(
+                409, "Compute settings changed. Refresh Studio and review the run again."
+            )
+        return pinned[0]
+
     @router.post("", status_code=202)
     def create(body: ManagedRunCreate, request: Request):
-        # Guard the interval between the final MCP quote check and HTTP admission.
-        pinned = request.headers.getlist("X-Faraday-Profile-SHA256")
-        if pinned and pinned != [runs.profile_sha256()]:
-            raise HTTPException(409, "Compute profile changed. Review a new training quote.")
-        return call(runs.submit, body, actor(request))
+        versions = request.headers.getlist("X-Faraday-Workflow-SHA256")
+        if versions and (len(versions) != 1 or not re.fullmatch(r"[0-9a-f]{64}", versions[0])):
+            raise HTTPException(409, "Check the workflow version and review the run again.")
+        return call(
+            runs.submit,
+            body,
+            actor(request),
+            profile_header(request),
+            versions[0] if versions else None,
+        )
 
     @router.get("/drafts/{identifier}")
     def draft(identifier: UUID):
@@ -68,11 +102,30 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
 
     @router.post("/drafts/{identifier}", status_code=202)
     def submit_draft(identifier: UUID, body: ManagedDraftRunCreate, request: Request):
-        return call(runs.submit_draft, str(identifier), body, actor(request))
+        return call(
+            runs.submit_draft, str(identifier), body, actor(request), profile_header(request)
+        )
 
     @router.get("/{identifier}")
-    def detail(identifier: UUID):
-        return call(runs.get, identifier.hex)
+    def detail(identifier: UUID, compare_to: UUID | None = None):
+        return call(runs.get, identifier.hex, compare_to.hex if compare_to else None)
+
+    @router.get(
+        "/{identifier}/training-steps", response_model=StepPage, response_model_exclude_unset=True
+    )
+    def training_steps(
+        identifier: UUID,
+        before: int | None = Query(None, gt=0, le=10000),
+        include_storage: bool = False,
+    ):
+        """Optionally total the entire run's private save receipts, independent of the page."""
+        return call(list_steps, runs, identifier.hex, before, include_storage=include_storage)
+
+    @router.post("/{identifier}/training-steps/verify", response_model=CheckedStep)
+    def check_step(identifier: UUID, body: StepChoice):
+        """Verify one retained training step. This cannot start or modify a job."""
+        checked, _ = call(verified_checkpoint, runs, identifier.hex, body)
+        return checked
 
     @router.post("/{identifier}/stop")
     def stop(identifier: UUID, request: Request):
@@ -103,6 +156,20 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     def serve(identifier: UUID, body: ServeSavedModel, request: Request):
         return call(saved.submit, identifier.hex, body, actor(request))
 
+    @router.get("/{identifier}/recheck")
+    def quote_evaluation(
+        identifier: UUID,
+        target: Literal["base", "checkpoint"],
+        serving_seconds: int = Query(900, ge=1, le=86400),
+    ):
+        """Review one held-out evaluation. No compute is reserved."""
+        return call(saved.quote_evaluation, identifier.hex, target, serving_seconds)
+
+    @router.post("/{identifier}/recheck", status_code=202)
+    def recheck(identifier: UUID, body: EvaluateSavedModel, request: Request):
+        """Run the exact reviewed evaluation and stop before publication."""
+        return call(saved.submit, identifier.hex, body, actor(request))
+
     @router.get("/{identifier}/events")
     def events(identifier: UUID):
         return call(runs.events, identifier.hex)
@@ -121,23 +188,23 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
         return call(runs.export_adapter, identifier.hex)[0]
 
     @router.get("/{identifier}/adapter/{filename}")
-    def adapter_file(identifier: UUID, filename: str):
+    def adapter_file(identifier: UUID, filename: str, request: Request):
         if filename not in ("adapter_config.json", "adapter_model.safetensors"):
             raise HTTPException(404, "Adapter file not found")
         manifest, folder = call(runs.export_adapter, identifier.hex)
-        return download(identifier, filename, folder, manifest["adapter"]["files"])
+        return download(request, identifier, filename, folder, manifest["adapter"]["files"])
 
     @router.get("/{identifier}/files/{filename:path}")
-    def weights(identifier: UUID, filename: str):
+    def weights(identifier: UUID, filename: str, request: Request):
         manifest, folder = call(runs.export, identifier.hex)
         allowed = {
             f"{prefix}/{name}": info
             for prefix, key in (("merged", "model"), ("adapter", "adapter"))
             for name, info in manifest[key]["files"].items()
         }
-        return download(identifier, filename, folder, allowed)
+        return download(request, identifier, filename, folder, allowed)
 
-    def download(identifier, filename, folder, allowed):
+    def download(request, identifier, filename, folder, allowed):
         if filename not in allowed:
             raise HTTPException(404, "Model file not found")
         path = plain_path(folder / filename)
@@ -153,7 +220,12 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
             if digest != expected["sha256"] or before.st_mtime_ns != after.st_mtime_ns:
                 raise ValueError("Exported model file changed")
             stream.seek(0)
-            runs.artifact_access(runs.journal.get(identifier.hex))
+            with runs.store.connection() as db:
+                db.execute("BEGIN IMMEDIATE")
+                runs.artifact_access(runs.journal.get(identifier.hex, db), db=db)
+                record_download(
+                    db, runs.settings.tenant, "models", identifier.hex, filename, actor(request)
+                )
         except BaseException:
             stream.close()
             raise

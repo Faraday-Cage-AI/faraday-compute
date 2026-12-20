@@ -26,7 +26,7 @@ export interface EnvironmentListView {
 }
 
 export type EnvironmentTab = "environments" | "comparisons";
-export type EvaluationTab = "workflows" | "models" | "plans";
+export type EvaluationTab = "workflows" | "datasets" | "models" | "plans";
 
 export const environmentTabs: readonly EnvironmentTab[] = [
     "environments",
@@ -34,6 +34,7 @@ export const environmentTabs: readonly EnvironmentTab[] = [
 ];
 export const evaluationTabs: readonly EvaluationTab[] = [
     "workflows",
+    "datasets",
     "models",
     "plans",
 ];

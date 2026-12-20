@@ -4,8 +4,11 @@ import json
 import time
 from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
+from itertools import chain
 
+from . import archive_budget
 from .compute_policy import CLOUD_REQUIRED, cloud_only
+from .evaluator import load_cases
 from .inference import InferenceService
 from .inference_economics import inference_economics
 from .managed_files import ManagedFiles
@@ -15,9 +18,19 @@ from .managed_models import (
     ManagedRunCreate,
     ManagedRunOptions,
 )
+from .managed_recovery import has_receipts
 from .managed_sagemaker_models import reviewed_rates, serving_digest
-from .managed_serving import idle_deadline, idle_limit, warm_options
-from .managed_store import TERMINAL, ManagedStore
+from .managed_serving import (
+    SavedServing,
+    base_worker_approved,
+    idle_deadline,
+    idle_limit,
+    warm_options,
+)
+from .managed_store import TERMINAL, CapacityBlocked, ManagedStore
+from .managed_weights import expand_weights, training_snapshot
+from .managed_workflow import check_version, compare, next_action, review_split, workflow
+from .reviewed_uploads import require_company_text
 from .source_data import encode, sha
 from .store import Conflict, Store
 from .training_draft_models import TrainingDraftSpec
@@ -109,13 +122,42 @@ class ManagedRuns:
             p["project"] != self.profile.project for p in source["policies"]
         ):
             raise Conflict("The data project does not match the managed compute profile")
+        method = request.recipe.method
+        self.require_source_policy(source, method)
         aws = self.profile.compute.aws
-        if aws and aws.customer_sft_only and source["evidence_kind"] != "synthetic":
-            if request.recipe.method != "sft" or request.source.kind != "datasets":
-                raise Conflict(
-                    "This profile accepts company data for supervised text training only"
-                )
+        if (
+            aws
+            and aws.customer_preferences
+            and source["evidence_kind"] == "customer"
+            and method == "reward"
+            and request.feedback_origin != "human"
+        ):
+            raise Conflict("Company reward training requires confirmed human feedback")
         return source
+
+    def require_source_policy(self, source, method):
+        """Enforce the active policy for drafts, admission, dispatch and saved-model restart."""
+        if source["evidence_kind"] == "synthetic":
+            return
+        compute = self.profile.compute
+        aws = compute.aws
+        if compute.backend == "local-qualification" or (aws and aws.synthetic_only):
+            raise Conflict("This qualification profile accepts synthetic data only")
+        if not aws:
+            return
+        if aws.customer_sft_only and (method != "sft" or source["kind"] != "datasets"):
+            raise Conflict("This profile accepts company data for supervised text training only")
+        if aws.customer_preferences:
+            if (
+                source["evidence_kind"] != "customer"
+                or source["kind"] != "datasets"
+                or source.get("trace_source")
+                or method not in {"sft", "dpo", "reward", "grpo"}
+            ):
+                raise Conflict(
+                    "Use reviewed text for company training. Harbor and tools are synthetic only."
+                )
+            require_company_text(self.drafts.artifacts, source["id"], method)
 
     def current_source(self, run, db=None):
         source = self.source(ManagedRunCreate.model_validate(run["request"]), db)
@@ -134,6 +176,17 @@ class ManagedRuns:
             not self.profile or self.profile.compute.backend != "aws-sagemaker"
         )
 
+    def _request_allowance(self, budget):
+        if not budget or budget["config"]["project"] != self.profile.project:
+            return None
+        unit = budget["config"]["reserve_per_request_usd"]
+        return {
+            "enabled": budget["enabled"],
+            "available_usd": budget["available_usd"],
+            "per_request_usd": unit,
+            "remaining_requests": int(Decimal(budget["available_usd"]) // Decimal(unit)),
+        }
+
     def catalog(self):
         if self.placement_blocked():
             return {"available": False, "reason": CLOUD_REQUIRED, "models": []}
@@ -141,20 +194,12 @@ class ManagedRuns:
             return {"available": False, "reason": "Managed compute is not configured", "models": []}
         with self.store.connection() as db:
             db.execute("BEGIN")
-            compute = self.journal.capacity(db, self.profile)
+            compute, holds = self.journal.capacity_with_holds(db, self.profile)
             try:
                 budget = self.inference.budgets.summary(db, self.profile.inference_budget)
             except KeyError:
                 budget = None
-            requests = None
-            if budget and budget["config"]["project"] == self.profile.project:
-                unit = budget["config"]["reserve_per_request_usd"]
-                requests = {
-                    "enabled": budget["enabled"],
-                    "available_usd": budget["available_usd"],
-                    "per_request_usd": unit,
-                    "remaining_requests": int(Decimal(budget["available_usd"]) // Decimal(unit)),
-                }
+            requests = self._request_allowance(budget)
         defaults = self.profile.compute.aws and self.profile.compute.aws.session_defaults
         return {
             "available": bool(self.controller and self.controller.accepting()),
@@ -166,14 +211,23 @@ class ManagedRuns:
                 {
                     "idle_limit_seconds": self.profile.compute.aws.idle_ceiling,
                     "save_after_evaluation": True,
+                    "start_from_weights": bool(self._models_for("sft")),
+                    "evaluation_only": {
+                        "checkpoint": True,
+                        "base": base_worker_approved(self.profile.compute.aws, self.serving_digest),
+                    },
                 }
                 if self.profile.compute.aws
                 else {}
             ),
             "compute_allowance": compute,
+            "compute_holds": holds,
             "inference_allowance": requests,
             "customer_sft_only": bool(
                 self.profile.compute.aws and self.profile.compute.aws.customer_sft_only
+            ),
+            "customer_preferences": bool(
+                self.profile.compute.aws and self.profile.compute.aws.customer_preferences
             ),
             "auto_recipe": True,
             "synthetic_only": self.profile.compute.backend == "local-qualification"
@@ -258,6 +312,11 @@ class ManagedRuns:
                     "compute",
                 )
             }
+            | (
+                {"workflow": run["workflow"], "next_action": next_action(run)}
+                if "workflow" in run
+                else {}
+            )
             | ({"serving_digest": run["serving_digest"]} if "serving_digest" in run else {})
             | (
                 {"gpu_rates": run["gpu_rates"], "compute_estimates": compute_estimates(run)}
@@ -274,6 +333,11 @@ class ManagedRuns:
                 else {}
             )
             | ({"serving_from": run["serving_from"]["run_id"]} if "serving_from" in run else {})
+            | (
+                {"evaluation_only": run["serving_from"]["evaluation_only"]}
+                if run.get("serving_from", {}).get("evaluation_only")
+                else {}
+            )
             | warm_options(run.get("serving_from", {}))
             | ({"idle_seconds": idle_limit(run)} if idle_limit(run) else {})
             | {
@@ -299,15 +363,27 @@ class ManagedRuns:
             }
         )
 
-    def submit(self, request: ManagedRunCreate, actor):
+    def check_profile(self, reviewed, existing=None):
+        # Compare an exact retry to its original receipt. A new run must match the
+        # active compute profile. Call inside the same transaction as admission.
+        if reviewed is not None and reviewed != (
+            existing["profile_digest"] if existing else self.profile_sha256()
+        ):
+            raise Conflict("Compute settings changed. Refresh Studio and review the run again.")
+
+    def submit(
+        self, request: ManagedRunCreate, actor, reviewed_profile=None, reviewed_workflow=None
+    ):
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             existing = self.journal.existing(
                 db, request.id.hex, sha(encode(request.model_dump(mode="json")))
             )
+            self.check_profile(reviewed_profile, existing)
             if existing:
+                check_version(reviewed_workflow, existing.get("workflow"))
                 return self.public(existing)
-            run = self._admit(db, request, actor)
+            run = self._admit(db, request, actor, reviewed_workflow=reviewed_workflow)
         self.controller.wake()
         return self.public(run)
 
@@ -463,7 +539,25 @@ class ManagedRuns:
         resolved = ManagedRunOptions.model_validate(fields)
         return resolved, {"method": method, "reason": reason, "adapter": "lora"}
 
-    def prepare(self, options):
+    def _request_blocks(self, db, request, budget, *, reuse=False):
+        amount = request.max_training_usd + request.max_serving_usd
+        if self.profile.compute.aws and request.recipe.method != "reward":
+            unit = Decimal(budget["config"]["reserve_per_request_usd"])
+            required = unit * request.serving_requests
+            if required > Decimal(budget["available_usd"]):
+                yield CapacityBlocked(
+                    "The inference budget cannot cover this request count",
+                    "requests",
+                    budget["available_usd"],
+                    required,
+                    over=Decimal(budget["over_limit_usd"]),
+                )
+            # Check the complete plan but hold the request portion only on dispatch.
+            amount += required
+        size = 0 if reuse else archive_budget.ceiling(self.profile, request.recipe.method)
+        yield from self.journal.monthly_blocks(db, self.profile, amount, archive_bytes=size)
+
+    def prepare(self, options, compare_to=None, include_blocked=False):
         if self.placement_blocked():
             raise Conflict(CLOUD_REQUIRED)
         if self.profile is None:
@@ -471,22 +565,67 @@ class ManagedRuns:
         recommendation = None
         if isinstance(options, ManagedRunOptions) and options.method == "auto":
             options, recommendation = self._automatic(options)
-        request = self._expand(options) if isinstance(options, ManagedRunOptions) else options
-        body = request.model_dump(mode="json")
         with self.store.connection() as db:
             db.execute("BEGIN")
+            if isinstance(options, ManagedRunOptions):
+                request = (
+                    expand_weights(self, options, db)
+                    if options.start_from
+                    else self._expand(options)
+                )
+            else:
+                request = options
+            body = request.model_dump(mode="json")
+            model, source, budget, reward = self._validate(db, request)
+            short = isinstance(options, ManagedRunOptions) and not request.weights_from
+            test_sha, check = review_split(self, source, body, expand=short)
+            samples = request.evaluation.max_samples
+            if short and options.full_test_split:
+                # Read one past the managed limit. A prefix must never qualify as full coverage.
+                path, digest = self.files.held_out({"source": source, "request": body})
+                samples = len(load_cases(path, digest, 1001, request.evaluation.metric))
+                if samples > 1000:
+                    raise Conflict("Full evaluation supports up to 1,000 held-out text cases")
+                if digest != test_sha or samples != source["counts"]["test"]:
+                    raise Conflict("The held-out file does not match the reviewed test split")
+            elif short and check:
+                # A raw order release always covers the complete reviewed split.
+                samples = max(samples, check.total)
+            if samples != request.evaluation.max_samples:
+                if samples + request.serving_requests > 10000:
+                    raise Conflict("Reduce serving requests to fit the full test split")
+                body["evaluation"]["max_samples"] = samples
+                request = ManagedRunCreate.model_validate(body)
             if self.journal.existing(db, request.id.hex, sha(encode(body))):
                 raise Conflict("Run already submitted. Check the existing run ID")
-            _, source, budget, _ = self._validate(db, request)
             amount = request.max_training_usd + request.max_serving_usd
-            self.journal.check_capacity(db, self.profile, amount)
+            # Render the same balances we check, even if a hold changed after
+            # the form opened. Submission always checks again in its transaction.
+            compute, holds = self.journal.capacity_with_holds(db, self.profile)
+            blocked = {}
+            # Keep the first failure for older clients. Only a read-only review
+            # evaluates all checks on the same snapshot. Submission stays fail-fast.
+            for issue in chain(
+                self._request_blocks(db, request, budget),
+                self.journal.allowance_blocks(compute, self.profile, amount),
+            ):
+                if not include_blocked:
+                    raise issue
+                if not blocked:
+                    blocked = {
+                        "launch_blocked": issue.detail,
+                        "launch_blockers": [],
+                        "next_action": "recheck_capacity",
+                    }
+                blocked["launch_blockers"].append(issue.review)
             count = 0 if request.recipe.method == "reward" else request.serving_requests
-            unit = Decimal(budget["config"]["reserve_per_request_usd"])
+            plan = workflow(self, request, model, source, budget, reward, check, test_sha, db=db)
             aws = self.profile.compute.aws
             idle = aws.session_idle(request.serving_seconds) if aws and count else 0
             return {
                 "request": body,
                 "adapter": "lora",
+                **({"raw_order_review": {"min_score": check.minimum}} if check else {}),
                 **({"recommendation": recommendation} if recommendation else {}),
                 "training_file": source["file"],
                 **({"idle_seconds": idle} if idle else {}),
@@ -495,7 +634,25 @@ class ManagedRuns:
                 "counts": source["counts"],
                 "data_origin": source["evidence_kind"],
                 "compute_hold_usd": format(amount, ".6f"),
-                "inference_hold_usd": format(unit * count, ".6f"),
+                "inference_hold_usd": plan["limits_usd"]["requests"],
+                "workflow": plan,
+                "next_action": "review_policy"
+                if check and check.minimum is None
+                else ("approve_training_and_serving" if count else "approve_training"),
+                **blocked,
+                **(
+                    {
+                        "allowances": {
+                            "compute_allowance": compute,
+                            "compute_holds": holds,
+                            "inference_allowance": self._request_allowance(budget),
+                        }
+                    }
+                    if include_blocked
+                    else {}
+                ),
+                **SavedServing(self).match(db, request, plan, source, check),
+                **self._comparison(db, plan, compare_to),
                 "reserved": False,
                 **({"gpu_rates": self.rates} if self.rates else {}),
             }
@@ -535,6 +692,9 @@ class ManagedRuns:
             return None
         registered = next((m for m in self.profile.models if m.name == request.reward_model), None)
         if registered and registered.kind == "reward-model":
+            aws = self.profile.compute.aws
+            if aws and aws.customer_preferences and source["evidence_kind"] == "customer":
+                raise Conflict("Choose a completed human feedback run for this company dataset")
             return None
         invalid = "Choose a completed reward model from the same dataset and base model"
         if (
@@ -592,11 +752,14 @@ class ManagedRuns:
         ):
             raise Conflict("Save after evaluation requires a SageMaker policy training run")
         source = self.source(request, db)
-        if (
-            self.profile.compute.backend == "local-qualification"
-            or (self.profile.compute.aws and self.profile.compute.aws.synthetic_only)
-        ) and source["evidence_kind"] != "synthetic":
-            raise Conflict("This qualification profile accepts synthetic data only")
+        if request.weights_from:
+            if not serving_from and request.serving_requests:
+                raise Conflict(
+                    "Start from weights with zero serving requests. Serve after evaluation."
+                )
+            model = training_snapshot(
+                self, db, request, source, model, serving=serving_from is not None
+            )
         if request.feedback_origin == "human" and source["evidence_kind"] == "synthetic":
             raise Conflict("Synthetic data cannot establish human feedback")
         reward = self.reward_binding(db, request, source, model)
@@ -604,10 +767,6 @@ class ManagedRuns:
         if not budget["enabled"] or budget["config"]["project"] != self.profile.project:
             raise Conflict("The managed inference budget is paused or belongs to another project")
         aws = self.profile.compute.aws
-        if aws and request.recipe.method != "reward":
-            per_request = Decimal(budget["config"]["reserve_per_request_usd"])
-            if per_request * request.serving_requests > Decimal(budget["available_usd"]):
-                raise Conflict("The inference budget cannot cover this request count")
         if aws and (
             (not serving_from and request.training_timeout_seconds > aws.max_training_seconds)
             or request.serving_seconds > aws.max_serving_seconds
@@ -623,8 +782,39 @@ class ManagedRuns:
                 raise Conflict(f"The {stage} deadline exceeds its declared full compute allowance")
         return model, source, budget, reward
 
-    def _admit(self, db, request, actor, *, draft=None, link=None, serving_from=None):
-        model, source, _, reward = self._validate(db, request, serving_from)
+    def _admit(
+        self,
+        db,
+        request,
+        actor,
+        *,
+        draft=None,
+        link=None,
+        serving_from=None,
+        reviewed_workflow=None,
+    ):
+        if request.weights_from and not serving_from and not reviewed_workflow:
+            raise Conflict("Review the workflow and starting weights before training")
+        model, source, budget, reward = self._validate(db, request, serving_from)
+        for issue in self._request_blocks(db, request, budget, reuse=serving_from is not None):
+            raise issue
+        test_sha, check = review_split(self, source, request.model_dump(mode="json"))
+        if check:
+            check.require_policy()
+        plan = workflow(
+            self,
+            request,
+            model,
+            source,
+            budget,
+            reward,
+            check,
+            test_sha,
+            db=db,
+            parent=self.journal.get(serving_from["run_id"], db) if serving_from else None,
+            link=serving_from,
+        )
+        check_version(reviewed_workflow, plan)
         if draft is not None and source != draft["source"]:
             raise Conflict(
                 "Source permissions or the approved data version changed; review the draft"
@@ -636,6 +826,7 @@ class ManagedRuns:
             source,
             model,
             actor,
+            workflow=plan,
             gpu_rates=self.rates,
             serving_digest=self.serving_digest,
             reward_binding=reward,
@@ -662,9 +853,8 @@ class ManagedRuns:
                         p["project"] != self.profile.project for p in source["policies"]
                     ):
                         raise Conflict("The data project does not match managed compute")
-                    if self.profile and self.profile.compute.backend == "local-qualification":
-                        if source["evidence_kind"] != "synthetic":
-                            raise Conflict("Local qualification accepts synthetic data only")
+                    if self.profile:
+                        self.require_source_policy(source, spec.method)
                 except (OSError, KeyError):
                     blockers.append("Restore or replace the unavailable data version")
                 except ValueError as error:
@@ -707,7 +897,7 @@ class ManagedRuns:
                 "truncated": truncated,
             }
 
-    def submit_draft(self, identifier, body: ManagedDraftRunCreate, actor):
+    def submit_draft(self, identifier, body: ManagedDraftRunCreate, actor, reviewed_profile=None):
         # Per Datta, Compute build chat, 10 December 2026: resume saved learning
         # choices without requiring the customer to rebuild infrastructure setup.
         launch_digest = sha(
@@ -721,7 +911,9 @@ class ManagedRuns:
                     raise Conflict(
                         "This request ID already submitted different choices; use a new ID"
                     )
+                self.check_profile(reviewed_profile, existing)
                 return self.public(existing)
+            self.check_profile(reviewed_profile)
             draft, _ = self.drafts._row(db, identifier)
             if draft["digest"] != body.expected_digest:
                 raise Conflict("This draft changed. Reopen it before starting a run")
@@ -758,10 +950,19 @@ class ManagedRuns:
         self.controller.wake()
         return self.public(run)
 
-    def get(self, identifier):
+    def _comparison(self, db, plan, compare_to):
+        if compare_to is None:
+            return {}
+        return {"workflow_changes": compare(plan, self.journal.get(compare_to, db))}
+
+    def get(self, identifier, compare_to=None):
         with self.store.connection() as db:
             db.execute("BEGIN")
-            run = self.public(self.journal.get(identifier, db))
+            row = self.journal.get(identifier, db)
+            run = self.public(row)
+            if has_receipts(self, row, db):
+                run["private_steps"] = True
+            run.update(self._comparison(db, run.get("workflow"), compare_to))
             if costs := inference_economics(db, run):
                 run["inference_cost"] = costs
             return run
@@ -784,19 +985,7 @@ class ManagedRuns:
             with self.store.connection() as connection:
                 connection.execute("BEGIN")
                 return self.saved_profile(run, connection)
-        row = db.execute(
-            "SELECT * FROM managed_profiles WHERE name=? AND tenant=?",
-            (run["profile"], self.settings.tenant),
-        ).fetchone()
-        if row is None:
-            raise Conflict("The saved model's storage configuration is unavailable")
-        body = json.loads(row["body"])
-        if row["digest"] != run["profile_digest"] or sha(encode(body)) != row["digest"]:
-            raise Conflict("Stored compute profile integrity check failed")
-        profile = ManagedProfile.model_validate(body)
-        if profile.tenant != self.settings.tenant or profile.name != run["profile"]:
-            raise Conflict("Saved model storage belongs to another workspace")
-        return profile
+        return self.journal.saved_profile(db, run)
 
     def artifact_access(self, run, *, verify_files=False, db=None):
         """Recheck source consent even when this model's compute profile is no longer active."""
@@ -837,6 +1026,8 @@ class ManagedRuns:
 
     def export(self, identifier):
         run = self.journal.get(identifier)
+        if run.get("serving_from", {}).get("evaluation_only") == "base":
+            raise Conflict("Base checks do not produce an export")
         if "artifact" not in run["result"]:
             raise Conflict("This run has no verified exported model yet")
         profile = self.artifact_access(run, verify_files=True)

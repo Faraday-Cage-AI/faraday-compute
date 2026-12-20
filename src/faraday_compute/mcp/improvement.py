@@ -1,6 +1,7 @@
 """Preview-gated improvement of a saved draft on the selected operator host."""
 
 from typing import Literal
+from urllib.parse import urlencode
 from uuid import UUID
 
 from pydantic import Field, StrictBool
@@ -8,11 +9,24 @@ from pydantic import Field, StrictBool
 from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..improvement.contracts import Plan, Request, ReviewPlan, RunStatus, Start
 from ..improvement.final import TestPlan, TestReport
+from ..improvement.inspector import Inspection, Selection
 from ..improvement.predict import REVIEW_SECONDS, PredictionPlan, PredictionRequest, Predictions
 from ..improvement.report import report
 from ..learning_models import Contract, Digest
 from ..models import Slug, TrainingMethod
-from .operator import Problem
+from .operator import Page, Problem
+
+
+class DraftQuery(Page):
+    draft_id: UUID | None = None
+
+
+class Entry(Contract):
+    run_id: Digest
+    at: str = Field(pattern=r"^[0-9T:.+\-]{10,40}$")
+    state: Literal["running", "kept", "recommended", "failed", "timed_out"]
+    trials: int = Field(ge=2, le=12)
+    min_accuracy_pct: int = Field(ge=0, le=100)
 
 
 class Draft(Contract):
@@ -27,6 +41,8 @@ class Draft(Contract):
     trial_limit: int = Field(ge=2, le=12)
     latest_run_id: Digest | None
     aws_preset: Request | None = None
+    runs: list[Entry] | None = Field(default=None, max_length=30, exclude_if=lambda v: v is None)
+    has_older_runs: bool | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Catalog(Contract):
@@ -46,8 +62,13 @@ class Status(Contract):
 
 
 async def improvement_drafts(op, args):
-    """List saved drafts matching operator improvement profiles, with revisions and limits."""
-    catalog = Catalog.model_validate(await op.request("improvements"))
+    """List drafts. Pass draft_id for 30 recent runs. Read one with improvement_status."""
+    path = "improvements"
+    if args.draft_id:
+        path += f"?draft_id={args.draft_id}&history=true"
+    catalog = Catalog.model_validate(await op.request(path))
+    if args.draft_id and any(item.draft_id != args.draft_id for item in catalog.items):
+        raise Problem("Unexpected draft in improvement history.")
     items = catalog.model_dump(mode="json")["items"]
     if cloud_only():
         items = [item for item in items if item.get("aws_preset")]
@@ -56,6 +77,8 @@ async def improvement_drafts(op, args):
 
 async def preview_improvement(op, args: Request):
     """Preview LoRA trials without starting compute. Show the exact plan, AWS hold and limits.
+    Optional min_latency_reduction_pct (1-99) allows ties only with no lost cases
+    and at least this reduction in both p95 and total evaluation time. Show it before approval.
     Use aws_preset when listed. Show required_count if present. All required
     cases must pass separately at confirmation. Final test cases stay reserved.
     Optional order_balance="v1" adds Stock minus Reserved minus Order to structured
@@ -106,6 +129,9 @@ async def start_improvement(op, args):
 
 async def improvement_status(op, args):
     """Read scores, RL evidence, regressions, confirmation, required checks and accuracy gaps.
+    Show diagnosis, suggested_change, same-runtime estimate and stop rule when present.
+    Use case_refs from this response with inspect_improvement_case. No proposal authorizes spending.
+    For aws_unconfirmed, check this run again. A job can still incur charges.
     Show order_coverage on finished order runs. Missing coverage means it could not be verified.
     With status_issue="aws_access_required", the displayed phase is the last known phase.
     Restore AWS access on the operator host and recheck this run. Never start another job.
@@ -114,6 +140,21 @@ async def improvement_status(op, args):
     if run.plan.run_id != args.run_id:
         raise Problem("Unexpected improvement run.")
     return report(run)
+
+
+async def inspect_improvement_case(op, args: Selection):
+    """Inspect one lost synthetic development case. Use trial and case_refs from improvement_status.
+    Compares the reference to the candidate. Only recorded tool positions and safe public
+    fixtures are shown. No model calls, data writes or access to final tests.
+    """
+    query = urlencode(args.model_dump(exclude={"run_id"}))
+    result = Inspection.model_validate(await op.request(f"improvements/{args.run_id}/case?{query}"))
+    if (
+        result.model_dump(include=set(Selection.model_fields)) != args.model_dump()
+        or result.failure.position != args.position
+    ):
+        raise Problem("Unexpected development case.")
+    return result.model_dump(mode="json")
 
 
 class FinalApproval(Contract):

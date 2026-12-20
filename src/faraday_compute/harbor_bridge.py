@@ -32,6 +32,9 @@ def worker_environment(root, settings):
     environment.update(
         HARBOR_TELEMETRY="off",
         DO_NOT_TRACK="1",
+        # Harbor imports LiteLLM in every worker. The parent prices requests from
+        # the approved endpoint, so workers never need to fetch a pricing file.
+        LITELLM_LOCAL_MODEL_COST_MAP="True",
         HF_HUB_OFFLINE="1",
         HF_HUB_DISABLE_TELEMETRY="1",
         PYTHONPATH=str(Path(__file__).resolve().parent.parent),

@@ -8,10 +8,14 @@ import json
 import time
 from decimal import Decimal
 
+from . import archive_budget
 from .inference_budget import dollars, micro
+from .managed_models import ManagedProfile
 from .source_data import encode, sha
 from .store import Conflict, now
+from .workspace_budget import funding_blocks
 
+MAX_CREATE_REJECTIONS = 8
 TERMINAL = {"stopped", "failed", "evaluation_failed", "artifact_ready"}
 TRANSITIONS = {
     "queued": {"staging", "stopping", "failed"},
@@ -26,9 +30,30 @@ TRANSITIONS = {
 }
 
 
+class CapacityBlocked(Conflict):
+    """A valid plan can still be inspected when compute or requests are unavailable."""
+
+    def __init__(self, message, reason, available=None, required=None, *, over=Decimal(0)):
+        super().__init__(message)
+        self.detail = {"reason": reason}
+        self.review = self.detail
+        if available is not None:
+            self.detail.update(available_usd=available, required_usd=dollars(micro(required)))
+            # Available is floored at zero. Existing excess commitments must
+            # also be covered before a larger cap would admit this run.
+            self.review = {
+                **self.detail,
+                "over_limit_usd": dollars(micro(over)),
+                "shortfall_usd": dollars(micro(required - Decimal(available) + over)),
+            }
+
+
 class ManagedStore:
     def __init__(self, store, tenant):
         self.store, self.tenant = store, tenant
+        if not store.read_only:
+            with store.connection() as db:
+                archive_budget.backfill(db, self, TERMINAL)
 
     @staticmethod
     def event(db, identifier, action, actor, detail):
@@ -56,6 +81,21 @@ class ManagedStore:
                 (config.name, self.tenant, digest, json.dumps(body)),
             )
         return digest
+
+    def saved_profile(self, db, run):
+        row = db.execute(
+            "SELECT * FROM managed_profiles WHERE name=? AND tenant=?",
+            (run["profile"], self.tenant),
+        ).fetchone()
+        if row is None:
+            raise Conflict("The saved model's storage configuration is unavailable")
+        body = json.loads(row["body"])
+        if row["digest"] != run["profile_digest"] or sha(encode(body)) != row["digest"]:
+            raise Conflict("Stored compute profile integrity check failed")
+        profile = ManagedProfile.model_validate(body)
+        if profile.tenant != self.tenant or profile.name != run["profile"]:
+            raise Conflict("Saved model storage belongs to another workspace")
+        return profile
 
     def _row(self, db, identifier):
         row = db.execute(
@@ -132,19 +172,36 @@ class ManagedStore:
         return items, len(rows) > 100
 
     def capacity(self, db, profile):
+        allowance, _ = self.capacity_with_holds(db, profile)
+        return allowance
+
+    def capacity_with_holds(self, db, profile):
+        """Read admission totals and the separate receipt breakdown in one snapshot."""
         history = db.execute(
             "SELECT phase FROM managed_runs WHERE tenant=? AND profile=?",
             (self.tenant, profile.name),
         ).fetchall()
         held = charged = 0
+        # The run list spans profiles and is paginated. Derive the breakdown from
+        # the same scoped ledger as admission, counting a two-stage run only once.
+        finished = {}
+        by_stage = {"training": 0, "serving": 0}
         for row in db.execute(
-            "SELECT h.held_micro, h.charge_micro FROM managed_compute_holds h "
-            "JOIN managed_runs r ON r.id=h.run_id WHERE r.tenant=? AND r.profile=?",
+            "SELECT r.id, r.phase, h.stage, h.held_micro, h.charge_micro "
+            "FROM managed_compute_holds h JOIN managed_runs r ON r.id=h.run_id "
+            "WHERE r.tenant=? AND r.profile=? ORDER BY r.rowid",
             (self.tenant, profile.name),
         ):
             held += row["held_micro"]
             charged += row["charge_micro"] or 0
-        return {
+            if row["phase"] in TERMINAL and row["held_micro"]:
+                by_stage[row["stage"]] += row["held_micro"]
+                key = row["id"]
+                finished[key] = finished.get(key, 0) + row["held_micro"]
+        pending = sum(by_stage.values())
+        # Release checks compare the complete allowance before and after a rollout.
+        # Keep display details out of that record even when the balance is unchanged.
+        allowance = {
             "history_full": len(history) >= 10000,
             "active_runs": sum(r["phase"] not in TERMINAL for r in history),
             "max_active_runs": profile.max_active_runs,
@@ -153,18 +210,63 @@ class ManagedStore:
             "limit_usd": dollars(micro(profile.max_reserved_usd)),
             "available_usd": dollars(max(0, micro(profile.max_reserved_usd) - held - charged)),
         }
+        return allowance, {
+            "active_usd": dollars(held - pending),
+            "finished": {
+                "total_usd": dollars(pending),
+                "training_usd": dollars(by_stage["training"]),
+                "serving_usd": dollars(by_stage["serving"]),
+                "run_count": len(finished),
+                "items": [
+                    {"run_id": key, "held_usd": dollars(finished[key])}
+                    for key in list(finished)[:10]
+                ],
+            },
+        }
 
-    def check_capacity(self, db, profile, amount):
-        capacity = self.capacity(db, profile)
+    @staticmethod
+    def check_monthly(db, profile, amount, *, archive_bytes=0):
+        for issue in ManagedStore.monthly_blocks(db, profile, amount, archive_bytes=archive_bytes):
+            raise issue
+
+    @staticmethod
+    def monthly_blocks(db, profile, amount, *, archive_bytes=0):
+        for exc in funding_blocks(
+            db, {profile.project: micro(amount)}, archive_bytes=archive_bytes
+        ):
+            yield CapacityBlocked(
+                str(exc),
+                exc.scope,
+                exc.available,
+                Decimal(exc.required),
+                over=Decimal(exc.over_limit_usd),
+            )
+
+    def check_capacity(self, db, profile, amount, *, archive_bytes=0):
+        self.check_allowance(self.capacity(db, profile), profile, amount)
+        self.check_monthly(db, profile, amount, archive_bytes=archive_bytes)
+
+    @staticmethod
+    def check_allowance(capacity, profile, amount):
+        for issue in ManagedStore.allowance_blocks(capacity, profile, amount):
+            raise issue
+
+    @staticmethod
+    def allowance_blocks(capacity, profile, amount):
         if capacity["history_full"]:
             raise Conflict("Managed run history limit reached; operator maintenance is required")
         if capacity["active_runs"] >= profile.max_active_runs:
-            raise Conflict("Managed compute is at its concurrent run limit")
+            yield CapacityBlocked("Managed compute is at its concurrent run limit", "active_runs")
         committed = Decimal(capacity["held_usd"]) + Decimal(capacity["recorded_charges_usd"])
         if committed + amount > profile.max_reserved_usd:
-            raise Conflict(
+            yield CapacityBlocked(
                 "Compute budget has insufficient uncommitted funds. "
-                f"Available USD {capacity['available_usd']}, requested USD {dollars(micro(amount))}"
+                f"Available USD {capacity['available_usd']}, "
+                f"requested USD {dollars(micro(amount))}",
+                "compute",
+                capacity["available_usd"],
+                amount,
+                over=max(Decimal(0), committed - profile.max_reserved_usd),
             )
 
     def insert(
@@ -176,6 +278,7 @@ class ManagedStore:
         model,
         actor,
         *,
+        workflow,
         learning_draft=None,
         serving_from=None,
         reward_binding=None,
@@ -190,7 +293,10 @@ class ManagedStore:
             return existing
         profile_digest = self.profile(db, profile)
         amount = request.max_training_usd + request.max_serving_usd
-        self.check_capacity(db, profile, amount)
+        size = 0 if serving_from else archive_budget.ceiling(profile, request.recipe.method)
+        self.check_capacity(db, profile, amount, archive_bytes=size)
+        if not serving_from:
+            archive_budget.record(db, identifier, profile.project, size)
         reserve = micro(amount)
         at = now()
         body = {
@@ -203,6 +309,7 @@ class ManagedStore:
             "phase": "queued",
             "revision": 1,
             "request": config,
+            "workflow": workflow,
             "source": source,
             "model": model.model_dump(mode="json"),
             "stop_requested": False,
@@ -219,6 +326,8 @@ class ManagedStore:
         if serving_from:
             if request.max_training_usd or learning_draft:
                 raise Conflict("Saved models only reserve serving compute")
+            if serving_from.get("evaluation_only") and request.serving_requests:
+                raise Conflict("Evaluation leases must stop after grading")
             body["serving_from"] = serving_from
         elif profile.compute.aws and request.recipe.method != "reward" and request.serving_requests:
             # Persist once at admission. Operator restarts must never reset the idle timer.
@@ -266,6 +375,8 @@ class ManagedStore:
         target = phase or body["phase"]
         if target != body["phase"] and target not in TRANSITIONS.get(body["phase"], set()):
             raise Conflict("Invalid managed run transition")
+        if target == "serving" and body.get("serving_from", {}).get("evaluation_only"):
+            raise Conflict("Evaluation leases cannot publish an endpoint")
         if body["phase"] == "staging" and target in {"candidate", "training"}:
             if (target == "candidate") != ("serving_from" in body):
                 raise Conflict("Run does not authorize this compute stage")
@@ -276,6 +387,46 @@ class ManagedStore:
             "attention",
         }:
             raise Conflict("Managed run has a pending stop; no new work may be dispatched")
+        return self._commit(db, body, target, actor, result, stop)
+
+    def _resume_verified_upload(self, db, current, archive, usage):
+        """Commit the operator review without making generic terminal transitions legal."""
+        identifier = current["id"]
+        body, _ = self._row(db, identifier)
+        previous = body["result"]
+        if (
+            body["digest"] != current["digest"]
+            or body["phase"] != "failed"
+            or body["stop_requested"]
+            or previous.get("reason") != "Training deadline reached"
+            or previous.get("cleanup_complete") is not True
+            or previous.get("provider_status") != "saving_weights"
+            or "upload_recovery" in previous
+            or "candidate_operations" in previous
+            or body["request"]["serving_requests"]
+        ):
+            raise Conflict("Ineligible upload recovery")
+        review = {
+            "previous_revision": body["revision"],
+            "previous_digest": body["digest"],
+            "previous_phase": body["phase"],
+            "previous_reason": previous["reason"],
+            "artifact_sha256": archive["artifact_sha256"],
+        }
+        self.event(db, identifier, "upload_recovered", "local-operator", review)
+        for key in ("final_phase", "cleanup_complete", "reason", "provider_status"):
+            previous.pop(key, None)
+        return self._commit(
+            db,
+            body,
+            "verifying",
+            "local-operator",
+            {"upload_recovery": review, "training_archive": archive, "training_usage": usage},
+            False,
+        )
+
+    def _commit(self, db, body, target, actor, result, stop):
+        identifier = body["id"]
         body.pop("digest")
         body.update(
             phase=target,
@@ -289,6 +440,8 @@ class ManagedStore:
             "UPDATE managed_runs SET phase=?,revision=?,body=? WHERE id=?",
             (target, body["revision"], json.dumps(body), identifier),
         )
+        if target in TERMINAL and "serving_from" not in body:
+            archive_budget.refresh(db, self, body, terminal=True)
         self.event(
             db,
             identifier,
@@ -363,17 +516,18 @@ class ManagedStore:
         self.event(db, current["id"], "operation_intent", "managed-controller", operation)
         return operation
 
-    def rejected(self, db, identifier, name):
+    def rejected(self, db, identifier, name, *, quota=False):
         """Only an explicit pre-acceptance rejection may permit another create."""
         operation = self.operation(db, identifier, name)
         if not operation or operation["receipt"] is not None:
             raise Conflict("Cannot retry an observed operation")
         attempts = operation.get("rejections", 0) + 1
-        if attempts > 8:
+        if attempts > MAX_CREATE_REJECTIONS:
             raise Conflict("AWS repeatedly rejected the operation; inspect provider readiness")
         operation.pop("digest")
+        delay = min(90, 15 * 2 ** (attempts - 1)) if quota else min(30, attempts * 5)
         operation.update(
-            state="rejected", rejections=attempts, retry_at=time.time() + min(30, attempts * 5)
+            state="rejected", rejections=attempts, retry_at=time.time() + delay, quota=quota
         )
         operation["digest"] = sha(encode(operation))
         db.execute(
@@ -381,6 +535,7 @@ class ManagedStore:
             (json.dumps(operation), identifier, name),
         )
         self.event(db, identifier, "operation_rejected", "managed-controller", operation)
+        return attempts
 
     def receipt(self, db, identifier, name, receipt):
         operation = self.operation(db, identifier, name)
@@ -399,6 +554,9 @@ class ManagedStore:
             "UPDATE managed_operations SET body=? WHERE run_id=? AND name=?",
             (json.dumps(operation), identifier, name),
         )
+        if name == "candidate/Archive":
+            run, _ = self._row(db, identifier)
+            archive_budget.refresh(db, self, run, terminal=run["phase"] in TERMINAL)
         self.event(db, identifier, "operation_observed", "managed-controller", operation)
         return operation
 

@@ -23,7 +23,9 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
+const pin = "d".repeat(64);
 const catalog = sagemakerCatalog({
+    compute: { profile_sha256: pin },
     models: [{ name: "tiny", kind: "causal-lm", methods: ["sft"] }],
     compute_rate: {
         hourly_usd: "1.515",
@@ -70,6 +72,7 @@ it("test_preview_copies_the_same_request_and_invalidates_on_change", async () =>
     ) =>
         h.response(200, {
             request: body,
+            profile_sha256: pin,
             training_file: "train.sft.jsonl",
             compute_hold_usd: "3",
             inference_hold_usd: "0.05",
@@ -77,7 +80,7 @@ it("test_preview_copies_the_same_request_and_invalidates_on_change", async () =>
         });
     const h = await host();
     h.route = async (url, options) => {
-        if (url === "/v1/managed-runs/prepare")
+        if (url === "/v1/managed-runs/prepare?include_blocked=true")
             return prepare(JSON.parse(String(options.body)));
         if (url === "/v1/managed-runs" && options.method === "POST")
             return h.response(201, {
@@ -110,7 +113,10 @@ it("test_preview_copies_the_same_request_and_invalidates_on_change", async () =>
             ),
         )
         .toBeVisible();
-    const [prepared] = bodies(h, "/v1/managed-runs/prepare");
+    const [prepared] = bodies(
+        h,
+        "/v1/managed-runs/prepare?include_blocked=true",
+    );
     expect(prepared).toMatchObject({
         id,
         name: "adapter",
@@ -130,6 +136,18 @@ it("test_preview_copies_the_same_request_and_invalidates_on_change", async () =>
     await expect
         .element(form().getByRole("button", { name: "Copy JSON" }))
         .not.toBeInTheDocument();
+    prepare = (body) =>
+        h.response(200, {
+            request: body,
+            profile_sha256: pin,
+            raw_order_review: { min_score: null },
+            reserved: false,
+        });
+    await check.click();
+    await expect.element(form().getByText(/Training is blocked/)).toBeVisible();
+    await expect
+        .element(form().getByRole("button", { name: "Copy JSON" }))
+        .not.toBeInTheDocument();
     const late = deferred<Response>();
     prepare = () => late.wait();
     await check.click();
@@ -144,13 +162,20 @@ it("test_preview_copies_the_same_request_and_invalidates_on_change", async () =>
         .element(form().getByRole("button", { name: "Copy JSON" }))
         .not.toBeInTheDocument();
     expect(copied).toHaveLength(1);
-    expect(writesOf(h.calls).every((c) => c.path.endsWith("/prepare"))).toBe(
-        true,
-    );
+    expect(
+        writesOf(h.calls).every((c) =>
+            c.path.endsWith("/prepare?include_blocked=true"),
+        ),
+    ).toBe(true);
 
     // Starting the run sends the same run ID the checks used.
     await form().getByRole("button", { name: "Start run" }).click();
     await expect.element(form()).not.toBeInTheDocument();
+    expect(
+        new Headers(writesOf(h.calls).at(-1)?.options.headers).get(
+            "X-Faraday-Profile-SHA256",
+        ),
+    ).toBe(pin);
     const [started] = bodies(h, "/v1/managed-runs");
     expect(started).toMatchObject({ id, recipe: { lora_rank: 4 } });
     expect(h.studio.detail).toMatchObject({
@@ -205,6 +230,9 @@ it("shows the reviewed draft and starts its run only once the draft is confirmed
     expect(posts.map((c) => c.path)).toEqual([
         `/v1/managed-runs/drafts/${draft.id}`,
     ]);
+    expect(
+        new Headers(posts[0].options.headers).get("X-Faraday-Profile-SHA256"),
+    ).toBe(pin);
     const body = JSON.parse(String(posts[0].options.body));
     for (const name of ["name", "source", "model"])
         expect(body).not.toHaveProperty(name);
@@ -219,3 +247,356 @@ it("sends a person without prepared data to Data instead of opening the form", a
     );
     await expect.poll(() => gotoCalls).toEqual(["/studio/data"]);
 });
+
+it("explains a hold above the budget before a run is submitted", async () => {
+    const h = await host();
+    h.studio.managed.catalog = {
+        ...catalog,
+        compute_allowance: {
+            available_usd: "0.410000",
+            active_runs: 0,
+            max_active_runs: 1,
+        },
+    };
+    expect(openManagedRunForm(h.studio)).toBe(true);
+    await expect
+        .element(form().getByText("Compute hold $2.3725"))
+        .toBeVisible();
+    await expect
+        .element(
+            form().getByText(
+                /\$1.9625 over budget. Shorter time limits won’t fit/,
+            ),
+        )
+        .toBeVisible();
+    await expect
+        .element(form().getByRole("button", { name: "Start run" }))
+        .toBeDisabled();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("includes prior commitments above the compute limit before preview", async () => {
+    const h = await host();
+    h.studio.managed.catalog = {
+        ...catalog,
+        compute_allowance: {
+            available_usd: "0.000000",
+            limit_usd: "4.000000",
+            held_usd: "4.500000",
+            recorded_charges_usd: "0.500000",
+            active_runs: 0,
+            max_active_runs: 1,
+        },
+    };
+    expect(openManagedRunForm(h.studio)).toBe(true);
+    await expect
+        .element(
+            form().getByText(
+                /\$3.3725 over budget.*operator to review the compute limit/,
+            ),
+        )
+        .toBeVisible();
+    await expect
+        .element(form().getByRole("button", { name: "Start run" }))
+        .toBeDisabled();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("reduces only the holds a person explicitly chooses to lower", async () => {
+    const h = await host();
+    h.studio.managed.catalog = {
+        ...catalog,
+        compute_allowance: {
+            available_usd: "2.372500",
+            active_runs: 0,
+            max_active_runs: 1,
+        },
+    };
+    expect(openManagedRunForm(h.studio)).toBe(true);
+    const start = form().getByRole("button", { name: "Start run" });
+    const amount = form().getByRole("textbox", {
+        name: "Training compute allowance (USD)",
+    });
+    await expect.element(start).toBeEnabled();
+    await amount.fill("1.236251");
+    await expect
+        .element(form().getByText(/\$0.000001 over budget/))
+        .toBeVisible();
+    await expect.element(start).toBeDisabled();
+    await form()
+        .getByRole("button", { name: "Reduce hold to $2.3725" })
+        .click();
+    await expect.element(amount).toHaveValue("1.236250");
+    await expect.element(start).toBeEnabled();
+    await amount.fill("1");
+    await expect
+        .element(form().getByText(/training allowance is below/))
+        .toBeVisible();
+    await expect.element(start).toBeDisabled();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("keeps a blocked or pending plan read-only until a fresh check succeeds", async () => {
+    const h = await host();
+    const checkUrl = "/v1/managed-runs/prepare?include_blocked=true";
+    let available = false;
+    h.route = async (url, opts) => {
+        if (url === checkUrl)
+            return h.response(200, {
+                reserved: false,
+                request: JSON.parse(String(opts.body)),
+                profile_sha256: pin,
+                training_file: "train.sft.jsonl",
+                compute_hold_usd: "3",
+                inference_hold_usd: "0.05",
+                ...(!available
+                    ? { launch_blocked: { reason: "active_runs" } }
+                    : {}),
+            });
+        return h.normal(url);
+    };
+    expect(openManagedRunForm(h.studio)).toBe(true);
+    await form().getByRole("textbox", { name: "Run name" }).fill("read-only");
+    await form()
+        .getByRole("combobox", { name: "Dataset" })
+        .selectOptions(datasetRecord.id);
+    const check = form().getByRole("button", {
+        name: "Check run & view API request",
+    });
+    const submit = form().getByRole("button", { name: "Start run" });
+    await check.click();
+    await expect
+        .element(form().getByText(/All run slots are in use/))
+        .toBeVisible();
+    await expect.element(submit).toBeDisabled();
+    await expect
+        .element(form().getByRole("button", { name: "Copy JSON" }))
+        .not.toBeInTheDocument();
+    available = true;
+    await check.click();
+    await expect.element(submit).toBeEnabled();
+    await expect
+        .element(form().getByRole("button", { name: "Copy JSON" }))
+        .toBeVisible();
+    expect(writesOf(h.calls).map((c) => c.path)).toEqual([checkUrl, checkUrl]);
+});
+
+it("refreshes a released hold in the same form without changing the reviewed request", async () => {
+    const h = await host();
+    const balances = (low: boolean) => ({
+        compute_allowance: {
+            available_usd: low ? "0.41" : "4",
+            active_runs: 0,
+            max_active_runs: 1,
+        },
+        compute_holds: {
+            active_usd: "0",
+            finished: {
+                training_usd: low ? "3.59" : "0",
+                serving_usd: "0",
+                total_usd: low ? "3.59" : "0",
+                run_count: low ? 1 : 0,
+                items: low
+                    ? [{ run_id: "a".repeat(32), held_usd: "3.59" }]
+                    : [],
+            },
+        },
+    });
+    h.studio.managed.catalog = { ...catalog, ...balances(true) };
+    const url = "/v1/managed-runs/prepare?include_blocked=true";
+    let low = true;
+    h.route = async (path, opts) => {
+        if (path !== url) return h.normal(path);
+        return h.response(200, {
+            reserved: false,
+            request: JSON.parse(String(opts.body)),
+            profile_sha256: pin,
+            training_file: "train.sft.jsonl",
+            compute_hold_usd: "2.3725",
+            inference_hold_usd: "0.05",
+            allowances: balances(low),
+            ...(low
+                ? {
+                      launch_blocked: {
+                          reason: "compute",
+                          available_usd: "0.41",
+                          required_usd: "2.3725",
+                      },
+                      launch_blockers: [
+                          {
+                              reason: "compute",
+                              available_usd: "0.410000",
+                              required_usd: "2.372500",
+                              shortfall_usd: "1.962500",
+                              over_limit_usd: "0.000000",
+                          },
+                          {
+                              reason: "project",
+                              available_usd: "0.000000",
+                              required_usd: "2.422500",
+                              shortfall_usd: "2.922500",
+                              over_limit_usd: "0.500000",
+                          },
+                          { reason: "active_runs" },
+                      ],
+                  }
+                : {}),
+        });
+    };
+    expect(openManagedRunForm(h.studio)).toBe(true);
+    await form().getByRole("textbox", { name: "Run name" }).fill("hold-check");
+    await form()
+        .getByRole("combobox", { name: "Dataset" })
+        .selectOptions(datasetRecord.id);
+    const check = form().getByRole("button", {
+        name: "Check run & view API request",
+    });
+    const start = form().getByRole("button", { name: "Start run" });
+    await check.click();
+    await expect.element(form().getByText("$0.41 available")).toBeVisible();
+    for (const term of [
+        "$1.9625 short",
+        "$2.9225 short",
+        "Monthly project budget",
+        "$0.5 already over the limit",
+        "These limits overlap",
+        "Ask a workspace admin",
+        "review compute holds",
+        "All run slots are in use",
+    ]) {
+        await expect.element(form().getByText(term)).toBeVisible();
+    }
+    await expect
+        .element(form().getByRole("button", { name: "Copy JSON" }))
+        .not.toBeInTheDocument();
+    await expect.element(start).toBeDisabled();
+    low = false;
+    await check.click();
+    await expect.element(form().getByText("$4 available")).toBeVisible();
+    await expect
+        .element(form().getByText("These limits overlap"))
+        .not.toBeInTheDocument();
+    await expect
+        .element(form().getByText(/over budget/))
+        .not.toBeInTheDocument();
+    await expect.element(start).toBeEnabled();
+    low = true;
+    await check.click();
+    await expect.element(form().getByText(/over budget/)).toBeVisible();
+    await expect.element(start).toBeDisabled();
+    const requests = bodies(h, url);
+    expect(requests).toEqual([requests[0], requests[0], requests[0]]);
+    expect(writesOf(h.calls).map((c) => c.path)).toEqual([url, url, url]);
+});
+
+it.each(["start", "wait", "reuse", "saved"])(
+    "reviews a matching model before any new hold (%s)",
+    async (action) => {
+        const h = await host();
+        const parent = "a".repeat(32),
+            session = "b".repeat(32),
+            artifact = "c".repeat(64);
+        const path = "/v1/managed-runs/" + parent + "/serve";
+        h.route = async (url, options) => {
+            if (url === "/v1/managed-runs/prepare?include_blocked=true") {
+                return h.response(200, {
+                    request: JSON.parse(String(options.body)),
+                    profile_sha256: pin,
+                    reserved: false,
+                    training_file: "train.sft.jsonl",
+                    compute_hold_usd: "3",
+                    inference_hold_usd: "0.05",
+                    launch_blocked: { reason: "active_runs" },
+                    workflow: {
+                        version_sha256: "d".repeat(64),
+                        stages: {},
+                        limits_usd: {
+                            training: "2.000000",
+                            evaluation_and_serving: "1.000000",
+                            requests: "0.050000",
+                            combined: "3.050000",
+                        },
+                        serving_requests: 3,
+                    },
+                    saved_model: {
+                        action,
+                        run_id: parent,
+                        artifact_sha256: artifact,
+                        ...(action === "start"
+                            ? {
+                                  serving_seconds: 720,
+                                  serving_requests: 3,
+                                  compute_hold_usd: "0.750000",
+                              }
+                            : {
+                                  compute_hold_usd: "0.000000",
+                                  session_id: session,
+                              }),
+                    },
+                });
+            }
+            if (url.startsWith(path + "?")) {
+                const params = new URL(url, "https://example.invalid")
+                    .searchParams;
+                expect(params.get("serving_seconds")).toBe("720");
+                expect(params.get("serving_requests")).toBe("3");
+                expect(params.get("prefer_warm")).toBe("true");
+                return h.response(200, {
+                    action: "start",
+                    run_id: parent,
+                    artifact_sha256: artifact,
+                    serving_seconds: 720,
+                    serving_requests: 3,
+                    idle_seconds: Number(params.get("idle_seconds")),
+                    inference_reserve_per_request_usd: "0.01",
+                    max_serving_usd: "0.750000",
+                    quote_sha256: "e".repeat(64),
+                });
+            }
+            return h.normal(url);
+        };
+        expect(openManagedRunForm(h.studio)).toBe(true);
+        await form()
+            .getByRole("textbox", { name: "Run name" })
+            .fill("check-saved");
+        await form()
+            .getByRole("combobox", { name: "Dataset" })
+            .selectOptions(datasetRecord.id);
+        await form()
+            .getByRole("button", { name: "Check run & view API request" })
+            .click();
+        const card = form().getByRole("region", { name: "Matching model" });
+        await expect.element(card).toBeVisible();
+        await expect
+            .element(
+                form().getByRole("button", { name: "Start run", exact: true }),
+            )
+            .toBeDisabled();
+        if (action === "start") {
+            await card
+                .getByRole("button", { name: "Review inference" })
+                .click();
+            const offer = form("Start inference");
+            await expect
+                .element(offer.getByRole("button", { name: "Start serving" }))
+                .toBeEnabled();
+            await expect
+                .element(offer.getByText(/\$0\.75 compute hold/))
+                .toBeVisible();
+        } else {
+            await card
+                .getByRole("button", {
+                    name:
+                        action === "saved" ? "View saved run" : "View session",
+                })
+                .click();
+            expect(h.studio.form).toBeNull();
+            expect(h.studio.detail?.key).toBe(
+                "managed-run:" + (action === "saved" ? parent : session),
+            );
+        }
+        expect(writesOf(h.calls).map((c) => c.path)).toEqual([
+            "/v1/managed-runs/prepare?include_blocked=true",
+        ]);
+    },
+);

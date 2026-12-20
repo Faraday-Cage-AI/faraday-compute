@@ -55,18 +55,19 @@ def check_examples(body):
             raise ValueError("Resolve duplicate rows or conflicting answers before saving")
         numbers.add(item.row)
         prompts.add(normalize(item.prompt))
-        if item.rejected is not None and (
-            normalize(item.answer) == normalize(item.rejected)
-            or (
-                structured(item.answer)
-                and structured(item.rejected)
-                and encode(strict_json(item.answer)) == encode(strict_json(item.rejected))
-            )
-        ):
+        if item.rejected is not None and same_answer(item.answer, item.rejected):
             raise ValueError(f"Review row {item.row} for identical answers")
         for text in (item.prompt, item.answer, item.rejected or ""):
             if CONTROL.search(text) or CONTACT.search(text) or MARKER in text or redact(text)[1]:
                 raise ValueError(f"Review row {item.row} for private or unsupported content")
+
+
+def same_answer(answer, rejected):
+    return normalize(answer) == normalize(rejected) or (
+        structured(answer)
+        and structured(rejected)
+        and encode(strict_json(answer)) == encode(strict_json(rejected))
+    )
 
 
 def structured(text):
@@ -79,17 +80,21 @@ def structured(text):
 
 
 def partition(body):
+    return partition_rows(body.name, body.rows)
+
+
+def partition_rows(name: str, rows: list[Example]):
     """Choose the first nonempty group split using only group IDs, never labels or scores."""
     spec = DatasetSpec(
-        name=body.name,
+        name=name,
         snapshot_ids=["0" * 64],
         input_field="prompt",
         target_field="answer",
-        rejected_field="rejected" if body.rows[0].rejected is not None else None,
-        metric="json_match" if all(structured(r.answer) for r in body.rows) else "exact_match",
+        rejected_field="rejected" if rows[0].rejected is not None else None,
+        metric="json_match" if all(structured(r.answer) for r in rows) else "exact_match",
         group_field="group",
     )
-    groups = {item.group for item in body.rows}
+    groups = {item.group for item in rows}
     if len(groups) < 3:
         raise ValueError("Use at least three independent groups")
     for i in range(64):
@@ -98,6 +103,25 @@ def partition(body):
         if len({SourceStore._split(group, spec) for group in groups}) == 3:
             return spec
     raise ValueError("Add more independent groups for the training and test split")
+
+
+def require_company_text(store, identifier, method):
+    """Check the reviewed upload boundary even for direct runs and saved models."""
+    data = store.metadata("datasets", identifier)
+    if method == "sft" and (variant := data.get("training_variants")):
+        # Approved training-only variants inherit their original upload's consent.
+        parent = store.metadata("datasets", variant["source_dataset"])
+        if parent["sources"] != data["sources"]:
+            raise Conflict("The reviewed source changed")
+        data = parent
+    if (
+        data.get("reviewed_upload") is not True
+        or data["evidence_kind"] != "customer"
+        or data.get("trace_source")
+        or len(data["sources"]) != 1
+        or (method != "sft" and "train.dpo.jsonl" not in data["files"])
+    ):
+        raise Conflict("Use a reviewed company text upload with the required examples")
 
 
 def save_reviewed(body: ReviewedUpload, settings, profile, store):

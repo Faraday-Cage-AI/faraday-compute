@@ -34,6 +34,8 @@ def extract(serving, training, serving_date, training_date):
                 dict(
                     id=key + "-" + arm,
                     workload_id=key,
+                    model=size,
+                    concurrency=width,
                     provider="aws",
                     region="us-east-1",
                     sku=jobs[0]["instance"],
@@ -61,6 +63,8 @@ def extract(serving, training, serving_date, training_date):
                 id=key,
                 label=f"Qwen3 {size.upper()} · {width} concurrent",
                 operation="inference",
+                model=size,
+                concurrency=width,
                 samples=samples,
                 regions=["us-east-1"],
                 max_p95_ms=baseline["p95_ms"],

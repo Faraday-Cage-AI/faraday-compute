@@ -17,11 +17,20 @@ from pathlib import Path
 import psycopg
 from psycopg import sql
 
-from . import comparison_traces, dataset_history
+from . import comparison_traces, dataset_history, inference_daily
 from .db import CONTROL, HOME_SCHEMA, Connection, _check_url, _configure, workspace_schema
 from .environment_data import EnvironmentStore
 
-CONTROL_TABLES = {"workspaces", "workspace_members", "workspace_events"}
+CONTROL_TABLES = {
+    "workspaces",
+    "workspace_members",
+    "workspace_events",
+    "billing_contacts",
+    "billing_accounts",
+    "billing_event_receipts",
+}
+# Derived from the receipts and rebuilt after the copy, never copied.
+DERIVED_TABLES = {"inference_budget_days", "inference_previous_values"}
 BATCH = 1000
 
 
@@ -137,6 +146,14 @@ def _reset_sequences(conn, schema):
         )
 
 
+def _daily_triggers(conn, schema, *, enable):
+    action = sql.SQL("ENABLE" if enable else "DISABLE")
+    for table in inference_daily.TABLES:
+        conn.execute(
+            sql.SQL("ALTER TABLE {} {} TRIGGER USER").format(sql.Identifier(schema, table), action)
+        )
+
+
 def import_sqlite(url: str, data_dir: Path, *, tenant: str = "demo") -> dict[str, dict[str, int]]:
     """Copy an installation into an empty, migrated database. Returns rows per table."""
     _check_url(url)
@@ -157,12 +174,21 @@ def import_sqlite(url: str, data_dir: Path, *, tenant: str = "demo") -> dict[str
                         "SELECT name FROM sqlite_master WHERE type='table' "
                         "AND name NOT LIKE 'sqlite_%' ORDER BY name"
                     )
+                    if r[0] not in DERIVED_TABLES
                 ]
+                # Row-by-row index maintenance would dominate a large copy; rebuild once.
+                _daily_triggers(conn, schema, enable=False)
                 for table in tables:
                     target = CONTROL if space == HOME_SCHEMA and table in CONTROL_TABLES else schema
                     count = _copy_table(source, conn, target, table)
                     report.setdefault(target, {})[table] = count
+                _daily_triggers(conn, schema, enable=True)
                 _reset_sequences(conn, schema)
+                conn.execute(sql.SQL("SET LOCAL search_path TO {}").format(sql.Identifier(schema)))
+                rebuilt = Connection(conn, schema)
+                rebuilt._transaction = rebuilt._locked = True
+                inference_daily.rebuild(rebuilt)
+                conn.execute("SET LOCAL search_path TO DEFAULT")
                 legacy = {"comparison_trace_sources", "environment_dataset_runs"} - set(tables)
                 if legacy:
                     conn.execute(

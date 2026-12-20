@@ -45,14 +45,15 @@ class SageMakerCompute(StrictModel):
     max_training_seconds: int = Field(default=86400, strict=True, ge=60, le=86400)
     max_serving_seconds: int = Field(default=86400, strict=True, ge=60, le=86400)
     synthetic_only: bool = False
-    # An explicit, operator-only opt-in for mixed pilots. Tools and reward
-    # training stay synthetic when the text SFT path is opened to a project.
+    # Operators may open one text policy to a project. Harbor stays synthetic.
     customer_sft_only: bool = Field(default=False, strict=True)
+    customer_preferences: bool = Field(default=False, strict=True)
     harbor_workflows: bool = Field(default=False, strict=True)
     enable_thinking: bool | None = None
     evaluation_batch_size: int = Field(default=1, ge=1, le=MAX_BATCH_SIZE, strict=True)
     inference_batch_size: int = Field(default=1, ge=1, le=MAX_BATCH_SIZE, strict=True)
     continuous_batching: bool = Field(default=False, strict=True)
+    continuous_page_admission: bool = Field(default=False, strict=True)
     reuse_batch_prefix: bool = Field(default=False, strict=True)
     reuse_mixed_prefixes: StrictBool | Literal["aligned", "short"] = False
     serving_attention: Literal["eager", "sdpa"] = "eager"
@@ -70,6 +71,8 @@ class SageMakerCompute(StrictModel):
         data = handler(self)
         if not self.customer_sft_only:
             data.pop("customer_sft_only", None)
+        if not self.customer_preferences:
+            data.pop("customer_preferences", None)
         if not self.harbor_workflows:
             data.pop("harbor_workflows", None)
         if self.evaluation_batch_size == 1:
@@ -78,6 +81,8 @@ class SageMakerCompute(StrictModel):
             data.pop("inference_batch_size", None)
         if not self.continuous_batching:
             data.pop("continuous_batching", None)
+        if not self.continuous_page_admission:
+            data.pop("continuous_page_admission", None)
         if not self.reuse_batch_prefix:
             data.pop("reuse_batch_prefix", None)
         if not self.reuse_mixed_prefixes:
@@ -96,7 +101,11 @@ class SageMakerCompute(StrictModel):
         return self._width(run, self.evaluation_batch_size)
 
     def inference_width(self, run):
-        return self._width(run, min(self.inference_batch_size, run["request"]["serving_requests"]))
+        return self._width(
+            run,
+            min(self.inference_batch_size, run["request"]["serving_requests"]),
+            page_admission=self.continuous_page_admission,
+        )
 
     @property
     def idle_ceiling(self) -> int:
@@ -108,14 +117,19 @@ class SageMakerCompute(StrictModel):
         return min(self.idle_ceiling, seconds - 1) if seconds > 10 else 0
 
     @staticmethod
-    def _width(run, desired):
+    def _width(run, desired, *, page_admission=False):
         request = run["request"]
         return batch_width(
-            desired, request["recipe"]["max_length"], request["evaluation"]["max_tokens"]
+            desired,
+            request["recipe"]["max_length"],
+            request["evaluation"]["max_tokens"],
+            page_admission=page_admission,
         )
 
     @model_validator(mode="after")
     def scoped_roles(self):
+        if self.continuous_page_admission and not self.continuous_batching:
+            raise ValueError("Page admission requires continuous batching")
         if self.continuous_batching and (
             self.inference_batch_size < 2
             or self.serving_attention != "sdpa"
@@ -128,8 +142,11 @@ class SageMakerCompute(StrictModel):
             raise ValueError("The default idle period must be shorter than the serving limit")
         if self.customer_sft_only and self.synthetic_only:
             raise ValueError("A synthetic-only profile cannot accept customer SFT")
+        if self.customer_preferences and (self.synthetic_only or self.customer_sft_only):
+            raise ValueError("Choose only one company data policy for this profile")
         if self.harbor_workflows and (
-            not (self.synthetic_only or self.customer_sft_only) or self.enable_thinking is not False
+            not (self.synthetic_only or self.customer_sft_only or self.customer_preferences)
+            or self.enable_thinking is not False
         ):
             raise ValueError("Harbor JSON requires synthetic tasks and thinking disabled")
         pattern = rf"arn:aws:iam::{self.account_id}:role/[A-Za-z0-9_+=,.@/-]+"
@@ -138,6 +155,9 @@ class SageMakerCompute(StrictModel):
             for value in (self.workload_role_arn, self.execution_role_arn, self.cleanup_role_arn)
         ):
             raise ValueError("AWS roles must belong to the configured account")
+        roles = (self.workload_role_arn, self.execution_role_arn, self.cleanup_role_arn)
+        if len({role.rsplit("/", 1)[-1].casefold() for role in roles}) != len(roles):
+            raise ValueError("Use distinct workload, execution and cleanup roles")
         if len(set(self.instance_types)) != len(self.instance_types):
             raise ValueError("GPU instance preferences must be distinct")
         if not self.serving_image.startswith(

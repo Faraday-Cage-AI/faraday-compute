@@ -9,6 +9,7 @@ import {
     draftReadyKey,
     openManagedRunForm,
     runFormContext,
+    runFormBudget,
     runFormCost,
     runFormFields,
     runFormRateLabel,
@@ -333,4 +334,40 @@ it("only pins an approved GPU on explicit selection and keeps the compute ceilin
             (f) => f.name === "instance_type",
         ),
     ).toBe(false);
+});
+
+it("checks both caps for SFT and only the training cap for a reward model", () => {
+    const catalog = sagemakerCatalog({
+        compute_rate: {
+            hourly_usd: "1.515",
+            cleanup_seconds: 1800,
+            run_overhead_usd: "0.1",
+        },
+        compute_allowance: {
+            available_usd: "2",
+            active_runs: 0,
+            max_active_runs: 2,
+        },
+    });
+    const values = {
+        max_training_usd: "1.23625",
+        max_serving_usd: "1.13625",
+        training_timeout_seconds: 900,
+        serving_seconds: 900,
+    };
+    expect(runFormBudget(catalog, values, "sft")?.problem).toContain(
+        "Shorten the time limits",
+    );
+    expect(runFormBudget(catalog, values, "reward")).toMatchObject({
+        hold: "$1.23625",
+        problem: "",
+        reduce: null,
+    });
+    expect(
+        runFormBudget(catalog, { ...values, max_training_usd: "1.5" }, "reward")
+            ?.reduce,
+    ).toEqual({ total: "$1.23625", training: "1.236250", serving: undefined });
+    expect(
+        runFormBudget(catalog, { ...values, max_training_usd: "" }, "sft"),
+    ).toBeNull();
 });

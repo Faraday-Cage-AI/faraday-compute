@@ -37,6 +37,12 @@ def profiles(tenant):
         if len(data) > 1048576:
             raise ValueError()
         items = TypeAdapter(list[Profile]).validate_python(strict_json(data.decode()))
+        owners = {}
+        for item in items:
+            if item.aws:
+                arn = item.aws.function_arn
+                if owners.setdefault(arn, item.tenant) != item.tenant:
+                    raise ValueError("AWS dispatcher assigned to multiple workspaces")
         restricted = cloud_only()
         return [
             item
@@ -72,6 +78,12 @@ def _rows(folder, manifest, name):
     if sha(data) != manifest["files"][name]:
         raise Conflict("Source changed during preparation")
     return [strict_json(line) for line in data.decode().splitlines()]
+
+
+def plan_digest(plan: Plan) -> str:
+    # Preserve the original approval encoding, including omitted local AWS fields.
+    exclude = {"run_id"} if plan.aws else {"run_id", "aws"}
+    return sha(encode(["improvement-v1", plan.model_dump(mode="json", exclude=exclude)]))
 
 
 def profile_digest(profile: Profile) -> str:
@@ -140,6 +152,8 @@ def resolve(drafts, request: Request) -> Inputs:
     if len(matches) != 1:
         raise Conflict("Configure one matching local profile for this project, model and method")
     profile = matches[0]
+    if profile.record_token_probability and source["evidence_kind"] != "synthetic":
+        raise Conflict("Token sampling is available only on synthetic workflows")
     if profile.aws and (
         source["evidence_kind"] != "synthetic"
         or kind != "datasets"

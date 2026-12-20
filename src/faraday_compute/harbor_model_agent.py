@@ -86,7 +86,13 @@ class ModelAgent(BaseAgent):
                         or not isinstance(response["finish_reason"], (str, type(None)))
                     ):
                         raise ValueError("Invalid Faraday model response")
-                    environment.respond(response["message"], response["finish_reason"])
+                    if (
+                        response["message"] is None
+                        and response["finish_reason"] == "provider_timeout"
+                    ):
+                        environment._session.status = "model_request_failed_or_blocked"
+                    else:
+                        environment.respond(response["message"], response["finish_reason"])
                     if response["finished"] != (environment._session.status != "running"):
                         raise ValueError("Recorded workflow state diverged")
                     if response["finished"]:

@@ -5,6 +5,7 @@ import {
     timestamp,
     type StatusTone,
 } from "#lib/format/index.ts";
+import { recordName } from "#lib/features/models/identity.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
 import type { Detail } from "#lib/state/types.ts";
 import type {
@@ -44,8 +45,13 @@ export function isManagedMethod(method: unknown): method is ManagedMethod {
 
 /** "Inference session" for a serving session, else the method's label or its name. */
 export function managedMethodLabel(run: Partial<ManagedRun>): string {
+    if (run.evaluation_only === "base") return "Base model check";
+    if (run.evaluation_only === "checkpoint") return "Checkpoint recheck";
     if (run.serving_from) return "Inference session";
-    const method = run.request?.recipe?.method;
+    return recipeLabel(run.request?.recipe?.method);
+}
+
+export function recipeLabel(method: unknown): string {
     if (method === "grpo_env") return "Harbor RL · LoRA";
     if (method === "sft_env") return "Workflow SFT · LoRA";
     return isManagedMethod(method)
@@ -84,6 +90,11 @@ const statusLabels: Record<string, string> = {
 export function managedStatusLabel(run: Partial<ManagedRun>): string {
     if (run.stop_requested && managedActive(run)) return "Stopping";
     const phase = run.phase ?? "";
+    if (
+        (phase === "training" || phase === "candidate") &&
+        run.progress?.provider_status === "quota_wait"
+    )
+        return "Waiting for AWS quota";
     if (phase === "staging")
         return run.serving_from ? "Checking weights" : "Preparing data";
     if (phase === "candidate") {
@@ -115,7 +126,25 @@ export function managedMoney(value: unknown): string {
         : `$${Number(value).toLocaleString(undefined, { maximumFractionDigits: 6 })}`;
 }
 
-function micro(value: string | number): bigint {
+export function capacityNotice(
+    block: import("./types.ts").CapacityBlock,
+): string {
+    if (block.reason === "active_runs")
+        return "All run slots are in use. Check again when another run finishes.";
+    if (block.reason === "workspace" || block.reason === "project")
+        return `This run needs ${managedMoney(block.required_usd)}. The monthly ${block.reason} budget has ${managedMoney(block.available_usd)} left. Ask an admin to review Budgets. Nothing reserved.`;
+    const name = block.reason === "requests" ? "Inference" : "Compute";
+    return (
+        name +
+        " needs " +
+        managedMoney(block.required_usd) +
+        ". " +
+        managedMoney(block.available_usd) +
+        " is available. Nothing reserved."
+    );
+}
+
+export function managedMicros(value: string | number): bigint {
     const [whole, fraction = ""] = String(value).split(".");
     if (!/^\d+$/.test(whole) || !/^\d{0,6}$/.test(fraction))
         throw new Error("Invalid compute rate");
@@ -133,7 +162,8 @@ export function managedCost(
     overhead: string | number = "0",
 ): string {
     const amount =
-        (micro(rate) * BigInt(seconds) + 3599n) / 3600n + micro(overhead);
+        (managedMicros(rate) * BigInt(seconds) + 3599n) / 3600n +
+        managedMicros(overhead);
     return `${amount / 1000000n}.${String(amount % 1000000n).padStart(6, "0")}`;
 }
 
@@ -349,6 +379,8 @@ export function stopManagedPolling(studio: Studio): void {
 }
 
 const providerMessages: Record<string, string> = {
+    quota_wait:
+        "AWS GPU quota is full. Studio will retry within this run’s time limit using the same budget hold.",
     allocating: "Waiting for GPU capacity.",
     loading_data: "Loading training data.",
     optimizing: "Training your model.",
@@ -418,18 +450,27 @@ function failureRows(result: ManagedEvaluationResult): [string, string][] {
 /** The sentence under the run's status, explaining what happens now. */
 export function managedRunMessage(run: Partial<ManagedRun>): string {
     const phase = run.phase ?? "";
+    if (run.evaluation_only && phase === "stopped" && run.progress?.evaluation)
+        return "Evaluation saved. The GPU has stopped.";
+    if (run.evaluation_only && phase === "evaluating")
+        return "Scoring the original test cases. The GPU stops after grading.";
     if (phase === "evaluation_failed") {
         const result = run.progress?.evaluation;
         const errors = result?.errors ?? 0;
         const counts = result && failureCounts(result);
+        if (result?.raw_orders?.false_release)
+            return "Inference stayed off. The model marked a held order for shipment. Check reservations and QA grades.";
+        if (result?.raw_orders?.invalid)
+            return "Inference stayed off. Every raw order needs a ship or hold answer.";
         if (counts?.length_limit)
             return `Inference stayed off. ${counts.length_limit} of ${result?.total} replies hit the output limit. Check the reply length and training steps before retrying.`;
         if (counts?.timeout === errors && errors > 0)
             return "Inference stayed off. Evaluation requests timed out. Check the endpoint before retraining.";
         if (errors > 0)
             return `Inference stayed off. ${errors} ${errors === 1 ? "test returned an error" : "tests returned errors"}. Check Activity before retraining.`;
-        if (result && result.total > 0 && result.min_score != null)
-            return `Inference stayed off. The required score is ${Number((result.min_score * 100).toFixed(2))}%. Review the evaluation before retraining.`;
+        const minimum = result?.raw_orders?.min_score ?? result?.min_score;
+        if (result && result.total > 0 && minimum != null)
+            return `Inference stayed off. The required score is ${Number((minimum * 100).toFixed(2))}%. Review the evaluation before retraining.`;
     }
     if (
         phase === "queued" &&
@@ -492,11 +533,11 @@ export function managedServingSession(
 
 /** The actions a run's detail offers. */
 export interface ManagedRunActions {
-    /** "View session": the active session serving these weights, which replaces "Serve again". */
+    /** "View session": the active session serving these weights, which replaces "Start inference". */
     session: ManagedRun | null;
     /** "Try model" on the training run: its session serves now and its lease has not ended. */
     warm: ManagedRun | null;
-    /** "Serve again". */
+    /** "Start inference". */
     serve: boolean;
     /** "Try model", while the run is serving. */
     tryModel: boolean;
@@ -559,13 +600,15 @@ export function managedStages(
     return [
         {
             label: "Training",
-            value: run.serving_from
-                ? "Reused"
-                : t
-                  ? `${t.steps} steps`
-                  : Number.isInteger(reported)
-                    ? `${reported} steps reported`
-                    : "Awaiting result",
+            value: run.evaluation_only
+                ? "Skipped"
+                : run.serving_from
+                  ? "Reused"
+                  : t
+                    ? `${t.steps} steps`
+                    : Number.isInteger(reported)
+                      ? `${reported} steps reported`
+                      : "Awaiting result",
             done: Boolean(t || run.serving_from),
         },
         {
@@ -719,6 +762,36 @@ export function managedActivity(events: unknown): ManagedActivity[] {
         }));
 }
 
+/** Positions refer to the original held-out file, before GPU batch ordering. */
+export function syntheticTestRows(ev: ManagedEvaluationResult) {
+    const rows = ev.synthetic_test_rows;
+    const { total, passed, errors } = ev;
+    if (
+        !rows ||
+        !Number.isInteger(total) ||
+        total > 1000 ||
+        !Number.isInteger(passed) ||
+        passed < 0 ||
+        passed >= total ||
+        !Array.isArray(rows.errors) ||
+        !Array.isArray(rows.incorrect) ||
+        rows.errors.length !== errors ||
+        rows.incorrect.length !== total - passed - errors
+    )
+        return;
+    const seen = new Set<number>();
+    for (const group of [rows.incorrect, rows.errors]) {
+        let prev = 0;
+        for (const n of group) {
+            if (!Number.isInteger(n) || n <= prev || n > total || seen.has(n))
+                return;
+            seen.add(n);
+            prev = n;
+        }
+    }
+    return rows;
+}
+
 /** Score, threshold, metric, cases, and evaluation batches and time when recorded. */
 export function managedEvaluationRows(
     ev: ManagedEvaluationResult,
@@ -726,10 +799,23 @@ export function managedEvaluationRows(
     const percent = (value: unknown) => `${(Number(value) * 100).toFixed(1)}%`;
     return [
         ["Score", percent(ev.score)],
-        ["Required", percent(ev.min_score)],
+        ["Required", percent(ev.raw_orders?.min_score ?? ev.min_score)],
         ["Metric", labelStatus(ev.metric)],
         ["Cases / errors", `${ev.total} / ${ev.errors}`],
         ...failureRows(ev),
+        ...(ev.raw_orders
+            ? ([
+                  [
+                      "Raw orders checked",
+                      String(ev.raw_orders.checked) +
+                          " / " +
+                          ev.raw_orders.total,
+                  ],
+                  ["Unsafe shipments", String(ev.raw_orders.false_release)],
+                  ["Missed shipments", String(ev.raw_orders.missed_ship)],
+                  ["Invalid order answers", String(ev.raw_orders.invalid)],
+              ] as [string, string][])
+            : []),
         ...(ev.execution_contract?.engine === "harbor"
             ? ([
                   [
@@ -790,9 +876,9 @@ export function managedLeaseNotice(run: Partial<ManagedRun>): string {
 
 /** The detail title: the run name, or a fallback until the run loads. */
 export function managedRunTitle(run: Partial<ManagedRun>): string {
-    return (
-        run.request?.name ||
-        (run.serving_from ? "Inference session" : "Training run")
+    return recordName(
+        run.request?.name,
+        run.serving_from ? "Inference session" : "Training run",
     );
 }
 
@@ -825,17 +911,54 @@ const statusOf = (error: unknown): number | undefined => {
 
 const runIdentity = (id: string) => id.replaceAll("-", "").toLowerCase();
 
+const changedProfile =
+    "Compute settings changed. Refresh Studio and review the run again.";
+
+/** A catalog refresh must never silently replace the reviewed model snapshot. */
+export function trainingProfile(
+    catalog: ManagedCatalog | null,
+    quote?: { profile_sha256?: string },
+): string | undefined {
+    const pin = catalog?.compute?.profile_sha256;
+    if (
+        (pin !== undefined &&
+            (typeof pin !== "string" || !/^[a-f0-9]{64}$/.test(pin))) ||
+        (quote && pin !== quote.profile_sha256)
+    )
+        throw new Error(changedProfile);
+    return pin;
+}
+
+function confirmSubmission(studio: Studio, run: ManagedRun) {
+    upsertManagedRun(studio.managed, run);
+    studio.managed.pending = null;
+    if (run.request?.weights_from && !run.serving_from) {
+        const inventory = studio.modelInventory;
+        if (!inventory.awaiting.includes(run.id))
+            inventory.awaiting.push(run.id);
+    }
+}
+
 async function send(
     studio: Studio,
     retry: boolean,
     body?: ManagedSubmission,
     path = "/v1/managed-runs",
+    profile?: string,
+    workflow?: string,
 ): Promise<ManagedRun | null> {
     const epoch = studio.epoch;
     const pending: ManagedPending | null = retry
         ? studio.managed.pending
         : body
-          ? { id: body.id, body: JSON.stringify(body), path, epoch }
+          ? {
+                id: body.id,
+                body: JSON.stringify(body),
+                path,
+                epoch,
+                profile,
+                workflow,
+            }
           : null;
     if (
         !pending ||
@@ -848,12 +971,26 @@ async function send(
         const run = await studio.api<ManagedRun | null>(pending.path, {
             method: "POST",
             body: pending.body,
+            ...(pending.profile || pending.workflow
+                ? {
+                      headers: {
+                          ...(pending.profile
+                              ? { "X-Faraday-Profile-SHA256": pending.profile }
+                              : {}),
+                          ...(pending.workflow
+                              ? {
+                                    "X-Faraday-Workflow-SHA256":
+                                        pending.workflow,
+                                }
+                              : {}),
+                      },
+                  }
+                : {}),
         });
         if (epoch !== studio.epoch || !studio.connected) return null;
         if (run?.id !== runIdentity(pending.id))
             throw new Error("Run identity was not confirmed.");
-        upsertManagedRun(studio.managed, run);
-        studio.managed.pending = null;
+        confirmSubmission(studio, run);
         return run;
     } catch (error) {
         if (epoch !== studio.epoch) return null;
@@ -885,8 +1022,19 @@ export function submitManagedRun(
     studio: Studio,
     body: ManagedSubmission,
     path = "/v1/managed-runs",
+    profile?: string,
+    workflow?: string,
 ): Promise<ManagedRun | null> {
-    return send(studio, false, body, path);
+    // Saved-model serving uses its own server-verified quote digest.
+    if (
+        !path.endsWith("/serve") &&
+        !path.endsWith("/recheck") &&
+        profile !== trainingProfile(studio.managed.catalog)
+    )
+        return Promise.reject(new Error(changedProfile));
+    if (workflow !== undefined && !/^[a-f0-9]{64}$/.test(workflow))
+        return Promise.reject(new Error("Review the workflow again."));
+    return send(studio, false, body, path, profile, workflow);
 }
 
 /**
@@ -926,8 +1074,7 @@ export async function recoverManagedRun(
         return null;
     if (run?.id !== runIdentity(pending.id))
         throw new Error("Run identity was not confirmed.");
-    upsertManagedRun(studio.managed, run);
-    studio.managed.pending = null;
+    confirmSubmission(studio, run);
     studio.openDetail(managedRunDetail(run));
     return run;
 }

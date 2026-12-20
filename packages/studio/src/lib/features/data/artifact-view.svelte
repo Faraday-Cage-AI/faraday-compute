@@ -41,6 +41,7 @@
     import { openBuild } from "./forms.svelte.ts";
     import { metricLabel, splitCounts } from "./logic.ts";
     import { artifactLabel, artifactTitle, openArtifact } from "./open.ts";
+    import UploadImpact from "./upload-impact.svelte";
     import PreviewTable from "./preview-table.svelte";
     import type { ArtifactManifest, SnapshotPreview } from "./types.ts";
 
@@ -59,6 +60,10 @@
     let preview = $state<SnapshotPreview | null>(null);
     let previewError = $state("");
     let reviewing = $state(false);
+    let showingImpact = $state(false);
+    let confirming = $state(false);
+    let withdrawing = $state(false);
+    let withdrawn = false;
 
     const blocked = $derived(sourceUseBlocked(record?.source_eligibility));
     const blockedTitle = $derived(blocked ? sourceBlockedReason : undefined);
@@ -87,7 +92,11 @@
             artifactTitle(manifest),
             artifactLabel(ref.kind),
         );
-        if (ref.kind === "snapshots") loadPreview();
+        if (
+            ref.kind === "snapshots" &&
+            !sourceUseBlocked(manifest.source_eligibility)
+        )
+            loadPreview();
     }
 
     async function loadPreview() {
@@ -103,9 +112,48 @@
 
     async function verify() {
         const manifest = await loadArtifact(studio, ref);
-        if (!current()) return;
+        if (!current() || withdrawn) return;
         record = manifest;
+        if (sourceUseBlocked(manifest.source_eligibility)) preview = null;
         studio.notify("Manifest and file hashes verified.");
+    }
+
+    async function withdraw(snapshot: string) {
+        if (!record || !current() || !confirming || blocked || withdrawing)
+            return;
+        withdrawing = true;
+        try {
+            const result = await studio.post<
+                Pick<ArtifactManifest, "id" | "source_eligibility">
+            >("/v1/data/datasets/" + encodeURIComponent(ref.id) + "/withdraw", {
+                snapshot_id: snapshot,
+                confirm_withdrawal_and_stop: true,
+            });
+            if (!current()) return;
+            if (
+                result.id !== ref.id ||
+                result.source_eligibility?.state !== "blocked"
+            ) {
+                throw new Error("Reopen the dataset to check its approval.");
+            }
+            withdrawn = true;
+            showingImpact = true;
+            confirming = false;
+            reviewing = false;
+            record = {
+                ...record,
+                source_eligibility: result.source_eligibility,
+            };
+            studio.selected = {
+                type: "artifact",
+                kind: ref.kind,
+                id: ref.id,
+                record,
+            };
+            studio.notify("Upload approval withdrawn.");
+        } finally {
+            withdrawing = false;
+        }
     }
 
     async function download(filename: string) {
@@ -144,8 +192,20 @@
         {#if manifest.training_variants}
             <p class="text-sm">
                 {manifest.training_variants.added} synthetic training examples · {manifest
-                    .training_variants.recipe}. See lineage for the original
-                rows.
+                    .training_variants.recipe}.
+                <Button
+                    variant="link"
+                    size="sm"
+                    class="h-auto p-0"
+                    onclick={() =>
+                        manifest.training_variants &&
+                        openArtifact(studio, {
+                            kind: "datasets",
+                            id: manifest.training_variants.source_dataset,
+                        })}
+                >
+                    Open original dataset
+                </Button>
             </p>
         {/if}
         <SourcePermissionNote status={manifest.source_eligibility} />
@@ -177,13 +237,12 @@
             {#if !blocked}
                 {#key manifest.id}<DatasetHistory dataset={manifest.id} />{/key}
             {/if}
-            {#if manifest.reviewed_upload && !manifest.training_variants && !manifest.files["train.dpo.jsonl"] && !manifest.trace_source && studio.workspace?.workspace_role !== "viewer"}
+            {#if !blocked && manifest.reviewed_upload && !manifest.training_variants && !manifest.files["train.dpo.jsonl"] && !manifest.trace_source && studio.workspace?.workspace_role !== "viewer"}
                 {#key manifest.id}
                     <TrainingVariants
                         source={{ ...manifest, project: policy?.project }}
                         reviewer={studio.session?.email || "operator-token"}
                         disabled={blocked}
-                        initial="format-v1"
                         bind:reviewing
                         useDataset={async (d) => {
                             if (!current()) return;
@@ -267,7 +326,11 @@
             </div>
             <section class="flex flex-col gap-2" aria-live="polite">
                 <h3 class="text-sm font-medium">Preview</h3>
-                {#if preview}
+                {#if blocked}
+                    <p class="text-sm text-muted-foreground">
+                        Preview unavailable. Check the source permissions above.
+                    </p>
+                {:else if preview}
                     <PreviewTable {preview} />
                 {:else if previewError}
                     <p class="text-sm text-destructive">
@@ -355,11 +418,71 @@
                             </li>
                         {/each}
                     </ul>
-                    <p class="text-xs text-muted-foreground">
-                        These are recorded data-use approvals. This is a
-                        trusted-operator workspace; fine-grained enterprise
-                        roles are not enabled.
-                    </p>
+                    {#if isDataset && manifest.withdrawal_supported && manifest.reviewed_upload && sources.length === 1 && sources[0]?.id && studio.workspace?.workspace_role !== "viewer"}
+                        {@const snapshot = sources[0].id}
+                        {#if showingImpact || confirming}
+                            {#key blocked ? "blocked" : confirming ? "confirm" : "read"}
+                                <UploadImpact
+                                    dataset={ref.id}
+                                    {snapshot}
+                                    {current}
+                                />
+                            {/key}
+                        {:else}
+                            <Button
+                                size="sm"
+                                class="self-start"
+                                variant="outline"
+                                onclick={() => (showingImpact = true)}
+                            >
+                                Review source use
+                            </Button>
+                        {/if}
+                        {#if confirming && !blocked}
+                            <div
+                                class="flex flex-col gap-2 rounded-md border p-3"
+                            >
+                                <p class="text-sm font-medium">
+                                    Withdraw approval for this upload?
+                                </p>
+                                <p class="text-sm text-muted-foreground">
+                                    This permanently blocks new training,
+                                    evaluations and downloads for this source
+                                    and its variants. Active managed runs using
+                                    this source will stop at their next
+                                    permission check. You may lose progress and
+                                    still pay for time used. Exported copies
+                                    remain outside Studio.
+                                </p>
+                                <div class="flex flex-wrap gap-2">
+                                    <Button
+                                        size="sm"
+                                        variant="outline"
+                                        disabled={withdrawing}
+                                        onclick={() => (confirming = false)}
+                                    >
+                                        Keep approval
+                                    </Button>
+                                    <ActionButton
+                                        size="sm"
+                                        variant="destructive"
+                                        action={() => withdraw(snapshot)}
+                                    >
+                                        Confirm withdrawal
+                                    </ActionButton>
+                                </div>
+                            </div>
+                        {:else if !blocked}
+                            <Button
+                                size="sm"
+                                class="self-start"
+                                variant="outline"
+                                onclick={() => (confirming = true)}
+                            >
+                                Withdraw upload approval
+                            </Button>
+                        {/if}
+                    {/if}
                 </div>
             </Collapsible.Content>
         </Collapsible.Root>

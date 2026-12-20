@@ -1,6 +1,6 @@
 """Host-side inspection and explicit compute charge reconciliation."""
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Annotated
 from uuid import UUID
@@ -8,15 +8,37 @@ from uuid import UUID
 import typer
 import yaml
 
+from . import workspace_budget
+from .checkpoint_comparison import compare_base, compare_models
 from .cli_support import handled, output
 from .config import Settings
 from .managed_models import ManagedProfile
 from .managed_readiness import check_managed_aws
 from .managed_runs import ManagedRuns
 from .managed_setup import ManagedAWSSetup, prepare_managed_aws
-from .model_inventory import ModelInventory
+from .managed_store import ManagedStore
+from .model_inventory import ModelFilters, ModelInventory
+from .store import Store
 
 managed = typer.Typer(help="Prepare managed compute, inspect runs and reconcile verified charges.")
+
+
+@managed.command("workspace-budget")
+@handled
+def monthly_budget(
+    set_from: Annotated[
+        Path | None, typer.Option(help="Apply a reviewed JSON policy with expected_revision.")
+    ] = None,
+):
+    """Inspect the local workspace cap, usage and history. Pass --set-from to change it."""
+    settings = Settings.from_env()
+    store = Store(settings)
+    ManagedStore(store, settings.tenant)
+    if set_from is None:
+        output(workspace_budget.read(store, history=True, include_projects=True))
+    else:
+        change = workspace_budget.Change.model_validate_json(set_from.read_bytes())
+        output(workspace_budget.save(store, change, "local-operator"))
 
 
 def configuration(profile: Path, setup: Path):
@@ -94,11 +116,20 @@ def models(
     query: Annotated[str, typer.Option()] = "",
     limit: Annotated[int, typer.Option(min=1, max=100)] = 50,
     before: Annotated[int | None, typer.Option(min=1)] = None,
+    base_model: Annotated[str | None, typer.Option(help="Exact base model name.")] = None,
+    method: Annotated[str | None, typer.Option(help="Training method, e.g. sft or dpo.")] = None,
+    kind: Annotated[str | None, typer.Option(help="causal-lm or reward-model.")] = None,
+    evaluation: Annotated[str | None, typer.Option(help="passed, failed or unscored.")] = None,
 ):
     """List saved models on this operator host; no active compute is required."""
     output(
         ModelInventory(ManagedRuns(Settings.from_env())).list(
-            query=query, limit=limit, before=before
+            query=query,
+            limit=limit,
+            before=before,
+            filters=ModelFilters(
+                base_model=base_model, method=method, kind=kind, evaluation=evaluation
+            ),
         )
     )
 
@@ -110,11 +141,36 @@ def model(identifier: UUID):
     output(ModelInventory(ManagedRuns(Settings.from_env())).get(identifier.hex))
 
 
+@managed.command("compare-base")
+@handled
+def base_comparison(identifier: UUID, latest: bool = False):
+    """Read the latest base check against this checkpoint. No compute is started."""
+    output(compare_base(ManagedRuns(Settings.from_env()), identifier.hex, latest))
+
+
+@managed.command("compare-models")
+@handled
+def comparison(baseline: UUID, candidate: UUID, latest: bool = False):
+    """Read saved scores. Use --latest to include the newest completed inference rechecks."""
+    output(compare_models(ManagedRuns(Settings.from_env()), baseline.hex, candidate.hex, latest))
+
+
 @managed.command()
 @handled
 def stop(identifier: UUID):
     """Persist a stop request and disable inference; the API controller cleans up resources."""
     output(ManagedRuns(Settings.from_env()).stop(identifier.hex, "local-operator"))
+
+
+@managed.command("review-charges")
+@handled
+def review_charges(
+    profile: Annotated[str | None, typer.Option(help="Exact saved compute profile name.")] = None,
+):
+    """List open compute reservations for provider review without modifying the journal."""
+    from .managed_charge_review import review_holds
+
+    output(review_holds(Settings.from_env(), profile))
 
 
 @managed.command("reconcile-charge")
@@ -140,3 +196,38 @@ def reconcile_charge(
             )
         )
     )
+
+
+@managed.command("recover-upload")
+@handled
+def recover_upload_command(
+    identifier: UUID,
+    expected_revision: Annotated[int, typer.Option(min=1)],
+    artifact_sha256: Annotated[str, typer.Option()],
+    hold_usd: Annotated[str, typer.Option()],
+    confirm_evaluation: Annotated[bool, typer.Option("--confirm-evaluation")] = False,
+):
+    """Verify a late AWS export and continue only its originally reserved evaluation."""
+    from .managed_controller import ManagedController
+    from .managed_upload import recover_upload
+    from .store import Conflict
+
+    settings = Settings.from_env()
+    if not settings.managed_profile or not confirm_evaluation:
+        raise Conflict("Use the configured host and confirm evaluation explicitly")
+    profile = ManagedProfile.model_validate_json(settings.managed_profile.read_bytes())
+    service = ManagedRuns(settings, profile)
+    ManagedController(service)
+    try:
+        cap = Decimal(hold_usd)
+    except InvalidOperation as exc:
+        raise Conflict("Expected the original USD hold") from exc
+    recovered = recover_upload(
+        service,
+        identifier.hex,
+        revision=expected_revision,
+        artifact_sha256=artifact_sha256,
+        cap=cap,
+        confirm_evaluation=confirm_evaluation,
+    )
+    output(service.public(recovered))

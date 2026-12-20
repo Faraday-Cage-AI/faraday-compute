@@ -201,16 +201,18 @@ def _lock_query(schema):
 class Connection:
     """One checked-out connection bound to a single schema."""
 
-    def __init__(self, raw, schema):
+    def __init__(self, raw, schema, *, read_only=False):
         self.raw = raw
         self.schema = schema
+        self.read_only = read_only
         self._transaction = False
         self._locked = False
 
     def _begin(self, isolation):
         if self._transaction:
             raise OperationalError("cannot start a transaction within a transaction")
-        self.raw.execute(f"BEGIN ISOLATION LEVEL {isolation}")
+        mode = " READ ONLY" if self.read_only else ""
+        self.raw.execute(f"BEGIN ISOLATION LEVEL {isolation}{mode}")
         self._transaction = True
 
     def _lock(self):
@@ -230,6 +232,8 @@ class Connection:
         self._transaction = self._locked = True
 
     def _prepare_write(self):
+        if self.read_only:
+            raise OperationalError("cannot write through a read-only connection")
         if not self._transaction:
             self._begin_locked()
         self._lock()
@@ -238,7 +242,7 @@ class Connection:
         begin = _BEGIN.fullmatch(query)
         if begin:
             mode = (begin[1] or "DEFERRED").upper()
-            if mode == "DEFERRED":
+            if mode == "DEFERRED" or self.read_only:
                 self._begin("REPEATABLE READ")
             else:
                 self._begin_locked()
@@ -329,20 +333,21 @@ class Database:
             raise
 
     @contextmanager
-    def connect(self, schema, *, timeout=10):
+    def connect(self, schema, *, timeout=10, read_only=False):
         if not SCHEMA.fullmatch(schema):
             raise ValueError("Invalid database schema")
         with self.pool.connection() as raw:
-            settings = (schema, f"{max(1, int(timeout * 1000))}ms")
+            settings = (schema, f"{max(1, int(timeout * 1000))}ms", "on" if read_only else "off")
             # Session settings survive on the pooled connection; only a change needs a query.
             if _session.get(raw) != settings:
                 raw.execute(
                     "SELECT set_config('search_path', %s, false), "
-                    "set_config('lock_timeout', %s, false)",
+                    "set_config('lock_timeout', %s, false), "
+                    "set_config('default_transaction_read_only', %s, false)",
                     settings,
                 )
                 _session[raw] = settings
-            db = Connection(raw, schema)
+            db = Connection(raw, schema, read_only=read_only)
             try:
                 yield db
             except BaseException:
@@ -562,7 +567,8 @@ def migrate(url, *, runtime_login=None):
             conn.execute(f"GRANT USAGE ON SCHEMA control TO {RUNTIME_ROLE}")
             conn.execute(
                 "GRANT SELECT, INSERT, UPDATE, DELETE ON control.workspaces, "
-                f"control.workspace_members, control.workspace_events TO {RUNTIME_ROLE}"
+                "control.workspace_members, control.workspace_events, control.billing_contacts, "
+                f"control.billing_accounts, control.billing_event_receipts TO {RUNTIME_ROLE}"
             )
             conn.execute(
                 f"GRANT SELECT ON control.schema_migrations, control.workspace_schema_versions "

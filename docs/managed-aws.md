@@ -239,6 +239,15 @@ intent commits. An interrupted evaluation fails closed rather than replaying its
 requests. Unknown creation retains its independent cleanup guard through the
 original deadline and cleanup window. Source withdrawal blocks new work.
 
+If SageMaker returns HTTP 400 with `ResourceLimitExceeded` while creating a
+training job or endpoint, Studio shows **Waiting for AWS quota**. MCP reports
+`provider_status` as `quota_wait`. The worker keeps the same job name, GPU
+selection, budget hold and shutdown deadline. It waits 15 seconds, then 30,
+then 60 and then 90 between attempts. Eight quota refusals end the run.
+You can stop while it waits. If a retry loses its reply, the worker checks for
+the job and keeps the original shutdown guard until the outcome is known.
+Compute holds still require billing reconciliation.
+
 ## Restart and stop
 
 After an operator restart, new inference waits until the controller confirms
@@ -278,8 +287,12 @@ validated by `managed_sagemaker_models.SageMakerCompute`:
 - Optional `enable_thinking` selects the model's documented chat-template mode.
   Leave it unset to preserve the template default, or set it to `false` for a
   supported non-thinking model such as Qwen3. The setting is frozen in the
-  deployment contract and SFT training contract, so both use the same assistant
-  prefix. Benchmark base and trained models with the same mode.
+  deployment, SFT and DPO training contracts. With a chat template, the DPO
+  worker formats each pair as a user message and two alternative assistant
+  replies. It rejects pairs that change the serving prefix, exceed the sequence
+  limit or tokenize to identical answers. Plain text models keep their original
+  pair format. Pin a training image with this support before relying on it.
+  Benchmark base and trained models with the same mode.
 - Optional `compute.aws.evaluation_batch_size` groups held-out prompts from a
   single run into one signed invocation. It defaults to 1. Pin a serving image
   built with batch support before enabling it in a new profile. Start with 4
@@ -342,6 +355,22 @@ The operator still bounds concurrency by the request allowance and context
 size. A profile that fits only one row uses ordinary generation. Packed
 evaluation retains exclusive access and drops the idle decoder before it runs.
 
+For short prompts with a large input limit, set `continuous_page_admission: true`
+on a new continuous profile and raise `inference_batch_size` to the desired
+caller limit (up to 32). For example, a 512-token input and 32-token output
+limit normally allow 15 simultaneous requests. With page admission, 32
+prompts of 224 tokens or fewer can fit at once. Each request reserves its
+tokenized input plus the requested output rounded up to private 32-token
+pages. All active rows together use at most 256 pages. A caller waiting
+for pages keeps its place and original deadline. It spends no generation
+allowance until admitted. When all caller slots are occupied, new calls
+receive HTTP 429. Keep the single-row fallback for long contexts.
+
+Run one worker per customer and loaded artifact. A queue belongs to that
+worker for its lifetime, including idle periods. A second worker cannot
+submit to it or stop its decoder, even with the same model name. This
+guard supplements the deployment's customer and GPU placement checks.
+
 Use this mode for full-attention Qwen3 and Llama causal models with standard
 rotary positions, plain text, greedy generation and an unmodified cache. The
 worker rejects unsupported generation settings. The model and bounded KV
@@ -349,7 +378,7 @@ cache must fit together on a single device. A timed-out request is cancelled
 and the decoder drains existing work before accepting a new cohort. A caller
 can receive a busy response during that time. There is no automatic replay.
 
-Compare with the same profile omitting `continuous_batching`. Check the mix of
+Compare with the same profile omitting both continuous settings. Check the mix of
 short and long outputs at sustained concurrency. Compare exact answers, errors,
 throughput and tail latency as well as GPU time per correct answer. Count setup
 and idle time separately when estimating the full bill.
@@ -874,8 +903,18 @@ identity credentials. Personal SSO and static keys are rejected for provisioning
 `managed_sagemaker_policy.policies(profile)` produces separate scoped workload,
 execution and cleanup documents plus service trust documents. It installs nothing.
 The workload receives no role-management permissions; `iam:PassRole` is limited to
-those two service roles. Install the policies before deployment and verify stable
-read access before accepting runs.
+those two service roles. Keep workload, execution and cleanup roles distinct.
+Use a dedicated resource prefix and roles per workspace. Limit S3 listings to the
+tenant path including its trailing slash. A bare prefix can match a sibling name.
+Permit ownership tags only when creating resources. Require the workspace tag on
+invocation, deletion and stop requests, including the independent cleanup role.
+
+Before installing revised policies, verify the tenant tag on running resources.
+Test reads, writes and listings with two synthetic workspaces whose names share a
+prefix. Verify both positive access and explicit access failures. Check that the
+scheduled role can stop its own tagged job. Policy generation changes no live
+permissions. Each AWS operation also needs its original workspace journal entry
+before staging, status polling or shutdown.
 
 Build `deploy/sagemaker-training.Dockerfile` and `deploy/sagemaker.Dockerfile` on the
 same reviewed training runtime. The training entrypoint verifies its configuration
@@ -919,6 +958,22 @@ Storage and shared infrastructure need their own allowance. A stop schedule is a
 cleanup control, not an AWS billing cap. Holds remain until measured charges are
 explicitly reconciled with billing evidence; a completed job never means zero cost.
 
+### Find missed synthetic cases
+
+Open a run in Studio and expand **Review failed synthetic cases** under
+**Evaluation**. The managed run API returns `progress.evaluation.synthetic_test_rows`.
+The MCP training status includes the same field under `evaluation`.
+`incorrect` lists finished answers that failed the grader. `errors` lists
+requests or replies that could not be scored. Both use one-based positions in
+the original `test.eval.jsonl` file, skipping blank lines, before batch sorting.
+For example, `{"incorrect":[1,5],"errors":[4]}` means the first and fifth
+answers were wrong and the fourth case had no usable answer.
+
+Only managed text evaluations of synthetic data with at least one failure
+include positions. Historical reports, customer evaluations and Harbor trials
+remain unchanged. The lists contain no IDs, prompts, answers or provider
+messages. Opening them makes no model calls.
+
 ### Smaller serving image for eager inference
 
 For merged models using the eager PyTorch runtime on Linux amd64 with the
@@ -942,6 +997,25 @@ digest, including the `sha256:` prefix. A customer request cannot select
 a registry, repository or digest. New quotes bind that selection and new
 runs pin it before dispatch. Remove the setting to return future runs to the
 profile image. Existing sessions retain the image selected at admission.
+
+### Evaluate the original base
+
+A checkpoint recheck reuses the saved serving archive. A base check requires a
+worker built with base snapshot support. Set `FARADAY_SAGEMAKER_BASE_EVAL_DIGEST`
+on the operator to the exact approved serving image digest, including `sha256:`.
+The value must match the active serving digest above or the profile image if
+no override is set. Unset it to block new base checks. An operator update alone
+cannot qualify the GPU image. Verify the image with a synthetic checkpoint
+and an approved budget before offering it to users.
+
+The worker uses the [uncompressed SageMaker model format](https://docs.aws.amazon.com/sagemaker/latest/dg/large-model-inference-uncompressed.html)
+under the original project’s model prefix. Only the pinned base files are
+staged. The operator verifies the source and local snapshot before provisioning.
+The isolated worker checks the complete downloaded snapshot before and after
+loading. Test cases stay with the evaluator. Both checks reserve only the
+serving lease and cleanup allowance. They use the scheduled shutdown guard
+and end without publishing an inference endpoint. Billing reconciliation is
+still required. The timed cost per correct case excludes startup and cleanup.
 
 ### Prefer lower hourly prices
 

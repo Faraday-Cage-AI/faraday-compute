@@ -28,7 +28,7 @@ from .continuous_inference import ContinuousBatcher
 from .inference_batch import InferenceBatcher
 from .inference_capacity import MAX_BATCH_SIZE, MAX_PADDED_TOKENS, batch_width, prompt_groups
 from .learning_models import Name
-from .model_snapshot import plain_path
+from .model_snapshot import inspect_model, plain_path
 from .models import StrictModel
 from .training_artifact import TrainingBinding, verify
 
@@ -44,6 +44,7 @@ class ServingLimits(StrictModel):
     evaluation_batch_size: int = Field(default=1, strict=True, ge=1, le=MAX_BATCH_SIZE)
     inference_batch_size: int = Field(default=1, strict=True, ge=1, le=MAX_BATCH_SIZE)
     continuous_batching: bool = Field(default=False, strict=True)
+    continuous_page_admission: bool = Field(default=False, strict=True)
     reuse_batch_prefix: bool = Field(default=False, strict=True)
     reuse_mixed_prefixes: StrictBool | Literal["aligned", "short"] = False
     serving_attention: Literal["eager", "sdpa"] = "eager"
@@ -51,6 +52,8 @@ class ServingLimits(StrictModel):
 
     @model_validator(mode="after")
     def prefix_policy(self):
+        if self.continuous_page_admission and not self.continuous_batching:
+            raise ValueError("Page admission requires continuous batching")
         if self.continuous_batching and (
             self.inference_batch_size < 2
             or self.serving_attention != "sdpa"
@@ -84,16 +87,37 @@ class TrainedModel:
     def __init__(
         self, directory: Path, binding: TrainingBinding, digest: str, limits: ServingLimits
     ):
-        self.limits = limits
         self.order_balance = binding.order_balance
+        self._load(
+            plain_path(directory) / "merged", limits, lambda: verify(directory, binding, digest)
+        )
+
+    @classmethod
+    def from_base(cls, directory: Path, digest: str, limits: ServingLimits):
+        """Load only the operator-pinned, uncompressed training input for an evaluation."""
+
+        def check():
+            snapshot = inspect_model(directory, digest)
+            return {"kind": "causal-lm", "sha256": digest, "model": snapshot}
+
+        runtime = cls.__new__(cls)
+        runtime.order_balance = None
+        runtime._load(plain_path(directory), limits, check)
+        return runtime
+
+    def _load(self, weights, limits, check):
+        self.limits = limits
         if self.order_balance and limits.enable_thinking:
             raise ValueError("Order balance requires thinking disabled")
         self.lock = threading.Lock()
         self.tokenizer_lock = threading.Lock()
         width = batch_width(
-            limits.inference_batch_size, limits.max_input_tokens, limits.max_output_tokens
+            min(limits.inference_batch_size, limits.max_requests),
+            limits.max_input_tokens,
+            limits.max_output_tokens,
+            page_admission=limits.continuous_page_admission,
         )
-        self.batcher = InferenceBatcher(width) if width > 1 else None
+        self.batcher = None
         self.used = 0
         self.lease_deadline = time.monotonic() + max(0, limits.expires_at - time.time())
         self._available()
@@ -107,7 +131,7 @@ class TrainedModel:
         # Import the installed runtime while the disk reader verifies the archive.
         # No tokenizer, config or weights may be loaded until verification succeeds.
         with ThreadPoolExecutor(max_workers=1) as pool:
-            checked = pool.submit(verify, directory, binding, digest)
+            checked = pool.submit(check)
             import torch
             from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -123,7 +147,6 @@ class TrainedModel:
         self._available()
 
         self.torch = torch
-        weights = plain_path(directory) / "merged"
         load_started = time.monotonic()
         self.tokenizer = AutoTokenizer.from_pretrained(
             weights, local_files_only=True, trust_remote_code=False
@@ -149,7 +172,7 @@ class TrainedModel:
         self.weights_load_ms = round((time.monotonic() - load_started) * 1000)
         # Detect an ordinary file change during loading. The controller must mount
         # this verified snapshot read-only; the worker never modifies its files.
-        verify(directory, binding, digest)
+        check()
         self._available()
         context_limit = getattr(self.model.config, "max_position_embeddings", None)
         if type(context_limit) is not int or context_limit < 1:
@@ -158,11 +181,13 @@ class TrainedModel:
         if limits.continuous_batching and width > 1:
             if not self._can_repad([]):
                 raise ValueError("Unsupported continuous attention or generation configuration")
-            self.batcher = ContinuousBatcher(width)
+            self.batcher = ContinuousBatcher(width, owner=self)
+        elif width > 1:
+            self.batcher = InferenceBatcher(width, owner=self)
 
     def close(self):
         if isinstance(self.batcher, ContinuousBatcher):
-            self.batcher.close()
+            self.batcher.close(self)
 
     def _available(self):
         if time.time() >= self.limits.expires_at or time.monotonic() >= self.lease_deadline:
@@ -348,7 +373,7 @@ class TrainedModel:
             if self.used + len(requests) > self.limits.max_requests:
                 raise HTTPException(429, "Candidate request allowance exhausted")
             if isinstance(getattr(self, "batcher", None), ContinuousBatcher):
-                self.batcher.suspend()
+                self.batcher.suspend(self)
             packed = prepared is None and len(requests) > 1
             if prepared is None:
                 with self.tokenizer_lock:

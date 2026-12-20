@@ -44,3 +44,112 @@ ephemeral L4 app and returns the archive bytes and validated report. The worker
 receives no deployment keys and has outbound networking blocked. It streams a
 digest and 256 KiB chunks to avoid a separate storage connection. The controller
 owns durable private storage, billing reconciliation and checking app termination.
+
+## Reduce the cost of repeated decisions
+
+For a sustained synthetic Qwen3-4B trial, the operator can set
+`FARADAY_REPLICA_MLP_REUSE=1` on the serial replica. Short runs default to
+the original forward pass to avoid extra calibration time. The replica
+times both paths on 48 development prompts in batches of 16. Every
+decision must match and the candidate must save over 5% of the time
+without increasing the slowest batch. The worker reports its choice
+as `mlp_prefix` or `full` in `kernel`.
+
+The worker caches only the feed-forward outputs of the common development
+prefix using synthetic suffixes and the observed padded widths. Attention
+and the vocabulary projection keep their full shapes. Different batch sizes,
+unknown widths, unmatched prefixes and excessive left padding use the original
+path. Training always uses the original path. This optimization requires
+a serial, frozen replica. Keep it disabled for concurrent model access.
+
+Only the tested A10G runtime (Torch 2.14.1+cu130, Transformers 5.26.0)
+is eligible. A paired run on 96 fixed orders and two sets of 400
+synthetic orders matched all 19,040 decisions across repeated passes.
+On the second 400-order set, the lowest pass score was 394/400
+on both paths. The timed GPU cost per 1,000 correct answers fell from
+$0.00455 to $0.00418 at $1.408/hour. The roughly 2.1 seconds spent on
+calibration are separate. These are batch measurements with a supplied
+balance field. The L4 trial changed 143 decisions across 16,960 requests
+despite passing calibration, so it stays on the original path.
+
+Check the resulting decisions on the separate test set, count false releases
+and compare p95 before using a measurement. For warm GPU cost per 1,000
+correct decisions, multiply the hourly rate by measured seconds and 1,000,
+then divide by 3,600 and the number of correct decisions across all passes.
+Report actual billed job time separately. A faster batch may have little
+effect on a short session dominated by startup.
+
+## Concurrent traffic and allocation loss
+
+Use the operator-only AWS load runner with the plan field `exercise` set to
+`allocation-loss`. It destroys only the disposable resources that it creates.
+The runner needs a new per-run S3 prefix, a conditional claim, an approved
+ceiling covering all three simultaneous rentals, and an independently armed
+SageMaker deletion workflow. The Modal workspace must be pinned. Shadeform
+accepts public synthetic inputs only. No live customer request belongs here.
+
+1. Bundle the same pinned adapter, base revision, GPU script, replica script
+   and continuation module on all three providers. Check the GPU type, run
+   the full calibration set and rank by measured cost per correct result.
+2. Run four clients. A bounded FIFO queue shares one transport per provider.
+   Requests use the cheapest idle qualified GPU. If all are busy, clients
+   wait within their original deadline. A timeout retires its transport.
+   A bad response fails the request. Only pure reads can be replayed.
+3. Train in segments of four optimizer steps of eight synthetic examples.
+   Update the rank-eight LoRA matrices in the last attention value projection.
+   Save both matrices, Adam moments and step number in private encrypted S3.
+   Restore the serving adapter before measuring inference. Each successor
+   reloads the committed state and checks the bytes again on its GPU.
+4. Remove the current training provider's entire rental during inference.
+   Discard late responses after provider-confirmed removal. Require a confirmed
+   release before the next training segment. After the last outage, the
+   expected result is a capacity error. Never rent a replacement in response.
+5. Recheck the saved traffic file and committed checkpoints with
+   `outage.verify` in a separate read-only job. Verify provider absence
+   independently before clearing the budget hold and removing the watchdog.
+
+This measures overlapping requests, transfer at a committed step boundary
+and loss of a single allocation per provider. A regional outage, loss of the
+controller or storage, arbitrary training recipes and many-tenant operation
+need separate tests. No drill can qualify a model for automatic shipping.
+
+### In-flight optimizer interruption
+
+For a separate operator test set `exercise` to `training-loss` and pin the
+approved training cost estimates in `prices`. This mode keeps the three
+replicas warm. It trains three epochs of 256 examples with 32 steps per epoch.
+Only the coordinator writes checkpoints. Start a new epoch on the current GPU,
+withdraw its right to commit while the RPC is pending, and remove that rental.
+Require confirmed removal before loading the last durable checkpoint on the
+next eligible GPU. Report late replies separately from transport errors.
+If removal cannot be proved, stop. Never retry a provider creation request.
+Verify the final 96 decisions and checksums with `interrupted.verify`. This
+does not migrate the full weights, qualify a new base model or grant permission
+to run a customer job.
+
+### Loss of both provider connections
+
+Run `python -m deploy.qualification.socket_drill aws` from the repository root.
+The **Provider transport outage drill** workflow rotates the first loss across
+AWS, Modal and Shadeform. Six clients keep sending unique IDs. The runner drops
+all replies on separate data and management sockets for the first route, then
+the second, then the last. Each phase lasts 60 seconds. Require every client
+to make progress while a route remains, no duplicate attempts on a failed
+route, rejection with zero routes, and confirmed release after reconnect.
+The echo responses and timing measure routing only. No credentials, models or
+rented accelerators enter this test.
+
+For an isolated GPU exercise choose `provider-blackout` in the operator runner
+with the same preapproved plan, watchdogs, synthetic adapter and private
+receipts as `allocation-loss`. It calibrates the real workers first, then
+blocks both data and cleanup calls at the coordinator boundary for the selected
+provider. This leaves unrelated tenants and provider networking untouched.
+The study keeps the coordinator, clock and S3 journal online. Test loss of
+that shared dependency separately before claiming regional fault tolerance.
+
+The pool excludes idle workers, enforces an absolute lease even if a reply is
+pending, and retries cleanup on independent threads. Release callbacks must
+be idempotent and scoped to the original allocation. Keep provider-side TTLs
+and an independent deadline guard armed through control-plane failures. If the
+owner exits without an explicit absence check, retain the hold, block
+replacement, and reconcile the original allocation before another rental.

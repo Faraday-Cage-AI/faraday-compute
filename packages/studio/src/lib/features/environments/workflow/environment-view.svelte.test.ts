@@ -70,7 +70,13 @@ function show(
 
 const dialog = () => page.getByRole("dialog");
 
-it("test_navigation_ignores_closed_old_and_disconnected_reads", async () => {
+it("test_navigation_ignores_closed_old_and_disconnected_reads", async ({
+    onTestFinished,
+}) => {
+    const warnings = vi.spyOn(console, "warn");
+    onTestFinished(() => {
+        warnings.mockRestore();
+    });
     const replies = new Map<string, ReturnType<typeof deferred<Response>>>();
     const reply = (url: string) => {
         if (!replies.has(url)) replies.set(url, deferred<Response>());
@@ -113,6 +119,7 @@ it("test_navigation_ignores_closed_old_and_disconnected_reads", async () => {
     await Promise.resolve();
     expect(h.studio.selected?.id).toBe("second");
     expect(h.studio.detail?.title).toBe("Workflow environment");
+    expect(warnings.mock.calls.flat().join(" ")).not.toContain("derived_inert");
 });
 
 it("test_failed_activity_keeps_data_and_failed_data_offers_retry", async () => {
@@ -442,11 +449,12 @@ it("reviews Harbor LoRA without spending and submits only the reviewed ID", asyn
     const h = show(env, activity(), (url, init) => {
         if (init.method !== "POST") return;
         const body = JSON.parse(String(init.body));
-        if (url === "/v1/managed-runs/prepare") {
+        if (url === "/v1/managed-runs/prepare?include_blocked=true") {
             expect(body.method).toBe("grpo_env");
             expect(body.dataset).toBe("orders");
             return response(200, {
                 reserved: false,
+                profile_sha256: "a".repeat(64),
                 request: {
                     id: body.id,
                     source: { kind: "environments", id: body.dataset },
@@ -466,6 +474,9 @@ it("reviews Harbor LoRA without spending and submits only the reviewed ID", asyn
             });
         }
         if (url === "/v1/managed-runs") {
+            expect(
+                new Headers(init.headers).get("X-Faraday-Profile-SHA256"),
+            ).toBe("a".repeat(64));
             sent.push(body);
             return response(202, {
                 id: body.id.replaceAll("-", ""),
@@ -476,6 +487,7 @@ it("reviews Harbor LoRA without spending and submits only the reviewed ID", asyn
     });
     h.studio.managed.catalog = {
         available: true,
+        compute: { profile_sha256: "a".repeat(64) },
         project: "inventory",
         models: [],
         synthetic_only: true,

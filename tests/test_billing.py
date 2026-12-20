@@ -1,0 +1,500 @@
+"""Exercise the real Stripe SDK with an in-memory HTTP transport and signed Studio sessions."""
+
+import json
+from dataclasses import replace
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+import stripe
+from fastapi.testclient import TestClient
+from test_access import access as access
+from test_workspaces import login
+
+from faraday_compute.api import create_app
+from faraday_compute.db import CONTROL
+from faraday_compute.store import Store
+
+BILLING = "/v1/billing"
+PORTAL = BILLING + "/portal"
+DOCUMENT = BILLING + "/document"
+PDF = "https://pay.stripe.com/invoice/acct_test/test_example/pdf?s=ap"
+RECEIPT = "https://pay.stripe.com/receipts/payment/test_example"
+SETUP = {"action": "payment_method"}
+CONFIG = "bpc_fixture"
+URL = "https://billing.stripe.com/p/session/test_fixture"
+
+
+class Processor:
+    def __init__(self):
+        self.customers = {}
+        self.calls = []
+        self.url = URL
+        self.lose_response = False
+        self.invoices = []
+        self.payments = []
+        self.enabled = True
+        self.before_return = None
+
+    def respond(self, method, url, headers, data, **kwargs):
+        parts = urlsplit(url)
+        assert parts.netloc == "api.stripe.com"
+        route = parts.path
+        args = parse_qs(data or parts.query)
+        self.calls.append((route, args))
+        if route == "/v1/billing_portal/configurations/" + CONFIG:
+            result = {
+                "object": "billing_portal.configuration",
+                "id": CONFIG,
+                "active": True,
+                "livemode": False,
+                "login_page": {"enabled": False},
+                "features": {
+                    "customer_update": {"enabled": True, "allowed_updates": ["email"]},
+                    "invoice_history": {"enabled": True},
+                    "payment_method_update": {"enabled": self.enabled},
+                    "subscription_update": {"enabled": False},
+                    "subscription_cancel": {"enabled": False},
+                },
+            }
+        elif route == "/v1/customers":
+            ref = args["metadata[faraday_reference]"][0]
+            assert headers["Idempotency-Key"] == ref
+            assert args == {"metadata[faraday_reference]": [ref]}
+            result = self.customers.setdefault(
+                ref,
+                {
+                    "object": "customer",
+                    "id": "cus_" + ref,
+                    "livemode": False,
+                    "metadata": {"faraday_reference": ref},
+                    "email": "private@example.org",
+                    "invoice_credit_balance": {"usd": -300, "eur": 25},
+                    "invoice_settings": {"default_payment_method": "pm_private"},
+                },
+            )
+            if self.lose_response:
+                raise stripe.APIConnectionError("PRIVATE-ERROR")
+        elif route == "/v1/customers/search":
+            result = {
+                "object": "search_result",
+                "data": list(self.customers.values()),
+                "has_more": False,
+            }
+        elif route.startswith("/v1/customers/cus_"):
+            result = self.customers[route.split("_")[-1]]
+        elif route == "/v1/billing_portal/sessions":
+            assert args["return_url"] == ["https://studio.example.com/studio/billing"]
+            assert args["configuration"] == [CONFIG]
+            assert args["customer"][0].removeprefix("cus_") in self.customers
+            result = {
+                "object": "billing_portal.session",
+                "id": "bps_private",
+                "customer": args["customer"][0],
+                "configuration": CONFIG,
+                "return_url": args["return_url"][0],
+                "livemode": False,
+                "url": self.url,
+            }
+            if self.before_return:
+                self.before_return()
+        elif route in ("/v1/payment_intents", "/v1/invoices"):
+            assert args["customer"][0].removeprefix("cus_") in self.customers
+            rows = self.invoices if route == "/v1/invoices" else self.payments
+            result = {"object": "list", "data": rows, "has_more": False, "url": route}
+            if self.before_return:
+                self.before_return()
+        else:
+            pytest.fail(f"Unplanned processor operation {method} {route}")
+        return json.dumps(result), 200, {}
+
+
+@pytest.fixture
+def processor(monkeypatch, tmp_path):
+    fake = Processor()
+    key = tmp_path / "test-key"
+    key.write_text("rk_test_" + "x" * 24)
+    monkeypatch.setenv("FARADAY_STRIPE_TEST_KEY_FILE", str(key))
+    monkeypatch.setenv("FARADAY_STRIPE_PORTAL_CONFIG", CONFIG)
+    monkeypatch.setattr(stripe.RequestsClient, "request", fake.respond)
+    return fake
+
+
+def test_admin_scope_and_forbidden_overrides(access, processor):
+    owner, guest = login(access), login(access, "guest@example.com")
+    with TestClient(create_app(access[0])) as api:
+        assert api.get(BILLING).status_code == 401
+        token = {"Authorization": "Bearer " + access[0].token}
+        assert api.get(BILLING, headers=token).status_code == 403
+        assert api.get(BILLING, headers=owner).json() == {"state": "unlinked"}
+        assert (
+            api.post(
+                PORTAL,
+                headers=owner,
+                json={**SETUP, "customer": "cus_other", "return_url": "https://example.org"},
+            ).status_code
+            == 422
+        )
+        assert (
+            api.post(
+                PORTAL,
+                headers={k: v for k, v in owner.items() if "csrf" not in k.lower()},
+                json=SETUP,
+            ).status_code
+            == 403
+        )
+        space = api.post("/v1/workspaces", headers=owner, json={"name": "Lab"}).json()["id"]
+        people = "/v1/workspaces/" + space
+        prefix = "/w/" + space
+        invite = api.post(
+            people + "/invitations",
+            headers=owner,
+            json={"email": "guest@example.com", "role": "operator"},
+        ).json()["id"]
+        api.post(people + "/invitations/" + invite + "/accept", headers=guest).raise_for_status()
+        assert api.get(prefix + BILLING, headers=guest).status_code == 403
+        assert api.post(prefix + PORTAL, headers=guest, json=SETUP).status_code == 403
+        assert [path for path, _ in processor.calls] == [
+            "/v1/billing_portal/configurations/" + CONFIG
+        ]
+
+        link = api.post(prefix + PORTAL, headers=owner, json=SETUP)
+        assert link.json() == {"url": URL} and link.headers["cache-control"] == "no-store"
+        assert processor.calls[-1][1]["flow_data[type]"] == ["payment_method_update"]
+        assert api.get(BILLING, headers=owner).json() == {"state": "unlinked"}
+        assert api.post(PORTAL, headers=owner, json={"action": "manage"}).status_code == 200
+        assert len(processor.customers) == 2
+        assert api.get(prefix + BILLING, headers=guest).status_code == 403
+
+        def demote():
+            api.patch(
+                people + "/members/" + invite, headers=owner, json={"role": "viewer"}
+            ).raise_for_status()
+
+        api.patch(
+            people + "/members/" + invite, headers=owner, json={"role": "admin"}
+        ).raise_for_status()
+        processor.before_return = demote
+        assert api.post(prefix + PORTAL, headers=guest, json=SETUP).status_code == 403
+        assert api.get(prefix + BILLING, headers=guest).status_code == 403
+
+
+@pytest.mark.parametrize("expired", [True, False])
+def test_lost_response_recovers_after_restart_without_charging(access, processor, expired):
+    headers = login(access)
+    processor.lose_response = True
+    with TestClient(create_app(access[0])) as api:
+        failure = api.post(PORTAL, headers=headers, json=SETUP)
+        assert failure.status_code == 502 and "PRIVATE" not in failure.text
+    if expired:
+        with Store(access[0], schema=CONTROL).connection() as db:
+            db.execute("UPDATE billing_accounts SET started=0")
+    processor.lose_response = False
+    with TestClient(create_app(access[0])) as api:
+        assert api.post(PORTAL, headers=headers, json=SETUP).json() == {"url": URL}
+        assert api.post(PORTAL, headers=headers, json=SETUP).json() == {"url": URL}
+        assert len(processor.customers) == 1
+        assert sum(path == "/v1/customers" for path, _ in processor.calls) == (1 if expired else 2)
+        assert api.get(BILLING, headers=headers).json()["state"] == "linked"
+
+
+def test_latest_invoice_auth_and_refund_without_payment_data_or_internal_holds(access, processor):
+    headers = login(access)
+    with TestClient(create_app(access[0])) as api:
+        api.post(PORTAL, headers=headers, json=SETUP).raise_for_status()
+        customer = next(iter(processor.customers.values()))
+        common = {"customer": customer["id"], "currency": "usd", "livemode": False, "created": 100}
+        processor.invoices = [
+            {
+                **common,
+                "object": "invoice",
+                "number": "0001",
+                "status": "open",
+                "total": 650,
+                "amount_remaining": 650,
+                "invoice_pdf": "PRIVATE",
+            }
+        ]
+        payment = {
+            **common,
+            "object": "payment_intent",
+            "id": "pi_private",
+            "status": "requires_capture",
+            "amount_received": 0,
+            "amount_capturable": 650,
+            "latest_charge": None,
+            "client_secret": "PRIVATE",
+        }
+        processor.payments = [payment]
+        first = api.get(BILLING, headers=headers)
+        assert first.json()["credits"] == {"usd": 300}
+        assert first.json()["payments"][0]["amount_capturable"] == 650
+        assert first.json()["invoices"][0]["amount_remaining"] == 650
+        assert "private" not in first.text.lower() and "cus_" not in first.text
+        payment.update(
+            amount_received=650,
+            amount_capturable=0,
+            status="succeeded",
+            latest_charge={
+                **common,
+                "object": "charge",
+                "amount_refunded": 100,
+                "payment_intent": "pi_private",
+                "receipt_url": "PRIVATE",
+            },
+        )
+        second = api.get(BILLING, headers=headers)
+        assert second.json()["payments"][0]["amount_refunded"] == 100
+        assert second.json()["payments"][0]["amount_capturable"] == 0
+        assert "private" not in second.text.lower()
+        payment["latest_charge"]["customer"] = "cus_other"
+        assert api.get(BILLING, headers=headers).status_code == 502
+        payment["latest_charge"] = None
+        processor.invoices[0]["customer"] = "cus_other"
+        assert api.get(BILLING, headers=headers).status_code == 502
+        customer["metadata"].clear()
+        assert api.post(PORTAL, headers=headers, json=SETUP).status_code == 502
+
+
+def test_unconfigured_live_or_unsafe_portal_fails_closed(access, processor, monkeypatch, tmp_path):
+    headers = login(access)
+    with TestClient(create_app(access[0])) as api:
+        processor.enabled = False
+        assert api.get(BILLING, headers=headers).status_code == 502
+        assert api.post(PORTAL, headers=headers, json=SETUP).status_code == 502
+        assert not processor.customers
+        processor.enabled = True
+        processor.url = "https://billing.stripe.com.example.org/p/session/test"
+        assert api.post(PORTAL, headers=headers, json=SETUP).status_code == 502
+        processor.calls.clear()
+        (tmp_path / "test-key").write_text("rk_live_" + "x" * 24)
+        assert api.post(PORTAL, headers=headers, json=SETUP).status_code == 503
+        monkeypatch.delenv("FARADAY_STRIPE_TEST_KEY_FILE")
+        assert api.get(BILLING, headers=headers).json() == {"state": "disabled"}
+        assert api.post(PORTAL, headers=headers, json=SETUP).status_code == 503
+        assert not processor.calls
+
+
+def test_contact_is_local_versioned_and_loses_eligibility_with_admin_access(access, processor):
+    headers = login(access)
+    path = BILLING + "/contact"
+    with TestClient(create_app(access[0])) as api:
+        people = api.get(path, headers=headers).json()
+        member = next(iter(people["admins"]))
+        update = {"member": member, "expected_revision": 0}
+        assert api.post(path, headers=headers, json=update).json()["member"] == member
+        assert api.post(path, headers=headers, json=update).status_code == 409
+        space = api.post("/v1/workspaces", headers=headers, json={"name": "Other"}).json()["id"]
+        target = f"/w/{space}" + path
+        assert api.get(target, headers=headers).json()["member"] is None
+        assert api.post(target, headers=headers, json=update).status_code == 409
+        other = login(access, "other@example.com")
+        base = f"/v1/workspaces/{space}"
+        invite = api.post(
+            base + "/invitations",
+            headers=headers,
+            json={"email": "other@example.com", "role": "admin"},
+        ).json()["id"]
+        update["member"] = invite
+        assert api.post(target, headers=headers, json=update).status_code == 409
+        api.post(base + "/invitations/" + invite + "/accept", headers=other).raise_for_status()
+        assert api.post(target, headers=headers, json=update).json()["member"] == invite
+        api.patch(
+            base + "/members/" + invite, headers=headers, json={"role": "operator"}
+        ).raise_for_status()
+        assert api.get(target, headers=other).status_code == 403
+        assert api.post(target, headers=other, json=update).status_code == 403
+        result = api.get(target, headers=headers).json()
+        assert result["member"] is None and result["revision"] == 2
+        assert invite not in result["admins"]
+        assert (
+            api.post(
+                path, headers={"Authorization": "Bearer " + access[0].token}, json=update
+            ).status_code
+            == 403
+        )
+    with TestClient(create_app(access[0])) as api:
+        assert api.get(path, headers=headers).json()["member"] == member
+        cleared = api.post(path, headers=headers, json={"member": None, "expected_revision": 1})
+        assert cleared.json()["member"] is None
+    assert not processor.calls
+
+
+def test_removed_seed_admin_does_not_regain_contact_on_reconfiguration(access):
+    primary = access[0]
+    both = replace(primary, access_emails=(*primary.access_emails, "billing@example.org"))
+    headers = login(access)
+    path = BILLING + "/contact"
+    with TestClient(create_app(both)) as api:
+        members = api.get(path, headers=headers).json()["admins"]
+        member = next(k for k, email in members.items() if email == "billing@example.org")
+        assert (
+            api.post(path, headers=headers, json={"member": member, "expected_revision": 0}).json()[
+                "revision"
+            ]
+            == 1
+        )
+    with TestClient(create_app(primary)) as api:
+        result = api.get(path, headers=headers).json()
+        assert result["revision"] == 2 and result["member"] is None
+    with TestClient(create_app(both)) as api:
+        result = api.get(path, headers=headers).json()
+        assert member in result["admins"]
+        assert result["revision"] == 2 and result["member"] is None
+
+
+def _documents(processor, customer):
+    common = {"customer": customer, "currency": "usd", "livemode": False, "created": 100}
+    invoice = dict(
+        common,
+        object="invoice",
+        id="in_exact",
+        number="INV-27",
+        status="paid",
+        total=650,
+        amount_remaining=0,
+        invoice_pdf=PDF,
+    )
+    charge = dict(
+        common,
+        object="charge",
+        id="ch_exact",
+        status="succeeded",
+        amount_refunded=50,
+        payment_intent="pi_test",
+        receipt_url=RECEIPT,
+    )
+    payment = dict(
+        common,
+        object="payment_intent",
+        id="pi_test",
+        status="succeeded",
+        amount_received=650,
+        amount_capturable=0,
+        latest_charge=charge,
+    )
+    processor.invoices = [invoice]
+    processor.payments = [payment]
+    return invoice, charge
+
+
+def test_documents_are_on_demand_and_match_the_current_charge_or_invoice(access, processor):
+    owner = login(access)
+    with TestClient(create_app(access[0])) as api:
+
+        def open_doc(data):
+            return api.post(DOCUMENT, headers=owner, json=data)
+
+        assert open_doc({"kind": "invoice", "reference": "1" * 64}).status_code == 404
+        assert not processor.calls
+        api.post(PORTAL, headers=owner, json=SETUP).raise_for_status()
+        customer = next(iter(processor.customers.values()))["id"]
+        invoice, charge = _documents(processor, customer)
+        processor.calls.clear()
+        listing = api.get(BILLING, headers=owner)
+        for secret in (PDF, RECEIPT, "ch_exact", "in_exact", "pi_test", customer):
+            assert secret not in listing.text
+        pdf = {"kind": "invoice", "reference": listing.json()["invoices"][0]["document"]}
+        receipt = {"kind": "receipt", "reference": listing.json()["payments"][0]["document"]}
+        assert pdf["reference"] != receipt["reference"]
+        assert open_doc({**pdf, "url": PDF}).status_code == 422
+        assert open_doc({**receipt, "kind": "invoice"}).status_code == 409
+        assert open_doc({**pdf, "reference": "in_exact"}).status_code == 422
+        invoice["invoice_pdf"] = PDF.replace("test_example", "test_new")
+        processor.invoices.insert(0, dict(invoice, id="in_new", invoice_pdf=PDF))
+        current = open_doc(pdf)
+        assert current.headers["cache-control"] == "no-store"
+        assert current.json() == {"url": invoice["invoice_pdf"]}
+        assert open_doc(receipt).json() == {"url": RECEIPT}
+        # A replacement charge on the same intent must not inherit its receipt.
+        charge["id"] = "ch_replaced"
+        assert open_doc(receipt).status_code == 409
+        processor.invoices.pop()
+        assert open_doc(pdf).status_code == 409
+        assert all(
+            route not in ("/v1/customers", "/v1/billing_portal/sessions")
+            for route, _ in processor.calls
+        )
+
+
+def test_draft_unpaid_and_invalid_links_have_no_document(access, processor):
+    owner = login(access)
+    with TestClient(create_app(access[0])) as api:
+        api.post(PORTAL, headers=owner, json=SETUP).raise_for_status()
+        invoice, charge = _documents(processor, next(iter(processor.customers.values()))["id"])
+        before = api.get(BILLING, headers=owner).json()
+        invoice["status"] = "draft"
+        charge["status"] = "failed"
+        assert '"document"' not in api.get(BILLING, headers=owner).text
+        invoice["status"] = "open"
+        charge["status"] = "succeeded"
+        for unsafe in (
+            None,
+            RECEIPT.replace(".com/", ".com.example.org/"),
+            PDF + "/../../pay",
+            RECEIPT + "#fragment",
+            PDF.replace("/pdf?", "/billing?"),
+            RECEIPT + "\n",
+        ):
+            invoice["invoice_pdf"] = unsafe
+            charge["receipt_url"] = unsafe
+            listing = api.get(BILLING, headers=owner)
+            assert listing.status_code == 200 and '"document"' not in listing.text
+        for kind, key in [("invoice", "invoices"), ("receipt", "payments")]:
+            data = {"kind": kind, "reference": before[key][0]["document"]}
+            assert api.post(DOCUMENT, headers=owner, json=data).status_code == 409
+        charge["livemode"] = True
+        assert api.post(DOCUMENT, headers=owner, json=data).status_code == 502
+
+
+def test_billing_document_rechecks_admin_and_workspace_ownership(access, processor):
+    owner, guest = login(access), login(access, "guest@example.com")
+    with TestClient(create_app(access[0])) as api:
+        space = api.post("/v1/workspaces", headers=owner, json={"name": "Other"}).json()["id"]
+        other = "/w/" + space
+        for prefix in ("", other):
+            api.post(prefix + PORTAL, headers=owner, json=SETUP).raise_for_status()
+        customers = list(processor.customers.values())
+        invoice, _ = _documents(processor, customers[0]["id"])
+        ref = api.get(BILLING, headers=owner).json()["invoices"][0]["document"]
+        data = {"kind": "invoice", "reference": ref}
+        assert api.post(DOCUMENT, json=data).status_code == 401
+        assert (
+            api.post(
+                DOCUMENT, json=data, headers={"Authorization": "Bearer " + access[0].token}
+            ).status_code
+            == 403
+        )
+        assert (
+            api.post(
+                DOCUMENT,
+                json=data,
+                headers={k: v for k, v in owner.items() if "csrf" not in k.lower()},
+            ).status_code
+            == 403
+        )
+        # Provider rows belonging to a different customer must fail verification.
+        assert api.post(other + DOCUMENT, headers=owner, json=data).status_code == 502
+        invoice, _ = _documents(processor, customers[1]["id"])
+        assert api.post(other + DOCUMENT, headers=owner, json=data).status_code == 409
+        people = "/v1/workspaces/" + space
+        invite = api.post(
+            people + "/invitations",
+            headers=owner,
+            json={"role": "admin", "email": "guest@example.com"},
+        ).json()["id"]
+        api.post(people + "/invitations/" + invite + "/accept", headers=guest).raise_for_status()
+        data["reference"] = api.get(other + BILLING, headers=guest).json()["invoices"][0][
+            "document"
+        ]
+
+        def revoke():
+            api.patch(
+                people + "/members/" + invite, headers=owner, json={"role": "viewer"}
+            ).raise_for_status()
+
+        processor.before_return = revoke
+        denied = api.post(other + DOCUMENT, headers=guest, json=data)
+        assert denied.status_code == 403 and PDF not in denied.text
+        processor.calls.clear()
+        assert api.post(other + DOCUMENT, headers=guest, json=data).status_code == 403
+        assert not processor.calls

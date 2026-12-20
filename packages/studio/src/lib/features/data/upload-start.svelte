@@ -1,7 +1,10 @@
 <script lang="ts">
+    import { droppedSource, type UploadSource } from "./erp-files.ts";
     import type { Recipe, PracticeRecipe } from "./synthetic.ts";
     import SyntheticGenerator from "./synthetic-generator.svelte";
-    import TrainingFiles from "#lib/components/studio/training-files.svelte";
+    import MediaImport from "./media-import.svelte";
+    import { isMedia, mediaAccept } from "./media-manifest.ts";
+    import FieldDrawing from "#lib/components/studio/field-drawing.svelte";
     import SheetIcon from "@lucide/svelte/icons/sheet";
     import BoxesIcon from "@lucide/svelte/icons/boxes";
     import MessagesIcon from "@lucide/svelte/icons/messages-square";
@@ -14,15 +17,19 @@
     let {
         busy,
         feedback,
+        canUseMediaPairs = feedback,
         initialPaste,
         generate,
         pick,
+        readFile,
         load,
     }: {
         busy: boolean;
         feedback: boolean;
+        canUseMediaPairs?: boolean;
         initialPaste: boolean;
         generate: boolean;
+        readFile: (source: UploadSource) => void;
         pick: (e: Event & { currentTarget: HTMLInputElement }) => void;
         load: (
             content: string,
@@ -33,6 +40,14 @@
     } = $props();
 
     const uid = $props.id();
+    let media = $state<ReturnType<typeof MediaImport>>();
+
+    function collectMedia(files: FileList | null) {
+        const selected = Array.from(files ?? []);
+        if (!selected.some(isMedia)) return false;
+        void media?.start(selected);
+        return true;
+    }
     let text = $state("");
     function paste() {
         const data = text.trim();
@@ -122,33 +137,73 @@
     {@render pasteRows()}
 {:else}
     <p class="mt-1 text-sm text-muted-foreground">
-        Include an input and an approved answer in each row. Review changes in
-        your browser before saving.
+        Choose examples with approved answers. Review in your browser before
+        saving.
     </p>
     <label
         class="group relative mt-6 flex min-h-52 flex-col items-center justify-center rounded-2xl border border-dashed border-foreground/20 bg-muted/45 p-6 text-center transition-colors focus-within:ring-2 focus-within:ring-ring hover:border-primary/60 hover:bg-primary/5"
     >
-        <TrainingFiles compact />
+        <FieldDrawing kind="files" />
         <span class="text-base font-semibold">
-            Drop a file here or <span
-                class="text-primary group-hover:underline"
-            >
+            Drop files here or <span class="text-primary group-hover:underline">
                 browse
             </span>
         </span>
         <span class="mt-1 text-sm text-muted-foreground">
             CSV, TSV, JSON or JSONL · 1 MiB · 1,000 rows
         </span>
+        <span class="mt-1 text-xs text-muted-foreground">
+            Or choose documents, images and recordings together
+        </span>
         <input
             id="training-export"
             type="file"
-            aria-label="CSV, TSV, JSON or JSONL · 1 MiB · 1,000 rows"
+            aria-label="CSV, TSV, JSON or JSONL · 1 MiB · 1,000 rows, or media files"
             class="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-            accept=".csv,.tsv,.json,.jsonl,.ndjson"
-            onchange={pick}
+            multiple
+            accept={".csv,.tsv,.json,.jsonl,.ndjson,.zip," + mediaAccept}
+            ondragover={(event) => event.preventDefault()}
+            ondrop={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                if (
+                    !busy &&
+                    event.dataTransfer &&
+                    !collectMedia(event.dataTransfer.files)
+                )
+                    readFile(droppedSource(event.dataTransfer) ?? []);
+            }}
+            onchange={(event) => {
+                const input = event.currentTarget;
+                if (collectMedia(input.files)) input.value = "";
+                else if ((input.files?.length ?? 0) > 1) {
+                    input.value = "";
+                    readFile([]);
+                } else pick(event);
+            }}
             disabled={busy}
         />
     </label>
+    <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
+        <label
+            class="relative cursor-pointer rounded-lg border px-3 py-2 font-medium focus-within:ring-2 focus-within:ring-ring hover:bg-muted"
+        >
+            Choose ERP-Bench folder
+            <input
+                aria-label="Choose ERP-Bench folder"
+                type="file"
+                webkitdirectory
+                multiple
+                class="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                onchange={pick}
+                disabled={busy}
+            />
+        </label>
+        <span class="text-xs text-muted-foreground">
+            Or drop the folder or ZIP above · ZIP up to 64 MiB
+        </span>
+    </div>
+    <MediaImport bind:this={media} {busy} {load} pairs={canUseMediaPairs} />
     <details class="mt-4 rounded-xl border p-4 text-sm">
         <summary class="cursor-pointer font-medium">
             Paste a table or JSON

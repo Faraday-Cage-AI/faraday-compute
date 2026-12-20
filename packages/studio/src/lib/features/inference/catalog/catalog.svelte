@@ -24,6 +24,7 @@
     import { startModelComparison } from "#lib/features/environments/open.ts";
     import { budgetMoney } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
+    import { requestLabel } from "../funding.ts";
     import { openInferenceAlias } from "../open.ts";
     import { refreshInference } from "../state.ts";
     import {
@@ -232,9 +233,7 @@
                                 class="flex flex-wrap items-center justify-between gap-2"
                             >
                                 <span>
-                                    {e
-                                        ? `${e.requests_remaining ?? 0} ${e.requests_remaining === 1 ? "request" : "requests"} left`
-                                        : "Target unavailable"}
+                                    {e ? requestLabel(e) : "Target unavailable"}
                                 </span>
                                 {#if entry.alias}
                                     <Button
