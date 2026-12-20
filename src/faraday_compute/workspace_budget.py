@@ -390,12 +390,30 @@ def require_funds(db, required: dict[str, int], *, archive_bytes=0):
             raise BudgetExceeded("project", _available(project), amount)
 
 
-def read(store, *, history=False, include_projects=False):
+def _with_compute(db, report, managed):
+    """Keep the active profile separate. Its lifetime costs overlap the monthly ledger."""
+    if managed is not None and managed.profile and not managed.placement_blocked():
+        profile = managed.profile
+        allowance, holds = managed.journal.capacity_with_holds(db, profile)
+        report["compute_profile"] = {
+            "name": profile.name,
+            "project": profile.project,
+            "limit_usd": allowance["limit_usd"],
+            "available_usd": allowance["available_usd"],
+            "recorded_charges_usd": allowance["recorded_charges_usd"],
+            "held_usd": allowance["held_usd"],
+            "finished_held_usd": holds["finished"]["total_usd"],
+        }
+    return report
+
+
+def read(store, *, history=False, include_projects=False, managed=None):
     with store.connection() as db:
         db.execute("BEGIN")
-        return snapshot(
+        report = snapshot(
             db, history=history, include_archives=True, include_projects=include_projects
         )
+        return _with_compute(db, report, managed) if include_projects else report
 
 
 def preview(store, reset_day, *, include_projects=False):
@@ -415,7 +433,7 @@ def preview(store, reset_day, *, include_projects=False):
     return {key: info[key] for key in keys}
 
 
-def save(store, change: Change, actor: str):
+def save(store, change: Change, actor: str, *, managed=None):
     policy = change.model_dump(mode="json", exclude={"expected_revision"})
     with store.connection() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -437,4 +455,5 @@ def save(store, change: Change, actor: str):
             "VALUES(?,?,?,?,?)",
             (stamp.isoformat(), actor, start.isoformat(), change.reset_day, json.dumps(policy)),
         )
-        return snapshot(db, history=True, at=at, include_archives=True, include_projects=True)
+        report = snapshot(db, history=True, at=at, include_archives=True, include_projects=True)
+        return _with_compute(db, report, managed)

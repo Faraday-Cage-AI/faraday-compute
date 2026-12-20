@@ -14,6 +14,7 @@ from test_environments import environment as environment
 from test_inference_budget import charge, chat, endpoint
 from test_inference_budget import setup as setup
 from test_managed_runs import managed as managed
+from test_managed_sagemaker import aws_managed as aws_managed
 from test_workspaces import login
 from typer.testing import CliRunner
 
@@ -107,6 +108,7 @@ def test_project_usage_before_caps_and_after_charge_corrections(managed, setup, 
         create_app(settings), headers={"Authorization": "Bearer " + settings.token}
     ) as api:
         view = api.get(ROUTE).json()
+        assert "compute_profile" not in view
         assert view["active_compute_held_usd"] == "0.000000"
         assert view["finished_compute_held_usd"] == view["held_usd"] == "1.000000"
         finished, pilot = view["project_usage"]
@@ -121,6 +123,50 @@ def test_project_usage_before_caps_and_after_charge_corrections(managed, setup, 
         assert updated["projects"][0]["status"] == "exhausted"
         assert updated["available_usd"] == "0.750000"
         assert api.get(ROUTE).json()["project_usage"] == updated["project_usage"]
+
+
+def test_workspace_cap_cannot_raise_operator_allowance(
+    aws_managed, settings, tmp_path, monkeypatch
+):
+    import asyncio
+
+    from test_workspace_mcp import managed_operator_settings, operator, stdio, tool
+
+    runs, _, cloud, req = aws_managed
+    job = runs.submit(req, "test")
+    runs.stop(job["id"], "test")
+    runs.controller.tick(job["id"])
+    settings = managed_operator_settings(settings, aws_managed, tmp_path, monkeypatch)
+
+    async def read_mcp(api):
+        async with stdio(api, settings, max_hold="1.00") as client:
+            return (await tool(client, "list_budgets"))["workspace"]
+
+    with operator(settings) as api:
+        view = api.get(ROUTE).json()
+        assert view["revision"] == 0
+        allowance = runs.catalog()["compute_allowance"]
+        profile = view["compute_profile"]
+        assert profile["project"] == runs.profile.project
+        assert profile["name"] == runs.profile.name
+        assert profile["held_usd"] == profile["finished_held_usd"] == "4.000000"
+        for k in ("available_usd", "limit_usd", "held_usd", "recorded_charges_usd"):
+            assert profile[k] == allowance[k]
+        assert job["id"] not in str(profile)
+        saved = api.post(ROUTE, json=policy("100")).json()
+        assert saved["available_usd"] == "96.000000"
+        assert saved["compute_profile"] == profile
+        assert "compute_profile" not in api.get(ROUTE + "/preview?reset_day=3").json()
+        runs.journal.reconcile(job["id"], "training", Decimal(".23"), "evidence", 0, "operator")
+        updated = api.get(ROUTE + "?history=true").json()
+        assert updated["available_usd"] == "97.770000"
+        refreshed = updated["compute_profile"]
+        assert refreshed["finished_held_usd"] == "2.000000"
+        assert refreshed["recorded_charges_usd"] == "0.230000"
+        assert refreshed["available_usd"] == runs.catalog()["compute_allowance"]["available_usd"]
+        assert "compute_profile" not in monthly.read(runs.store, managed=runs)
+        assert asyncio.run(read_mcp(api))["compute_profile"] == refreshed
+        assert not cloud.calls
 
 
 def test_lower_limit_preserves_holds_and_idempotent_retry(managed):
@@ -289,6 +335,7 @@ def test_workspace_scope_roles_history_and_conflict(access):
         )
         assert "project_usage" not in api.get(path + "?history=true", headers=member).json()
         assert "finished_compute_held_usd" not in api.get(path, headers=member).json()
+        assert "compute_profile" not in api.get(path, headers=member).json()
         assert api.get(path, headers=owner).json()["project_usage"] == []
         assert (
             api.get(path + "/preview?reset_day=1&include_projects=true", headers=member).status_code
