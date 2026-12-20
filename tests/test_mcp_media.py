@@ -131,6 +131,31 @@ def test_decoder_rejects_excess_output_without_truncating():
     asyncio.run(exercise())
 
 
+def test_speech_without_optional_packages_reports_host_setup():
+    # Disable site packages even when the developer already installed the speech extra.
+    command = (sys.executable, "-I", "-S", "-c", media.TRANSCRIBE)
+    with pytest.raises(media.Problem, match="mcp and speech extras"):
+        asyncio.run(media._run(command, b"", setup_errors=media.SPEECH_ERRORS))
+
+
+def test_offline_model_failure_is_only_translated_for_speech(monkeypatch):
+    run = media._run
+    failure = "import sys; print('private', file=sys.stderr); sys.exit(72)"
+
+    async def fake_pcm(command, raw, *args, **kwargs):
+        if command[0] == "ffmpeg":
+            return b"audio"
+        return await run(command, raw, *args, **kwargs)
+
+    monkeypatch.setattr(media, "_run", fake_pcm)
+    monkeypatch.setattr(media, "TRANSCRIBE", failure)
+    with pytest.raises(media.Problem, match="offline tiny.en") as error:
+        asyncio.run(media._extract(".mp4", b"clip"))
+    assert "private" not in str(error.value)
+    with pytest.raises(ValueError):
+        asyncio.run(run((sys.executable, "-I", "-c", failure), b""))
+
+
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="optional local image decoder")
 def test_large_tiff_is_one_frame_and_paths_never_reach_ocr(monkeypatch):
     run = media._run
