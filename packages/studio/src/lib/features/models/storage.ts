@@ -50,3 +50,18 @@ export function modelArchive(m: TrainedModel) {
         return null;
     return s;
 }
+
+const validRate = /^(?:0|[1-9][0-9]{0,3})(?:\.[0-9]{1,8})?$/;
+const money = new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    maximumFractionDigits: 4,
+});
+
+export function storageRate(input: string) {
+    return validRate.test(input) ? Number(input) : null;
+}
+export function estimate(bytes: number, rate: number) {
+    const amount = (bytes / gib) * rate;
+    return amount > 0 && amount < 0.0001 ? "<$0.0001" : money.format(amount);
+}

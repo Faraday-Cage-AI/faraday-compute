@@ -625,10 +625,20 @@ access again afterwards. **Copy MCP arguments** copies only the run ID, step
 number and review digest. A new verification checks those values again.
 The panel appears for runs with a mounted receipt directory and current access.
 
+Open **Private storage** for the exact saved bytes. If there are more than
+25 saves, choose **Total all saves** to read the full set of receipts. Enter
+your private volume rate in USD per GiB-month to estimate a month of storage.
+Studio keeps this rate in the open panel. Published model archives have a
+separate rate. These receipts measure checkpoint payloads at save time.
+Only **Verify** checks that the selected files are still intact.
+
 The same flow is available through the operator API.
 
 1. Read `GET /v1/managed-runs/{id}/training-steps`. For another page set
-   `before` to the previous page's `next_before`.
+   `before` to the previous page's `next_before`. Add `include_storage=true`
+   for `storage.count` and `storage.bytes` across the entire run, even when
+   requesting an older page. The scan reads receipt metadata only. An invalid
+   receipt or withdrawn access stops the scan without returning a partial total.
 2. Send the selected row's `step` and `review_sha256` as a JSON object to
    `POST /v1/managed-runs/{id}/training-steps/verify`.
 3. Check the returned step, remaining steps and verification time. A failure

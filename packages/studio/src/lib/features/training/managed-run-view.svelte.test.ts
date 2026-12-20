@@ -672,3 +672,131 @@ it("refuses another step or run returned after verification", async () => {
         .toBeVisible();
     expect(view.getByText("Copy MCP arguments").query()).toBeNull();
 });
+
+it("prices a complete page of private saves locally and drops it when access changes", async () => {
+    const h = connectHarness(createHarness());
+    let count = 0;
+    const view = await show(
+        h,
+        runId,
+        { [runId]: { ...managedRun(), private_steps: true } },
+        (url) => {
+            if (url === stepsPath)
+                return Promise.resolve(
+                    ++count === 1
+                        ? h.response(200, {
+                              ...retained,
+                              items: [{ ...fourth, bytes: 2 ** 30 }],
+                          })
+                        : h.response(409, { detail: "No longer approved" }),
+                );
+            return undefined;
+        },
+    );
+    await view.getByRole("button", { name: "View saves" }).click();
+    await view.getByText(/Private storage · 1 GiB · 1 save/).click();
+    const input = view.getByLabelText("USD per GiB-month");
+    await input.fill("0.024");
+    await expect.element(view.getByText("$0.024 per month")).toBeVisible();
+    await input.fill("-1");
+    expect(view.getByText("$0.024 per month").query()).toBeNull();
+    await expect.element(view.getByText(/Enter a rate/)).toBeVisible();
+    expect(h.calls.filter((c) => c.path.startsWith(stepsPath))).toHaveLength(1);
+    await view.getByRole("button", { name: "Refresh saves" }).click();
+    await expect
+        .element(view.getByText(/Couldn’t read the private saves/))
+        .toBeVisible();
+    expect(view.getByText(/Private storage/).query()).toBeNull();
+    expect(
+        view.getByRole("button", { name: "Verify step 4" }).query(),
+    ).toBeNull();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+const partial = {
+    ...retained,
+    max_steps: 40,
+    items: Array.from({ length: 25 }, (_, i) => ({
+        ...fourth,
+        step: 27 - i,
+        bytes: 2 ** 20,
+    })),
+    next_before: 3,
+};
+
+it("only requests the storage total on demand and never counts a page as the whole run", async () => {
+    const h = connectHarness(createHarness());
+    const view = await show(
+        h,
+        runId,
+        { [runId]: { ...managedRun(), private_steps: true } },
+        (url) => {
+            if (url === stepsPath)
+                return Promise.resolve(h.response(200, partial));
+            if (url === stepsPath + "?include_storage=true")
+                return Promise.resolve(
+                    h.response(200, {
+                        ...partial,
+                        storage: { count: 27, bytes: 27 * 2 ** 20 },
+                    }),
+                );
+            if (url === stepsPath + "?before=3")
+                return Promise.resolve(
+                    h.response(200, {
+                        ...retained,
+                        max_steps: 40,
+                        items: [
+                            { ...fourth, step: 2 },
+                            { ...fourth, step: 1 },
+                        ],
+                    }),
+                );
+            return undefined;
+        },
+    );
+    await view.getByRole("button", { name: "View saves" }).click();
+    await expect
+        .element(view.getByRole("button", { name: "Total all saves" }))
+        .toBeVisible();
+    expect(view.getByText(/Private storage/).query()).toBeNull();
+    await view.getByRole("button", { name: "Total all saves" }).click();
+    await expect
+        .element(view.getByText(/Private storage · 27 MiB · 27 saves/))
+        .toBeVisible();
+    await view.getByRole("button", { name: "Older steps" }).click();
+    await expect
+        .element(view.getByRole("button", { name: "Verify step 2" }))
+        .toBeVisible();
+    expect(view.getByText(/Private storage/).query()).toBeNull();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it.each([
+    null,
+    { count: 25, bytes: 25 * 2 ** 20 },
+    { count: 26, bytes: 1 },
+    { count: 99, bytes: 99 * 2 ** 20 },
+])("hides a missing or inconsistent storage total %j", async (storage) => {
+    const h = connectHarness(createHarness());
+    const view = await show(
+        h,
+        runId,
+        { [runId]: { ...managedRun(), private_steps: true } },
+        (url) => {
+            if (url === stepsPath)
+                return Promise.resolve(h.response(200, partial));
+            if (url === stepsPath + "?include_storage=true")
+                return Promise.resolve(
+                    h.response(200, { ...partial, storage }),
+                );
+            return undefined;
+        },
+    );
+    await view.getByRole("button", { name: "View saves" }).click();
+    await view.getByRole("button", { name: "Total all saves" }).click();
+    await expect
+        .element(view.getByText(/Couldn’t read the private saves/))
+        .toBeVisible();
+    expect(view.getByText(/Private storage/).query()).toBeNull();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});

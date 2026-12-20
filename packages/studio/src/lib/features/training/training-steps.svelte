@@ -2,6 +2,12 @@
     import { onDestroy } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { copyText } from "#lib/features/developer/clipboard.ts";
+    import { Input } from "#lib/components/ui/input/index.js";
+    import {
+        archiveSize,
+        storageRate,
+        estimate,
+    } from "#lib/features/models/storage.ts";
     import { timestamp } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
 
@@ -11,7 +17,12 @@
         saved_at: string;
         review_sha256: string;
     }
+    interface Storage {
+        count: number;
+        bytes: number;
+    }
     interface Page {
+        storage?: Storage;
         run_id: string;
         max_steps: number;
         items: Item[];
@@ -42,22 +53,52 @@
         step: row.step,
         review_sha256: row.review_sha256,
     });
-    const size = (n: number) =>
-        n < 1024
-            ? n + " B"
-            : n < 1024 * 1024
-              ? Math.ceil(n / 1024) + " KB"
-              : (n / (1024 * 1024)).toFixed(1) + " MB";
+    let custom = $state("");
+    const rate = $derived(storageRate(custom.trim()));
+    let total = $state.raw<Storage | null>(null);
 
-    async function list(before?: number | null) {
+    function checkedTotal(
+        value: Page,
+        before: number | null | undefined,
+        requested: boolean,
+    ) {
+        const count = value.items.length;
+        const bytes = value.items.reduce((sum, row) => sum + row.bytes, 0);
+        const complete = !before && value.next_before === null;
+        if (!Number.isSafeInteger(bytes)) throw new Error();
+        if (!requested) return complete ? { count, bytes } : null;
+        const all = value.storage;
+        if (
+            !all ||
+            !Number.isInteger(all.count) ||
+            all.count < count ||
+            all.count >= value.max_steps ||
+            !Number.isSafeInteger(all.bytes) ||
+            all.bytes < bytes + (all.count - count) ||
+            (all.count === count && all.bytes !== bytes) ||
+            (value.next_before !== null && all.count === count) ||
+            (complete && all.count !== count)
+        )
+            throw new Error();
+        return all;
+    }
+
+    async function list(before?: number | null, storage = false) {
         if (!ready() || busy) return;
         busy = true;
         expanded = true;
         issue = "";
         verified = null;
+        total = null;
+        page = null;
         try {
             const value = await studio.api<Page>(
-                link() + (before ? "?before=" + before : ""),
+                link() +
+                    (storage
+                        ? "?include_storage=true"
+                        : before
+                          ? "?before=" + before
+                          : ""),
             );
             if (!ready()) return;
             let cursor = before ?? value.max_steps;
@@ -88,6 +129,7 @@
                 (value.next_before !== cursor || !value.items.length)
             )
                 throw new Error();
+            total = checkedTotal(value, before, storage);
             page = value;
         } catch {
             if (ready()) {
@@ -122,9 +164,12 @@
                 throw new Error();
             verified = checked;
         } catch {
-            if (ready())
+            if (ready()) {
+                total = null;
+                page = null;
                 issue =
                     "Couldn’t verify this step. Refresh the saves and check the retained files.";
+            }
         } finally {
             busy = false;
         }
@@ -167,6 +212,50 @@
             won’t start a worker.
         </p>
         {#if page}
+            {#if total && total.count > 0}
+                <details class="min-w-0">
+                    <summary class="cursor-pointer text-sm font-medium">
+                        {`Private storage · ${archiveSize(total.bytes)} · ${total.count} ${total.count === 1 ? "save" : "saves"}`}
+                    </summary>
+                    <p class="mt-2 text-xs text-muted-foreground">
+                        {total.bytes.toLocaleString("en-US")} bytes recorded at save
+                        time. Excludes exported weights and GPU time.
+                    </p>
+                    <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                        <label class="flex flex-wrap items-center gap-2">
+                            USD per GiB-month
+                            <Input
+                                class="w-32"
+                                inputmode="decimal"
+                                maxlength={13}
+                                placeholder="Enter rate"
+                                bind:value={custom}
+                                aria-invalid={!!custom.trim() && rate === null}
+                            />
+                        </label>
+                        {#if rate !== null}
+                            <span aria-live="polite" class="tabular-nums">
+                                {estimate(total.bytes, rate)} per month
+                            </span>
+                        {:else if custom.trim()}
+                            <span role="alert">
+                                Enter a rate from 0 to under 10,000 with up to 8
+                                decimal places.
+                            </span>
+                        {/if}
+                    </div>
+                </details>
+            {:else if !total}
+                <Button
+                    variant="outline"
+                    class="justify-self-start"
+                    size="sm"
+                    disabled={busy}
+                    onclick={() => list(null, true)}
+                >
+                    Total all saves
+                </Button>
+            {/if}
             {#each page.items as row (row.step)}
                 <div
                     class="flex flex-wrap items-center justify-between gap-2 border-t pt-2"
@@ -174,7 +263,7 @@
                     <div>
                         Step {row.step} of {page.max_steps}
                         <div class="text-xs text-muted-foreground">
-                            {timestamp(row.saved_at)} · {size(row.bytes)}
+                            {timestamp(row.saved_at)} · {archiveSize(row.bytes)}
                         </div>
                     </div>
                     <Button

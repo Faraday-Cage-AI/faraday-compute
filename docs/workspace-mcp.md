@@ -1267,6 +1267,11 @@ Use `compare_serving_capacity` for [structured CPU capacity and projected AWS co
 
 Call `training_status` with the original `run_id` and `include_steps=true`.
 For older entries pass `before_step` from `training_steps.next_before`.
+Set `include_step_storage=true` to include the page and a run-wide count
+and byte total in `training_steps.storage`. Read this total once per run.
+It includes receipts outside the current page and excludes serving archives.
+The receipt total is a record of saved bytes. A file check is separate.
+
 For a specific entry, use the same tool with `run_id` and `verify_step`
 containing its exact `step` and `review_sha256`. Studio can copy these
 arguments after a successful check.

@@ -23,11 +23,19 @@ class StepRecord(StepChoice):
     bytes: int = Field(strict=True, gt=0)
 
 
+class StepStorage(StrictModel):
+    """Logical checkpoint bytes recorded at publish time, across the run's entire history."""
+
+    count: int = Field(strict=True, ge=0, lt=10000)
+    bytes: int = Field(strict=True, ge=0, lt=2**53)
+
+
 class StepPage(StrictModel):
     run_id: str = Field(pattern="^[0-9a-f]{32}$")
     max_steps: int = Field(strict=True, ge=1, le=10000)
     items: list[StepRecord] = Field(max_length=25)
     next_before: int | None
+    storage: StepStorage | None = None
 
 
 class CheckedStep(StepRecord):
@@ -122,16 +130,32 @@ def _record(run, receipt: SavedStep):
     )
 
 
-def list_steps(runs, identifier, before=None):
+def list_steps(runs, identifier, before=None, *, include_storage=False):
     try:
         run, binding, archive = _access(runs, identifier)
-        rows = archive.receipts(before=before, limit=26)
-        return StepPage(
+        if include_storage:
+            # A single directory listing supplies both the page and the total.
+            # Read only trusted receipt metadata, never the training state.
+            all_rows = archive.steps()
+            rows = [r for r in all_rows if before is None or r.step < before]
+        else:
+            rows = archive.receipts(before=before, limit=26)
+        page = StepPage(
             run_id=identifier,
             max_steps=binding.max_steps,
             items=[_record(run, r) for r in rows[:25]],
             next_before=rows[24].step if len(rows) > 25 else None,
         )
+        if include_storage:
+            page.storage = StepStorage(count=len(all_rows), bytes=sum(r.bytes for r in all_rows))
+        # The scan may outlive source approval. Recheck without holding a
+        # database lock across filesystem reads, even for an empty page.
+        current, after, _ = _access(runs, identifier)
+        if after != binding or any(
+            current[k] != run[k] for k in ("profile_digest", "request", "source", "workflow")
+        ):
+            raise ValueError()
+        return page
     except (KeyError, ValueError, TypeError, OSError):
         raise Conflict("Check the run, source permissions and private training receipts") from None
 

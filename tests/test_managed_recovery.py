@@ -17,6 +17,8 @@ from faraday_compute.managed_recovery import (
     operator_archive,
     verified_checkpoint,
 )
+from faraday_compute.mcp.operator import Problem
+from faraday_compute.mcp.training import RunStatus, training_status
 from faraday_compute.store import Conflict
 from faraday_compute.training_artifact import TrainingBinding
 from faraday_compute.training_recovery import publish
@@ -61,6 +63,10 @@ def test_only_committed_receipts_are_paged_newest_first(training_run):
     runs, run, _, save, cloud = training_run
     assert "private_steps" not in runs.get(run)
     assert list_steps(runs, run).items == []
+    assert list_steps(runs, run, include_storage=True).storage.model_dump() == {
+        "count": 0,
+        "bytes": 0,
+    }
     for i in range(1, 28):
         save(i)
     assert runs.get(run)["private_steps"] is True
@@ -68,6 +74,47 @@ def test_only_committed_receipts_are_paged_newest_first(training_run):
     assert [x.step for x in first.items] == list(range(27, 2, -1)) and first.next_before == 3
     next_page = list_steps(runs, run, before=first.next_before)
     assert [x.step for x in next_page.items] == [2, 1] and next_page.next_before is None
+    assert first.storage is None and next_page.storage is None
+    total = sum(item.bytes for item in first.items + next_page.items)
+    for before, original in [(None, first), (3, next_page), (1, None)]:
+        page = list_steps(runs, run, before, include_storage=True)
+        assert page.storage.model_dump() == {"count": 27, "bytes": total}
+        assert page.items == (original.items if original else [])
+        assert page.next_before == (original.next_before if original else None)
+    assert not cloud.calls
+
+
+def test_storage_scan_refuses_a_corrupt_old_receipt_without_reading_weights(
+    training_run, monkeypatch
+):
+    runs, run, archive, save, cloud = training_run
+    for n in range(1, 28):
+        save(n)
+    (archive.roots[1] / archive.namespace / "step-1" / "step.json").write_bytes(b"bad")
+    monkeypatch.setattr(type(archive), "select", lambda *_: pytest.fail("opened optimizer"))
+    assert len(list_steps(runs, run).items) == 25
+    with pytest.raises(Conflict, match="private training receipts"):
+        list_steps(runs, run, include_storage=True)
+    assert not cloud.calls
+
+
+@pytest.mark.parametrize("include_storage", [False, True])
+def test_steps_recheck_permission_after_scanning(training_run, monkeypatch, include_storage):
+    runs, run, archive, save, cloud = training_run
+    save(5)
+    original = type(archive).receipts
+
+    def deny(*args, **kwargs):
+        raise Conflict("withdrawn")
+
+    def read_then_withdraw(self, **kwargs):
+        result = original(self, **kwargs)
+        monkeypatch.setattr(runs.drafts.eligibility, "require", deny)
+        return result
+
+    monkeypatch.setattr(type(archive), "receipts", read_then_withdraw)
+    with pytest.raises(Conflict, match="private training receipts"):
+        list_steps(runs, run, include_storage=include_storage)
     assert not cloud.calls
 
 
@@ -92,6 +139,11 @@ def test_verified_step_handoff_has_no_implicit_restart(training_run, settings, m
         response = http.get(path)
         assert response.status_code == 200
         assert [row["step"] for row in response.json()["items"]] == [6, 3]
+        assert "storage" not in response.json() and response.json()["next_before"] is None
+        sizes = {"count": 2, "bytes": sum(row["bytes"] for row in response.json()["items"])}
+        scanned = http.get(path + "?include_storage=true&before=5")
+        assert scanned.status_code == 200 and scanned.json()["storage"] == sizes
+        assert len(scanned.json()["items"]) == 1
         for private in [
             "private-fixture",
             "optimizer.pt",
@@ -100,7 +152,7 @@ def test_verified_step_handoff_has_no_implicit_restart(training_run, settings, m
             "contract_sha256",
             str(archive.roots[0]),
         ]:
-            assert private not in response.text
+            assert private not in response.text and private not in scanned.text
         assert (
             http.post(path + "/verify", json={**selection.model_dump(), "step": 6}).status_code
             == 409
@@ -119,6 +171,12 @@ def test_verified_step_handoff_has_no_implicit_restart(training_run, settings, m
                     client, "training_status", run_id=run, include_steps=True, before_step=5
                 )
                 assert result["training_steps"]["items"][0]["step"] == 3
+                assert "storage" not in result["training_steps"]
+                for args in [{}, {"before_step": 5}]:
+                    summary = await tool(
+                        client, "training_status", run_id=run, include_step_storage=True, **args
+                    )
+                    assert summary["training_steps"]["storage"] == sizes
                 check = await tool(
                     client, "training_status", run_id=run, verify_step=selection.model_dump()
                 )
@@ -183,4 +241,23 @@ def test_recovery_refuses_changed_inputs_and_never_falls_back(training_run, mode
         monkeypatch.setattr(type(archive), "select", withdraw)
     with pytest.raises(Conflict, match="Cannot verify"):
         verified_checkpoint(runs, run, selection)
+    assert not cloud.calls
+
+
+@pytest.mark.parametrize("report", [None, {"count": 1, "bytes": 1}, {"count": 2, "bytes": 4096}])
+def test_mcp_refuses_missing_or_inconsistent_save_totals(training_run, report):
+    runs, run, _, save, cloud = training_run
+    save(2)
+
+    class Operator:
+        async def request(self, path):
+            if path == f"managed-runs/{args.run_id}":
+                return runs.get(run)
+            assert path.endswith("/training-steps?include_storage=true")
+            page = list_steps(runs, run).model_dump(mode="json")
+            return {**page, "storage": report}
+
+    args = RunStatus(run_id=run, include_step_storage=True)
+    with pytest.raises(Problem, match="private save total"):
+        asyncio.run(training_status(Operator(), args))
     assert not cloud.calls
