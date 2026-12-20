@@ -1,29 +1,18 @@
 <script lang="ts">
-    import { untrack } from "svelte";
     import { resolve } from "$app/paths";
     import RefreshIcon from "@lucide/svelte/icons/refresh-cw";
     import Panel from "#lib/components/studio/panel.svelte";
     import PageHeading from "#lib/components/studio/page-heading.svelte";
     import { Button } from "#lib/components/ui/button/index.js";
-    import { useStudio } from "#lib/state/context.ts";
     import { budgetMoney } from "#lib/format/index.ts";
-    import { dateLabel, type Summary } from "#lib/features/budgets/budget.ts";
+    import { dateLabel } from "#lib/features/budgets/budget.ts";
     import { archiveSize } from "#lib/features/models/storage.ts";
-    import { watchBudget } from "#lib/features/budgets/watch.ts";
+    import { workspaceBudget } from "#lib/features/budgets/workspace.svelte.ts";
     import Editor from "#lib/features/budgets/editor.svelte";
 
-    const studio = useStudio();
-    // Renewal replaces the workspace object. Only a change in access should
-    // discard an editor for this connection.
-    const workspaceRole = $derived(studio.workspace?.workspace_role);
-    const admin = $derived(workspaceRole === "admin");
-    let record = $state.raw<Summary>();
-    let editing = $state(false);
-    let error = $state(false);
-    let loading = $state(false);
-    let ticket = $state(0);
-    let stale = $state(false);
-    const showingBalance = $derived(!!record && !editing && !loading && !error);
+    const budget = workspaceBudget({ history: true });
+    const record = $derived(budget.record);
+    const admin = $derived(budget.admin);
     const kinds = {
         training: "Training",
         serving: "GPU serving",
@@ -69,113 +58,19 @@
             segments.reduce((sum, s) => sum + Number(s.value), 0),
         ),
     );
-    function setSummary(info: Summary) {
-        stale = false;
-        record = info;
-        if (admin && studio.workspace) {
-            studio.workspace.budget_notice_unavailable = false;
-            const warnings = [info, ...info.projects]
-                .filter((x) => x.status && x.status !== "ok")
-                .sort(
-                    (a, b) => Number(a.available_usd) - Number(b.available_usd),
-                );
-            const warning = warnings[0];
-            studio.workspace.budget_alert =
-                warning?.status && warning.status !== "ok"
-                    ? {
-                          status: warning.status,
-                          available_usd: warning.available_usd ?? "0",
-                          project:
-                              "project" in warning ? warning.project : null,
-                          next_reset: info.next_reset,
-                          other_alerts: warnings.length - 1,
-                      }
-                    : undefined;
-        }
-    }
-    async function refresh() {
-        const id = ++ticket;
-        const epoch = studio.epoch;
-        error = false;
-        loading = true;
-        try {
-            const info = await studio.api<Summary>(
-                "/v1/workspace-budget?history=true",
-            );
-            if (id === ticket && epoch === studio.epoch) setSummary(info);
-        } catch {
-            if (id === ticket && epoch === studio.epoch) {
-                error = true;
-                record = undefined;
-            }
-        } finally {
-            if (id === ticket) loading = false;
-        }
-    }
-    $effect(() => {
-        const connected = studio.connected;
-        const epoch = studio.epoch;
-        const role = workspaceRole;
-        untrack(() => {
-            editing = false;
-            record = undefined;
-            error = false;
-            if (connected && role && epoch === studio.epoch) void refresh();
-        });
-        return () => {
-            ticket++;
-        };
-    });
-    // Keep the editor pinned to its reviewed version. A background read that
-    // started before an edit or manual refresh can never replace their result.
-    $effect(() => {
-        const role = workspaceRole;
-        if (!studio.connected || !role || !showingBalance) return;
-        const epoch = studio.epoch;
-        const workspace = studio.workspaceId;
-        const id = ticket;
-        return watchBudget(studio, "budget.summary", async (tick) => {
-            const active = () =>
-                tick.active &&
-                showingBalance &&
-                studio.epoch === epoch &&
-                workspace === studio.workspaceId &&
-                workspaceRole === role &&
-                ticket === id;
-            if (!active()) return;
-            try {
-                const updated = await studio.api<Summary>(
-                    "/v1/workspace-budget?history=true",
-                    { signal: tick.signal },
-                );
-                if (active()) setSummary(updated);
-            } catch {
-                if (!active()) return;
-                stale = true;
-                if (admin && studio.workspace)
-                    studio.workspace.budget_notice_unavailable = true;
-            }
-        });
-    });
-
-    function saved(summary: Summary) {
-        editing = false;
-        setSummary(summary);
-        studio.notify("Monthly budget saved.");
-    }
 </script>
 
 {#snippet actions()}
     <Button
         variant="outline"
-        disabled={loading || editing}
-        onclick={() => refresh()}
+        disabled={budget.loading || budget.editing}
+        onclick={() => budget.refresh()}
     >
         <RefreshIcon data-icon="inline-start" />Refresh
     </Button>
     {#if admin && record}<Button
-            disabled={loading || stale}
-            onclick={() => (editing = true)}
+            disabled={budget.loading || budget.stale || budget.editing}
+            onclick={budget.edit}
         >
             {record.revision ? "Edit budget" : "Set monthly budget"}
         </Button>{/if}
@@ -183,13 +78,13 @@
 
 <div class="grid min-w-0 gap-5">
     <PageHeading title="Budgets" {actions} />
-    {#if error}
+    {#if budget.error}
         <p role="alert">
             Couldn’t load the monthly budget. Refresh to try again.
         </p>
     {:else if record}
         {@const b = record}
-        {#if stale}
+        {#if budget.stale}
             <p role="alert" class="rounded-lg border bg-card p-3 text-sm">
                 Showing the last known balance. Refresh to check for new
                 spending.
@@ -461,8 +356,8 @@
                 </ol>
             </details>
         {/if}
-        {#if editing && admin}
-            <Editor initial={b} done={saved} cancel={() => (editing = false)} />
+        {#if budget.editing && admin}
+            <Editor initial={b} done={budget.saved} cancel={budget.cancel} />
         {/if}
     {:else}
         <p role="status" class="text-sm text-muted-foreground">

@@ -6,16 +6,20 @@
     import PageHeading from "#lib/components/studio/page-heading.svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { useStudio } from "#lib/state/context.ts";
+    import WorkspaceLimit from "#lib/features/billing/workspace-limit.svelte";
     import Contact from "#lib/features/billing/contact.svelte";
     import {
         amount,
         date,
+        documentUrl,
+        type DocumentKind,
         paymentLabel,
         portalUrl,
         type Summary,
     } from "#lib/features/billing/billing.ts";
 
     const studio = useStudio();
+    let limit = $state<ReturnType<typeof WorkspaceLimit>>();
     const admin = $derived(studio.workspace?.workspace_role === "admin");
     const company = $derived(
         studio.session?.method === "cloudflare_access" && !studio.token,
@@ -28,11 +32,16 @@
             : "",
     );
     let summary = $state.raw<Summary>();
-    let busy = $state<"refresh" | "manage" | "payment_method" | null>(null);
+    type Action =
+        | "refresh"
+        | "manage"
+        | "payment_method"
+        | { kind: DocumentKind; reference: string };
+    let busy = $state.raw<Action | null>(null);
     let error = $state("");
     let ticket = 0;
 
-    async function run(action: "refresh" | "manage" | "payment_method") {
+    async function run(action: Action) {
         if (!scope || busy) return;
         const id = ++ticket;
         const requestScope = scope;
@@ -43,6 +52,13 @@
             if (action === "refresh") {
                 const result = await studio.api<Summary>("/v1/billing");
                 if (current()) summary = result;
+            } else if (typeof action === "object") {
+                const result = await studio.post<{ url: string }>(
+                    "/v1/billing/document",
+                    action,
+                );
+                if (current())
+                    studio.env.assign(documentUrl(action.kind, result.url));
             } else {
                 const result = await studio.post<{ url: string }>(
                     "/v1/billing/portal",
@@ -56,7 +72,9 @@
                 error =
                     action === "refresh"
                         ? "Couldn’t load billing. Refresh to try again."
-                        : "Couldn’t open Stripe. Refresh and try again.";
+                        : typeof action === "object"
+                          ? "Couldn’t open this document. Refresh to check the latest entries."
+                          : "Couldn’t open Stripe. Refresh and try again.";
             }
         } finally {
             if (id === ticket) busy = null;
@@ -120,6 +138,22 @@
     }}
 />
 
+{#snippet documentButton(kind: DocumentKind, reference: string, label: string)}
+    <Button
+        variant="link"
+        class="h-auto px-0 py-1"
+        disabled={!!busy}
+        aria-label={label}
+        onclick={() => run({ kind, reference })}
+    >
+        {typeof busy === "object" && busy?.reference === reference
+            ? "Opening…"
+            : kind === "invoice"
+              ? "Invoice PDF"
+              : "Receipt"}
+    </Button>
+{/snippet}
+
 {#snippet actions()}
     <Button variant="outline" href={resolve("/(app)/budgets")}>
         View budgets
@@ -128,7 +162,10 @@
         <Button
             variant="outline"
             disabled={!!busy}
-            onclick={() => run("refresh")}
+            onclick={() => {
+                void limit?.refresh();
+                void run("refresh");
+            }}
         >
             <RefreshIcon data-icon="inline-start" />Refresh
         </Button>
@@ -143,6 +180,7 @@
         <p>Billing requires a company sign-in with workspace admin access.</p>
     {:else}
         {#key scope}
+            <WorkspaceLimit bind:this={limit} />
             <Contact />
         {/key}
         {#if error}
@@ -152,8 +190,8 @@
         {:else if summary.state === "disabled"}
             <Panel title="Payments">
                 <p class="text-sm text-muted-foreground">
-                    Online billing is off. You can still set a monthly spending
-                    limit in Budgets.
+                    Online billing is off. You can manage spending without a
+                    payment method.
                 </p>
             </Panel>
         {:else}
@@ -243,6 +281,15 @@
                                         <p class="text-muted-foreground">
                                             {date(invoice.created)} · {invoice.status}
                                         </p>
+                                        {#if invoice.document}
+                                            {@render documentButton(
+                                                "invoice",
+                                                invoice.document,
+                                                "Invoice PDF for " +
+                                                    (invoice.number ||
+                                                        date(invoice.created)),
+                                            )}
+                                        {/if}
                                     </div>
                                     <div class="text-end tabular-nums">
                                         <p>
@@ -286,6 +333,19 @@
                                         <p class="text-muted-foreground">
                                             {date(payment.created)}
                                         </p>
+                                        {#if payment.document}
+                                            {@render documentButton(
+                                                "receipt",
+                                                payment.document,
+                                                "Receipt for " +
+                                                    amount(
+                                                        payment.amount_received,
+                                                        payment.currency,
+                                                    ) +
+                                                    " on " +
+                                                    date(payment.created),
+                                            )}
+                                        {/if}
                                     </div>
                                     <div class="text-end tabular-nums">
                                         {#if payment.amount_received}<p>

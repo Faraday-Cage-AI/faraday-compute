@@ -15,6 +15,9 @@ from faraday_compute.store import Store
 
 BILLING = "/v1/billing"
 PORTAL = BILLING + "/portal"
+DOCUMENT = BILLING + "/document"
+PDF = "https://pay.stripe.com/invoice/acct_test/test_example/pdf?s=ap"
+RECEIPT = "https://pay.stripe.com/receipts/payment/test_example"
 SETUP = {"action": "payment_method"}
 CONFIG = "bpc_fixture"
 URL = "https://billing.stripe.com/p/session/test_fixture"
@@ -97,6 +100,8 @@ class Processor:
             assert args["customer"][0].removeprefix("cus_") in self.customers
             rows = self.invoices if route == "/v1/invoices" else self.payments
             result = {"object": "list", "data": rows, "has_more": False, "url": route}
+            if self.before_return:
+                self.before_return()
         else:
             pytest.fail(f"Unplanned processor operation {method} {route}")
         return json.dumps(result), 200, {}
@@ -334,3 +339,161 @@ def test_removed_seed_admin_does_not_regain_contact_on_reconfiguration(access):
         result = api.get(path, headers=headers).json()
         assert member in result["admins"]
         assert result["revision"] == 2 and result["member"] is None
+
+
+def _documents(processor, customer):
+    common = {"customer": customer, "currency": "usd", "livemode": False, "created": 100}
+    invoice = dict(
+        common,
+        object="invoice",
+        id="in_exact",
+        number="INV-27",
+        status="paid",
+        total=650,
+        amount_remaining=0,
+        invoice_pdf=PDF,
+    )
+    charge = dict(
+        common,
+        object="charge",
+        id="ch_exact",
+        status="succeeded",
+        amount_refunded=50,
+        payment_intent="pi_test",
+        receipt_url=RECEIPT,
+    )
+    payment = dict(
+        common,
+        object="payment_intent",
+        id="pi_test",
+        status="succeeded",
+        amount_received=650,
+        amount_capturable=0,
+        latest_charge=charge,
+    )
+    processor.invoices = [invoice]
+    processor.payments = [payment]
+    return invoice, charge
+
+
+def test_documents_are_on_demand_and_match_the_current_charge_or_invoice(access, processor):
+    owner = login(access)
+    with TestClient(create_app(access[0])) as api:
+
+        def open_doc(data):
+            return api.post(DOCUMENT, headers=owner, json=data)
+
+        assert open_doc({"kind": "invoice", "reference": "1" * 64}).status_code == 404
+        assert not processor.calls
+        api.post(PORTAL, headers=owner, json=SETUP).raise_for_status()
+        customer = next(iter(processor.customers.values()))["id"]
+        invoice, charge = _documents(processor, customer)
+        processor.calls.clear()
+        listing = api.get(BILLING, headers=owner)
+        for secret in (PDF, RECEIPT, "ch_exact", "in_exact", "pi_test", customer):
+            assert secret not in listing.text
+        pdf = {"kind": "invoice", "reference": listing.json()["invoices"][0]["document"]}
+        receipt = {"kind": "receipt", "reference": listing.json()["payments"][0]["document"]}
+        assert pdf["reference"] != receipt["reference"]
+        assert open_doc({**pdf, "url": PDF}).status_code == 422
+        assert open_doc({**receipt, "kind": "invoice"}).status_code == 409
+        assert open_doc({**pdf, "reference": "in_exact"}).status_code == 422
+        invoice["invoice_pdf"] = PDF.replace("test_example", "test_new")
+        processor.invoices.insert(0, dict(invoice, id="in_new", invoice_pdf=PDF))
+        current = open_doc(pdf)
+        assert current.headers["cache-control"] == "no-store"
+        assert current.json() == {"url": invoice["invoice_pdf"]}
+        assert open_doc(receipt).json() == {"url": RECEIPT}
+        # A replacement charge on the same intent must not inherit its receipt.
+        charge["id"] = "ch_replaced"
+        assert open_doc(receipt).status_code == 409
+        processor.invoices.pop()
+        assert open_doc(pdf).status_code == 409
+        assert all(
+            route not in ("/v1/customers", "/v1/billing_portal/sessions")
+            for route, _ in processor.calls
+        )
+
+
+def test_draft_unpaid_and_invalid_links_have_no_document(access, processor):
+    owner = login(access)
+    with TestClient(create_app(access[0])) as api:
+        api.post(PORTAL, headers=owner, json=SETUP).raise_for_status()
+        invoice, charge = _documents(processor, next(iter(processor.customers.values()))["id"])
+        before = api.get(BILLING, headers=owner).json()
+        invoice["status"] = "draft"
+        charge["status"] = "failed"
+        assert '"document"' not in api.get(BILLING, headers=owner).text
+        invoice["status"] = "open"
+        charge["status"] = "succeeded"
+        for unsafe in (
+            None,
+            RECEIPT.replace(".com/", ".com.example.org/"),
+            PDF + "/../../pay",
+            RECEIPT + "#fragment",
+            PDF.replace("/pdf?", "/billing?"),
+            RECEIPT + "\n",
+        ):
+            invoice["invoice_pdf"] = unsafe
+            charge["receipt_url"] = unsafe
+            listing = api.get(BILLING, headers=owner)
+            assert listing.status_code == 200 and '"document"' not in listing.text
+        for kind, key in [("invoice", "invoices"), ("receipt", "payments")]:
+            data = {"kind": kind, "reference": before[key][0]["document"]}
+            assert api.post(DOCUMENT, headers=owner, json=data).status_code == 409
+        charge["livemode"] = True
+        assert api.post(DOCUMENT, headers=owner, json=data).status_code == 502
+
+
+def test_billing_document_rechecks_admin_and_workspace_ownership(access, processor):
+    owner, guest = login(access), login(access, "guest@example.com")
+    with TestClient(create_app(access[0])) as api:
+        space = api.post("/v1/workspaces", headers=owner, json={"name": "Other"}).json()["id"]
+        other = "/w/" + space
+        for prefix in ("", other):
+            api.post(prefix + PORTAL, headers=owner, json=SETUP).raise_for_status()
+        customers = list(processor.customers.values())
+        invoice, _ = _documents(processor, customers[0]["id"])
+        ref = api.get(BILLING, headers=owner).json()["invoices"][0]["document"]
+        data = {"kind": "invoice", "reference": ref}
+        assert api.post(DOCUMENT, json=data).status_code == 401
+        assert (
+            api.post(
+                DOCUMENT, json=data, headers={"Authorization": "Bearer " + access[0].token}
+            ).status_code
+            == 403
+        )
+        assert (
+            api.post(
+                DOCUMENT,
+                json=data,
+                headers={k: v for k, v in owner.items() if "csrf" not in k.lower()},
+            ).status_code
+            == 403
+        )
+        # Provider rows belonging to a different customer must fail verification.
+        assert api.post(other + DOCUMENT, headers=owner, json=data).status_code == 502
+        invoice, _ = _documents(processor, customers[1]["id"])
+        assert api.post(other + DOCUMENT, headers=owner, json=data).status_code == 409
+        people = "/v1/workspaces/" + space
+        invite = api.post(
+            people + "/invitations",
+            headers=owner,
+            json={"role": "admin", "email": "guest@example.com"},
+        ).json()["id"]
+        api.post(people + "/invitations/" + invite + "/accept", headers=guest).raise_for_status()
+        data["reference"] = api.get(other + BILLING, headers=guest).json()["invoices"][0][
+            "document"
+        ]
+
+        def revoke():
+            api.patch(
+                people + "/members/" + invite, headers=owner, json={"role": "viewer"}
+            ).raise_for_status()
+
+        processor.before_return = revoke
+        denied = api.post(other + DOCUMENT, headers=guest, json=data)
+        assert denied.status_code == 403 and PDF not in denied.text
+        processor.calls.clear()
+        assert api.post(other + DOCUMENT, headers=guest, json=data).status_code == 403
+        assert not processor.calls

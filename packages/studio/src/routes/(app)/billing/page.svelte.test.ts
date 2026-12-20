@@ -13,6 +13,27 @@ import {
 import { studioContext } from "#lib/state/context.ts";
 import Page from "./+page.svelte";
 
+const noLimit = {
+    revision: 0,
+    period_start: "2026-11-01",
+    next_reset: "2026-12-01",
+    reset_day: 1,
+    recorded_usd: "2",
+    held_usd: "1",
+    storage_reserve_usd: "0",
+    usage: {},
+    projects: [],
+};
+function view(path: string, summary: object) {
+    return response(
+        200,
+        path.endsWith("/contact")
+            ? contact
+            : path.endsWith("/workspace-budget")
+              ? noLimit
+              : summary,
+    );
+}
 const safe = "https://billing.stripe.com/p/session/test_example";
 const contact = {
     member: null,
@@ -37,8 +58,7 @@ function show(
         h.studio.token = "";
         h.studio.session = companySession();
     }
-    h.route = async (path) =>
-        response(200, path.endsWith("/contact") ? contact : summary);
+    h.route = async (path) => view(path, summary);
     const screen = render(Page, { context: studioContext(h.studio) });
     return Object.assign(h, { screen });
 }
@@ -135,11 +155,7 @@ it("ignores a late portal and refreshes both cards after switching workspaces", 
     h.route = () => pending.wait();
     await button("Set up invoice details").click();
     await until(() => pending.requested);
-    h.route = async (path) =>
-        response(
-            200,
-            path.endsWith("/contact") ? contact : { state: "disabled" },
-        );
+    h.route = async (path) => view(path, { state: "disabled" });
     h.studio.workspaceId = "ws-abcdabcdabcdabcd";
     h.studio.epoch++;
     await tick();
@@ -147,11 +163,14 @@ it("ignores a late portal and refreshes both cards after switching workspaces", 
     await expect.element(page.getByText(/Online billing is off/)).toBeVisible();
     expect(
         h.calls
-            .slice(-2)
-            .every((c) =>
-                c.path.startsWith("/w/ws-abcdabcdabcdabcd/v1/billing"),
-            ),
-    ).toBe(true);
+            .slice(-3)
+            .map((c) => c.path)
+            .sort(),
+    ).toEqual(
+        ["billing", "billing/contact", "workspace-budget"].map(
+            (path) => "/w/ws-abcdabcdabcdabcd/v1/" + path,
+        ),
+    );
     expect(h.assigned).toEqual([]);
 });
 
@@ -167,7 +186,7 @@ it("rejects an untrusted payment URL and can refresh after a failed launch", asy
         .element(page.getByRole("alert"))
         .toHaveTextContent("Couldn’t open Stripe");
     expect(h.assigned).toEqual([]);
-    h.route = async () => response(200, { state: "unlinked" });
+    h.route = async (path) => view(path, { state: "unlinked" });
     await button("Refresh").click();
     await expect.element(button("Add payment method")).toBeVisible();
 });
@@ -240,11 +259,7 @@ it("discards an old event check when a different account is opened", async () =>
     h.route = () => pending.wait();
     document.dispatchEvent(new Event("visibilitychange"));
     await until(() => pending.requested);
-    h.route = async (path) =>
-        response(
-            200,
-            path.endsWith("/contact") ? contact : { state: "disabled" },
-        );
+    h.route = async (path) => view(path, { state: "disabled" });
     h.studio.workspaceId = "ws-abcdabcdabcdabcd";
     h.studio.epoch++;
     await expect.element(page.getByText(/Online billing is off/)).toBeVisible();
@@ -302,4 +317,155 @@ it("checks every 20 seconds only while the billing page is visible and mounted",
         hidden.mockRestore();
         vi.useRealTimers();
     }
+});
+
+const documents = {
+    ...watching,
+    invoices: [
+        {
+            document: "a".repeat(64),
+            currency: "usd",
+            total: 2000,
+            status: "paid",
+            number: "FC-27",
+            created: 1730000000,
+        },
+    ],
+    payments: [
+        {
+            document: "b".repeat(64),
+            currency: "usd",
+            amount_received: 2000,
+            amount_refunded: 300,
+            status: "succeeded",
+            created: 1730000000,
+        },
+    ],
+};
+const pdf = "https://pay.stripe.com/invoice/acct_test/test_example/pdf?s=ap";
+const receipt = "https://pay.stripe.com/receipts/payment/test_example";
+
+it("opens only the chosen document after an explicit request", async () => {
+    await page.viewport(375, 812);
+    const h = show("admin", documents);
+    const invoice = button("Invoice PDF for FC-27");
+    const payment = page.getByRole("button", { name: /^Receipt for/ });
+    await expect.element(payment).toBeVisible();
+    expect(h.calls.every((c) => !c.options.method)).toBe(true);
+    expect(document.querySelector("a[href*='stripe.com']")).toBeNull();
+    const pending = deferred<Response>();
+    h.route = () => pending.wait();
+    await invoice.click();
+    await expect.element(payment).toBeDisabled();
+    pending.resolve(response(200, { url: pdf }));
+    await until(() => h.assigned.length === 1);
+    h.route = async () => response(200, { url: receipt });
+    await payment.click();
+    await until(() => h.assigned.length === 2);
+    expect(h.assigned).toEqual([pdf, receipt]);
+    const requests = h.calls.filter((c) => c.options.method === "POST");
+    expect(requests.map((c) => c.path)).toEqual([
+        "/v1/billing/document",
+        "/v1/billing/document",
+    ]);
+    expect(requests.map((c) => JSON.parse(String(c.options.body)))).toEqual([
+        { kind: "invoice", reference: "a".repeat(64) },
+        { kind: "receipt", reference: "b".repeat(64) },
+    ]);
+});
+
+it("discards a late receipt after workspace access changes", async () => {
+    const h = show("admin", documents);
+    const payment = page.getByRole("button", { name: /^Receipt for/ });
+    await expect.element(payment).toBeVisible();
+    const pending = deferred<Response>();
+    h.route = () => pending.wait();
+    await payment.click();
+    await until(() => pending.requested);
+    h.studio.workspace!.workspace_role = "operator";
+    await tick();
+    pending.resolve(response(200, { url: receipt }));
+    await expect.element(page.getByText(/Ask a workspace admin/)).toBeVisible();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.assigned).toEqual([]);
+});
+
+it("does not follow a mismatched receipt and clears the old financial rows", async () => {
+    const h = show("admin", documents);
+    const invoice = button("Invoice PDF for FC-27");
+    await expect.element(invoice).toBeVisible();
+    h.route = async () => response(200, { url: receipt });
+    await invoice.click();
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("Couldn’t open this document");
+    await expect.element(invoice).not.toBeInTheDocument();
+    expect(h.assigned).toEqual([]);
+});
+
+it("saves a workspace and project limit on Billing without enrolling or creating an invoice", async () => {
+    await page.viewport(375, 812);
+    const h = show("admin", { state: "disabled" });
+    await button("Set monthly budget").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabelText("Monthly limit (USD)").fill("12");
+    await button("Add project").click();
+    await dialog.getByLabelText("Project name 1").fill("lab");
+    await dialog.getByLabelText("Project limit in USD 1").fill("4");
+    expect(h.studio.polls.has("budget.summary")).toBe(false);
+    const projects = [{ project: "lab", limit_usd: "4" }];
+    const saved = {
+        ...noLimit,
+        revision: 1,
+        limit_usd: "12",
+        available_usd: "9",
+        status: "ok",
+        projects: [{ ...projects[0], status: "near", available_usd: "0.25" }],
+    };
+    h.route = async () => response(200, saved);
+    await button("Save budget").click();
+    await expect.element(page.getByText("$9.00 left of $12.00")).toBeVisible();
+    await expect.element(page.getByText(/1 project limit/)).toBeVisible();
+    await expect.element(button("Edit budget")).toBeEnabled();
+    expect(h.studio.workspace?.budget_alert?.project).toBe("lab");
+    const writes = h.calls.filter((c) => c.options.method === "POST");
+    expect(writes.map((c) => c.path)).toEqual(["/v1/workspace-budget"]);
+    expect(JSON.parse(String(writes[0].options.body))).toEqual({
+        limit_usd: "12",
+        projects,
+        expected_revision: 0,
+        reset_day: 1,
+        storage_reserve_usd: "0",
+    });
+    expect(h.assigned).toHaveLength(0);
+    expect(h.studio.polls.has("budget.summary")).toBe(true);
+    h.route = async () => response(503, {});
+    expect(await h.tick()).toBe(6500); // Dismiss the save confirmation.
+    expect(await h.tick()).toBe(30000);
+    await expect.element(button("Edit budget")).toBeDisabled();
+    await expect
+        .element(page.getByText("$9.00 left of $12.00"))
+        .not.toBeInTheDocument();
+    h.route = async () => response(200, { ...saved, available_usd: "7" });
+    await button("Refresh budget").click();
+    await expect.element(page.getByText("$7.00 left of $12.00")).toBeVisible();
+    expect(h.calls.every((c) => !c.path.includes("history"))).toBe(true);
+});
+
+it("keeps the budget usable if Stripe is unavailable and drops a draft on demotion", async () => {
+    const h = show();
+    await expect.element(button("Set monthly budget")).toBeEnabled();
+    h.route = async (path) =>
+        path.endsWith("/workspace-budget")
+            ? response(200, noLimit)
+            : response(502, {});
+    await button("Refresh").click();
+    await expect.element(page.getByText(/Couldn’t load billing/)).toBeVisible();
+    await button("Set monthly budget").click();
+    await page.getByLabelText("Monthly limit (USD)").fill("12");
+    h.studio.workspace!.workspace_role = "operator";
+    await expect.element(button("Save budget")).not.toBeInTheDocument();
+    await expect.element(button("Set monthly budget")).not.toBeInTheDocument();
+    expect(h.calls.every((c) => !c.options.method)).toBe(true);
+    expect(h.studio.polls.has("budget.summary")).toBe(false);
 });

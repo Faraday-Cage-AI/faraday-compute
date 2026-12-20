@@ -3,6 +3,7 @@ import { page } from "vitest/browser";
 import { tick } from "svelte";
 import { render } from "vitest-browser-svelte";
 import {
+    companySession,
     connectHarness,
     createHarness,
     deferred,
@@ -151,4 +152,17 @@ it("wraps the longest allowed project name on a phone", async () => {
     });
     await expect.element(review()).toBeVisible();
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(360);
+});
+
+it("uses the full balance on Billing without racing it with a second read", async () => {
+    const h = show({ budget_alert: project });
+    h.studio.token = "";
+    h.studio.session = companySession();
+    h.studio.pageChanged("billing");
+    await tick();
+    expect(h.studio.polls.has("budget.notice")).toBe(false);
+    await expect.element(review()).toBeVisible();
+    h.studio.pageChanged("models");
+    await tick();
+    expect(h.studio.polls.has("budget.notice")).toBe(true);
 });
