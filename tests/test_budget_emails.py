@@ -1,11 +1,15 @@
 """Workspace alerts through signed Studio sessions and an offline SES HTTP transport."""
 
 import json
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
+from pathlib import Path
 from threading import Event
 
+import psycopg
 import pytest
 from botocore.awsrequest import AWSResponse
 from botocore.exceptions import ReadTimeoutError
@@ -17,11 +21,13 @@ from test_workspaces import login
 from faraday_compute import workspace_budget
 from faraday_compute.api import create_app
 from faraday_compute.budget_emails import BudgetEmails
-from faraday_compute.db import workspace_schema
+from faraday_compute.db import CONTROL, database, workspace_schema
+from faraday_compute.db_import import CONTROL_TABLES, DERIVED_TABLES, import_sqlite
 from faraday_compute.store import Store
 from faraday_compute.workspaces import HOME, WorkspaceDirectory
 
 PATH = "/v1/workspace-budget/email"
+SQLITE_SCHEMA = (Path(__file__).parent / "fixtures" / "sqlite_state_schema.sql").read_text()
 OPT_IN = {"enabled": True, "expected_revision": 0}
 
 
@@ -298,3 +304,85 @@ def test_retry_drops_an_alert_when_the_threshold_no_longer_applies(access, mailb
     set_budget(worker, "8", 2)
     worker.check()
     assert len(mailbox.messages) == 2
+
+
+def export_sqlite(url, folder):
+    """Write a Postgres home installation back out as a SQLite-era ``state.sqlite3``."""
+    folder.mkdir(parents=True)
+    with closing(sqlite3.connect(folder / "state.sqlite3")) as out, psycopg.connect(url) as pg:
+        out.executescript(SQLITE_SCHEMA)
+        tables = [
+            r[0]
+            for r in out.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            )
+        ]
+        for table in set(tables) - DERIVED_TABLES:
+            schema = CONTROL if table in CONTROL_TABLES else "home"
+            columns = [c[1] for c in out.execute(f'PRAGMA table_info("{table}")')]
+            names = ", ".join(f'"{c}"' for c in columns)
+            rows = pg.execute(f'SELECT {names}, rowid FROM {schema}."{table}" ORDER BY rowid')
+            marks = ",".join("?" * (len(columns) + 1))
+            out.executemany(
+                f'INSERT INTO "{table}" ({names}, rowid) VALUES ({marks})', rows.fetchall()
+            )
+        out.commit()
+
+
+def test_imported_state_keeps_consent_marks_and_uncertain_handoffs(
+    access, mailbox, monkeypatch, another_database, tmp_path
+):
+    settings = replace(access[0], access_emails=(*access[0].access_emails, "other@example.org"))
+    api = TestClient(create_app(settings))
+    for email in ("operator@example.com", "other@example.org"):
+        api.post(PATH, headers=login(access, email), json=OPT_IN).raise_for_status()
+    caps = [{"project": "one", "limit_usd": "5"}]
+    set_budget(monitor(settings), projects=caps)
+    deliver = mailbox.send
+
+    def send(request):
+        # The second admin's handoff times out after SES may have accepted it.
+        other = json.loads(request.body)["Destination"]["ToAddresses"] == ["other@example.org"]
+        mailbox.status = 0 if other else 200
+        return deliver(request)
+
+    monkeypatch.setattr(mailbox, "send", send)
+    monitor(settings).check()
+    assert len(mailbox.messages) == 2
+    with Store(settings, schema=CONTROL).connection() as db:
+        before = db.execute("SELECT * FROM budget_emails ORDER BY member").fetchall()
+    assert sorted(r["status"] for r in before) == ["accepted", "unconfirmed"]
+    budget = workspace_budget.read(Store(settings))
+
+    folder = tmp_path / "sqlite"
+    export_sqlite(settings.database_url, folder)
+    target = another_database()
+    database(target)  # Creates the database from the migrated template.
+    import_sqlite(target, folder)
+    moved = replace(settings, database_url=target)
+    with Store(moved, schema=CONTROL).connection() as db:
+        after = db.execute("SELECT * FROM budget_emails ORDER BY member").fetchall()
+    assert [tuple(r) for r in after] == [tuple(r) for r in before]
+    imported = workspace_budget.read(Store(moved))
+    assert imported["projects"] == budget["projects"]
+    assert imported["limit_usd"] == budget["limit_usd"]
+
+    # A fresh process on the imported database: same consent, nothing sent again,
+    # and the uncertain handoff is not retried once its back-off has passed.
+    with TestClient(create_app(moved)) as restarted:
+        for email in ("operator@example.com", "other@example.org"):
+            state = restarted.get(PATH, headers=login(access, email)).json()
+            assert state["enabled"] and state["revision"] == 1
+        with Store(moved, schema=CONTROL).connection() as db:
+            db.execute("UPDATE budget_emails SET retry_at=0")
+        monitor(moved).check()
+    assert len(mailbox.messages) == 2
+
+    future = workspace_budget.utc_now() + timedelta(days=33)
+    monkeypatch.setattr(workspace_budget, "utc_now", lambda: future)
+    monitor(moved).check()
+    monitor(moved).check()
+    assert sorted(m["Destination"]["ToAddresses"][0] for m in mailbox.messages[2:]) == [
+        "operator@example.com",
+        "other@example.org",
+    ]

@@ -5,7 +5,8 @@ issues, tests, commits and logs. Use synthetic fixtures. Preserve the distinctio
 submitted, observed ready, evaluation passed, release eligible, and production traffic changed.
 
 Use Python 3.12 and Node.js 22.17+ (for building and testing Studio, and for executing its
-generated SDK examples in the HTTP integration checks). Durable trace outbox checks use a POSIX
+generated SDK examples in the HTTP integration checks). CI runs Node.js 24 only, so 22.17 is
+the declared minimum rather than a tested one. Durable trace outbox checks use a POSIX
 local filesystem.
 
 The tests need Postgres 17 or newer. `FARADAY_TEST_DATABASE_URL` points at a role that can create
