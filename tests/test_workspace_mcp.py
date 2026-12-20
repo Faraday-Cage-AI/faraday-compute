@@ -665,6 +665,27 @@ def test_stopping_requires_exact_workspace_and_boolean_approval_without_retries(
     asyncio.run(exercise())
 
 
+def test_mcp_synthetic_diagnostics_require_consistent_numeric_positions():
+    from faraday_compute.mcp.training import evaluation_fields
+
+    rows = {"incorrect": [1, 3], "errors": [4]}
+    report = {"passed": 1, "errors": 1, "total": 4, "synthetic_test_rows": rows}
+    assert evaluation_fields(report) == report
+    for bad in (
+        {"incorrect": [True, 3]},
+        {"errors": [0]},
+        {"errors": [5]},
+        {"errors": ["secret"]},
+        {"errors": [1]},
+        {"incorrect": [3, 3]},
+        {"incorrect": [3, 1]},
+        {"incorrect": []},
+        {"prompt": "secret"},
+    ):
+        value = evaluation_fields({**report, "synthetic_test_rows": rows | bad})
+        assert "synthetic_test_rows" not in value
+
+
 def test_evaluation_projections_keep_only_verified_counts():
     from faraday_compute.mcp.serving import model_info
     from faraday_compute.mcp.training import status

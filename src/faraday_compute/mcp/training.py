@@ -341,6 +341,25 @@ def summary(run):
     }
 
 
+def _valid_test_rows(report):
+    """Only pass through one-based positions that agree with the managed score."""
+    rows = report.get("synthetic_test_rows")
+    if not isinstance(rows, dict) or set(rows) != {"incorrect", "errors"}:
+        return False
+    total, passed, errors = (report.get(k) for k in ("total", "passed", "errors"))
+    if not all(type(n) is int for n in (total, passed, errors)) or not 0 <= passed < total <= 1000:
+        return False
+    for key, size in (("errors", errors), ("incorrect", total - passed - errors)):
+        group = rows[key]
+        if not isinstance(group, list) or len(group) != size:
+            return False
+        if not all(type(n) is int and 1 <= n <= total for n in group):
+            return False
+        if group != sorted(set(group)):
+            return False
+    return set(rows["incorrect"]).isdisjoint(rows["errors"])
+
+
 def evaluation_fields(report, *, timings=False):
     keys = "metric total passed errors score min_score gate_passed"
     result = fields(report, keys + (" latency_ms tokens" if timings else ""))
@@ -350,6 +369,8 @@ def evaluation_fields(report, *, timings=False):
         )
     if valid_failure_counts(report):
         result["failure_counts"] = report["failure_counts"]
+    if _valid_test_rows(report):
+        result["synthetic_test_rows"] = report["synthetic_test_rows"]
     return result
 
 
@@ -387,6 +408,8 @@ async def start_training(op, args):
 
 async def training_status(op, args):
     """Read progress, costs and release checks. Use include_steps to list private SFT saves.
+    If present, synthetic_test_rows lists one-based test positions before batching.
+    Keep incorrect answers separate from errors. Missing positions are not a passing score.
     Set include_step_storage for the total count and bytes from all private save receipts.
     Use before_step for older saves or verify_step with the exact step and review_sha256
     from a listing to check its files. Verification cannot start a worker or spend funds.

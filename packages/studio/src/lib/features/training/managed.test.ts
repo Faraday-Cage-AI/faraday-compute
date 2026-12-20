@@ -18,6 +18,7 @@ import {
     managedCheckedTime,
     managedComputeEstimates,
     managedEvaluationRows,
+    syntheticTestRows,
     managedLeaseNotice,
     managedListSummary,
     managedMethodLabel,
@@ -472,6 +473,34 @@ describe("managed run labels", () => {
 });
 
 describe("managed run progress", () => {
+    it("shows only distinct, ordered synthetic test rows consistent with the score", () => {
+        const positions = { incorrect: [1, 4], errors: [2] };
+        const result = {
+            total: 4,
+            passed: 1,
+            errors: 1,
+            synthetic_test_rows: positions,
+        };
+        expect(syntheticTestRows(result)).toEqual(positions);
+        for (const incorrect of [
+            [0, 4],
+            [1, 5],
+            [1, 1],
+            [1],
+            [1, 2],
+            [4, 1],
+            [1, 3.5],
+        ]) {
+            expect(
+                syntheticTestRows({
+                    ...result,
+                    synthetic_test_rows: { ...positions, incorrect },
+                }),
+            ).toBeUndefined();
+        }
+        expect(syntheticTestRows({ ...result, errors: 0 })).toBeUndefined();
+    });
+
     it("test_rendering_escapes_names_and_does_not_claim_streaming_metrics_or_rlhf", () => {
         const r = record();
         const stages = managedStages(r);

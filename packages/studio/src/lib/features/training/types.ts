@@ -153,6 +153,7 @@ export interface ManagedEvaluationResult {
     metric?: string;
     errors?: number;
     failure_counts?: Record<string, number>;
+    synthetic_test_rows?: { incorrect: number[]; errors: number[] };
     batches?: number;
     batch_size?: number;
     evaluation_elapsed_ms?: number;
