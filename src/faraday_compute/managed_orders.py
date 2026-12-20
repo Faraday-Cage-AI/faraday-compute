@@ -3,8 +3,52 @@
 from dataclasses import dataclass
 
 from .evaluator import load_cases
+from .inference_models import InferenceError
+from .local_lora.orders import HEADER
 from .order_practice import order_decision
 from .store import Conflict
+
+
+@dataclass(frozen=True)
+class ShipmentReview:
+    """Request-local serving policy derived from an accepted evaluation receipt."""
+
+    orders_only: bool
+
+    def expected(self, request):
+        messages = request.messages
+        if not self.orders_only and not any(
+            HEADER.rstrip() in (message.content or "") for message in messages
+        ):
+            return None
+        if len(messages) == 1 and messages[0].role == "user" and not request.tools:
+            decision = order_decision(messages[0].content)
+            if decision is not None:
+                return decision
+        raise InferenceError(
+            422,
+            "Send a single complete order with the reviewed release instruction.",
+            code="order_input",
+        )
+
+
+def withhold_order(expected, response):
+    """Never substitute a rule's label for a model prediction."""
+    return expected is not None and (
+        response.finish_reason != "stop"
+        or bool(response.tool_calls)
+        or not isinstance(response.text, str)
+        or response.text.strip() != expected
+    )
+
+
+def order_review_error(identifier):
+    return InferenceError(
+        409,
+        "Order decision withheld. Review the order before release. No retry was made.",
+        identifier,
+        code="order_review",
+    )
 
 
 @dataclass
@@ -54,19 +98,29 @@ class ShipmentCheck:
         if not isinstance(orders, dict) or self.minimum is None:
             return False
         passed = report.get("passed")
+        count = len(self.decisions)
+        missed = orders.get("missed_ship")
         return (
             type(passed) is int
             and 0 <= passed <= self.total
+            and 0 < count <= self.total
             and report.get("gate_passed") is True
             and report.get("dataset_sha256") == self.digest
+            and type(report.get("total")) is int
             and report.get("total") == self.total
             and report.get("metric") == "exact_match"
+            and type(report.get("errors")) is int
             and report.get("errors") == 0
             and passed / self.total >= self.minimum
-            and type(orders.get("missed_ship")) is int
-            and 0 <= orders["missed_ship"] <= self.total - passed
-            and orders.get("checked") == orders.get("total") == len(self.decisions)
-            and orders.get("invalid") == orders.get("false_release") == 0
+            and all(
+                type(orders.get(key)) is int
+                for key in ("total", "checked", "invalid", "false_release", "missed_ship")
+            )
+            and 0 <= missed <= min(self.total - passed, count)
+            and count - missed <= passed
+            and (count - missed) / count >= self.minimum
+            and orders["checked"] == orders["total"] == count
+            and orders["invalid"] == orders["false_release"] == 0
         )
 
 
@@ -80,9 +134,14 @@ def shipment_check(runs, source, request, *, expand=False, held_out=None):
     for case in cases:
         expected = order_decision(case["input"])
         if expected is None:
+            # The synthetic narrative exercise also uses HEADER, without a worksheet.
+            if case["input"].lstrip().startswith(HEADER.rstrip()) and "|" in case["input"]:
+                raise Conflict("A raw order worksheet is incomplete or ambiguous")
             continue
         if expected != case["expected"].strip():
             raise Conflict("A raw order answer conflicts with its printed shipment rule")
+        if case["id"] in decisions:
+            raise Conflict("Use distinct raw order case IDs")
         decisions[case["id"]] = expected
     if not decisions:
         return None

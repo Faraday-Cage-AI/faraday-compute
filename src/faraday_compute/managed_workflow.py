@@ -45,7 +45,12 @@ def review_split(runs, source, config, *, expand=False):
     if config["recipe"]["method"] == "reward":
         return None, None
     held_out = runs.files.held_out({"source": source, "request": config})
-    return held_out[1], shipment_check(runs, source, config, expand=expand, held_out=held_out)
+    check = shipment_check(runs, source, config, expand=expand, held_out=held_out)
+    if config["recipe"].get("order_balance"):
+        from .managed_balance import review_balance
+
+        review_balance(runs, source, config, check, held_out)
+    return held_out[1], check
 
 
 def workflow(

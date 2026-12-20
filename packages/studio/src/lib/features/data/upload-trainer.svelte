@@ -100,6 +100,7 @@
             instance_type?: string;
             recipe: LoRASettings & {
                 method: string;
+                order_balance?: "v1";
                 max_steps: number;
                 max_length?: number;
             };
@@ -186,6 +187,7 @@
     let offset = $state(0);
     let dataset = $state<DataArtifact | null>(null);
     let quote = $state<Quote | null>(null);
+    let balanceDataset = $state("");
     let quick = $state(false);
     let loraEdits = $state<LoRASettings>({});
     function editLoRA(values: LoRASettings) {
@@ -297,6 +299,7 @@
         ...(mapping.group === independent ? [] : [mapping.group]),
     ]);
     function resetFields() {
+        balanceDataset = "";
         mask = false;
         showInput = false;
         editing = null;
@@ -855,7 +858,12 @@
             busy = false;
         }
     }
-    async function prepare() {
+    function prepare() {
+        return reviewTraining(
+            balanceDataset === dataset?.id && method === "sft",
+        );
+    }
+    async function reviewTraining(balance: boolean) {
         if (
             settingsIssue ||
             !dataset ||
@@ -902,6 +910,7 @@
                         ? { serving_requests: requests }
                         : {}),
                     ...(useQuick ? { short_answers: true, max_steps: 64 } : {}),
+                    ...(balance ? { order_balance: true } : {}),
                 },
             );
             if (epoch !== studio.epoch) return;
@@ -913,6 +922,8 @@
                 req.source.id !== dataset.id ||
                 req.source.kind !== "datasets" ||
                 req.model !== model ||
+                req.recipe.order_balance !== (balance ? "v1" : undefined) ||
+                (balance && !result.raw_order_review) ||
                 (fullTest &&
                     req.evaluation.max_samples !== dataset.counts?.test) ||
                 timeLimit !== stageLimit ||
@@ -938,6 +949,7 @@
             )
                 throw new Error("Settings changed. Review this run again.");
             trainingProfile(catalog, result);
+            balanceDataset = balance ? req.source.id : "";
             quote = result;
         } catch (err) {
             problem = message(err);
@@ -2151,9 +2163,35 @@
                                     (
                                         quote.raw_order_review.min_score * 100
                                     ).toFixed(2),
-                                )}% overall, no unsafe shipments and only ship
-                                or hold answers.
+                                )}% overall and on orders, no unsafe shipments
+                                and only ship or hold answers.
                             </p>
+                            {#if method === "sft" && catalog?.short_answers}
+                                {#if quote.request.recipe.order_balance === "v1"}
+                                    <p class="mt-2">
+                                        Training and inference include stock
+                                        minus reserved units and the order
+                                        quantity.
+                                    </p>
+                                    <Button
+                                        variant="outline"
+                                        size="sm"
+                                        disabled={busy}
+                                        onclick={() => reviewTraining(false)}
+                                    >
+                                        Use original inputs
+                                    </Button>
+                                {:else}
+                                    <Button
+                                        variant="outline"
+                                        size="sm"
+                                        disabled={busy}
+                                        onclick={() => reviewTraining(true)}
+                                    >
+                                        Include stock balance
+                                    </Button>
+                                {/if}
+                            {/if}
                             {#if quote.request.serving_requests === 0}
                                 <p>After evaluation the GPU shuts down.</p>
                             {/if}

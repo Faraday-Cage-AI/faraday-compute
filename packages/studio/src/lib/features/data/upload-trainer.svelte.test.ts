@@ -176,6 +176,7 @@ function show(
                 instance_type,
                 method,
                 short_answers,
+                order_balance,
                 full_test_split,
                 stage_limit_seconds = 900,
                 batch_size = 1,
@@ -225,6 +226,7 @@ function show(
                     source: { kind: "datasets", id: activeDataset.id },
                     recipe: {
                         method: resolved,
+                        ...(order_balance ? { order_balance: "v1" } : {}),
                         max_steps: max_steps ?? (short_answers ? 64 : 210),
                         batch_size: wrongRecipe ? 1 : batch_size,
                         lora_rank,
@@ -270,6 +272,33 @@ const pick = () =>
     page
         .getByLabelText(/CSV, TSV/)
         .upload(new File([practiceOrders()], "private-account.csv"));
+
+it("reviews stock balance separately before submitting the selected order recipe", async () => {
+    const { h, detail } = show(false, true, false, false, 0.95);
+    await pick();
+    await page.getByLabelText("Reviewer").fill("Reviewer");
+    await page.getByLabelText("Approval reference").fill("Approved policy");
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    await button("Include stock balance").click();
+    await expect.element(button("Use original inputs")).toBeVisible();
+    await page
+        .getByRole("combobox", { name: "GPU", exact: true })
+        .selectOptions("ml.g5.xlarge");
+    await button("Review run").click();
+    await expect.element(button("Use original inputs")).toBeVisible();
+    const calls = writesOf(h.calls);
+    expect(JSON.parse(String(calls.at(-1)?.options.body)).order_balance).toBe(
+        true,
+    );
+    expect(calls.some((c) => c.path === "/v1/managed-runs")).toBe(false);
+    await button("Start training on AWS").click();
+    await vi.waitFor(() => expect(detail).toHaveBeenCalledOnce());
+    expect(
+        JSON.parse(String(writesOf(h.calls).at(-1)?.options.body)).recipe
+            .order_balance,
+    ).toBe("v1");
+});
 
 it("projects only approved examples and asks separately before paying for AWS", async () => {
     const { h, detail, close } = show();

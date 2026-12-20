@@ -106,6 +106,11 @@ class ManagedRuns:
             raise InferenceError(422, "Batch exceeds the current worker limit")
         if getattr(backend, "uses_iam", False) and not backend.guard_current(identifier):
             raise InferenceError(503, "Checking automatic shutdown. Retry shortly.")
+        report = run["result"].get("evaluation") or {}
+        if "raw_orders" in report:
+            from .managed_orders import ShipmentReview
+
+            return ShipmentReview(orders_only=report["raw_orders"]["total"] == report["total"])
 
     def source(self, request, db=None):
         source = self.drafts._source(
@@ -438,6 +443,8 @@ class ManagedRuns:
                 metric = defaults.metric
             if "serving_requests" not in options.model_fields_set:
                 requests = defaults.serving_requests
+        if options.order_balance:
+            metric = "exact_match"
         if options.short_answers:
             if not aws or aws.enable_thinking is not False:
                 raise Conflict("Short answers require an AWS workspace with thinking disabled")
@@ -469,6 +476,7 @@ class ManagedRuns:
                 "reward_model": options.reward_model,
                 "recipe": {
                     "method": options.method,
+                    **({"order_balance": "v1"} if options.order_balance else {}),
                     **({"max_length": 512} if options.short_answers else {}),
                     **(
                         {
@@ -529,6 +537,8 @@ class ManagedRuns:
         else:
             method = "sft"
             reason = "approved_answers"
+        if options.order_balance and (method != "sft" or data["spec"]["metric"] != "exact_match"):
+            raise Conflict("Choose supervised training and exact match for order balance")
         names = self._models_for(method)
         if not names:
             raise Conflict("No enabled model supports this training method")

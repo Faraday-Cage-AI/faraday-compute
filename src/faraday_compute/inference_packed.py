@@ -12,6 +12,7 @@ from .aws_inference import AwsCompleter, AwsFailure
 from .inference_capacity import MAX_BATCH_SIZE
 from .inference_models import ChatMessage, ChatRequest, InferenceEndpoint, InferenceError
 from .inference_recovery import RunnerActive
+from .managed_orders import order_review_error, withhold_order
 from .portability import CompletionSettings
 
 
@@ -113,7 +114,7 @@ def dispatch_conversations(
         except OSError:
             raise InferenceError(503, "Request tracking is unavailable") from None
         try:
-            service._reserve_group(
+            decisions = service._reserve_group(
                 endpoint,
                 list(zip(ids, rows, strict=True)),
                 first.max_tokens,
@@ -174,13 +175,30 @@ def dispatch_conversations(
             ) from None
         # Publish the whole group and its budget receipts in one transaction.
         # Do not hold a database lock during the network call or GPU generation.
+        blocked = [
+            withhold_order(expected, reply)
+            for expected, reply in zip(decisions, replies, strict=True)
+        ]
+        # Explicit batches are atomic. Separately queued callers get independent outcomes.
+        reject_batch = group is None and any(blocked)
+        items = []
         with service.store.connection() as db:
             inference_daily.begin_write(db)
-            return {
-                "id": ids[0],
-                "model": first.model,
-                "items": [
-                    service._finish(endpoint, identifier, reply, trace, started, transaction=db)
-                    for identifier, reply, trace in zip(ids, replies, traces, strict=True)
-                ],
-            }
+            for identifier, reply, trace, blocked_row in zip(
+                ids, replies, traces, blocked, strict=True
+            ):
+                item = service._finish(
+                    endpoint,
+                    identifier,
+                    reply,
+                    trace,
+                    started,
+                    transaction=db,
+                    withheld=reject_batch or blocked_row,
+                )
+                if item is None and group is not None:
+                    item = {"id": identifier, "review": order_review_error(identifier)}
+                items.append(item)
+        if reject_batch:
+            raise order_review_error(ids[blocked.index(True)])
+        return {"id": ids[0], "model": first.model, "items": items}
