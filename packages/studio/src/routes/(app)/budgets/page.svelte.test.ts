@@ -49,6 +49,109 @@ function show(role: "admin" | "viewer" | "operator", initial: Summary) {
     return h;
 }
 
+const orders = {
+    project: "inventory-review",
+    recorded_usd: "1.000000",
+    held_usd: "2.000000",
+    active_compute_held_usd: "0.500000",
+    finished_compute_held_usd: "1.500000",
+    usage: empty.usage,
+    archive_bytes: 1073741824,
+};
+it("starts an exact project limit from uncapped activity and previews the tighter balance", async () => {
+    await page.viewport(360, 850);
+    const h = show("admin", {
+        ...empty,
+        archive_bytes: orders.archive_bytes,
+        project_usage: [orders],
+        finished_compute_held_usd: "1.500000",
+    });
+    await expect
+        .element(page.getByText(/Finished jobs still hold/))
+        .toBeVisible();
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(360);
+    await button("Set limit for inventory-review").click();
+    const box = page.getByRole("dialog");
+    await expect
+        .element(box.getByLabelText("Project name 1"))
+        .toHaveValue(orders.project);
+    await box.getByLabelText("Monthly limit (USD)").fill("10");
+    await box.getByLabelText("Monthly storage reserve (USD)").fill("4");
+    await box.getByLabelText("Project limit in USD 1").fill("5");
+    await expect
+        .element(
+            box.getByText(
+                /\$3.00 committed · \$2.00 available to inventory-review/,
+            ),
+        )
+        .toBeVisible();
+    await box.getByLabelText("Archive rate (USD per GiB-month)").fill("0.25");
+    await expect
+        .element(box.getByText(/\$3.25 committed · \$1.75 available/))
+        .toBeVisible();
+    await box.getByLabelText("Project limit in USD 1").fill("9");
+    await expect
+        .element(
+            box.getByText(
+                /\$2.75 available to inventory-review.*workspace limit/,
+            ),
+        )
+        .toBeVisible();
+    await box.getByLabelText("Project limit in USD 1").fill("3.25");
+    await expect
+        .element(box.getByText("Paid work blocked for inventory-review."))
+        .toBeVisible();
+    await button("Cancel").click();
+    await button("Set monthly budget").click();
+    await expect
+        .element(box.getByLabelText("Project name 1"))
+        .not.toBeInTheDocument();
+    expect(h.calls.every((c) => c.options.method !== "POST")).toBe(true);
+});
+it("recomputes project commitments for the selected reset period and blocks incomplete previews", async () => {
+    const h = show("admin", { ...empty, project_usage: [orders] });
+    await button("Set limit for inventory-review").click();
+    const box = page.getByRole("dialog");
+    await box.getByLabelText("Monthly limit (USD)").fill("10");
+    await box.getByLabelText("Project limit in USD 1").fill("4");
+    h.route = async () =>
+        response(200, {
+            ...empty,
+            reset_day: 15,
+            recorded_usd: "1.50",
+            project_usage: [{ ...orders, recorded_usd: "1.50" }],
+        });
+    await box.getByLabelText("Reset day (UTC)").fill("15");
+    await expect
+        .element(box.getByText(/\$3.50 committed · \$0.50 available/))
+        .toBeVisible();
+    expect(h.calls.at(-1)?.path).toBe(
+        "/v1/workspace-budget/preview?reset_day=15&include_projects=true",
+    );
+    h.route = async () => response(200, { ...empty, reset_day: 20 });
+    await box.getByLabelText("Reset day (UTC)").fill("20");
+    await expect.element(box.getByRole("alert")).toBeVisible();
+    await expect.element(button("Save budget")).toBeDisabled();
+});
+it("searches beyond the first page of projects and limits the display to authorized admins", async () => {
+    const project_usage = Array.from({ length: 12 }, (_, i) => ({
+        ...orders,
+        project: "demo-" + i,
+    }));
+    const h = show("admin", { ...empty, project_usage });
+    await expect
+        .element(button("Set limit for demo-11"))
+        .not.toBeInTheDocument();
+    await page.getByLabelText("Find a project").fill("DEMO-11");
+    await expect.element(button("Set limit for demo-11")).toBeVisible();
+    h.studio.workspace!.workspace_role = "operator";
+    await expect
+        .element(page.getByText("Project spending"))
+        .not.toBeInTheDocument();
+    await expect
+        .element(button("Set limit for demo-11"))
+        .not.toBeInTheDocument();
+});
 it("applies a cap with a storage reserve and a project limit once", async () => {
     const h = show("admin", empty);
     await button("Set monthly budget").click();

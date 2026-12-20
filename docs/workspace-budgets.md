@@ -49,6 +49,28 @@ active jobs. Stopping a job still requires the normal stop action.
 Provider invoices may include usage outside Faraday or charges above the
 original holds. Use provider controls for account-wide spend.
 
+## See where the money is committed
+
+Admins can open **Budgets → Project spending** before setting a limit. Expand
+a project to see recorded costs and holds for training, GPU serving, saved
+model evaluations and inference requests. Finished jobs can still have holds.
+They remain reserved until the operator reconciles the provider charges.
+The active and finished amounts divide the compute holds already shown.
+Request holds stay in the inference row.
+
+Select **Set limit** beside a project to fill in its exact ID. For a new project,
+use **Add project** in either budget editor. The preview includes existing holds,
+charges in the selected period and the proposed archive rate. The smaller of
+the project and workspace balances determines monthly headroom. A fixed storage
+reserve applies once at the workspace level. Project limits share the available
+balance, so two projects can compete for the same funds. Saving does not
+reserve those funds for a project. Provider and endpoint allowances still apply.
+
+For example, a $10 workspace cap with $2 set aside for storage, $4 in finished
+compute holds and a $0.10 inference hold leaves $3.90. A $5 cap on the inference
+project would allow $3.90 more across both monthly limits. Setting its cap to
+$0.10 instead blocks new paid requests for that project.
+
 ## Reserve space for model archives
 
 In **Budgets → Edit budget**, enter the **Archive rate** in USD per GiB-month.
@@ -111,6 +133,15 @@ an existing rate, include it or send explicit `null` to turn it off. Read
 for the portion held at its ceiling and `archive_reserve_usd` for the additional
 reserve. If the service cannot reconstruct an old hold, it blocks automatic
 pricing until the operator checks the managed journal.
+
+Admin reads and successful changes also include `project_usage`, ordered by
+committed amount, with project ID as the tie breaker. Each item covers one
+project with activity, a configured limit or an archive. `projects` still lists
+only configured limits. The `active_compute_held_usd` and
+`finished_compute_held_usd` fields exclude request holds. Add
+`&include_projects=true` to the reset-day preview to get the same breakdown
+for that period. These reports use the same ledger snapshot as the total.
+An unavailable archive inventory omits project byte counts.
 
 A stale edit returns HTTP 409. Reload the current
 revision and review the intervening changes before trying again. Application

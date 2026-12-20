@@ -109,13 +109,15 @@ def _entries(db, start):
     """
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "managed_compute_holds" in tables:
-        yield from db.execute(
+        from .managed_store import TERMINAL
+
+        rows = db.execute(
             """
             SELECT json_extract(p.body, '$.project') AS project,
                    CASE WHEN h.stage='serving' AND
                        json_extract(r.body, '$.serving_from.evaluation_only') IS NOT NULL
                        THEN 'evaluation' ELSE h.stage END AS kind,
-                   h.held_micro, h.charge_micro
+                   h.held_micro, h.charge_micro, r.phase
             FROM managed_compute_holds h
             LEFT JOIN managed_runs r ON r.id=h.run_id
             LEFT JOIN managed_profiles p ON p.name=r.profile AND p.tenant=r.tenant
@@ -126,8 +128,11 @@ def _entries(db, start):
         """,
             (start.isoformat(),),
         )
+        for project, kind, held, charged, phase in rows:
+            yield project, kind, held, charged, phase in TERMINAL
     if "inference_budget_reservations" in tables:
-        yield from _inference_entries(db, start)
+        for project, kind, held, charged in _inference_entries(db, start):
+            yield project, kind, held, charged, False
 
 
 def _inference_entries(db, start):
@@ -192,7 +197,35 @@ def _amounts(held, charged, limit=None, reserve=0):
     return result
 
 
-def snapshot(db, *, history=False, at=None, preview_day=None, include_archives=False):
+def _project_usage(by_project, activity, finished, sizes, rate):
+    """Include uncapped projects, even those with only retained archives."""
+
+    def committed(project):
+        return sum(by_project[project]) + archive_budget.price(sizes.get(project, 0), rate)
+
+    names = by_project.keys() | sizes.keys()
+    rows = []
+    for project in sorted(names, key=lambda name: (-committed(name), name)):
+        size = sizes.get(project, 0)
+        amounts = activity[project]
+        compute = sum(v[0] for k, v in amounts.items() if k != "inference")
+        rows.append(
+            {
+                "project": project,
+                **_amounts(*by_project[project]),
+                "usage": {k: _amounts(*v) for k, v in amounts.items()},
+                "active_compute_held_usd": dollars(compute - finished[project]),
+                "finished_compute_held_usd": dollars(finished[project]),
+                "archive_bytes": size,
+                "archive_reserve_usd": dollars(archive_budget.price(size, rate)),
+            }
+        )
+    return rows
+
+
+def snapshot(
+    db, *, history=False, at=None, preview_day=None, include_archives=False, include_projects=False
+):
     at = at or utc_now().date()
     row = _latest(db)
     policy = Policy.model_validate_json(row["policy"]) if row else None
@@ -200,14 +233,23 @@ def snapshot(db, *, history=False, at=None, preview_day=None, include_archives=F
     start, end = _edit_period(row, day, at)
     by_project = defaultdict(lambda: [0, 0])
     by_kind = defaultdict(lambda: [0, 0])
+    # Extra detail is for workspace admins. Keep it off the admission and notice paths.
+    activity = defaultdict(lambda: defaultdict(lambda: [0, 0]))
+    finished = defaultdict(int)
     held = charged = 0
     # Combine budget and compute subtotals in integer microdollars.
-    for project, kind, hold, charge in _entries(db, start):
+    for project, kind, hold, charge, terminal in _entries(db, start):
         if not project or hold < 0 or (charge is not None and (charge < 0 or hold)):
             raise Conflict("Incomplete workspace budget accounting. Ask the operator to review.")
         for pair in (by_project[project], by_kind[kind]):
             pair[0] += hold
             pair[1] += charge or 0
+        if include_projects:
+            amounts = activity[project][kind]
+            amounts[0] += hold
+            amounts[1] += charge or 0
+            if terminal:
+                finished[project] += hold
         held += hold
         charged += charge or 0
     fixed = micro(policy.storage_reserve_usd) if policy else 0
@@ -255,6 +297,14 @@ def snapshot(db, *, history=False, at=None, preview_day=None, include_archives=F
         "usage": {k: _amounts(*v) for k, v in by_kind.items()},
         "projects": [project_summary(p) for p in (policy.projects if policy else ())],
     }
+    if include_projects:
+        result["project_usage"] = _project_usage(by_project, activity, finished, per_project, rate)
+        pending = sum(finished.values())
+        result["finished_compute_held_usd"] = dollars(pending)
+        result["active_compute_held_usd"] = dollars(held - pending - by_kind["inference"][0])
+        if archive.get("archive_accounting_unavailable"):
+            for item in result["project_usage"]:
+                del item["archive_bytes"], item["archive_reserve_usd"]
     if history:
         result["history"] = [
             {
@@ -340,20 +390,28 @@ def require_funds(db, required: dict[str, int], *, archive_bytes=0):
             raise BudgetExceeded("project", _available(project), amount)
 
 
-def read(store, *, history=False):
+def read(store, *, history=False, include_projects=False):
     with store.connection() as db:
         db.execute("BEGIN")
-        return snapshot(db, history=history, include_archives=True)
+        return snapshot(
+            db, history=history, include_archives=True, include_projects=include_projects
+        )
 
 
-def preview(store, reset_day):
+def preview(store, reset_day, *, include_projects=False):
     """Amounts already committed in the proposed period, without writing a policy."""
     with store.connection() as db:
         db.execute("BEGIN")
-        info = snapshot(db, preview_day=reset_day, include_archives=True)
+        info = snapshot(
+            db, preview_day=reset_day, include_archives=True, include_projects=include_projects
+        )
     keys = ("revision", "reset_day", "period_start", "next_reset", "held_usd", "recorded_usd")
     if info.get("archive_bytes"):
         keys += ("archive_bytes",)
+    if include_projects:
+        keys += ("project_usage",)
+        if info.get("archive_accounting_unavailable"):
+            keys += ("archive_accounting_unavailable",)
     return {key: info[key] for key in keys}
 
 
@@ -379,4 +437,4 @@ def save(store, change: Change, actor: str):
             "VALUES(?,?,?,?,?)",
             (stamp.isoformat(), actor, start.isoformat(), change.reset_day, json.dumps(policy)),
         )
-        return snapshot(db, history=True, at=at, include_archives=True)
+        return snapshot(db, history=True, at=at, include_archives=True, include_projects=True)

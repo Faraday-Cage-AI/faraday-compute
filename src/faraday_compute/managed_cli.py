@@ -35,7 +35,7 @@ def monthly_budget(
     store = Store(settings.data_dir)
     ManagedStore(store, settings.tenant)
     if set_from is None:
-        output(workspace_budget.read(store, history=True))
+        output(workspace_budget.read(store, history=True, include_projects=True))
     else:
         change = workspace_budget.Change.model_validate_json(set_from.read_bytes())
         output(workspace_budget.save(store, change, "local-operator"))
