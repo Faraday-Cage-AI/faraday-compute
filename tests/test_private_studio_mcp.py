@@ -43,6 +43,19 @@ def client(settings):
     )
 
 
+def test_private_session_has_no_workspace_budget_access(linked):
+    settings, workers = linked
+
+    async def exercise():
+        async with client(settings) as session:
+            await refused(session, "next_step", goal="budgets")
+            await refused(session, "list_budgets")
+
+    with operator(settings):
+        asyncio.run(exercise())
+    assert not workers
+
+
 def test_two_clients_share_ui_state_and_isolate_approvals(linked):
     settings, workers = linked
     address = settings.data_dir / private.SOCKET_NAME

@@ -25,6 +25,11 @@ TASKS = {
         "Find compatible endpoints and plan a comparison on the same development cases.",
     ),
     "infer": ("Try inference", "Check readiness and quote a synthetic request before sending it."),
+    "budgets": (
+        "Review budgets",
+        "Show the monthly cap, available balance, recorded spend, holds and next reset. "
+        "Keep shared allowances separate and link to Budgets in this workspace.",
+    ),
     "monitor": (
         "Check recent replies",
         "Find recurring problems, missed errors and false alarms. Preview a check without saving.",

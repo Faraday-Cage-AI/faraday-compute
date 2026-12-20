@@ -430,6 +430,11 @@ def test_mcp_project_usage_is_independently_paged_and_private(setup, settings):
         async with stdio(api, settings, max_hold="1.00") as client:
             first = await tool(client, "list_budgets", limit=1)
             assert first["next_offset"] is None
+            assert first["workspace"]["reset_day"] == 1
+            assert first["workspace"]["usage"]["inference"] == {
+                "held_usd": "0.100000",
+                "recorded_usd": "0.000000",
+            }
             projects = first["workspace"]["project_usage"]
             assert projects["next_offset"] == 1
             assert projects["items"][0]["project"] == "pilot"

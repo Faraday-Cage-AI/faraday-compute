@@ -304,7 +304,7 @@ New workspaces start without managed compute or registered endpoints.
 Open the prompts menu in a client that supports MCP prompts. Choose
 `faraday-auto` to resume work or `faraday-sample` to try synthetic stock
 decisions. The other tasks are `faraday-train`, `faraday-runs`, `faraday-infer`,
-`faraday-compare`, `faraday-monitor` and `faraday-performance`. All eight open without arguments
+`faraday-compare`, `faraday-monitor`, `faraday-performance` and `faraday-budgets`. All open without arguments
 or network requests to the operator. Submitting one asks the client to follow
 the read-only steps for the configured workspace.
 
@@ -539,6 +539,15 @@ request. Use `training_catalog`, `list_budgets` and `list_endpoints` to find out
 what the workspace can actually run. The `workspace` field in `list_budgets`
 shows the [monthly balance and project limits](workspace-budgets.md) separately
 from the endpoint allowances. Revision zero means no monthly limit is configured.
+Use `faraday-budgets` or call `next_step` with `goal="budgets"` to review
+commitments. The returned `studio_path` opens Budgets in the connected
+workspace. Sign in there as an admin to edit a limit. The MCP task is read-only.
+The `workspace.usage` breakdown shows amounts held and recorded for each
+activity. These are already included in the workspace totals. `reset_day`
+is the configured day of the month. `next_reset` is the actual date in UTC.
+When one enabled endpoint is blocked by a monthly cap, the inference guide
+identifies the project or workspace constraint and opens the same budget view.
+
 For admins, `workspace.project_usage` lists per-project commitments, including
 uncapped projects. Its `items` and `next_offset` use the same `limit` and
 `offset` arguments as the top-level page. Follow the nested cursor to read

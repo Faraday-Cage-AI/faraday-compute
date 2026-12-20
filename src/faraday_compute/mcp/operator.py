@@ -107,6 +107,11 @@ class Operator:
                 "and optional FARADAY_MCP_MAX_HOLD_USD."
             ) from None
 
+    @property
+    def budget_path(self):
+        # The validated workspace is the only routing information Studio needs.
+        return f"/studio/budgets?workspace={self.workspace}"
+
     def contains_token(self, encoded):
         return any(encode(op._credential)[1:-1] in encoded for op in self.targets.values())
 

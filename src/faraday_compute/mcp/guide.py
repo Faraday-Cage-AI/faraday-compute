@@ -15,7 +15,7 @@ from .operator import OperatorConflict, Page, Problem
 
 class Guide(Contract):
     goal: Literal[
-        "auto", "sample", "train", "runs", "infer", "compare", "performance", "monitor"
+        "auto", "sample", "train", "runs", "infer", "compare", "performance", "monitor", "budgets"
     ] = Field(
         default="auto",
         description="Auto resumes active work first. Sample needs no data or compute.",
@@ -66,7 +66,7 @@ async def predict(op):
         return (
             "Check monthly usage",
             "Ask a workspace admin to verify usage in Budgets before requesting a quote.",
-            "inference",
+            "budgets",
             [("list_endpoints", {})],
         )
     if only.get("requests_remaining") == 0:
@@ -75,6 +75,19 @@ async def predict(op):
             "This endpoint has no request slots left. Review its limits in Studio.",
             "inference",
             [("list_endpoints", {})],
+        )
+    scope = only.get("funding_limit")
+    if (
+        only.get("funded_requests") == 0
+        and scope in {"workspace", "project"}
+        and only["budget"].get("enabled") is not False
+    ):
+        return (
+            f"Review the monthly {scope} budget",
+            f"The {scope} balance cannot cover one request hold. "
+            "Ask a workspace admin to review existing commitments and the next reset.",
+            "budgets",
+            [("list_budgets", {})],
         )
     if only.get("funded_requests") == 0 or only["budget"].get("enabled") is False:
         return (
@@ -291,6 +304,14 @@ def inspect_run(identifier):
 async def plan(op, goal):
     if goal == "sample":
         return sample()
+    if goal == "budgets":
+        return (
+            "Check the monthly budget",
+            "Show the cap, recorded spend, holds, storage reserve, balance and next reset. "
+            "Report project and shared limits separately. Only an admin can edit the monthly cap.",
+            "budgets",
+            [("list_budgets", {})],
+        )
     if goal == "infer":
         return await predict(op)
     if goal == "monitor":
@@ -369,6 +390,8 @@ async def next_step(op, args):
         raise Problem("Workspace mismatch. Check FARADAY_WORKSPACE and reconnect.")
     if args.expected_tenant is not None and args.expected_tenant != op.tenant:
         raise Problem("Tenant mismatch. Check the Studio instance and compute target.")
+    if args.goal == "budgets" and (args.dataset_id or op.private_studio):
+        raise Problem("Use the workspace MCP server without a dataset ID to review budgets.")
     if args.dataset_id or op.private_studio:
         if args.goal in {"monitor", "performance"}:
             raise Problem("Choose compare or infer for a saved Private Studio model.")
@@ -388,7 +411,7 @@ async def next_step(op, args):
     return {
         "title": title,
         "detail": detail,
-        "studio_path": f"/studio/{page}",
+        "studio_path": op.budget_path if page == "budgets" else f"/studio/{page}",
         "calls": [
             {"tool": name, "arguments": {**inputs, "compute_target": op.target}}
             for name, inputs in calls
