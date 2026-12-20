@@ -685,3 +685,25 @@ an independently authorized restore. Keep the returned checkpoint handle
 inside the trusted worker integration. The worker must still verify its runtime,
 staged bytes and training binding. Verification alone reserves no funds and
 leaves the job unchanged.
+
+### Include stock balance for supervised order models
+
+On the upload review in Studio, choose **Include stock balance** to get
+a new quote. Review the revised settings before starting. Use
+`order_balance: true` with the MCP training quote or the compact
+`POST /v1/managed-runs/prepare` request. Verify that the expanded
+`request.recipe.order_balance` is `"v1"`. Submit the reviewed request
+unchanged. Omit this option for ordinary text or mixed datasets.
+
+The operator requires SageMaker with thinking disabled and an exact-match
+test of release worksheets. Before reserving compute, it checks training
+labels against the printed policy, rejects duplicate orders even when the
+fields move, and checks that every test grade occurs in training. Only the
+training file goes to the trainer. The signed balance (stock minus reserved
+units minus order quantity) is computed from each input. The receipt binds
+that format to the checkpoint. The model predicts the label.
+
+This mode requires training and serving images that understand the v1
+recipe. A checkpoint can be evaluated again with its original recipe.
+Raw base-model rechecks are disabled for these checkpoints because they
+would use different inputs.

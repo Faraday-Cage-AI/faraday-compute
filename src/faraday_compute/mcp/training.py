@@ -272,6 +272,11 @@ async def prepare(op, options):
         or run.name != options["name"]
         or run.model != options.get("model", run.model)
         or options["method"] not in {"auto", run.recipe.method}
+        or (
+            not options.get("start_from")
+            and bool(run.recipe.order_balance) != bool(options.get("order_balance"))
+        )
+        or (options.get("order_balance") and run.recipe.order_balance != "v1")
         or request.get("instance_type") != pin
         or money(preview["compute_hold_usd"]) != run.max_training_usd + run.max_serving_usd
     ):
@@ -335,6 +340,7 @@ async def prepare(op, options):
 
 async def quote_training(op, args):
     """Preview a managed LoRA job and holds. Use dataset ID, or environment ID for *_env.
+    Set order_balance for SFT on release worksheets with reserved inventory.
     Set full_test_split for all held-out text cases on a new SFT, DPO or GRPO run.
     For a new SFT optimizer on the same dataset, set start_from to the saved run ID.
     This uses its merged weights and held-out cases with zero serving requests.
