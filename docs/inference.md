@@ -11,6 +11,22 @@ Studio's **Inference → Add endpoint** starts with Amazon Bedrock. Choose a pri
 when your own model is already reachable. An existing endpoint does not require a new GPU cluster.
 The backend retains the existing provider contracts for compatibility and evaluation baselines.
 
+## How many requests will fit?
+
+Studio uses the same count as the operator endpoint list and detail, alias targets and
+MCP `list_endpoints`. For an endpoint with a budget, `funded_requests` is the smaller of
+its remaining request slots and the number of whole holds the shared allowance,
+workspace and project can all cover. `funding_limit` identifies the tightest limit
+(`endpoint`, `shared`, `workspace` or `project`). When monthly usage cannot be verified,
+the count is zero and the limit reads `unavailable`. `requests_remaining` still counts
+endpoint slots. `monthly_available_usd` appears when a monthly limit is configured and readable.
+
+For example, a $0.10 hold and $0.19 left on a project allow one more request, even
+if the model has 100 slots left. Endpoints may share the same money. Don't add these
+counts together. A preview reserves nothing. Dispatch checks funding again along with
+access, credentials, concurrency and any application limits. The playground rechecks
+on return to the tab. **Refresh usage** also rechecks a blocked balance without clearing a draft.
+
 ## First request
 
 1. In Studio, choose Amazon Bedrock and IAM, enter the AWS account ID, approved region, model ID, revision and

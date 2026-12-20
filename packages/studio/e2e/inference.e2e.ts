@@ -226,3 +226,59 @@ test("an endpoint from the catalog streams one reply with its timing and usage",
     expect(posts[0].headers["idempotency-key"]).toMatch(/^[0-9a-f-]{36}$/);
     expect(posts[0].headers.authorization).toMatch(/^Bearer /);
 });
+
+test("a partial project hold blocks Send and a fresh balance restores the same draft", async ({
+    page,
+    baseURL,
+}) => {
+    const origin = new URL(baseURL ?? "").origin;
+    const model = {
+        ...endpoint,
+        funded_requests: 0,
+        funding_limit: "project",
+        monthly_available_usd: "0.099999",
+    };
+    await stubInference(page, origin, [model]);
+    let posts = 0;
+    await page.route(origin + "/v1/chat/completions", (route) => {
+        posts++;
+        return route.abort();
+    });
+    await openConnected(page, "/inference");
+    const card = page.getByRole("article", { name: "orders-v1", exact: true });
+    await expect(card.getByText("0 requests left")).toBeVisible();
+    await expect(card.getByText("Needs attention")).toBeVisible();
+    await page.getByRole("tab", { name: "Playground" }).click();
+    const message = page.getByRole("textbox", { name: "Message" });
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    await message.fill("Keep this draft");
+    await expect(send).toBeDisabled();
+    await expect(
+        page.getByText(
+            "Project budget has $0.099999 left this month. One request needs a $0.10 hold.",
+        ),
+    ).toBeVisible();
+    await message.press("Control+Enter");
+    await expect(page.getByText(/Project budget has/)).toHaveCount(1);
+    await expectNoSideScroll(page);
+    model.funded_requests = 1;
+    model.monthly_available_usd = "0.100000";
+    await page
+        .getByRole("button", { name: "Refresh usage", exact: true })
+        .click();
+    await expect(
+        page.getByText("1 request left", { exact: true }),
+    ).toBeVisible();
+    await expect(send).toBeEnabled();
+    await expect(message).toHaveValue("Keep this draft");
+    await expect(page.getByText(/Project budget has/)).toHaveCount(0);
+    model.funded_requests = 0;
+    model.monthly_available_usd = "0.000000";
+    await page.evaluate(() =>
+        document.dispatchEvent(new Event("visibilitychange")),
+    );
+    await expect(send).toBeDisabled();
+    await expect(page.getByText(/Project budget has .0.00 left/)).toBeVisible();
+    await expect(message).toHaveValue("Keep this draft");
+    expect(posts).toBe(0);
+});

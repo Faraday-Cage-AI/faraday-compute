@@ -14,6 +14,7 @@ from .config import Settings
 from .inference_aliases import InferenceAliases
 from .inference_budget import BudgetLedger, micro
 from .inference_credentials import InferenceCredentials
+from .inference_funding import FundingPreview
 from .inference_models import ChatRequest, InferenceEndpoint, InferenceError
 from .inference_recovery import InferenceRecovery, RunnerActive
 from .inference_setups import InferenceSetups
@@ -24,7 +25,7 @@ from .portability import CompletionSettings, HTTPCompleter
 from .portable_runtime import content_digest
 from .provider_config import personal_destination
 from .store import Conflict, now
-from .workspace_budget import BudgetExceeded, available, require_funds
+from .workspace_budget import BudgetExceeded, require_funds
 
 
 class InferenceService:
@@ -139,11 +140,7 @@ class InferenceService:
             if row is None:
                 raise KeyError(name)
             result = self._describe(db, row, usage=usage)
-            if usage and (budget := result["budget"]):
-                left = available(db, budget["config"]["project"])
-                if left is not None:
-                    result["monthly_available_usd"] = left
-            return result
+            return FundingPreview(db).describe(result) if usage else result
 
     def endpoints(self) -> list[dict]:
         with self.store.connection() as db:
@@ -151,7 +148,8 @@ class InferenceService:
             rows = db.execute(
                 "SELECT * FROM inference_endpoints ORDER BY rowid DESC LIMIT 200"
             ).fetchall()
-            return [self._describe(db, row) for row in rows]
+            funding = FundingPreview(db)
+            return [funding.describe(self._describe(db, row)) for row in rows]
 
     def aws_readiness(self, name: str) -> dict:
         return readiness(InferenceEndpoint.model_validate(self.endpoint(name)["config"]))

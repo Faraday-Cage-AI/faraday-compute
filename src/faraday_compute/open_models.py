@@ -114,7 +114,7 @@ def _state(item):
         return "request_limit"
     if item["credential_configured"] is False:
         return "credentials_missing"
-    if not (item.get("budget") or {}).get("can_dispatch"):
+    if item.get("funded_requests") == 0 or not (item.get("budget") or {}).get("can_dispatch"):
         return "budget_blocked"
     if item["pending"] >= item["config"]["limits"]["max_concurrency"]:
         return "busy"

@@ -46,6 +46,34 @@ function connected(): Harness {
 }
 
 describe("inference playground", () => {
+    it("never waits past a monthly limit or missing usage, even when concurrency can queue", async () => {
+        const h = connected();
+        const { studio } = h;
+        const blocked = endpoint(
+            "orders",
+            {},
+            {
+                budget: budget({ pending: 2, can_dispatch: false }),
+                funded_requests: 0,
+                funding_limit: "workspace",
+                monthly_available_usd: "0.099999",
+            },
+        );
+        studio.inference.stream = false;
+        studio.inference.model = "orders";
+        studio.inference.draft = "Approved draft";
+        studio.endpoints = [blocked];
+        expect(inferenceBlocked(studio, blocked)).toContain("Workspace budget");
+        await sendInference(studio);
+        expect(studio.inference.draft).toBe("Approved draft");
+        expect(chatCalls(h)).toHaveLength(0);
+        expect(
+            inferenceBlocked(studio, {
+                ...blocked,
+                funding_limit: "unavailable",
+            }),
+        ).toContain("verify monthly usage");
+    });
     it("test_partial_text_is_visible_and_stop_requires_review_before_a_new_attempt", async () => {
         const h = connected();
         const { studio } = h;

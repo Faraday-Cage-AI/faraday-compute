@@ -46,6 +46,7 @@
                 e.digest &&
                 e.budget?.digest &&
                 e.budget.can_dispatch &&
+                e.funded_requests !== 0 &&
                 (e.requests_remaining === undefined ||
                     e.requests_remaining > 0) &&
                 !e.alias &&

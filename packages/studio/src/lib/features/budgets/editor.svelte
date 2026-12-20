@@ -4,6 +4,7 @@
     import { Button } from "#lib/components/ui/button/index.js";
     import { budgetMoney } from "#lib/format/index.ts";
     import { archiveSize } from "#lib/features/models/storage.ts";
+    import { refreshInference } from "#lib/features/inference/state.ts";
     import { useStudio } from "#lib/state/context.ts";
     import {
         amountPattern,
@@ -130,6 +131,11 @@
                 return;
             if (updated.revision !== original.revision + 1) throw new Error();
             done(updated);
+            if (
+                studio.endpoints.length ||
+                studio.inferenceAliases?.items.length
+            )
+                refreshInference(studio).catch(() => {});
         } catch {
             error =
                 "Couldn’t confirm this change. Close and refresh Budgets to see the current limit before trying again.";

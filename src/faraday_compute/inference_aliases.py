@@ -9,6 +9,7 @@ from typing import Annotated
 
 from pydantic import Field, TypeAdapter
 
+from .inference_funding import FundingPreview
 from .inference_models import InferenceError
 from .learning_models import Contract, Name
 from .managed_models import Digest
@@ -225,9 +226,10 @@ class InferenceAliases:
             saved = self._save(db, record)
             return self._describe(db, saved)
 
-    def _describe(self, db, record):
+    def _describe(self, db, record, funding=None):
         try:
             target = self._target(db, record, require_available=True)
+            target = (funding or FundingPreview(db)).describe(target)
             blocker = None if record["enabled"] else "This model name is paused"
         except (Conflict, InferenceError, KeyError, OSError, ValueError):
             target, blocker = None, "Target unavailable; check its current access, lease and budget"
@@ -246,9 +248,10 @@ class InferenceAliases:
                 (after,),
             ).fetchall()
             items, errors = [], []
+            funding = FundingPreview(db)
             for row in rows[:200]:
                 try:
-                    items.append(self._describe(db, self._current(db, row["name"])))
+                    items.append(self._describe(db, self._current(db, row["name"]), funding))
                 except (Conflict, ValueError, KeyError, TypeError):
                     errors.append(
                         {"name": row["name"], "detail": "Model name could not be verified"}

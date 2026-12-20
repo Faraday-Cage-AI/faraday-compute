@@ -35,6 +35,7 @@
                 e.budget?.can_dispatch &&
                 e.budget.digest &&
                 e.credential_configured !== false &&
+                e.funded_requests !== 0 &&
                 (e.requests_remaining === undefined ||
                     e.requests_remaining > 0),
         ),

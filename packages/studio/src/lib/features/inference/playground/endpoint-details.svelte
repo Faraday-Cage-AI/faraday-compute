@@ -68,7 +68,7 @@
                     {endpoint.requests_remaining}
                 </strong>
                 <span>
-                    requests left
+                    endpoint slots left
                     {#if config.limits}
                         <small class="text-xs text-muted-foreground">
                             of {config.limits.max_requests} total

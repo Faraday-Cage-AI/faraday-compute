@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import TypeAdapter
 
 from .checkpoint_comparison import BaseCheck, Comparison, compare_base, compare_models
+from .inference_funding import FundingPreview
 from .learning_models import Contract, Digest, Name
 from .managed_serving import (
     active_session,
@@ -62,7 +63,7 @@ class ModelInventory:
     def __init__(self, runs):
         self.runs = runs
 
-    def serving(self, db, run, source_usable):
+    def serving(self, db, run, source_usable, funding=None):
         endpoint = run["result"].get("endpoint", {}).get("model")
         result = {
             "model": endpoint,
@@ -127,8 +128,18 @@ class ModelInventory:
                 return {**result, "state": "budget_unavailable"}
             if target["requests_remaining"] < 1:
                 return {**result, "state": "request_limit"}
+            target = (funding or FundingPreview(db)).describe(target)
+            result.update(
+                funded_requests=target["funded_requests"], funding_limit=target["funding_limit"]
+            )
+            if not target["funded_requests"]:
+                return {**result, "state": "budget_unavailable"}
             hold = budget["config"]["reserve_per_request_usd"]
             remaining = int(Decimal(budget["available_usd"]) // Decimal(hold))
+            if "monthly_available_usd" in target:
+                remaining = min(
+                    remaining, int(Decimal(target["monthly_available_usd"]) // Decimal(hold))
+                )
             result.update(
                 requests_remaining=target["requests_remaining"],
                 budget_requests_remaining=remaining,
@@ -168,7 +179,7 @@ class ModelInventory:
             storage["estimated_monthly_usd"] = format(Decimal(rate) * size / 2**30, "f")
         return storage
 
-    def describe(self, run, db):
+    def describe(self, run, db, funding=None):
         artifact = run["result"].get("artifact")
         if not artifact or run.get("serving_from", {}).get("evaluation_only") == "base":
             raise KeyError("No exported model is recorded for this run")
@@ -243,7 +254,7 @@ class ModelInventory:
             **({"storage": storage} if storage else {}),
             "evaluation": evaluation,
             "original_startup_ms": run["result"].get("endpoint_startup_ms"),
-            "serving": self.serving(db, active, access["allowed"]),
+            "serving": self.serving(db, active, access["allowed"], funding),
             **({"serving_session": session_id} if session_id else {}),
             **({"serving_from": run["serving_from"]["run_id"]} if "serving_from" in run else {}),
             "manifest_path": f"/v1/managed-runs/{run['id']}/artifact",
@@ -298,9 +309,10 @@ class ModelInventory:
                 + " ORDER BY rowid DESC LIMIT ?",
                 (*parameters, limit + 1),
             ).fetchall()
+            funding = FundingPreview(db)
             for row in rows[:limit]:
                 try:
-                    items.append(self.describe(self.runs.journal.get(row["id"], db), db))
+                    items.append(self.describe(self.runs.journal.get(row["id"], db), db, funding))
                 except (Conflict, ValueError, KeyError, TypeError, OSError):
                     errors.append(
                         {

@@ -59,7 +59,9 @@ def destination(config):
 
 
 async def list_endpoints(op, args):
-    """List registered endpoint names, including configured reference models and serving jobs."""
+    """List registered endpoints.
+    funded_requests is the current number of holds covered by all limits.
+    """
     endpoints = await op.request("inference/endpoints")
     items = []
     for entry in endpoints:
@@ -67,7 +69,11 @@ async def list_endpoints(op, args):
         items.append(
             {
                 **destination(entry["config"]),
-                **fields(entry, "enabled requests_remaining credential_configured"),
+                **fields(
+                    entry,
+                    "enabled requests_remaining credential_configured "
+                    "funded_requests funding_limit monthly_available_usd",
+                ),
                 "budget": {
                     **fields(budget, "enabled available_usd"),
                     **fields(budget.get("config", {}), "name reserve_per_request_usd"),

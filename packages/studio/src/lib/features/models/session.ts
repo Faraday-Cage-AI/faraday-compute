@@ -71,8 +71,8 @@ export function modelSessionStatus(
         return { label: "Access blocked", tone: "bad", detail: "" };
     if (modelSessionRank(model, now) === 0) {
         const detail: string[] = [];
-        if (Number.isInteger(s.requests_remaining))
-            detail.push(`${s.requests_remaining} left`);
+        const left = s.funded_requests ?? s.requests_remaining;
+        if (Number.isInteger(left)) detail.push(`${left} left`);
         const rate = warmCost(s);
         if (rate) detail.push(rate);
         if (
