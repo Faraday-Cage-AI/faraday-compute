@@ -137,7 +137,7 @@ def data_router(
 
     @router.post("/synthetic-examples")
     def generate_examples(body: SyntheticExamples):
-        """Preview an exact number of synthetic examples. No uploads, writes or model calls."""
+        """Preview synthetic rows, optionally with extra test-only comparisons. No model calls."""
         return synthetic_examples(body)
 
     @router.post("/record-practice")

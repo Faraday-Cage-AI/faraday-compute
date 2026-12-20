@@ -105,6 +105,14 @@ class ManagedRunOptions(ManagedPlacement):
         description="Use zero to evaluate and stop without publishing an inference endpoint.",
     )
     short_answers: bool = Field(default=False, strict=True)
+    stage_limit_seconds: int | None = Field(
+        default=None,
+        strict=True,
+        ge=60,
+        le=900,
+        exclude_if=lambda value: value is None,
+        description="Time limit per stage for training and evaluation with zero serving requests.",
+    )
     full_test_split: bool = Field(
         default=False,
         strict=True,
@@ -114,6 +122,12 @@ class ManagedRunOptions(ManagedPlacement):
 
     @model_validator(mode="after")
     def provenance(self):
+        if self.stage_limit_seconds is not None and (
+            self.serving_requests != 0
+            or self.start_from is not None
+            or self.method in {"reward", "sft_env", "grpo_env"}
+        ):
+            raise ValueError("Set zero serving requests and use a new text run for stage limits")
         if self.full_test_split and (
             self.start_from is not None or self.method in {"reward", "sft_env", "grpo_env"}
         ):

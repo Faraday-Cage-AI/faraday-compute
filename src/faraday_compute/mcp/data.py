@@ -18,9 +18,9 @@ from ..reviewed_uploads import (
 )
 from ..source_data import SourceStore, encode, sha
 from ..synthetic_examples import SyntheticExamples, synthetic_examples
+from ..synthetic_wording import add_wording_test
 from .intake import project
 from .operator import Page, Problem, fields
-from .wording import add_wording_test
 
 SUMMARY = "id kind name project counts group_counts evidence_kind metric dataset_id"
 
@@ -130,7 +130,10 @@ async def preview_synthetic(op, args):
     if len(rows) != args.count or preview["evidence_kind"] != "synthetic":
         raise Problem("Unexpected generator response.")
     if args.wording_test:
-        add_wording_test(args, rows, preview)
+        try:
+            add_wording_test(args, rows, preview)
+        except ValueError as exc:
+            raise Problem("Could not preserve test groups. Choose another seed.") from exc
     identifier = op.remember("data", {**preview, "rows": rows})
     return page(op, Review(preview_id=identifier))
 

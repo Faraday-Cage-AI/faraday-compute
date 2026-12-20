@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from decimal import Decimal
 from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -74,12 +75,56 @@ def test_quote_complete_test_split(settings, aws_managed, method, size):
     assert quote["workflow"]["stages"]["evaluation"] != default["workflow"]["stages"]["evaluation"]
     assert quote["save_after_evaluation"] and not quote["reserved"]
     assert quote["compute_hold_usd"] == default["compute_hold_usd"]
+    bounded = Training(**options, full_test_split=True, stage_limit_seconds=720)
+    capped = asyncio.run(quote_training(op, bounded))
+    req = capped["request"]
+    assert req["training_timeout_seconds"] == req["serving_seconds"] == 720
+    assert req["evaluation"] == quote["request"]["evaluation"]
+    assert req["recipe"] == quote["request"]["recipe"]
+    # The only discount is 180 seconds per stage at the profile's ceiling rate.
+    assert Decimal(quote["compute_hold_usd"]) - Decimal(capped["compute_hold_usd"]) == Decimal(
+        "0.1515"
+    )
+    assert Decimal(req["max_serving_usd"]) == Decimal("1.060500")
+    op.remember.reset_mock()
+    original = response
+
+    async def ignored_limit(route, body=None, **kwargs):
+        plan = await original(route, body, **kwargs)
+        if body:
+            plan["request"]["serving_seconds"] = 900
+        return plan
+
+    op.request = ignored_limit
+    with pytest.raises(Problem, match="stage limits"):
+        asyncio.run(quote_training(op, bounded))
+    op.remember.assert_not_called()
+    op.request = original
     shortened = True
     op.remember.reset_mock()
     with pytest.raises(Problem, match="full test coverage"):
         asyncio.run(quote_training(op, args))
     op.remember.assert_not_called()
     assert not cloud.calls and not runs.list()["items"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"serving_requests": 1},
+        {"stage_limit_seconds": 59},
+        {"stage_limit_seconds": 901},
+        {"stage_limit_seconds": True},
+        {"method": "reward"},
+        {"start_from": uuid4()},
+    ],
+)
+def test_reject_invalid_stage_limits(change):
+    defaults = dict(
+        name="bounded", dataset="c" * 64, method="sft", stage_limit_seconds=720, serving_requests=0
+    )
+    with pytest.raises(ValueError):
+        ManagedRunOptions.model_validate({**defaults, **change})
 
 
 def test_combined_limit_still_applies(settings, aws_managed):
