@@ -27,9 +27,12 @@ def record_download(db, tenant, kind, identifier, filename, actor):
 class Store:
     """Single-host durable state. State transitions and audit entries commit together."""
 
-    def __init__(self, directory: Path):
-        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    def __init__(self, directory: Path, *, read_only=False):
         self.path = directory / "state.sqlite3"
+        self.read_only = read_only
+        if read_only:
+            return
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         with self.connection() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript("""
@@ -70,7 +73,13 @@ class Store:
 
     @contextmanager
     def connection(self, *, timeout=10):
-        db = sqlite3.connect(self.path, timeout=timeout)
+        if self.read_only:
+            # Include committed WAL entries. Immutable mode could miss recent holds.
+            db = sqlite3.connect(
+                self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=timeout
+            )
+        else:
+            db = sqlite3.connect(self.path, timeout=timeout)
         db.row_factory = sqlite3.Row
         try:
             with db:

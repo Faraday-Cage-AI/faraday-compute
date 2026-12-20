@@ -64,10 +64,14 @@ def check_resource(backend, receipt):
         raise Conflict("AWS operation differs from its approved contract")
 
 
+def resource_name(aws, identifier, role):
+    suffix = "t" if role == "training" else "s"
+    return f"{aws.prefix}-{identifier}-{suffix}"
+
+
 def job_name(backend, run, role):
     check_run(backend, run)
-    suffix = "t" if role == "training" else "s"
-    return f"{backend.aws.prefix}-{run['id']}-{suffix}"
+    return resource_name(backend.aws, run["id"], role)
 
 
 def envelope(backend, run, role, kind, request, deadline):
