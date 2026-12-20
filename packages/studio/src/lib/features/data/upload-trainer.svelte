@@ -194,6 +194,29 @@
         problem = "";
     }
     let requests = $state<number | undefined>();
+    let stageSeconds = $state(0);
+    const shorterLimits = $derived(
+        [720, 600].filter(
+            (seconds) =>
+                seconds <
+                Math.min(
+                    catalog?.time_limits?.training_seconds ?? 900,
+                    catalog?.time_limits?.serving_seconds ?? 900,
+                ),
+        ),
+    );
+    const showStageLimits = $derived(
+        catalog?.execution === "aws-sagemaker" &&
+            catalog.save_after_evaluation &&
+            requests === 0 &&
+            method !== "reward" &&
+            shorterLimits.length > 0,
+    );
+    const stageLimit = $derived(
+        showStageLimits && shorterLimits.includes(stageSeconds)
+            ? stageSeconds
+            : 0,
+    );
     const allowPairs = $derived(
         !catalog?.customer_sft_only || origin === "synthetic",
     );
@@ -510,6 +533,7 @@
         loraEdits = {};
         quick = practice && file === "orders.csv";
         requests = undefined;
+        stageSeconds = 0;
         selected = "";
         gpu = "";
         choice = "";
@@ -849,6 +873,7 @@
         const id = crypto.randomUUID();
         const useQuick = compact;
         const fullTest = !!wording && method !== "reward";
+        const timeLimit = stageLimit;
         try {
             const result = await studio.post<Quote>(
                 "/v1/managed-runs/prepare?include_blocked=true",
@@ -858,6 +883,7 @@
                     dataset: dataset.id,
                     method: automatic ? "auto" : method,
                     ...(fullTest ? { full_test_split: true } : {}),
+                    ...(timeLimit ? { stage_limit_seconds: timeLimit } : {}),
                     ...(method === "reward"
                         ? {
                               feedback_origin:
@@ -889,6 +915,10 @@
                 req.model !== model ||
                 (fullTest &&
                     req.evaluation.max_samples !== dataset.counts?.test) ||
+                timeLimit !== stageLimit ||
+                (timeLimit &&
+                    (req.training_timeout_seconds !== timeLimit ||
+                        req.serving_seconds !== timeLimit)) ||
                 (req.instance_type ?? "") !== gpu ||
                 (method !== "reward" &&
                     requests !== undefined &&
@@ -932,6 +962,9 @@
             !matchesSettings(overrides, quote.request.recipe) ||
             quote.request.recipe.method !== method ||
             quote.request.model !== model ||
+            (stageLimit &&
+                (quote.request.training_timeout_seconds !== stageLimit ||
+                    quote.request.serving_seconds !== stageLimit)) ||
             (quote.request.instance_type ?? "") !== gpu
         )
             return;
@@ -2058,10 +2091,39 @@
                     disabled={busy}
                     change={(n) => {
                         requests = n;
+                        stageSeconds = 0;
                         quote = null;
                         void prepare();
                     }}
                 />
+                {#if showStageLimits}
+                    <label class="mt-3 block max-w-md text-sm">
+                        Time limit per stage
+                        <select
+                            class="mt-1 block h-9 w-full rounded-md border bg-background px-2"
+                            value={String(stageLimit)}
+                            disabled={busy}
+                            onchange={(event) => {
+                                stageSeconds = Number(
+                                    event.currentTarget.value,
+                                );
+                                quote = null;
+                                void prepare();
+                            }}
+                        >
+                            <option value="0">Workspace default</option>
+                            {#each shorterLimits as seconds (seconds)}
+                                <option value={String(seconds)}>
+                                    {seconds / 60} minutes each
+                                </option>
+                            {/each}
+                        </select>
+                    </label>
+                    <p class="mt-1 max-w-md text-xs text-muted-foreground">
+                        Shorter limits reduce the hold. Training or evaluation
+                        can time out before it finishes. Cleanup stays covered.
+                    </p>
+                {/if}
             {/if}
             {#if quote}
                 <div

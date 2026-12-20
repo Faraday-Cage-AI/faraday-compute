@@ -36,6 +36,21 @@ to evaluate the whole split. On the API or MCP, set `full_test_split` to
 before approving compute. An evaluation on synthetic cases only measures
 the chosen rule and inputs.
 
+### Reserve less time for a short training run
+
+When preparing a reviewed upload on AWS, select **Save and stop the GPU**
+under **After evaluation**. If shorter windows are available, set **Time limit
+per stage** and review the new hold. The default remains unchanged. A shorter
+deadline can interrupt training or evaluation. It does not reduce the test set
+or remove the cleanup reserve.
+
+In the compact training API or MCP `quote_training`, set `serving_requests` to
+zero and `stage_limit_seconds` to 720 for up to 12 minutes of training and
+another 12 minutes of evaluation. Use a new text run with SFT, DPO or GRPO.
+The requested seconds must fall between 60 and 900 and fit both workspace
+limits. Check both deadlines in the quote before approval. This lowers the
+maximum reservation, with no guaranteed reduction in the measured bill.
+
 ## Check stock and quality together
 
 Choose **Release an order · stock and QA**. Each order has a quantity, stock,

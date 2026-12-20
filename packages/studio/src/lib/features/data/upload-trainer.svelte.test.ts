@@ -177,6 +177,7 @@ function show(
                 method,
                 short_answers,
                 full_test_split,
+                stage_limit_seconds = 900,
                 batch_size = 1,
                 max_steps,
                 lora_rank,
@@ -239,7 +240,8 @@ function show(
                                 ? activeDataset.counts.test
                                 : 100,
                     },
-                    serving_seconds: 900,
+                    training_timeout_seconds: stage_limit_seconds,
+                    serving_seconds: stage_limit_seconds,
                     serving_requests,
                 },
                 reserved: false,
@@ -504,15 +506,28 @@ it("re-quotes each GPU stop choice and submits exactly the reviewed limit", asyn
     await choice.selectOptions("4");
     await expect.element(page.getByText(/for 4 requests/)).toBeVisible();
     await expect.element(choice).toHaveValue("4");
+    await expect
+        .element(page.getByLabelText("Time limit per stage"))
+        .not.toBeInTheDocument();
     await choice.selectOptions("0");
     await expect.element(page.getByText(/No inference hold/)).toBeVisible();
     await expect.element(choice).toHaveValue("0");
+    await page.getByLabelText("Time limit per stage").selectOptions("720");
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    expect(
+        JSON.parse(String(writesOf(h.calls).at(-1)?.options.body)),
+    ).toMatchObject({
+        stage_limit_seconds: 720,
+        serving_requests: 0,
+    });
     await button("Start training on AWS").click();
     const posts = writesOf(h.calls);
     expect(posts.at(-1)?.path).toBe("/v1/managed-runs");
-    expect(
-        JSON.parse(String(posts.at(-1)?.options.body)).serving_requests,
-    ).toBe(0);
+    expect(JSON.parse(String(posts.at(-1)?.options.body))).toMatchObject({
+        serving_requests: 0,
+        training_timeout_seconds: 720,
+        serving_seconds: 720,
+    });
 });
 
 it("requires a full test quote before starting DPO with new wording", async () => {
