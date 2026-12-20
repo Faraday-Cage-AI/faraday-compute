@@ -45,7 +45,7 @@ def levels(summary):
     return {k: {"ok": 0, "near": 1, "exhausted": 2}[s] for k, s in result.items()}
 
 
-def message(changes, origin):
+def message(changes, origin, space):
     lines = []
     for level, text in ((2, "exhausted"), (1, "at least 80% committed")):
         if changes.get("workspace") == level:
@@ -58,7 +58,7 @@ def message(changes, origin):
         "",
         "Commitments include pending holds and storage reserves.",
         "Sign in to review usage or turn off budget emails.",
-        origin + "/studio/budgets",
+        f"{origin}/studio/budgets?workspace={space}",
     ]
     return {
         "Simple": {
@@ -199,7 +199,8 @@ class BudgetEmails:
             changes = {k: v for k, v in current.items() if v > prior.get(k, 0)}
             if not changes:
                 return
-            updated = {k: max(v, prior.get(k, 0)) for k, v in current.items()}
+            # A removed cap may be restored before the next reset.
+            updated = prior | changes
             # Mark before calling SES. A crash or an unknown response must not
             # cause a second submission. Never hold a DB lock over the network.
             token = secrets.token_hex(16)
@@ -209,7 +210,7 @@ class BudgetEmails:
                 "AND member=? AND revision=?",
                 (period, json.dumps(updated), token, now(), int(time.time()) + INTERVAL, *key),
             )
-        content = message(changes, self.directory.settings.studio_origin)
+        content = message(changes, self.directory.settings.studio_origin, self.space)
         status = self._send(key, token, content)
         if status == "unconfirmed":
             return

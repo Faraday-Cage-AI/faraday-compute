@@ -123,7 +123,7 @@ def test_real_worker_delivers_after_restart_without_an_open_tab(access, mailbox)
     assert msg["Destination"] == {"ToAddresses": ["operator@example.com"]}
     body = msg["Content"]["Simple"]["Body"]["Text"]["Data"]
     assert "80% committed" in body and "1 project budget is exhausted" in body
-    assert "https://studio.example.com/studio/budgets" in body
+    assert "https://studio.example.com/studio/budgets?workspace=home" in body
     assert "confidential" not in body and "$" not in body
     state = api.get(PATH, headers=owner).json()
     assert state["last_status"] == "accepted" and state["last_attempt_at"]
@@ -165,6 +165,27 @@ def test_deduplicate_across_concurrency_restarts_and_edits_then_roll_over(
     assert len(mailbox.messages) == 3
 
 
+@pytest.mark.parametrize("handoff", [0, 200])
+def test_removing_and_restoring_caps_preserves_marks_until_reset(access, mailbox, handoff):
+    worker = monitor(access[0])
+    api = TestClient(create_app(access[0]))
+    api.post(PATH, headers=login(access), json=OPT_IN).raise_for_status()
+    cap = dict(project="one", limit_usd="0")
+    set_budget(worker, "0", projects=[cap])
+    mailbox.status = handoff
+    worker.check()
+    assert len(mailbox.messages) == 1
+    with worker.directory.store.connection() as db:
+        db.execute("UPDATE budget_emails SET retry_at=0")
+    mailbox.status = 200
+    set_budget(worker, "8", 1)
+    worker.check()
+    assert len(mailbox.messages) == 2
+    set_budget(worker, "8", 2, projects=[cap])
+    worker.check()
+    assert len(mailbox.messages) == 2
+
+
 def test_workspace_scope_and_admin_revocation(access, mailbox):
     owner, guest = login(access), login(access, "guest@example.com")
     api = TestClient(create_app(access[0]))
@@ -185,6 +206,9 @@ def test_workspace_scope_and_admin_revocation(access, mailbox):
     set_budget(child)
     child.check()
     assert [m["Destination"] for m in mailbox.messages] == [{"ToAddresses": ["guest@example.com"]}]
+    body = mailbox.messages[0]["Content"]["Simple"]["Body"]["Text"]["Data"]
+    assert body.endswith(f"https://studio.example.com/studio/budgets?workspace={space}")
+    assert "Other" not in body
     api.patch(
         people + "/members/" + invitation, headers=owner, json={"role": "operator"}
     ).raise_for_status()

@@ -79,14 +79,16 @@ When configured, the operator checks saved budgets approximately once a
 minute. It groups new warnings for the workspace and projects into one
 message per admin. An exhausted limit takes precedence over its 80%
 warning. Releasing a hold and crossing the same threshold again in the
-same period does not trigger another message. A new monthly period starts
-fresh. Very short spikes between checks can be missed. Admission still
-enforces limits synchronously.
+same period does not trigger another message. Removing and restoring a
+project cap also preserves these warnings until the next monthly reset.
+Very short spikes between checks can be missed. Admission still enforces
+limits synchronously.
 
 Messages include the warning level, the number of affected projects and the
-Studio link. Project names, balances and training data stay out of the email.
-Sign in to review the amounts. An alert already handed to the email service
-cannot be recalled.
+Studio link. The link includes an opaque workspace ID. Studio checks access
+to that workspace before displaying its budget. Workspace and project names,
+balances and training data stay out of the email. Sign in to review the amounts.
+An alert already handed to the email service cannot be recalled.
 
 ### Operator setup
 
