@@ -188,6 +188,8 @@ jobs:
       - run: uv sync --locked --dev
         working-directory: .
       - run: npm ci --ignore-scripts
+      - uses: ./.github/actions/studio-speech
+      - run: node --test scripts/speech-weights.test.mjs
       - run: npx playwright install --with-deps chromium
       - run: npm run test:component
       - run: npm run test:e2e
@@ -242,6 +244,7 @@ jobs:
           uvx cfn-lint==1.62.0 /tmp/aws-operator.json
           bash -n deploy/aws/bootstrap.sh
       - run: npm ci --prefix packages/studio --ignore-scripts
+      - uses: ./.github/actions/studio-speech
       - run: npm run check --prefix packages/studio
       - run: npm run lint --prefix packages/studio
       - run: npm run test:unit --prefix packages/studio

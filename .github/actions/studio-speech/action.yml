@@ -1,0 +1,9 @@
+name: Reuse verified Studio speech weights
+description: Restore the pinned public weights after npm ci. The build verifies every read.
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: packages/studio/node_modules/.cache/faraday-whisper
+        key: studio-whisper-v1-${{ hashFiles('packages/studio/scripts/prepare-media.mjs') }}
