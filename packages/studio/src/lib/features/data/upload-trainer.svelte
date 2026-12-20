@@ -29,11 +29,11 @@
     import { onDestroy, tick, untrack } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { Input } from "#lib/components/ui/input/index.js";
+    import LaunchBlockers from "#lib/features/training/launch-blockers.svelte";
     import { useStudio } from "#lib/state/context.ts";
     import {
         managedMoney,
         submitManagedRun,
-        capacityNotice,
         trainingProfile,
     } from "#lib/features/training/managed.ts";
     import { gpuOptions } from "#lib/features/training/gpu.ts";
@@ -87,6 +87,7 @@
 
     interface Quote {
         launch_blocked?: CapacityBlock;
+        launch_blockers?: CapacityBlock[];
         workflow?: ManagedWorkflow;
         saved_model?: SavedModelMatch;
         next_action?: string;
@@ -2121,9 +2122,10 @@
                     </div>
                 {/if}
                 {#if quote.launch_blocked}
-                    <p role="status" class="mt-3 text-sm">
-                        {capacityNotice(quote.launch_blocked)}
-                    </p>
+                    <LaunchBlockers
+                        first={quote.launch_blocked}
+                        checks={quote.launch_blockers}
+                    />
                     <Button
                         class="mt-3"
                         variant="outline"

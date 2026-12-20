@@ -184,6 +184,11 @@ def test_lower_limit_preserves_holds_and_idempotent_retry(managed):
         "available_usd": "0.000000",
         "required_usd": "2.000000",
     }
+    assert quote["launch_blockers"][0] == {
+        **quote["launch_blocked"],
+        "over_limit_usd": "0.500000",
+        "shortfall_usd": "2.500000",
+    }
     with pytest.raises(Conflict, match="Monthly workspace"):
         runs.submit(next_req, "another")
     assert monthly.read(runs.store) == before

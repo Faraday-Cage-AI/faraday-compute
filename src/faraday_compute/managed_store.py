@@ -13,7 +13,7 @@ from .inference_budget import dollars, micro
 from .managed_models import ManagedProfile
 from .source_data import encode, sha
 from .store import Conflict, now
-from .workspace_budget import BudgetExceeded, require_funds
+from .workspace_budget import funding_blocks
 
 MAX_CREATE_REJECTIONS = 8
 TERMINAL = {"stopped", "failed", "evaluation_failed", "artifact_ready"}
@@ -33,11 +33,19 @@ TRANSITIONS = {
 class CapacityBlocked(Conflict):
     """A valid plan can still be inspected when compute or requests are unavailable."""
 
-    def __init__(self, message, reason, available=None, required=None):
+    def __init__(self, message, reason, available=None, required=None, *, over=Decimal(0)):
         super().__init__(message)
         self.detail = {"reason": reason}
+        self.review = self.detail
         if available is not None:
             self.detail.update(available_usd=available, required_usd=dollars(micro(required)))
+            # Available is floored at zero. Existing excess commitments must
+            # also be covered before a larger cap would admit this run.
+            self.review = {
+                **self.detail,
+                "over_limit_usd": dollars(micro(over)),
+                "shortfall_usd": dollars(micro(required - Decimal(available) + over)),
+            }
 
 
 class ManagedStore:
@@ -265,12 +273,21 @@ class ManagedStore:
 
     @staticmethod
     def check_monthly(db, profile, amount, *, archive_bytes=0):
-        try:
-            require_funds(db, {profile.project: micro(amount)}, archive_bytes=archive_bytes)
-        except BudgetExceeded as exc:
-            raise CapacityBlocked(
-                str(exc), exc.scope, exc.available, Decimal(exc.required)
-            ) from None
+        for issue in ManagedStore.monthly_blocks(db, profile, amount, archive_bytes=archive_bytes):
+            raise issue
+
+    @staticmethod
+    def monthly_blocks(db, profile, amount, *, archive_bytes=0):
+        for exc in funding_blocks(
+            db, {profile.project: micro(amount)}, archive_bytes=archive_bytes
+        ):
+            yield CapacityBlocked(
+                str(exc),
+                exc.scope,
+                exc.available,
+                Decimal(exc.required),
+                over=Decimal(exc.over_limit_usd),
+            )
 
     def check_capacity(self, db, profile, amount, *, archive_bytes=0):
         self.check_allowance(self.capacity(db, profile), profile, amount)
@@ -278,19 +295,25 @@ class ManagedStore:
 
     @staticmethod
     def check_allowance(capacity, profile, amount):
+        for issue in ManagedStore.allowance_blocks(capacity, profile, amount):
+            raise issue
+
+    @staticmethod
+    def allowance_blocks(capacity, profile, amount):
         if capacity["history_full"]:
             raise Conflict("Managed run history limit reached; operator maintenance is required")
         if capacity["active_runs"] >= profile.max_active_runs:
-            raise CapacityBlocked("Managed compute is at its concurrent run limit", "active_runs")
+            yield CapacityBlocked("Managed compute is at its concurrent run limit", "active_runs")
         committed = Decimal(capacity["held_usd"]) + Decimal(capacity["recorded_charges_usd"])
         if committed + amount > profile.max_reserved_usd:
-            raise CapacityBlocked(
+            yield CapacityBlocked(
                 "Compute budget has insufficient uncommitted funds. "
                 f"Available USD {capacity['available_usd']}, "
                 f"requested USD {dollars(micro(amount))}",
                 "compute",
                 capacity["available_usd"],
                 amount,
+                over=max(Decimal(0), committed - profile.max_reserved_usd),
             )
 
     def insert(

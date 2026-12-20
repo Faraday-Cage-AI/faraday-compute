@@ -525,6 +525,21 @@ def test_instance_pin_is_catalog_only_and_rechecked_before_single_submission(set
                 assert "approval_digest" not in plan.structured_content
                 assert (await call(op, "quote_training", opts)).is_error
                 assert not op.pending and not submitted
+            first = blocked_plan["launch_blocked"]
+            detail = {**first, "over_limit_usd": "0.000000", "shortfall_usd": "2.200000"}
+            for bad in (
+                [],
+                [detail, detail],
+                [{"reason": "active_runs"}],
+                [first],
+                [{**detail, "shortfall_usd": "0.000000"}],
+                [detail, {"reason": "active_runs", "required_usd": "0.000000"}],
+            ):
+                blocked_plan["launch_blockers"] = bad
+                assert (await call(op, "quote_training", {**opts, "inspect_only": True})).is_error
+            del blocked_plan["launch_blocked"]
+            assert (await call(op, "quote_training", opts)).is_error
+            assert not op.pending and not submitted
             blocked_plan.clear()
             quote = (await call(op, "quote_training", opts)).structured_content
             assert quote["host_limit"]["status"] == "within_limit"

@@ -19,6 +19,7 @@ from test_managed_sagemaker import (
 )
 from test_workspace_mcp import approval, managed_operator_settings, operator, refused, stdio, tool
 
+from faraday_compute import workspace_budget as monthly
 from faraday_compute.managed_controller import ManagedController
 from faraday_compute.managed_models import ManagedRunCreate, ManagedRunOptions
 from faraday_compute.managed_serving import SavedServing
@@ -240,6 +241,85 @@ def test_inspect_without_capacity_never_relaxes_admission(aws_managed, reason):
     with pytest.raises(Conflict, match="budget"):
         runs.submit(request, "operator", reviewed_workflow=preview["workflow"]["version_sha256"])
     assert not runs.list()["items"] and not cloud.calls
+
+
+def test_overlapping_limits_share_one_read_only_preview(
+    settings, aws_managed, monkeypatch, tmp_path
+):
+    runs, _, cloud, request = aws_managed
+    runs.profile.max_reserved_usd = Decimal("4.01")
+    runs.submit(request, "operator")
+    settings = managed_operator_settings(settings, aws_managed, tmp_path, monkeypatch)
+    monthly.save(
+        runs.store,
+        monthly.Change(
+            expected_revision=0,
+            limit_usd="3",
+            reset_day=1,
+            storage_reserve_usd="0",
+            projects=[{"project": runs.profile.project, "limit_usd": "2"}],
+        ),
+        "admin",
+    )
+    before = monthly.read(runs.store)
+    next_run = request.model_copy(update={"id": uuid4(), "serving_requests": 1001})
+    payload = next_run.model_dump(mode="json")
+    legacy = {"reason": "requests", "available_usd": "10.000000", "required_usd": "10.010000"}
+    expected = [
+        {**legacy, "over_limit_usd": "0.000000", "shortfall_usd": "0.010000"},
+        {
+            "reason": "workspace",
+            "available_usd": "0.000000",
+            "required_usd": "14.010000",
+            "over_limit_usd": "1.000000",
+            "shortfall_usd": "15.010000",
+        },
+        {
+            "reason": "project",
+            "available_usd": "0.000000",
+            "required_usd": "14.010000",
+            "over_limit_usd": "2.000000",
+            "shortfall_usd": "16.010000",
+        },
+        {"reason": "active_runs"},
+        {
+            "reason": "compute",
+            "available_usd": "0.010000",
+            "required_usd": "4.000000",
+            "over_limit_usd": "0.000000",
+            "shortfall_usd": "3.990000",
+        },
+    ]
+
+    async def exercise(api):
+        for _ in range(2):
+            result = (
+                api.post(BASE + "/prepare?include_blocked=true", json=payload)
+                .raise_for_status()
+                .json()
+            )
+            assert result["launch_blocked"] == legacy
+            assert result["launch_blockers"] == expected
+            assert not result["reserved"] and result["next_action"] == "recheck_capacity"
+        assert api.post(BASE + "/prepare", json=payload).status_code == 409
+        headers = {PIN: result["workflow"]["version_sha256"]}
+        assert api.post(BASE, json=payload, headers=headers).status_code == 409
+        opts = dict(
+            dataset=request.source.id, name="new", model="tiny", method="sft", serving_requests=1001
+        )
+        async with stdio(api, settings, max_hold="20") as client:
+            plan = await tool(client, "quote_training", inspect_only=True, **opts)
+            assert plan["launch_blocked"] == legacy
+            assert [issue["reason"] for issue in plan["launch_blockers"]] == [
+                issue["reason"] for issue in expected
+            ]
+            assert not plan["reserved"] and "approval_digest" not in plan
+            await refused(client, "quote_training", **opts)
+
+    with operator(settings) as api:
+        asyncio.run(exercise(api))
+    assert monthly.read(runs.store) == before
+    assert len(runs.list()["items"]) == 1 and not cloud.calls
 
 
 def test_preview_uses_the_same_balances_as_capacity_after_reconciliation(aws_managed):

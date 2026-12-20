@@ -1,11 +1,12 @@
 """Prepare the compact Studio recipe. Admit only the exact expanded operator request."""
 
 import re
+from decimal import Decimal
 from typing import Annotated, ClassVar, Literal
 from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
-from pydantic import Field, StrictBool
+from pydantic import Field, StrictBool, TypeAdapter
 
 from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..evaluator import valid_failure_counts
@@ -80,6 +81,48 @@ class Blocker(Contract):
     reason: Literal["active_runs", "compute", "requests", "workspace", "project"]
     available_usd: Amount | None = None
     required_usd: Amount | None = None
+
+
+class RunSlotBlock(Contract):
+    reason: Literal["active_runs"]
+
+
+class BudgetBlock(Contract):
+    reason: Literal["compute", "requests", "workspace", "project"]
+    available_usd: Amount
+    required_usd: Amount
+    over_limit_usd: Amount
+    shortfall_usd: Amount
+
+
+launch_checks = TypeAdapter(
+    Annotated[list[RunSlotBlock | BudgetBlock], Field(min_length=1, max_length=5)]
+)
+
+
+def review_blocks(preview, inspect_only):
+    """Accept first-failure responses from older operators. Never approve a blocked plan."""
+    if "launch_blocked" not in preview and "launch_blockers" not in preview:
+        return
+    if not inspect_only:
+        raise Problem("Training is unavailable. Check capacity and budgets in Studio.")
+    first = Blocker.model_validate(preview.get("launch_blocked")).model_dump(exclude_none=True)
+    preview["launch_blocked"] = first
+    if "launch_blockers" not in preview:
+        return
+    checks = launch_checks.validate_python(preview["launch_blockers"])
+    if checks[0].model_dump(include=set(Blocker.model_fields)) != first or len(
+        {block.reason for block in checks}
+    ) != len(checks):
+        raise Problem("Inconsistent training limits. Refresh the preview.")
+    for block in checks:
+        if isinstance(block, BudgetBlock):
+            available = Decimal(block.available_usd)
+            excess = Decimal(block.over_limit_usd)
+            gap = Decimal(block.required_usd) - available + excess
+            if (available and excess) or gap <= 0 or gap != Decimal(block.shortfall_usd):
+                raise Problem("Inconsistent budget check. Refresh the preview.")
+    preview["launch_blockers"] = [block.model_dump() for block in checks]
 
 
 class SavedModel(Contract):
@@ -199,12 +242,13 @@ async def prepare(op, options):
         available = dollars(money(allowance["available_usd"]))
         raise OperatorConflict(
             f"{exc} Available compute allowance at preview: USD {available}. "
-            "No reservation was made. Refresh training_catalog before requesting another quote."
+            "No reservation was made. Use inspect_only to review all limits before retrying."
         ) from exc
     if "profile_sha256" in preview and preview["profile_sha256"] != catalog.get("compute", {}).get(
         "profile_sha256"
     ):
         raise Problem("Compute settings changed. Check training_catalog and request a new quote.")
+    review_blocks(preview, options.get("inspect_only", False))
     request = preview["request"]
     # Operators predating instance selection omit this field entirely.
     run = ManagedRunCreate.model_validate(
@@ -299,6 +343,8 @@ async def quote_training(op, args):
     quote_serving with its run_id, serving_seconds and serving_requests for action
     start. Never start training to reuse a model. Training approval always retrains.
     inspect_only returns a read-only plan even when compute or budget is busy.
+    launch_blockers lists overlapping limits. Never add shortfalls. Ask admins about
+    workspace/project caps, operators about compute/requests, or wait for a run slot.
     Check host_limit before seeking approval. A blocked plan has no approval digest.
     """
     options = args.model_dump(mode="json", exclude_unset=True, exclude_none=True)
@@ -315,18 +361,12 @@ async def quote_training(op, args):
     blocked = limit["status"] != "within_limit"
     if args.inspect_only or blocked:
         quote.pop("approval_digest")
-        if "launch_blocked" in quote:
-            quote["launch_blocked"] = Blocker.model_validate(quote["launch_blocked"]).model_dump(
-                exclude_none=True
-            )
         quote["inspect_only"] = True
         if blocked and "launch_blocked" not in quote:
             quote["next_action"] = "review_host_limit"
         elif quote.get("next_action", "").startswith("approve_"):
             quote["next_action"] = "request_quote"
     else:
-        if "launch_blocked" in quote:
-            raise Problem("Training is unavailable. Check capacity and budgets in Studio.")
         if (review := quote.get("raw_order_review")) and review.get("min_score") is None:
             raise Problem(
                 "The workspace needs an approved raw order minimum score. No GPU reserved."
@@ -338,7 +378,7 @@ async def quote_training(op, args):
             "profile project execution compute_rate compute base_model adapter recommendation "
             "training_file idle_seconds serving_weights save_after_evaluation counts data_origin "
             "raw_order_review workflow workflow_changes saved_model next_action launch_blocked "
-            "inspect_only "
+            "launch_blockers inspect_only "
             "reserved run_id approval_digest compute_hold_usd inference_hold_usd total_hold_usd",
         ),
         "host_limit": limit,

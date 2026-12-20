@@ -189,7 +189,22 @@ export function runFormBudget(
         );
     const required = minimum(Number(training), true);
     const evaluation = reward ? "0" : minimum(Number(serving));
-    const funds = managedMicros(available);
+    let funds = managedMicros(available);
+    const allowance = catalog.compute_allowance;
+    // The API floors available funds at zero. Include existing excess commitments
+    // so this estimate agrees with the server after an operator lowers the limit.
+    if (
+        funds === 0n &&
+        allowance?.limit_usd &&
+        allowance.held_usd &&
+        allowance.recorded_charges_usd
+    ) {
+        const balance =
+            managedMicros(allowance.limit_usd) -
+            managedMicros(allowance.held_usd) -
+            managedMicros(allowance.recorded_charges_usd);
+        if (balance < 0n) funds = balance;
+    }
     const maxTraining = managedMicros(cap);
     const maxServing = managedMicros(other);
     const hold = maxTraining + maxServing;
@@ -209,7 +224,7 @@ export function runFormBudget(
             (reward ? 0n : managedMicros(minimum(1)));
         const hint =
             floor > funds
-                ? "Shorter time limits won’t fit. Check the workspace budget."
+                ? "Shorter time limits won’t fit. Ask the operator to review the compute limit."
                 : needed > funds
                   ? "Shorten the time limits and reduce the allowances."
                   : "Reduce the allowances to match the time limits.";

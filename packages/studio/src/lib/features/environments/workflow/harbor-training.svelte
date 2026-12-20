@@ -1,10 +1,10 @@
 <script lang="ts">
     import { Button } from "#lib/components/ui/button/index.js";
+    import LaunchBlockers from "#lib/features/training/launch-blockers.svelte";
     import { useStudio } from "#lib/state/context.ts";
     import {
         managedMoney,
         submitManagedRun,
-        capacityNotice,
         trainingProfile,
     } from "#lib/features/training/managed.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
@@ -21,6 +21,7 @@
 
     interface Quote {
         launch_blocked?: CapacityBlock;
+        launch_blockers?: CapacityBlock[];
         workflow?: ManagedWorkflow;
         saved_model?: SavedModelMatch;
         next_action?: string;
@@ -286,7 +287,10 @@
                     )}</pre>
             </details>
             {#if quote.launch_blocked}
-                <p role="status">{capacityNotice(quote.launch_blocked)}</p>
+                <LaunchBlockers
+                    first={quote.launch_blocked}
+                    checks={quote.launch_blockers}
+                />
             {/if}
             <div class="flex gap-2">
                 {#if quote.launch_blocked}

@@ -4,6 +4,7 @@ import json
 import time
 from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
+from itertools import chain
 
 from . import archive_budget
 from .compute_policy import CLOUD_REQUIRED, cloud_only
@@ -538,22 +539,23 @@ class ManagedRuns:
         resolved = ManagedRunOptions.model_validate(fields)
         return resolved, {"method": method, "reason": reason, "adapter": "lora"}
 
-    def _check_requests(self, db, request, budget, *, reuse=False):
+    def _request_blocks(self, db, request, budget, *, reuse=False):
         amount = request.max_training_usd + request.max_serving_usd
         if self.profile.compute.aws and request.recipe.method != "reward":
             unit = Decimal(budget["config"]["reserve_per_request_usd"])
             required = unit * request.serving_requests
             if required > Decimal(budget["available_usd"]):
-                raise CapacityBlocked(
+                yield CapacityBlocked(
                     "The inference budget cannot cover this request count",
                     "requests",
                     budget["available_usd"],
                     required,
+                    over=Decimal(budget["over_limit_usd"]),
                 )
             # Check the complete plan but hold the request portion only on dispatch.
             amount += required
         size = 0 if reuse else archive_budget.ceiling(self.profile, request.recipe.method)
-        self.journal.check_monthly(db, self.profile, amount, archive_bytes=size)
+        yield from self.journal.monthly_blocks(db, self.profile, amount, archive_bytes=size)
 
     def prepare(self, options, compare_to=None, include_blocked=False):
         if self.placement_blocked():
@@ -601,13 +603,21 @@ class ManagedRuns:
             # the form opened. Submission always checks again in its transaction.
             compute, holds = self.journal.capacity_with_holds(db, self.profile)
             blocked = {}
-            try:
-                self._check_requests(db, request, budget)
-                self.journal.check_allowance(compute, self.profile, amount)
-            except CapacityBlocked as exc:
+            # Keep the first failure for older clients. Only a read-only review
+            # evaluates all checks on the same snapshot. Submission stays fail-fast.
+            for issue in chain(
+                self._request_blocks(db, request, budget),
+                self.journal.allowance_blocks(compute, self.profile, amount),
+            ):
                 if not include_blocked:
-                    raise
-                blocked = {"launch_blocked": exc.detail, "next_action": "recheck_capacity"}
+                    raise issue
+                if not blocked:
+                    blocked = {
+                        "launch_blocked": issue.detail,
+                        "launch_blockers": [],
+                        "next_action": "recheck_capacity",
+                    }
+                blocked["launch_blockers"].append(issue.review)
             count = 0 if request.recipe.method == "reward" else request.serving_requests
             plan = workflow(self, request, model, source, budget, reward, check, test_sha, db=db)
             aws = self.profile.compute.aws
@@ -786,7 +796,8 @@ class ManagedRuns:
         if request.weights_from and not serving_from and not reviewed_workflow:
             raise Conflict("Review the workflow and starting weights before training")
         model, source, budget, reward = self._validate(db, request, serving_from)
-        self._check_requests(db, request, budget, reuse=serving_from is not None)
+        for issue in self._request_blocks(db, request, budget, reuse=serving_from is not None):
+            raise issue
         test_sha, check = review_split(self, source, request.model_dump(mode="json"))
         if check:
             check.require_policy()

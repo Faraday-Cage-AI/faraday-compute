@@ -172,9 +172,19 @@ evaluation and serving, and the allowance for future inference requests.
 requests arrive. Read `compute` for current holds and recorded charges.
 To inspect a plan with a busy worker or insufficient funds, use
 `POST /v1/managed-runs/prepare?include_blocked=true`. Check `launch_blocked`
-and `next_action`. The response includes `allowances` with compute, holds and
-inference balances from the same database snapshot. In Studio, check the run
-again to refresh the open form after a hold changes. Rechecking never queues
+and `next_action`. If the run is blocked, `launch_blocked` reports the first
+failure for older clients. The ordered `launch_blockers` list reports every
+applicable limit from the same snapshot as `allowances`. A runnable plan omits
+both fields. A failed policy or validation check can still stop the preview.
+
+- For `requests` and `compute`, ask the operator to check outstanding holds and
+  limits. For `workspace` and `project`, an admin can review monthly Budgets.
+  Each money check reports `required_usd`, `available_usd`, `over_limit_usd`
+  and `shortfall_usd`. With $2 already over a cap and $5 needed, the gap
+  is $7. Never sum the gaps. The same spending can count against several caps.
+- For `active_runs`, wait for a slot. This check carries no dollar amounts.
+
+Recheck the same form after a change. Previews never reserve funds or queue
 work. Submission verifies permissions and capacity again.
 
 ### Reuse matching weights

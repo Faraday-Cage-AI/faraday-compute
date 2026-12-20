@@ -772,7 +772,10 @@ additions persist in the new version. Use its ID with `check_dataset` and
    and inference hold. A quote reserves nothing.
    For a read-only plan, add `inspect_only: true`. This works even if all
    slots are busy or a budget is short. It returns no approval digest.
-   Check `launch_blocked` and `next_action`, then request a fresh quote to start.
+   Review each entry in `launch_blockers` or use `launch_blocked` for older
+   operators. A money check's `shortfall_usd` includes existing commitments
+   over the cap. Never sum overlapping limits. Check the separate `host_limit`
+   and `next_action`, then request a fresh quote before approving.
    Supply an earlier managed run ID in `compare_to` on `quote_training` or
    `training_status` to see changed stages and profile changes.
    `workflow.limits_usd` counts the shared evaluation and serving GPU once.

@@ -22,12 +22,9 @@
         resolveFields,
         type FormValues,
     } from "#lib/forms/index.ts";
+    import LaunchBlockers from "#lib/features/training/launch-blockers.svelte";
     import { useStudio } from "#lib/state/context.ts";
-    import {
-        capacityNotice,
-        managedMoney,
-        trainingProfile,
-    } from "./managed.ts";
+    import { managedMoney, trainingProfile } from "./managed.ts";
     import type { RunFormContext } from "./run-form.ts";
     import { managedRunRequest } from "./run-request.ts";
 
@@ -48,6 +45,7 @@
     let match = $state<SavedModelMatch>();
     let action = $state<string>();
     let status = $state(idle);
+    let blocked = $state<{ first: CapacityBlock; checks?: CapacityBlock[] }>();
     let checking = $state(false);
     let revision = 0;
 
@@ -59,6 +57,7 @@
         context.setReview(false);
         preview = "";
         status = idle;
+        blocked = undefined;
         checking = false;
     }
 
@@ -106,6 +105,7 @@
                 workflow?: ManagedWorkflow;
                 saved_model?: SavedModelMatch;
                 launch_blocked?: CapacityBlock;
+                launch_blockers?: CapacityBlock[];
                 allowances?: Pick<
                     ManagedCatalog,
                     | "compute_allowance"
@@ -139,7 +139,10 @@
             match = result.saved_model;
             action = result.next_action;
             if (result.launch_blocked) {
-                status = capacityNotice(result.launch_blocked);
+                blocked = {
+                    first: result.launch_blocked,
+                    checks: result.launch_blockers,
+                };
                 return;
             }
             if (result.raw_order_review?.min_score === null) {
@@ -213,7 +216,13 @@
                 if (request) studio.closeForm(request);
             }}
         />{/if}
-    <small role="status" class="text-xs text-muted-foreground">{status}</small>
+    {#if blocked}
+        <LaunchBlockers {...blocked} />
+    {:else}
+        <small role="status" class="text-xs text-muted-foreground">
+            {status}
+        </small>
+    {/if}
     {#if preview}
         <div class="flex flex-col gap-1">
             <code class="text-xs">POST /v1/managed-runs</code>

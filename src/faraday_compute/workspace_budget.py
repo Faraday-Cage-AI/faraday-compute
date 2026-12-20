@@ -54,8 +54,9 @@ class Change(Policy):
 
 
 class BudgetExceeded(Conflict):
-    def __init__(self, scope, available, required):
+    def __init__(self, scope, available, required, *, over_limit_usd="0.000000"):
         self.scope, self.available, self.required = scope, dollars(available), dollars(required)
+        self.over_limit_usd = over_limit_usd
         super().__init__(
             f"Monthly {scope} budget has ${self.available} available. "
             f"This needs ${self.required}. Ask a workspace admin to review Budgets."
@@ -363,6 +364,12 @@ def archive_allowance(db, size):
 
 def require_funds(db, required: dict[str, int], *, archive_bytes=0):
     """Call under the caller's write lock before dispatch. Also safe in previews."""
+    for issue in funding_blocks(db, required, archive_bytes=archive_bytes):
+        raise issue
+
+
+def funding_blocks(db, required: dict[str, int], *, archive_bytes=0):
+    """Check all applicable caps once. Admission stops at the first failure."""
     if not _latest(db):
         return
     summary = snapshot(db)
@@ -381,13 +388,17 @@ def require_funds(db, required: dict[str, int], *, archive_bytes=0):
         raise Conflict("A new archive must belong to one project")
     total = sum(required.values()) + increase(summary)
     if total > _available(summary):
-        raise BudgetExceeded("workspace", _available(summary), total)
+        yield BudgetExceeded(
+            "workspace", _available(summary), total, over_limit_usd=summary["over_limit_usd"]
+        )
     for project in summary["projects"]:
         if project["project"] not in required:
             continue
         amount = required[project["project"]] + increase(project)
         if amount > _available(project):
-            raise BudgetExceeded("project", _available(project), amount)
+            yield BudgetExceeded(
+                "project", _available(project), amount, over_limit_usd=project["over_limit_usd"]
+            )
 
 
 def _with_compute(db, report, managed):
