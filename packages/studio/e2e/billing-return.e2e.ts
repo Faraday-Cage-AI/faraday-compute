@@ -31,16 +31,9 @@ for (const blocked of [false, true]) {
             });
         let hasMethod = false;
         // Supply a company session and processor summary on the local token-only server.
-        await page.route(origin + "/v1/workspaces", (route) =>
-            route.continue({
-                headers: {
-                    ...route.request().headers(),
-                    authorization: "Bearer " + token,
-                },
-            }),
-        );
-        for (const account of [space, other]) {
-            const root = "/w/" + account.id;
+        const home = { id: "studio-e2e" };
+        for (const account of [space, home, other]) {
+            const root = account === home ? "" : "/w/" + account.id;
             await page.route(origin + root + "/v1/**", (route) => {
                 const req = route.request();
                 const path = new URL(req.url()).pathname;
@@ -110,6 +103,14 @@ for (const blocked of [false, true]) {
         const button = (label: string) =>
             page.getByRole("button", { name: label, exact: true });
         await button("Workspaces · " + name).click();
+        await button("Open " + home.id).click();
+        await expect(button("Add payment method")).toBeVisible();
+        await expect(page).toHaveURL(
+            origin + url(blocked ? "/billing?workspace=home" : "/billing"),
+        );
+        expect(reads).toContain("/v1/billing");
+        reads.length = 0;
+        await button("Workspaces · " + home.id).click();
         await button("Open " + otherName).click();
         await expect(button("Add payment method")).toBeVisible();
         await page.reload();
