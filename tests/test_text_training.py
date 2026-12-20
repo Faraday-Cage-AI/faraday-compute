@@ -1,6 +1,6 @@
 import pytest
 
-from faraday_compute.text_training import supervised_rows
+from faraday_compute.text_training import preference_rows, supervised_rows
 
 
 class ThinkingTokenizer:
@@ -35,3 +35,49 @@ def test_thinking_mode_rejects_strings():
         supervised_rows(
             ThinkingTokenizer(), [{"prompt": "task", "completion": "answer"}], 8, "false"
         )
+
+
+class PreferenceTokenizer:
+    chat_template = True
+
+    def apply_chat_template(self, messages, **options):
+        assert messages[0] == {"role": "user", "content": "task"}
+        prefix = [1, 2, 3] if options.get("enable_thinking") is False else [1]
+        if options.get("add_generation_prompt"):
+            return prefix
+        assert messages[1]["role"] == "assistant"
+        return {
+            "yes": prefix + [4, 9],
+            "no": prefix + [5, 9],
+            "YES": prefix + [4, 9],
+            "long": prefix + [4, 4, 9],
+            "shift": [7, 8, 9],
+            "empty": prefix,
+        }[messages[1]["content"]]
+
+
+@pytest.mark.parametrize("mode", [None, False, True])
+def test_dpo_uses_conversations_and_passes_the_serving_mode_to_trl(mode):
+    raw = {"prompt": "task", "chosen": "yes", "rejected": "no"}
+    (item,) = preference_rows(PreferenceTokenizer(), [raw], 5, mode)
+    assert item["prompt"] == [{"role": "user", "content": "task"}]
+    for key in ("chosen", "rejected"):
+        assert item[key] == [{"role": "assistant", "content": raw[key]}]
+    if mode is None:
+        assert "chat_template_kwargs" not in item
+    else:
+        assert item["chat_template_kwargs"] == {"enable_thinking": mode}
+    plain = PreferenceTokenizer()
+    plain.chat_template = None
+    assert preference_rows(plain, [raw], 5, mode) == [raw]
+
+
+@pytest.mark.parametrize("key", ["chosen", "rejected"])
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [("shift", "prefix"), ("empty", "answer"), ("long", "limit"), ("YES", "identical")],
+)
+def test_dpo_rejects_unusable_choices_before_training(key, value, reason):
+    pair = {"prompt": "task", "chosen": "yes", "rejected": "yes", key: value}
+    with pytest.raises(ValueError, match=reason):
+        preference_rows(PreferenceTokenizer(), [pair], 5, False)

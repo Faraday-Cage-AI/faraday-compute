@@ -149,6 +149,10 @@ def train(config: dict, *, recovery=None) -> dict:
         if tokenizer.eos_token is None:
             raise ValueError("Tokenizer requires a padding or EOS token")
         tokenizer.pad_token = tokenizer.eos_token
+    if method == "dpo":
+        from .text_training import preference_rows
+
+        rows = preference_rows(tokenizer, rows, config["max_length"], config.get("enable_thinking"))
     if method == "grpo":
         if any(
             len(tokenizer(row["prompt"])["input_ids"]) + completion_limit > config["max_length"]

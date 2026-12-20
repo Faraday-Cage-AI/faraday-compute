@@ -32,7 +32,7 @@ def test_only_approved_feedback_is_exported_and_never_overwritten(tmp_path):
 
 @pytest.mark.parametrize(
     ("method", "chat_template"),
-    [("sft", False), ("sft", True), ("dpo", False), ("reward", False)],
+    [("sft", False), ("sft", True), ("dpo", False), ("dpo", True), ("reward", False)],
 )
 def test_real_trl_training_on_tiny_local_model(
     tmp_path, method, chat_template, offline_model_kernels
