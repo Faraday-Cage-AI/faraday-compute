@@ -162,6 +162,17 @@ def stop(identifier: UUID):
     output(ManagedRuns(Settings.from_env()).stop(identifier.hex, "local-operator"))
 
 
+@managed.command("review-charges")
+@handled
+def review_charges(
+    profile: Annotated[str | None, typer.Option(help="Exact saved compute profile name.")] = None,
+):
+    """List open compute reservations for provider review without modifying the journal."""
+    from .managed_charge_review import review_holds
+
+    output(review_holds(Settings.from_env(), profile))
+
+
 @managed.command("reconcile-charge")
 @handled
 def reconcile_charge(

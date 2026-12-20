@@ -412,6 +412,29 @@ those stages only. A missing receipt, missing estimate or mismatched total
 hides the estimate. It excludes storage, shared overhead and credits.
 The estimate never changes the available balance.
 
+### Find outstanding compute reservations
+
+On the operator host, select the workspace's existing `FARADAY_DATA_DIR` and
+`FARADAY_TENANT`. Run `faraday managed review-charges` to see every open training
+and serving hold, including those from older profiles. Add `--profile NAME`
+to match the compute allowance in Training. The command opens the local
+journal read-only and makes no provider calls. Keep this report internal.
+It can include AWS account and resource identifiers.
+
+- `active` covers all nonterminal runs, including those needing attention.
+- `needs_cleanup` requires confirmation that the resources stopped.
+- `needs_evidence` means cleanup is confirmed. Check the final provider
+  charge before settling that stage. A missing receipt, a rejected create or
+  an empty billing search cannot establish a zero charge.
+
+For an observed SageMaker job, match `lookup_arn` to the exact training job
+or endpoint in the payer's billing evidence. Check that the billing window
+covers its full lifetime and that the charge belongs to this run and stage.
+If the resource is absent or the charge is ambiguous, keep the hold.
+The report excludes inference requests and storage. Each stage has its
+own `expected_revision`. Recheck the report after a settlement. Only the
+settled stage should disappear.
+
 Training and serving reserve separate compute allowances before admission. Unknown
 charges retain their holds. After confirmed cleanup, an operator records measured
 charges with `faraday managed reconcile-charge RUN_ID training --charge-usd AMOUNT

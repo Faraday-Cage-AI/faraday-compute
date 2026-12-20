@@ -43,6 +43,8 @@ class CapacityBlocked(Conflict):
 class ManagedStore:
     def __init__(self, store, tenant):
         self.store, self.tenant = store, tenant
+        if store.read_only:
+            return
         with store.connection() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS managed_profiles (
