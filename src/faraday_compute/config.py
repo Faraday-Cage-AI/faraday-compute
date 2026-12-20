@@ -1,4 +1,5 @@
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,8 +22,13 @@ class Settings:
     local_dataset_lora: bool = False
     private_mcp: bool = False
     private_mcp_desktop: bool = False
+    archive_usd_per_gib_month: str | None = None
 
     def __post_init__(self):
+        if self.archive_usd_per_gib_month is not None and not re.fullmatch(
+            r"(?:0|[1-9][0-9]{0,3})(?:\.[0-9]{1,8})?", self.archive_usd_per_gib_month
+        ):
+            raise ValueError("Use a nonnegative decimal USD rate per GiB-month for archives")
         if self.workflow_engine not in {"recorded", "harbor"}:
             raise ValueError("FARADAY_WORKFLOW_ENGINE must be recorded or harbor")
 
@@ -44,6 +50,7 @@ class Settings:
             token = token.strip()
         return cls(
             data_dir=Path(os.getenv("FARADAY_DATA_DIR", ".faraday")),
+            archive_usd_per_gib_month=os.getenv("FARADAY_ARCHIVE_USD_PER_GIB_MONTH") or None,
             tenant=os.getenv("FARADAY_TENANT", "demo"),
             token=token,
             context=os.getenv("FARADAY_KUBE_CONTEXT", ""),

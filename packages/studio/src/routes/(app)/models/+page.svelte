@@ -2,6 +2,7 @@
     import { onDestroy, untrack } from "svelte";
     import SlidersHorizontalIcon from "@lucide/svelte/icons/sliders-horizontal";
     import { openModelComparison } from "#lib/features/models/comparison.ts";
+    import ArchiveStorage from "#lib/features/models/archive-storage.svelte";
     import CheckpointFilters from "#lib/features/models/checkpoint-filters.svelte";
     import Refresh from "@lucide/svelte/icons/refresh-cw";
     import Search from "@lucide/svelte/icons/search";
@@ -274,6 +275,15 @@
                 </Alert.Root>
             {/if}
         </div>
+
+        {#if !inventory.error && !inventory.loading}
+            <ArchiveStorage
+                {models}
+                partial={searching ||
+                    !!inventory.next_cursor ||
+                    !!inventory.errors.length}
+            />
+        {/if}
 
         <div
             class="model-list border-y"
