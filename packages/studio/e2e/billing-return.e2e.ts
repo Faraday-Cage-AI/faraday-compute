@@ -85,6 +85,7 @@ for (const blocked of [false, true]) {
             page.getByRole("main").getByText(name, { exact: true }),
         ).toBeVisible();
         await expect(page.getByText("No payment method on file")).toBeVisible();
+        await expect(page.locator("footer")).toContainText("Updated");
         await expect(
             page.getByRole("button", { name: "Add payment method" }),
         ).toBeVisible();

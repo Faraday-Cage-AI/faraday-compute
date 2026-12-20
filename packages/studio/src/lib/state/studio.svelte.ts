@@ -503,6 +503,7 @@ export class Studio {
             if (accountPage(this.page) && !this.workspace) {
                 this.accountOnly = true;
                 this.workspace = workspace;
+                this.updated = Date.now();
                 return;
             }
         }

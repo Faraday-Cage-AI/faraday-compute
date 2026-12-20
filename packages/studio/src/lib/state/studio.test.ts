@@ -79,6 +79,7 @@ describe("Studio", () => {
             await h.studio.start();
             expect(h.calls[0].path).toBe(prefix + "/v1/session");
             expect(h.studio.workspace?.tenant).toBe(space);
+            expect(h.studio.updated).not.toBeNull();
             expect(h.calls.map(({ path }) => path)).toEqual([
                 prefix + "/v1/session",
                 prefix + "/v1/data/workspace",
