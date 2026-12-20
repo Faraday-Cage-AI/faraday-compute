@@ -67,8 +67,28 @@ test("search opens the chosen checkpoint, its training run and its saved weights
     await expect(rows).toHaveCount(3);
     expect(new Set(await rows.allTextContents()).size).toEqual(3);
     await expect(palette).not.toContainText(models[0].id);
+    // Sample the exit animation too. Checking only the next dialog misses
+    // the brief empty state that used to replace a successful match.
+    const exit = await palette.evaluateHandle((panel) => {
+        const state = { emptied: false };
+        const observer = new MutationObserver(() => {
+            if (
+                panel.isConnected &&
+                panel.textContent?.includes("No matching records.")
+            )
+                state.emptied = true;
+        });
+        observer.observe(panel, { subtree: true, childList: true });
+        return { state, observer };
+    });
     await rows.nth(1).click();
     await expect(palette).toBeHidden();
+    const emptied = await exit.evaluate(({ state, observer }) => {
+        observer.disconnect();
+        return state.emptied;
+    });
+    await exit.dispose();
+    expect(emptied).toBe(false);
     const dialog = page.getByRole("dialog", { name: "harbor-sft" });
     await expect(
         dialog.getByRole("button", { name: "View training run" }),
