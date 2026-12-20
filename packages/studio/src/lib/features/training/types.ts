@@ -285,6 +285,7 @@ export interface ManagedWorkflow {
 }
 
 export interface ManagedRun extends WarmSchedule {
+    private_steps?: boolean;
     workflow?: ManagedWorkflow;
     next_action?: string;
     inference_cost?: {

@@ -374,6 +374,64 @@ describe("training from saved weights", () => {
         expect(writesOf(h.calls)).toEqual([]);
         expect(studio.polls.has(exportPoll)).toBe(false);
     });
+    it("keeps the completed run until the model list refresh succeeds", async () => {
+        const h = onModels();
+        const { studio } = h,
+            s = studio.modelInventory;
+        s.awaiting = [id];
+        let reads = 0;
+        h.route = async (path) => {
+            if (path.startsWith("/v1/managed-runs/"))
+                return response(200, run("stopped"));
+            reads++;
+            return reads === 1
+                ? response(503, {})
+                : response(200, page([model("b")]));
+        };
+        watchExports(studio);
+        await runTimer(h.timers, 250);
+        expect(s.error).toBeTruthy();
+        expect(s.awaiting).toEqual([id]);
+        expect(studio.polls.has(exportPoll)).toBe(true);
+        await runTimer(h.timers, modelSessionRetryDelay);
+        expect(s.error).toBe("");
+        expect(s.awaiting).toEqual([]);
+        expect(s.items[0].id).toBe(id);
+        expect(studio.polls.has(exportPoll)).toBe(false);
+        expect(reads).toBe(2);
+        expect(writesOf(h.calls)).toEqual([]);
+    });
+
+    it("retries with current filters if search supersedes the final read", async () => {
+        const h = onModels();
+        const { studio } = h,
+            s = studio.modelInventory;
+        s.awaiting = [id];
+        const slow = deferred<Response>();
+        h.route = async (path) => {
+            if (path.startsWith("/v1/managed-runs/"))
+                return response(200, run("stopped"));
+            if (path.includes("query=other"))
+                return response(200, page([], "other"));
+            return slow.wait();
+        };
+        watchExports(studio);
+        const checking = runTimer(h.timers, 250);
+        await until(() => s.loading);
+        searchModelInventory(studio, "other");
+        slow.resolve(response(200, page([model("b")])));
+        await checking;
+        expect(s.awaiting).toEqual([id]);
+        await runTimer(h.timers, modelSearchDelay);
+        await until(() => !s.loading);
+        await runTimer(h.timers, modelSessionRetryDelay);
+        expect(s.awaiting).toEqual([]);
+        expect(s.items).toEqual([]);
+        expect(s.query).toBe("other");
+        expect(studio.polls.has(exportPoll)).toBe(false);
+        expect(writesOf(h.calls)).toEqual([]);
+    });
+
     it("discards another run's response and stops reading when the workspace changes", async () => {
         const h = onModels(),
             { studio } = h;

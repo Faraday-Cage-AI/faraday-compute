@@ -11,6 +11,7 @@ from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..evaluator import valid_failure_counts
 from ..learning_models import Contract, Digest
 from ..managed_models import ManagedRunCreate, ManagedRunOptions
+from ..managed_recovery import CheckedStep, StepChoice, StepPage
 from ..source_data import encode, sha
 from ..trace_redaction import redact
 from .operator import OperatorConflict, Problem, dollars, fields, host_limit, money
@@ -41,6 +42,9 @@ class Run(Contract):
 
 class RunStatus(Run):
     compare_to: UUID | None = None
+    include_steps: StrictBool = False
+    before_step: int | None = Field(default=None, strict=True, ge=1, le=10000)
+    verify_step: StepChoice | None = None
 
 
 Stage = Literal["data", "training", "evaluation", "deployment", "budget"]
@@ -381,13 +385,39 @@ async def start_training(op, args):
 
 
 async def training_status(op, args):
-    """Read progress, workflow version, release check and cost. Optionally compare to a run."""
+    """Read progress, costs and release checks. Use include_steps to list private SFT saves.
+    Use before_step for older saves or verify_step with the exact step and review_sha256
+    from a listing to check its files. Verification cannot start a worker or spend funds.
+    """
     prior = args.compare_to
     suffix = f"?compare_to={prior}" if prior else ""
     run = await op.request(f"managed-runs/{args.run_id}" + suffix)
     if UUID(run["id"]) != args.run_id:
         raise Problem("Unexpected training run. Check the workspace and run ID.")
-    return status(run, prior)
+    result = status(run, prior)
+    if run.get("private_steps") is True:
+        result["private_steps"] = True
+    root = f"managed-runs/{args.run_id}/training-steps"
+    if args.include_steps or args.before_step is not None:
+        cursor = f"?before={args.before_step}" if args.before_step is not None else ""
+        page = StepPage.model_validate(await op.request(root + cursor))
+        if page.run_id != args.run_id.hex:
+            raise Problem("Training steps do not match this run.")
+        result["training_steps"] = page.model_dump(mode="json")
+    if args.verify_step is not None:
+        selection = args.verify_step
+        checked = CheckedStep.model_validate(
+            await op.request(root + "/verify", selection.model_dump(mode="json"))
+        )
+        if (
+            checked.run_id != args.run_id.hex
+            or checked.step != selection.step
+            or checked.review_sha256 != selection.review_sha256
+            or checked.compute_reserved is not False
+        ):
+            raise Problem("The verified step differs from the selection.")
+        result["verified_step"] = checked.model_dump(mode="json")
+    return result
 
 
 async def stop_training(op, args):

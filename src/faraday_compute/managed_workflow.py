@@ -12,6 +12,10 @@ from .store import Conflict
 STAGES = ("data", "training", "evaluation", "deployment", "budget")
 
 
+def budget_version(budget, limits, training_seconds, serving_seconds):
+    return _digest(budget["digest"], limits, training_seconds, serving_seconds)
+
+
 def _digest(*inputs):
     return sha(encode(["managed-workflow-v1", *inputs]))
 
@@ -114,8 +118,8 @@ def workflow(
         "requests": format(inference, ".6f"),
         "combined": format(training + candidate + inference, ".6f"),
     }
-    stages["budget"] = _digest(
-        budget["digest"], limits, request.training_timeout_seconds, request.serving_seconds
+    stages["budget"] = budget_version(
+        budget, limits, request.training_timeout_seconds, request.serving_seconds
     )
     profile = runs.profile_sha256()
     return {

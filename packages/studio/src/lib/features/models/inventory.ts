@@ -79,18 +79,18 @@ function validInventoryPage(
     return p as InventoryPage;
 }
 
-/** Loads the first page of trained models, or the next page when appending. */
+/** Returns true only when this page was applied to the current inventory. */
 export async function refreshModelInventory(
     studio: Studio,
     append = false,
-): Promise<void> {
+): Promise<boolean> {
     const s = studio.modelInventory;
     const epoch = studio.epoch;
     const query = s.query.trim();
     const filters = s.filters;
     const extra = new URLSearchParams(filters).toString();
     const before = append ? s.next_cursor : null;
-    if (append && (!before || s.loading || s.error)) return;
+    if (append && (!before || s.loading || s.error)) return false;
     const request = ++s.request;
     const current = () =>
         epoch === studio.epoch &&
@@ -108,12 +108,12 @@ export async function refreshModelInventory(
         ) {
             s.error =
                 "Use the registered base model name, such as qwen-4b. Use search for partial names.";
-            return;
+            return false;
         }
         const page = await studio.api(
             `/v1/trained-models?limit=50&query=${encodeURIComponent(query)}${extra ? `&${extra}` : ""}${before ? `&before=${before}` : ""}`,
         );
-        if (!current()) return;
+        if (!current()) return false;
         const valid = validInventoryPage(page, query, filters);
         const models = valid.items.map(validateInventoryModel);
         s.items = [
@@ -125,11 +125,13 @@ export async function refreshModelInventory(
         s.next_cursor = valid.next_cursor;
         s.checked_at = valid.checked_at;
         s.loaded = true;
+        return true;
     } catch {
         if (current())
             s.error = s.items.length
                 ? "Refresh failed. Showing the last saved list; open a model to check its current status."
                 : "Models could not be loaded. Refresh to try again.";
+        return false;
     } finally {
         if (current()) {
             s.loading = false;

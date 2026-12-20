@@ -106,7 +106,7 @@ class RecoveryArchive:
             raise ValueError("Invalid saved training step")
         return plain_path(self._folder(1, create=create) / f"step-{step}")
 
-    def _read_step(self, step):
+    def receipt(self, step):
         entry = self._entry(step)
         saved = SavedStep.model_validate_json(_read(entry / "step.json"), strict=True)
         if (
@@ -119,18 +119,22 @@ class RecoveryArchive:
 
     def steps(self) -> list[SavedStep]:
         """List receipt metadata only. Selection rechecks all retained bytes."""
-        out = []
+        return self.receipts()
+
+    def receipts(self, *, before: int | None = None, limit: int | None = None) -> list[SavedStep]:
         folder = self._folder(1)
         if not folder.exists():
             return []
+        steps = []
         for item in folder.iterdir():
             if not item.name.startswith("step-"):
                 continue
             step = int(item.name[5:])
-            if item.name != f"step-{step}":
+            if item.name != f"step-{step}" or not 0 < step < self._binding.max_steps:
                 raise ValueError("Unexpected recovery entry")
-            out.append(self._read_step(step))
-        return sorted(out, key=lambda saved: saved.step, reverse=True)
+            if before is None or step < before:
+                steps.append(step)
+        return [self.receipt(step) for step in sorted(steps, reverse=True)[:limit]]
 
     def _metadata(self, point):
         src = plain_path(point.directory)
@@ -153,7 +157,7 @@ class RecoveryArchive:
         return len(body) + sum(f["bytes"] for f in strict_json(body.decode())["files"].values())
 
     def select(self, step: int) -> Checkpoint:
-        saved = self._read_step(step)
+        saved = self.receipt(step)
         point = Checkpoint(self._folder(0) / saved.sha256, step, saved.sha256)
         if self._verified_size(point) != saved.bytes:
             raise ValueError("Retained training state has an unexpected size")
@@ -169,7 +173,7 @@ class RecoveryArchive:
             _sync(entry.parent)
             if self.select(point.step).sha256 != point.sha256:
                 raise ValueError("A different checkpoint already exists for this step")
-            return self._read_step(point.step)
+            return self.receipt(point.step)
         body, runtime = self._metadata(point)
         target = plain_path(self._folder(0, create=True) / sha(body))
 
@@ -195,7 +199,7 @@ class RecoveryArchive:
         _publish_directory(
             entry, lambda stage: (stage / "step.json").write_text(record.model_dump_json())
         )
-        result = self._read_step(point.step)
+        result = self.receipt(point.step)
         if result.sha256 != point.sha256:
             raise ValueError("A different checkpoint already exists for this step")
         return result

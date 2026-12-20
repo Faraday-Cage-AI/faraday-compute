@@ -15,6 +15,7 @@ from .managed_models import (
     ManagedRunCreate,
     ManagedRunOptions,
 )
+from .managed_recovery import has_receipts
 from .managed_sagemaker_models import reviewed_rates, serving_digest
 from .managed_serving import (
     SavedServing,
@@ -928,7 +929,10 @@ class ManagedRuns:
     def get(self, identifier, compare_to=None):
         with self.store.connection() as db:
             db.execute("BEGIN")
-            run = self.public(self.journal.get(identifier, db))
+            row = self.journal.get(identifier, db)
+            run = self.public(row)
+            if has_receipts(self, row, db):
+                run["private_steps"] = True
             run.update(self._comparison(db, run.get("workflow"), compare_to))
             if costs := inference_economics(db, run):
                 run["inference_cost"] = costs

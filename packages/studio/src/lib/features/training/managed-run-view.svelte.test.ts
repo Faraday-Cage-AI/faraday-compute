@@ -578,3 +578,79 @@ it("explains a failed evaluation once and keeps its exact run available in MCP",
         .toContain('"run_id":"' + runId + '"');
     expect(writesOf(h.calls)).toHaveLength(0);
 });
+
+const stepsPath = "/v1/managed-runs/" + runId + "/training-steps";
+const fourth = {
+    step: 4,
+    bytes: 4096,
+    review_sha256: "2".repeat(64),
+    saved_at: "2026-12-12T11:04:00Z",
+};
+const retained = {
+    run_id: runId,
+    max_steps: 10,
+    items: [fourth],
+    next_before: null,
+};
+const verified = {
+    ...fourth,
+    run_id: runId,
+    remaining_steps: 6,
+    verified_at: "2026-12-12T12:00:00Z",
+    compute_reserved: false,
+};
+
+it("reads private steps only when asked, verifies the exact receipt and starts no job", async () => {
+    const h = connectHarness(createHarness());
+    const run = { ...managedRun("failed"), private_steps: true };
+    const view = await show(h, runId, { [runId]: run }, (url) => {
+        if (url === stepsPath)
+            return Promise.resolve(h.response(200, retained));
+        if (url === stepsPath + "/verify")
+            return Promise.resolve(h.response(200, verified));
+        return undefined;
+    });
+    const expand = view.getByRole("button", { name: "View saves" });
+    await expect.element(expand).toBeVisible();
+    expect(h.calls.some((c) => c.path.startsWith(stepsPath))).toBe(false);
+    await expand.click();
+    await view.getByRole("button", { name: "Verify step 4" }).click();
+    await expect
+        .element(view.getByText("Step 4 verified · 6 steps left"))
+        .toBeVisible();
+    const clipboard = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText: clipboard } });
+    await view.getByRole("button", { name: "Copy MCP arguments" }).click();
+    const selection = { step: 4, review_sha256: fourth.review_sha256 };
+    expect(JSON.parse(clipboard.mock.calls[0][0])).toEqual({
+        run_id: runId,
+        verify_step: selection,
+    });
+    const writes = writesOf(h.calls);
+    expect(writes.map((c) => c.path)).toEqual([stepsPath + "/verify"]);
+    expect(JSON.parse(String(writes[0].options.body))).toEqual(selection);
+});
+
+it("refuses another step or run returned after verification", async () => {
+    const h = connectHarness(createHarness());
+    const view = await show(
+        h,
+        runId,
+        { [runId]: { ...managedRun(), private_steps: true } },
+        (url) => {
+            if (url === stepsPath)
+                return Promise.resolve(h.response(200, retained));
+            if (url === stepsPath + "/verify")
+                return Promise.resolve(
+                    h.response(200, { ...verified, step: 8 }),
+                );
+            return undefined;
+        },
+    );
+    await view.getByRole("button", { name: "View saves" }).click();
+    await view.getByRole("button", { name: "Verify step 4" }).click();
+    await expect
+        .element(view.getByText(/Couldn’t verify this step/))
+        .toBeVisible();
+    expect(view.getByText("Copy MCP arguments").query()).toBeNull();
+});
