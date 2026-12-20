@@ -201,7 +201,7 @@
                         </h3>
                         <a
                             class="text-primary underline"
-                            href={resolve("/(app)/training")}
+                            href={resolve("/(app)/training?review=holds")}
                         >
                             Review in Training
                         </a>

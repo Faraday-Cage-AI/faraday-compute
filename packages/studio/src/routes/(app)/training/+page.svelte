@@ -7,6 +7,7 @@
     import RefreshIcon from "@lucide/svelte/icons/refresh-cw";
     import TriangleAlertIcon from "@lucide/svelte/icons/triangle-exclamation-point";
     import { resolve } from "$app/paths";
+    import { page } from "$app/state";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import EmptyState from "#lib/components/studio/empty-state.svelte";
     import FilterInput from "#lib/components/studio/filter-input.svelte";
@@ -96,6 +97,14 @@
         studio.managed.tab = value as ManagedState["tab"];
         studio.filter = "";
     }
+
+    // A previous visit may have left Drafts or Recorded selected.
+    const reviewingHolds = $derived(
+        page.url.searchParams.get("review") === "holds",
+    );
+    $effect(() => {
+        if (reviewingHolds) untrack(() => selectTab("runs"));
+    });
 
     const statusFilters: [ManagedState["filter"], string][] = [
         ["all", "All"],
@@ -204,7 +213,11 @@
     {:else if availability.kind === "local"}
         <p class="text-sm text-muted-foreground">{availability.message}</p>
     {:else}
-        <ManagedAllowance catalog={managed.catalog} showRuns />
+        <ManagedAllowance
+            catalog={managed.catalog}
+            showRuns
+            review={reviewingHolds && managed.tab === "runs"}
+        />
     {/if}
 {/snippet}
 
