@@ -7,6 +7,8 @@ from faraday_compute.quantity_consensus import OutcomeSuggestions, suggest_outco
 from faraday_compute.quantity_outcomes import RecordedOutcome
 from faraday_compute.quantity_references import QuantityRow
 
+pytestmark = pytest.mark.benchmark
+
 
 def difference(values):
     a, b = values

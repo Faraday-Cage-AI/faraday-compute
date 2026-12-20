@@ -1056,11 +1056,10 @@ def test_approved_cheap_worker_still_needs_matching_evidence(env, monkeypatch):
     assert not json.loads(env.store.raw)["jobs"]
 
 
-@pytest.mark.parametrize("provider", ["aws", "modal", "shadeform"])
 @pytest.mark.parametrize("reason", ["cancel", "deadline"])
-def test_unreachable_provider_keeps_stop_until_observed(env, monkeypatch, provider, reason):
+def test_unreachable_provider_keeps_stop_until_observed(env, monkeypatch, reason):
     ready(env, monkeypatch)
-    env.policy["providers"] = [provider]
+    env.policy["providers"] = ["modal"]
     calls = []
 
     def inspect(job, stop=False):

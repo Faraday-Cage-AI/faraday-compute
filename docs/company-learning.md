@@ -160,7 +160,7 @@ python3 /customer-data/owned-capability/runtime.py \
 `bundle.json` includes lessons, review metadata, source references and examples. `runtime.py` verifies
 the bundle digest, selects matching lessons and builds messages using only the Python standard
 library. It neither calls a model nor needs the Faraday package/server. The runtime needs Python 3.10+
-for its type syntax; the Faraday CLI/service requires Python 3.11+. External model APIs and licenses
+for its type syntax; the Faraday CLI/service requires Python 3.12+. External model APIs and licenses
 remain independent of the export.
 
 `sft.jsonl` and `dpo.jsonl` use the existing training runner's formats; the prompt includes workflow and

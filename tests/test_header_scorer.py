@@ -21,6 +21,8 @@ from faraday_compute.quantity_scoring import (
 )
 from faraday_compute.qwen_header_scorer import QwenHeaderScorer
 
+pytestmark = pytest.mark.benchmark
+
 
 def row(*headers):
     return QuantityRow(tuple((name, 7100 + i) for i, name in enumerate(headers)))

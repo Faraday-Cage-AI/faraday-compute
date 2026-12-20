@@ -9,6 +9,8 @@ from faraday_compute.quantity_layouts import ReviewedLayout
 from faraday_compute.quantity_references import QuantityRow
 from faraday_compute.quantity_scoring import ColumnTask, suggest_column_groups, suggest_columns
 
+pytestmark = pytest.mark.benchmark
+
 
 def row(*names):
     return QuantityRow(tuple((name, i) for i, name in enumerate(names)))

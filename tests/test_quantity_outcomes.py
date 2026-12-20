@@ -6,6 +6,8 @@ from faraday_compute.quantity_outcomes import OutcomeCheck, RecordedOutcome, che
 from faraday_compute.quantity_references import QuantityRow
 from faraday_compute.quantity_scoring import SuggestedLayout
 
+pytestmark = pytest.mark.benchmark
+
 layout = SuggestedLayout(("done", "ordered", "quoted"), ("quoted", "done"))
 first = RecordedOutcome(QuantityRow((("ordered", 9), ("quoted", 9), ("done", 5))), 4, True)
 second = RecordedOutcome(QuantityRow((("done", 7), ("ordered", 7), ("quoted", 10))), 0, False)

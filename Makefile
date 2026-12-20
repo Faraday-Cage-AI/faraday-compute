@@ -14,10 +14,10 @@ check:
 	npm run lint --prefix packages/studio
 	npm run test:unit --prefix packages/studio
 	npm run build --prefix packages/studio
-	uv run pytest -q
+	uv run pytest -q -n auto
 
 test: studio
-	uv run pytest -q
+	uv run pytest -q -n auto
 
 db:
 	uv run faraday db migrate

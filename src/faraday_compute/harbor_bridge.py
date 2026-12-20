@@ -16,9 +16,7 @@ MAX_CASES = 10
 
 def runtime_available():
     try:
-        return sys.version_info >= (3, 12) and (
-            importlib.metadata.version("harbor") == HARBOR_VERSION
-        )
+        return importlib.metadata.version("harbor") == HARBOR_VERSION
     except importlib.metadata.PackageNotFoundError:
         return False
 

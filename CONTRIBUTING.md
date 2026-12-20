@@ -4,7 +4,7 @@ Start with a narrow workflow or reproducible failure. Keep customer data and cre
 issues, tests, commits and logs. Use synthetic fixtures. Preserve the distinction between planned,
 submitted, observed ready, evaluation passed, release eligible, and production traffic changed.
 
-Use Python 3.11+ and Node.js 22.17+ (for building and testing Studio, and for executing its
+Use Python 3.12 and Node.js 22.17+ (for building and testing Studio, and for executing its
 generated SDK examples in the HTTP integration checks). Durable trace outbox checks use a POSIX
 local filesystem.
 
@@ -20,6 +20,10 @@ export FARADAY_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/p
 
 `uv run faraday serve`, the demos and the Studio end-to-end tests use `FARADAY_DATABASE_URL`
 instead; run `make db` once to migrate it. See [the operator database](docs/database.md).
+
+`make check` and `make test` run pytest in parallel (`-n auto`). Each worker copies its own
+template database, so the server needs a few connections per CPU. Tests marked `benchmark` cover
+the competitive benchmark study code; skip them with `uv run pytest -n auto -m "not benchmark"`.
 
 ```bash
 uv sync --locked --dev

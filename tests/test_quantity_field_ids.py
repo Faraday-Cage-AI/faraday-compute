@@ -16,6 +16,8 @@ from faraday_compute.quantity_scoring import (
     suggest_columns,
 )
 
+pytestmark = pytest.mark.benchmark
+
 
 def row(*names):
     return QuantityRow(tuple((h, 45678) for h in names))

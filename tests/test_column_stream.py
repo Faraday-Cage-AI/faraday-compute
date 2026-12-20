@@ -5,6 +5,8 @@ from faraday_compute.quantity_batch import ReviewedSelection
 from faraday_compute.quantity_references import QuantityRow
 from faraday_compute.quantity_scoring import suggest_column_groups
 
+pytestmark = pytest.mark.benchmark
+
 
 def row(*names):
     return QuantityRow(tuple((h, 120003 + i) for i, h in enumerate(names)))

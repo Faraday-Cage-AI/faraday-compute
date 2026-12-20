@@ -6,6 +6,8 @@ import pytest
 from faraday_compute.column_probes import candidate_columns
 from faraday_compute.quantity_references import QuantityRow
 
+pytestmark = pytest.mark.benchmark
+
 
 def row(a, b, c):
     return QuantityRow((("total", a), ("cleared", b), ("pending", c)))

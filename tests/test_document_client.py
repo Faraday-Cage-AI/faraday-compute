@@ -6,6 +6,8 @@ import pytest
 
 from faraday_compute.mcp.document_client import DocumentBatcher
 
+pytestmark = pytest.mark.benchmark
+
 KEY = dict(run_id=str(uuid4()), sha256="a" * 64)
 
 

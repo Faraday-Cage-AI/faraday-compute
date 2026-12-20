@@ -264,7 +264,7 @@ def test_api_without_worker_and_legacy_report_cannot_pretend_to_run_or_stop(benc
     [
         ("get", "/v1/environments/worker"),
         ("post", "/v1/environments/example/runs"),
-        ("post", f"/v1/environments/reports/{uuid.uuid4()}/stop"),
+        ("post", "/v1/environments/reports/00000000-0000-4000-8000-000000000001/stop"),
     ],
 )
 def test_worker_routes_require_operator_auth(settings, method, path):

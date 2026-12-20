@@ -203,7 +203,7 @@ and independent tools are unaffected.
 
 ## Start locally
 
-Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/getting-started/installation/).
 Planning needs no cloud credentials, Docker, GPU, or paid service.
 
 ```bash
