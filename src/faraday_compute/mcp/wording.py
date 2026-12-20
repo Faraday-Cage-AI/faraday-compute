@@ -74,12 +74,19 @@ def add_wording_test(spec, rows, preview):
     split = partition_rows("preview", rows)
     counts = _counts(rows, split)
     used = {row.group for row in rows}
-    for attempt in range(256):
+    # Tiny sets may have found their first nonempty partition on a later seed.
+    # An extra group can make an earlier seed viable. Check the group alone
+    # before sampling any values, and preserve the exact original seed.
+    for attempt in range(64):
         group = sha(encode(["reserved-test", seed, attempt]))
         if group not in used and SourceStore._split(group, split) == "test":
-            break
+            probe = rows[0].model_copy(update={"group": group})
+            if partition_rows("preview", [*rows, probe]).split_seed == split.split_seed:
+                break
     else:
-        raise Problem("Unable to reserve a test group. Choose another seed.")
+        # Keeping the original group set guarantees the same assignment.
+        group = next(r.group for r in rows if SourceStore._split(r.group, split) == "test")
+    shared = group in used
 
     rng = Random(seed)
     prompts = _sentences(spec)
@@ -121,6 +128,7 @@ def add_wording_test(spec, rows, preview):
         wording_test={
             "seed": seed,
             "count": len(samples),
+            "shares_test_group": shared,
             "first_test_row": counts["test"] + 1,
             "last_test_row": counts["test"] + len(samples),
             "counts": dict(_counts(rows, combined)),

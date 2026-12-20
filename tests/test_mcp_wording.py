@@ -75,6 +75,23 @@ def test_general_fields_preserve_sft_and_prevent_repeated_values():
     assert all(SourceStore._split(r.group, split) == "test" for r in rows[520:])
 
 
+@pytest.mark.parametrize("seed", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+def test_smallest_preview_keeps_each_original_assignment(seed):
+    options = {**STOCK, "count": 3, "seed": seed}
+    spec = SyntheticPreview(**options, wording_test={"count": 24})
+    data = synthetic_examples(SyntheticExamples(**options))
+    rows = [Example(**r) for r in data["rows"]]
+    original = partition_rows("preview", rows)
+    add_wording_test(spec, rows, data)
+    saved = partition_rows("saved", rows)
+    assert saved.split_seed == original.split_seed
+    assert data["wording_test"]["counts"] == {"train": 1, "dev": 1, "test": 25}
+    assert data["wording_test"]["shares_test_group"] == (
+        rows[3].group in {r.group for r in rows[:3]}
+    )
+    assert all(SourceStore._split(row.group, saved) == "test" for row in rows[3:])
+
+
 def test_mcp_preserves_training_files_and_reserves_unseen_questions(
     settings, tmp_path, monkeypatch, aws_managed
 ):
@@ -94,6 +111,7 @@ def test_mcp_preserves_training_files_and_reserves_unseen_questions(
             assert preview["wording_test"] == {
                 "seed": 2612198,
                 "count": 120,
+                "shares_test_group": False,
                 "first_test_row": 63,
                 "last_test_row": 182,
                 "counts": {"train": 201, "dev": 57, "test": 182},
