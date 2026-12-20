@@ -596,6 +596,43 @@ def test_actual_managed_api_training_eval_serving_restart_and_stop(
         assert retained.content == exported.content
         assert reopened.get("/v1/managed-runs/catalog").json()["available"] is False
 
+    if not from_draft:
+        # Reuse the successful CPU run for an actual transfer, without training twice.
+        from test_mcp_checkpoints import copy_trained_adapter
+
+        adapter = copy_trained_adapter(
+            replace(settings, managed_profile=None), identifier, digest, manifest.json()["sha256"]
+        )
+        output = registered.compute.shared_root / "runs" / identifier / "output"
+        check_portable_adapter(adapter, base, output)
+
+
+def check_portable_adapter(adapter, base, output):
+    import torch
+    from peft import PeftModel
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    config = json.loads((adapter / "adapter_config.json").read_text())
+    assert config["base_model_name_or_path"] is None
+    card = (output / "adapter" / "README.md").read_text()
+    assert str(base.parent) not in card and "base_model:" not in card
+    assert str(base.parent) not in json.dumps(config)
+
+    options = dict(local_files_only=True, use_safetensors=True, use_kernels=False)
+    fresh = AutoModelForCausalLM.from_pretrained(base, **options)
+    merged = AutoModelForCausalLM.from_pretrained(output / "merged", **options)
+    tokenizer = AutoTokenizer.from_pretrained(base, local_files_only=True)
+    probes = ["record 70 result", "good record result", "bad record result", "record good bad"]
+    tokens = tokenizer(probes, return_tensors="pt")
+    with torch.no_grad():
+        initial = fresh.eval()(**tokens).logits
+        restored = PeftModel.from_pretrained(fresh, adapter, local_files_only=True)
+        actual = restored.eval()(**tokens).logits
+        expected = merged.eval()(**tokens).logits
+    assert not torch.allclose(initial, actual)
+    torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-4)
+    assert torch.equal(actual[:, -1].argmax(-1), expected[:, -1].argmax(-1))
+
 
 def test_local_profile_cannot_accept_cloud_placement(managed):
     runs, request = managed
