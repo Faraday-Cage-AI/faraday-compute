@@ -40,6 +40,9 @@ test("extra comparison questions stay in the final test through review and save"
     await expect(button("Generate more")).toHaveCount(0);
     await button("Review all 440 examples").click();
     await expect(page.getByText(/last 120 questions/)).toBeVisible();
+    await expect(field("Rows to add")).toHaveCount(0);
+    await expect(button("Generate more")).toHaveCount(0);
+    await expect(button("Edit row 1")).toBeDisabled();
     await expect(button("Exclude row 1")).toBeDisabled();
     await expect(button("Save and build evals")).toBeDisabled();
     await page

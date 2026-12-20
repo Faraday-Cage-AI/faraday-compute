@@ -1225,11 +1225,7 @@
                       : "Change file"}
             </Button>
         </div>
-        <div
-            class={!generated
-                ? "mt-5 grid min-w-0 gap-6 @min-[66rem]:grid-cols-[minmax(0,1fr)_19.5rem] @min-[66rem]:items-start @min-[66rem]:gap-8"
-                : ""}
-        >
+        {#snippet sourceControls(parsed: ParsedUpload)}
             <div
                 class={generated
                     ? ""
@@ -1244,18 +1240,12 @@
                                 in training or evaluation.
                             </p>
                         {/if}
-                        {#if wording}
-                            <p class="text-sm text-muted-foreground">
-                                The last {wording.count} questions are for the final
-                                test only. Generate a new set to change these examples.
-                            </p>
-                        {:else}
-                            <MoreExamples
-                                count={parsed.inputs.length}
-                                step={matchedOrders(generator) ? 4 : 1}
-                                disabled={busy || !!editing}
-                                append={appendExamples}
-                            />{/if}
+                        <MoreExamples
+                            count={parsed.inputs.length}
+                            step={matchedOrders(generator) ? 4 : 1}
+                            disabled={busy || !!editing}
+                            append={appendExamples}
+                        />
                     </div>
                 {:else}
                     {@const canReject =
@@ -1403,6 +1393,20 @@
                     {/if}
                 {/if}
             </div>
+        {/snippet}
+        <div
+            class={!generated
+                ? "mt-5 grid min-w-0 gap-6 @min-[66rem]:grid-cols-[minmax(0,1fr)_19.5rem] @min-[66rem]:items-start @min-[66rem]:gap-8"
+                : ""}
+        >
+            {#if wording}
+                <p class="my-3 text-sm text-muted-foreground">
+                    The last {wording.count} questions are for the final test only.
+                    Generate a new set to change these examples.
+                </p>
+            {:else}
+                {@render sourceControls(parsed)}
+            {/if}
             <div class="min-w-0">
                 {#if !review}<p class="mt-3 text-sm">
                         Use one ID per order, ticket or case. If each question
