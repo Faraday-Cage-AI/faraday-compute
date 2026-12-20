@@ -1065,73 +1065,67 @@
                 Back to examples
             </Button>
         </div>
-    {:else if !parsed && !dataset}
-        {#if progress}
-            <div class="my-4 rounded-lg border p-4">
-                <div class="flex flex-wrap items-center justify-between gap-3">
-                    <p class="text-sm font-medium" role="status">
-                        {progress.total
-                            ? "Reading " +
-                              progress.done +
-                              " of " +
-                              progress.total +
-                              " tasks"
-                            : "Scanning ERP-Bench files…"}
-                    </p>
-                    <div class="flex flex-wrap items-center gap-2">
-                        <input
-                            id="training-export"
-                            type="file"
-                            class="hidden"
-                            aria-label="Replacement ZIP or data file"
-                            accept=".zip,.csv,.tsv,.json,.jsonl,.ndjson"
-                            bind:this={replacement}
-                            onchange={pick}
-                        />
-                        <Button
-                            variant="ghost"
-                            size="sm"
-                            onclick={() => replacement?.click()}
-                        >
-                            Choose another file
-                        </Button>
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            onclick={cancelRead}
-                        >
-                            Cancel import
-                        </Button>
-                    </div>
+    {:else if progress}
+        <div class="my-4 rounded-lg border p-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <p class="text-sm font-medium" role="status">
+                    {progress.total
+                        ? "Reading " +
+                          progress.done +
+                          " of " +
+                          progress.total +
+                          " tasks"
+                        : "Scanning ERP-Bench files…"}
+                </p>
+                <div class="flex flex-wrap items-center gap-2">
+                    <input
+                        id="training-export"
+                        type="file"
+                        class="hidden"
+                        aria-label="Replacement ZIP or data file"
+                        accept=".zip,.csv,.tsv,.json,.jsonl,.ndjson"
+                        bind:this={replacement}
+                        onchange={pick}
+                    />
+                    <Button
+                        variant="ghost"
+                        size="sm"
+                        onclick={() => replacement?.click()}
+                    >
+                        Choose another file
+                    </Button>
+                    <Button variant="outline" size="sm" onclick={cancelRead}>
+                        Cancel import
+                    </Button>
                 </div>
-                <progress
-                    aria-label="ERP-Bench import"
-                    class="mt-3 block h-1.5 w-full accent-primary"
-                    max={progress.total || 1}
-                    value={progress.total ? progress.done : undefined}
-                ></progress>
             </div>
-        {:else}
-            <UploadStart
-                canUseMediaPairs={!catalog?.customer_sft_only &&
-                    !!(
-                        standalone ||
-                        compatible("dpo").length ||
-                        compatible("reward").length
-                    )}
-                {readFile}
-                initialPaste={pasting}
-                {generate}
-                {busy}
-                {pick}
-                {load}
-                feedback={!!(
+            <progress
+                aria-label="ERP-Bench import"
+                class="mt-3 block h-1.5 w-full accent-primary"
+                max={progress.total || 1}
+                value={progress.total ? progress.done : undefined}
+            ></progress>
+        </div>
+    {:else if !parsed && !dataset}
+        <UploadStart
+            canUseMediaPairs={!catalog?.customer_sft_only &&
+                !!(
                     standalone ||
                     compatible("dpo").length ||
                     compatible("reward").length
                 )}
-            />
-        {/if}
+            {readFile}
+            initialPaste={pasting}
+            {generate}
+            {busy}
+            {pick}
+            {load}
+            feedback={!!(
+                standalone ||
+                compatible("dpo").length ||
+                compatible("reward").length
+            )}
+        />
     {:else if parsed}
         <div class="mt-3 flex flex-wrap items-center gap-3 text-sm">
             <strong class="max-w-full truncate">{fileName}</strong><span>
