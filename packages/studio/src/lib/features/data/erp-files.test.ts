@@ -67,6 +67,46 @@ async function zip(files: File[]) {
     return new File([await writer.close()], "erp-bench.zip");
 }
 describe("ERP-Bench task bundles", () => {
+    it("counts only unique tasks and stops ZIP and folder reads on cancellation", async () => {
+        const files = [
+            ...Array.from({ length: 6 }, (_, i) => task(i + 1)).flat(),
+            ...task(1, "01_test", "tasks_ui"),
+        ];
+        for (const source of [files, await zip(files)]) {
+            const seen: number[] = [];
+            const result = await readErpDataset(source, {
+                onProgress: ({ done, total }) => {
+                    expect(total).toBe(6);
+                    seen.push(done);
+                },
+            });
+            expect(seen).toEqual([0, 5, 6]);
+            expect(result.tasks).toHaveLength(6);
+            const stop = new AbortController();
+            await expect(
+                readErpDataset(source, {
+                    signal: stop.signal,
+                    onProgress: ({ done }) => {
+                        if (done === 5) stop.abort();
+                    },
+                }),
+            ).rejects.toMatchObject({ name: "AbortError" });
+        }
+    });
+
+    it("limits the ZIP before buffering it and keeps aborts distinct from invalid files", async () => {
+        const huge = Object.defineProperty(new File([], "large.zip"), "size", {
+            value: 64 * 1024 * 1024 + 1,
+        });
+        huge.arrayBuffer = () => {
+            throw new Error("read oversized ZIP");
+        };
+        await expect(readErpDataset(huge)).rejects.toThrow("up to 64 MiB");
+        await expect(
+            readErpDataset(huge, { signal: AbortSignal.abort() }),
+        ).rejects.toMatchObject({ name: "AbortError" });
+    });
+
     it("joins out-of-order references, skips parallel UI copies, and projects only reviewed fields", async () => {
         const files = [
             ...task(8),

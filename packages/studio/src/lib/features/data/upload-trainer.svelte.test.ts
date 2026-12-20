@@ -840,6 +840,59 @@ it("suggests SFT on sparse feedback and switches to RLHF only for confirmed pair
     });
 });
 
+it("cancels and replaces ERP imports without applying late worker messages", async () => {
+    const workers: TestWorker[] = [];
+    class TestWorker {
+        onmessage?: (event: MessageEvent) => void;
+        postMessage = vi.fn();
+        terminate = vi.fn();
+        constructor() {
+            workers.push(this);
+        }
+        send(data: unknown) {
+            this.onmessage?.(new MessageEvent("message", { data }));
+        }
+    }
+    vi.stubGlobal("Worker", TestWorker);
+    const { h } = show();
+    const choose = page.getByLabelText(/CSV, TSV/);
+    const zip = new File(["archive"], "erp.zip");
+    await choose.upload(zip);
+    const bar = page.getByRole("progressbar", { name: "ERP-Bench import" });
+    await expect.element(bar).toBeVisible();
+    workers[0].send({ progress: { done: 45, total: 300 } });
+    await expect.element(bar).toHaveAttribute("value", "45");
+    await page.getByRole("button", { name: "Cancel import" }).click();
+    expect(workers[0].terminate).toHaveBeenCalledOnce();
+    await choose.upload(zip);
+    await page.getByLabelText("Replacement ZIP or data file").upload(zip);
+    expect(workers[1].terminate).toHaveBeenCalledOnce();
+    workers[0].send({ error: "Stale archive" });
+    workers[1].send({ progress: { done: 200, total: 300 } });
+    await expect.element(bar).not.toHaveAttribute("value");
+    workers[2].send({ progress: { done: 5, total: 20 } });
+    await expect.element(bar).toHaveAttribute("value", "5");
+    h.studio.epoch++;
+    await expect.poll(() => workers[2].terminate.mock.calls.length).toBe(1);
+    workers[2].send({ error: "Stale workspace" });
+    await expect.element(bar).not.toBeInTheDocument();
+    await expect
+        .element(page.getByText(/Stale archive|Stale workspace/))
+        .not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("recovers from an invalid ZIP in the worker and permits a new selection", async () => {
+    const { h } = show();
+    const choose = page.getByLabelText(/CSV, TSV/);
+    await choose.upload(new File(["invalid"], "bad.zip"));
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("Cannot read this ZIP");
+    await expect.element(choose).toBeEnabled();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
 it("recognizes a Harbor component, then reviews an ERP folder locally and clears approval on task change", async () => {
     const { h } = show();
     await page

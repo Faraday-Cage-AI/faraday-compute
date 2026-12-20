@@ -23,9 +23,10 @@
         type Exercise,
         type ErpDataset,
     } from "./erp-bench.ts";
-    import { readErpDataset, type UploadSource } from "./erp-files.ts";
+    import type { ImportProgress, UploadSource } from "./erp-files.ts";
+    import { importErpDataset } from "./erp-import.ts";
     import UploadStart from "./upload-start.svelte";
-    import { tick, untrack } from "svelte";
+    import { onDestroy, tick, untrack } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { Input } from "#lib/components/ui/input/index.js";
     import { useStudio } from "#lib/state/context.ts";
@@ -161,7 +162,9 @@
     let reviewingVariants = $state(false);
     let erp = $state.raw<ErpDataset>();
     let exercise = $state<Exercise>("orders");
-    let readingTasks = $state(false);
+    let progress = $state.raw<ImportProgress>();
+    let currentRead: AbortController | undefined;
+    let replacement = $state<HTMLInputElement>();
     let fileName = $state("");
     let name = $state("");
     let origin = $state<"customer" | "synthetic">("customer");
@@ -605,17 +608,38 @@
         input.value = "";
         await readFile(source);
     }
+    function cancelRead() {
+        if (!currentRead) return;
+        currentRead.abort();
+        currentRead = undefined;
+        progress = undefined;
+        busy = false;
+    }
+    onDestroy(() => currentRead?.abort());
+    $effect(() => {
+        if (studio.epoch !== epoch) cancelRead();
+    });
     async function readFile(file: UploadSource) {
-        if (busy || studio.epoch !== epoch) return;
+        if ((busy && !progress) || studio.epoch !== epoch) return;
+        cancelRead();
+        const op = new AbortController();
+        currentRead = op;
+        const active = () =>
+            currentRead === op && !op.signal.aborted && studio.epoch === epoch;
         busy = true;
         problem = "";
         try {
             if (Array.isArray(file) && !file.length)
                 throw new Error("Drop one file or ERP-Bench folder at a time.");
             if (!(file instanceof File) || /\.zip$/i.test(file.name)) {
-                readingTasks = true;
-                const data = await readErpDataset(file);
-                if (studio.epoch === epoch) projectTasks(data, "orders");
+                progress = { done: 0, total: 0 };
+                const data = await importErpDataset(file, {
+                    signal: op.signal,
+                    onProgress: (value) => {
+                        if (active()) progress = value;
+                    },
+                });
+                if (active()) projectTasks(data, "orders");
                 return;
             }
             if (file.size > 1048576) throw new Error("Use a file up to 1 MiB.");
@@ -629,13 +653,15 @@
                 throw new Error(
                     "This looks like one part of a Harbor task. Choose the complete ERP-Bench folder or ZIP.",
                 );
-            if (studio.epoch !== epoch) return;
-            load(contents, file.name);
+            if (active()) load(contents, file.name);
         } catch (err) {
-            if (studio.epoch === epoch) problem = message(err);
+            if (active()) problem = message(err);
         } finally {
-            busy = false;
-            readingTasks = false;
+            if (currentRead === op) {
+                currentRead = undefined;
+                progress = undefined;
+                busy = false;
+            }
         }
     }
     function remove(row: number) {
@@ -1039,10 +1065,48 @@
                 Back to examples
             </Button>
         </div>
+    {:else if progress}
+        <div class="my-4 rounded-lg border p-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <p class="text-sm font-medium" role="status">
+                    {progress.total
+                        ? "Reading " +
+                          progress.done +
+                          " of " +
+                          progress.total +
+                          " tasks"
+                        : "Scanning ERP-Bench files…"}
+                </p>
+                <div class="flex flex-wrap items-center gap-2">
+                    <input
+                        id="training-export"
+                        type="file"
+                        class="hidden"
+                        aria-label="Replacement ZIP or data file"
+                        accept=".zip,.csv,.tsv,.json,.jsonl,.ndjson"
+                        bind:this={replacement}
+                        onchange={pick}
+                    />
+                    <Button
+                        variant="ghost"
+                        size="sm"
+                        onclick={() => replacement?.click()}
+                    >
+                        Choose another file
+                    </Button>
+                    <Button variant="outline" size="sm" onclick={cancelRead}>
+                        Cancel import
+                    </Button>
+                </div>
+            </div>
+            <progress
+                aria-label="ERP-Bench import"
+                class="mt-3 block h-1.5 w-full accent-primary"
+                max={progress.total || 1}
+                value={progress.total ? progress.done : undefined}
+            ></progress>
+        </div>
     {:else if !parsed && !dataset}
-        {#if readingTasks}<p class="my-3 text-sm" role="status">
-                Reading ERP-Bench tasks in this browser…
-            </p>{/if}
         <UploadStart
             canUseMediaPairs={!catalog?.customer_sft_only &&
                 !!(

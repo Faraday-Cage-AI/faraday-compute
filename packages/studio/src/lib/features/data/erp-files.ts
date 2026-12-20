@@ -19,11 +19,20 @@ const files = [
     "solution/optimal_plan.json",
 ];
 const limits = [8192, 16384, 160 * 1024, 64 * 1024];
-type Part = () => Promise<Blob>;
+export type ImportProgress = { done: number; total: number };
+export type ImportOptions = {
+    signal?: AbortSignal;
+    onProgress?: (progress: ImportProgress) => void;
+};
+type Part = () => Promise<Blob | Uint8Array>;
 type Collect = (path: string, read: Part) => void;
 class FormatError extends Error {}
 
-async function walk(folder: FileSystemDirectoryEntry, collect: Collect) {
+async function walk(
+    folder: FileSystemDirectoryEntry,
+    collect: Collect,
+    signal?: AbortSignal,
+) {
     let count = 0;
     async function visit(
         dir: FileSystemDirectoryEntry,
@@ -35,9 +44,11 @@ async function walk(folder: FileSystemDirectoryEntry, collect: Collect) {
         const reader = dir.createReader();
         // Chromium can return only the first 100 entries in a single call.
         for (;;) {
+            signal?.throwIfAborted();
             const batch = await new Promise<FileSystemEntry[]>(
                 (resolve, reject) => reader.readEntries(resolve, reject),
             );
+            signal?.throwIfAborted();
             if (!batch.length) break;
             for (const item of batch) {
                 if (++count > maxEntries)
@@ -70,11 +81,16 @@ async function walk(folder: FileSystemDirectoryEntry, collect: Collect) {
     await visit(folder, folder.name, 1);
 }
 
-export async function readErpDataset(source: UploadSource) {
+export async function readErpDataset(
+    source: UploadSource,
+    { signal, onProgress }: ImportOptions = {},
+) {
+    signal?.throwIfAborted();
     const folders = new Map<string, Map<string, Part>>();
     let total = 0,
         count = 0;
     function collect(path: string, read: Part) {
+        signal?.throwIfAborted();
         if (++count > maxEntries)
             throw new FormatError("Choose at most 12,000 files.");
         const pieces = path.split("/");
@@ -99,12 +115,17 @@ export async function readErpDataset(source: UploadSource) {
     }
     async function parse() {
         const tasks: ErpTask[] = [];
-        for (const [path, members] of folders) {
+        const selected = [...folders].filter(([path]) => {
             // The GitHub archive includes a parallel UI variant of every task.
             const sibling = path.replace(/(^|\/)tasks_ui\//, "$1tasks/");
-            if (path !== sibling && folders.has(sibling)) continue;
-            if (tasks.length >= 400)
-                throw new FormatError("Choose up to 400 ERP-Bench tasks.");
+            return path === sibling || !folders.has(sibling);
+        });
+        if (selected.length > 400)
+            throw new FormatError("Choose up to 400 ERP-Bench tasks.");
+        signal?.throwIfAborted();
+        onProgress?.({ done: 0, total: selected.length });
+        for (const [path, members] of selected) {
+            signal?.throwIfAborted();
             const name = path.split("/").at(-1)!;
             const label = /^\d+_(easy|medium|hard)_/.test(name)
                 ? "Task " + name.split("_")[0]
@@ -118,14 +139,17 @@ export async function readErpDataset(source: UploadSource) {
                             files[index] +
                             ". Select the complete ERP-Bench folder or ZIP.",
                     );
+                signal?.throwIfAborted();
                 const blob = await part();
-                total += blob.size;
-                if (!blob.size || blob.size > limits[index] || total > 48 * mib)
+                signal?.throwIfAborted();
+                const size = blob instanceof Blob ? blob.size : blob.byteLength;
+                total += size;
+                if (!size || size > limits[index] || total > 48 * mib)
                     throw new FormatError(
                         label + " has empty or oversized task data.",
                     );
                 return new TextDecoder("utf-8", { fatal: true }).decode(
-                    await blob.arrayBuffer(),
+                    blob instanceof Blob ? await blob.arrayBuffer() : blob,
                 );
             }
             if (!members.has("task.toml"))
@@ -143,18 +167,24 @@ export async function readErpDataset(source: UploadSource) {
                     ),
                 );
             } catch (e) {
+                signal?.throwIfAborted();
                 if (e instanceof FormatError) throw e;
                 throw new FormatError(
                     label +
                         " has inconsistent instructions, scenario or reference plan. Choose an intact ERP-Bench download.",
                 );
             }
+            if (tasks.length % 5 === 0 || tasks.length === selected.length)
+                onProgress?.({ done: tasks.length, total: selected.length });
         }
+        signal?.throwIfAborted();
         if (!tasks.length)
             throw new FormatError(
                 "No ERP-Bench tasks found. Select the folder containing task.toml, instruction.md, environment and solution.",
             );
-        return identifyTasks(tasks);
+        const result = await identifyTasks(tasks);
+        signal?.throwIfAborted();
+        return result;
     }
     if (Array.isArray(source)) {
         for (const file of source)
@@ -162,21 +192,27 @@ export async function readErpDataset(source: UploadSource) {
         return parse();
     }
     if (!(source instanceof File)) {
-        await walk(source, collect);
+        await walk(source, collect, signal);
         return parse();
     }
     if (source.size > 64 * mib)
         throw new FormatError(
             "Select an ERP-Bench ZIP up to 64 MiB or choose its folder.",
         );
-    const { ZipReader, BlobReader, BlobWriter } =
+    const { ZipReader, Uint8ArrayReader, Uint8ArrayWriter } =
         await import("@zip.js/zip.js/index-native.js");
-    const reader = new ZipReader(new BlobReader(source), {
+    // Read the bounded archive once. Per-entry Blob reads can stall for
+    // seconds in background tabs, even for a few hundred tiny files.
+    signal?.throwIfAborted();
+    const bytes = new Uint8Array(await source.arrayBuffer());
+    signal?.throwIfAborted();
+    const reader = new ZipReader(new Uint8ArrayReader(bytes), {
         useWebWorkers: false,
     });
     try {
         let entries = 0;
         for await (const entry of reader.getEntriesGenerator()) {
+            signal?.throwIfAborted();
             if (++entries > maxEntries)
                 throw new FormatError(
                     "Choose a smaller ZIP (up to 12,000 entries).",
@@ -192,7 +228,8 @@ export async function readErpDataset(source: UploadSource) {
                     throw new FormatError(
                         "Select an unencrypted ERP-Bench ZIP with tasks under 160 KiB per file.",
                     );
-                return entry.getData(new BlobWriter(), {
+                return entry.getData(new Uint8ArrayWriter(), {
+                    signal,
                     checkSignature: true,
                     checkOverlappingEntry: true,
                 });
@@ -200,6 +237,7 @@ export async function readErpDataset(source: UploadSource) {
         }
         return await parse();
     } catch (e) {
+        signal?.throwIfAborted();
         if (e instanceof FormatError) throw e;
         throw new FormatError(
             "Cannot read this ZIP. Choose an intact ERP-Bench ZIP or select its extracted folder.",
