@@ -171,10 +171,16 @@
                     <dd class="text-right">{managedMoney(limits.requests)}</dd>
                 {/if}
             {/if}
+            {#if limits.archive}
+                <dt>Monthly archive reserve</dt>
+                <dd class="text-right">{managedMoney(limits.archive)}</dd>
+            {/if}
         </dl>
         <p class="text-xs text-muted-foreground">
-            These limits include compute and any request allowance. Charges are
-            recorded separately.
+            {#if limits.archive}The archive reserve adjusts to the published
+                size.
+            {/if}
+            Charges are recorded separately.
         </p>
         {#if plan.metric}
             <p>

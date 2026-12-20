@@ -151,7 +151,11 @@
             preview = JSON.stringify(sent, null, 2);
             status =
                 `${result.training_file} · ${managedMoney(result.compute_hold_usd)} compute · ` +
-                `up to ${managedMoney(result.inference_hold_usd)} in requests. Nothing reserved.`;
+                `up to ${managedMoney(result.inference_hold_usd)} in requests` +
+                (plan?.limits_usd.archive
+                    ? ` · ${managedMoney(plan.limits_usd.archive)} for archives`
+                    : "") +
+                ". Nothing reserved.";
             if (result.raw_order_review) {
                 status +=
                     " Raw orders require at least " +

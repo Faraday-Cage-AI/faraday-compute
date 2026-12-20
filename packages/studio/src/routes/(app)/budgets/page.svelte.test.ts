@@ -193,3 +193,79 @@ it("refuses a stale preview when another admin edits the same policy", async () 
     await expect.element(button("Save budget")).toBeDisabled();
     expect(h.calls.every((call) => call.options.method !== "POST")).toBe(true);
 });
+
+it("previews priced and pending archive bytes, then distinguishes the fixed reserve", async () => {
+    const initial = {
+        ...empty,
+        archive_bytes: 2 ** 31,
+        archive_pending_bytes: 2 ** 30,
+        suggested_archive_usd_per_gib_month: "0.25",
+    };
+    const h = show("admin", initial);
+    await button("Set monthly budget").click();
+    const d = page.getByRole("dialog");
+    await d.getByLabelText("Monthly limit (USD)").fill("10");
+    await d.getByLabelText("Monthly storage reserve (USD)").fill("1");
+    await button("Use the Models rate of $0.25").click();
+    const rate = d.getByLabelText("Archive rate (USD per GiB-month)");
+    await expect.element(rate).toHaveValue("0.25");
+    await expect.element(d.getByText("$5.50", { exact: true })).toBeVisible();
+    for (const incorrect of ["0", "1e-8", "1.000000001", "010"]) {
+        await rate.fill(incorrect);
+        await expect.element(button("Save budget")).toBeDisabled();
+    }
+    await rate.fill("0.00000001");
+    await expect
+        .element(d.getByText("$5.999999", { exact: true }))
+        .toBeVisible();
+    await rate.fill("0.25");
+    h.route = async () =>
+        response(200, {
+            ...initial,
+            revision: 1,
+            limit_usd: "10",
+            available_usd: "5.50",
+            storage_reserve_usd: "1",
+            archive_usd_per_gib_month: "0.25",
+            archive_reserve_usd: "0.5",
+        });
+    await button("Save budget").click();
+    await expect
+        .element(page.getByText("Archive reserve", { exact: true }))
+        .toBeVisible();
+    await expect
+        .element(page.getByText(/1 GiB published/))
+        .toHaveTextContent("1 GiB pending");
+    expect(JSON.parse(String(h.calls.at(-1)?.options.body))).toMatchObject({
+        archive_usd_per_gib_month: "0.25",
+        storage_reserve_usd: "1",
+    });
+    await button("Edit budget").click();
+    await expect.element(rate).toHaveValue("0.25");
+    await rate.fill("");
+    await expect.element(d.getByText(/Saving will turn off/)).toBeVisible();
+    await expect.element(d.getByText("$6.00", { exact: true })).toBeVisible();
+    h.route = async () =>
+        response(200, {
+            ...initial,
+            revision: 2,
+            limit_usd: "10",
+            available_usd: "6",
+        });
+    await button("Save budget").click();
+    await expect.element(button("Edit budget")).toBeVisible();
+    expect(JSON.parse(String(h.calls.at(-1)?.options.body))).toMatchObject({
+        archive_usd_per_gib_month: null,
+    });
+});
+
+it("keeps unavailable archive data distinct from zero bytes", async () => {
+    show("admin", { ...empty, archive_accounting_unavailable: true });
+    await expect
+        .element(page.getByText(/Only the fixed storage\s+reserve applies/))
+        .toBeVisible();
+    await button("Set monthly budget").click();
+    await expect
+        .element(page.getByRole("dialog").getByLabelText(/Archive rate/))
+        .not.toBeInTheDocument();
+});

@@ -97,8 +97,9 @@
             money(q.inference_hold_usd) !== 0 ||
             money(limits.training) !== money(r.max_training_usd) ||
             money(limits.evaluation_and_serving) !== money(r.max_serving_usd) ||
-            money(limits.combined) !== money(q.compute_hold_usd) ||
             money(limits.combined) !==
+                money(q.compute_hold_usd) + money(limits.archive ?? "0") ||
+            money(q.compute_hold_usd) !==
                 money(limits.training) + money(limits.evaluation_and_serving) ||
             !r.training_timeout_seconds ||
             !r.serving_seconds
@@ -202,7 +203,9 @@
         {@const q = quote}
         <div class="grid gap-1">
             <strong>
-                {count} new steps · {managedMoney(q.compute_hold_usd)} maximum hold
+                {count} new steps · {managedMoney(
+                    q.workflow.limits_usd.combined,
+                )} maximum hold
             </strong>
             <div class="break-words">
                 SageMaker · {catalog?.profile || q.profile_sha256.slice(0, 8)} · {q
@@ -214,6 +217,8 @@
                 Training {managedMoney(q.request.max_training_usd)} · Evaluation {managedMoney(
                     q.request.max_serving_usd,
                 )}
+                {#if q.workflow.limits_usd.archive}
+                    · Archive {managedMoney(q.workflow.limits_usd.archive)}{/if}
             </div>
             <div class="text-muted-foreground">
                 Up to {sessionDuration(q.request.training_timeout_seconds!)} to train

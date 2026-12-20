@@ -3,9 +3,11 @@
     import { Input } from "#lib/components/ui/input/index.js";
     import { Button } from "#lib/components/ui/button/index.js";
     import { budgetMoney } from "#lib/format/index.ts";
+    import { archiveSize } from "#lib/features/models/storage.ts";
     import { useStudio } from "#lib/state/context.ts";
     import {
         amountPattern,
+        archiveMicros,
         checkDraft,
         decimal,
         dateLabel,
@@ -32,14 +34,25 @@
             original.limit_usd === undefined ? "" : decimal(original.limit_usd),
         reset_day: original.reset_day,
         storage_reserve_usd: decimal(original.storage_reserve_usd),
+        archive_usd_per_gib_month:
+            original.archive_usd_per_gib_month ?? undefined,
         projects: original.projects.map(({ project, limit_usd }) => ({
             project,
             limit_usd: decimal(limit_usd),
         })),
     });
+    // A missing rate preserves compatibility with older workspaces. Clearing a
+    // previously saved rate is an explicit opt-out.
+    const suggestion = original.suggested_archive_usd_per_gib_month;
+    let rate = $state(original.archive_usd_per_gib_month ?? "");
+    const policy = $derived({
+        ...draft,
+        archive_usd_per_gib_month:
+            rate || (original.archive_usd_per_gib_month ? null : undefined),
+    });
     let sending = $state(false);
     let error = $state("");
-    const invalid = $derived(checkDraft(draft));
+    const invalid = $derived(checkDraft(policy));
     const workspace = untrack(() => studio.epoch);
     let preview = $state.raw<Preview>();
     let previewError = $state("");
@@ -50,7 +63,9 @@
               ? preview
               : undefined,
     );
-    const left = $derived(invalid || !period ? null : remaining(period, draft));
+    const left = $derived(
+        invalid || !period ? null : remaining(period, policy),
+    );
 
     // A first cap can include charges from last month or exclude earlier
     // charges this month. Ask the ledger which entries the chosen dates cover.
@@ -105,7 +120,7 @@
         sending = true;
         try {
             const updated = await studio.post<Summary>("/v1/workspace-budget", {
-                ...draft,
+                ...policy,
                 expected_revision: original.revision,
             });
             if (
@@ -192,10 +207,49 @@
                         />
                     </label>
                     <p class="mt-1.5 text-xs text-muted-foreground">
-                        Set aside funds for storage. Provider storage fees are
-                        not tracked automatically.
+                        Fixed amount for uploads and other storage. Model
+                        archives can be added separately.
                     </p>
                 </div>
+                {#if original.archive_accounting_unavailable}
+                    <p class="text-sm text-muted-foreground">
+                        Archive sizes are unavailable. Ask the operator to check
+                        the managed runs.
+                    </p>
+                {:else if original.archive_bytes !== undefined}
+                    <div>
+                        <label class="grid gap-2 font-medium">
+                            Archive rate (USD per GiB-month)
+                            <Input
+                                inputmode="decimal"
+                                maxlength={13}
+                                placeholder="Optional"
+                                bind:value={rate}
+                            />
+                        </label>
+                        {#if suggestion && Number(suggestion) > 0 && rate !== suggestion}
+                            <Button
+                                type="button"
+                                variant="link"
+                                size="sm"
+                                class="px-0"
+                                onclick={() => (rate = suggestion)}
+                            >
+                                Use the Models rate of ${suggestion}
+                            </Button>
+                        {/if}
+                        <p class="mt-1.5 text-xs text-muted-foreground">
+                            {#if !rate && original.archive_usd_per_gib_month}
+                                Saving will turn off the automatic archive
+                                reserve.
+                            {:else}
+                                Enter a rate to reserve a full month for each
+                                SageMaker serving archive. New training uses the
+                                size limit until publication.
+                            {/if}
+                        </p>
+                    </div>
+                {/if}
                 <div class="grid gap-2">
                     <div
                         class="flex flex-wrap items-center justify-between gap-2"
@@ -263,6 +317,25 @@
                                 period.next_reset,
                             )} UTC
                         </p>
+                        {#if rate}
+                            <div
+                                class="mb-2 flex flex-wrap justify-between gap-1"
+                            >
+                                Archives · {archiveSize(
+                                    period.archive_bytes ?? 0,
+                                )}
+                                <span>
+                                    {budgetMoney(
+                                        Number(
+                                            archiveMicros(
+                                                period.archive_bytes ?? 0,
+                                                rate,
+                                            ),
+                                        ) / 1000000,
+                                    )}
+                                </span>
+                            </div>
+                        {/if}
                         {#if left <= 0n}
                             <strong>New paid work will be blocked.</strong>
                         {:else}

@@ -282,6 +282,7 @@ export interface ManagedWorkflow {
         evaluation_and_serving: string;
         requests: string;
         combined: string;
+        archive?: string;
     };
 }
 

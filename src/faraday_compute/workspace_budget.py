@@ -14,6 +14,7 @@ from typing import Annotated
 
 from pydantic import Field, model_validator
 
+from . import archive_budget
 from .inference_budget import USD, dollars, micro
 from .learning_models import Contract, Name
 from .store import Conflict
@@ -28,10 +29,17 @@ class Policy(Contract):
     limit_usd: USD
     reset_day: Annotated[int, Field(strict=True, ge=1, le=31)]
     storage_reserve_usd: USD
+    archive_usd_per_gib_month: (
+        Annotated[str, Field(pattern=r"^(?:0|[1-9][0-9]{0,3})(?:\.[0-9]{1,8})?$")] | None
+    ) = None
     projects: list[ProjectLimit] = Field(max_length=32)
 
     @model_validator(mode="after")
     def validate_limits(self):
+        if self.archive_usd_per_gib_month is not None and not Decimal(
+            self.archive_usd_per_gib_month
+        ):
+            raise ValueError("Use a positive archive rate or null to turn off automatic reserves")
         if self.storage_reserve_usd > self.limit_usd:
             raise ValueError("Storage reserve exceeds the workspace limit")
         if any(p.limit_usd > self.limit_usd for p in self.projects):
@@ -181,7 +189,7 @@ def _amounts(held, charged, limit=None, reserve=0):
     return result
 
 
-def snapshot(db, *, history=False, at=None, preview_day=None):
+def snapshot(db, *, history=False, at=None, preview_day=None, include_archives=False):
     at = at or utc_now().date()
     row = _latest(db)
     policy = Policy.model_validate_json(row["policy"]) if row else None
@@ -199,20 +207,50 @@ def snapshot(db, *, history=False, at=None, preview_day=None):
             pair[1] += charge or 0
         held += hold
         charged += charge or 0
-    storage = micro(policy.storage_reserve_usd) if policy else 0
-    summary = _amounts(held, charged, micro(policy.limit_usd) if policy else None, storage)
+    fixed = micro(policy.storage_reserve_usd) if policy else 0
+    reserved = 0
+    rate = policy.archive_usd_per_gib_month if policy else None
+    per_project = {}
+    archive = {}
+    if rate or include_archives:
+        try:
+            per_project, published, pending, verified, awaiting = archive_budget.totals(db)
+        except Conflict:
+            if rate:
+                raise
+            archive["archive_accounting_unavailable"] = True
+        else:
+            total = published + pending
+            reserved = archive_budget.price(total, rate)
+            archive = {
+                "archive_usd_per_gib_month": rate,
+                "archive_bytes": total,
+                "archive_pending_bytes": pending,
+                "verified_archives": verified,
+                "pending_archives": awaiting,
+                "archive_reserve_usd": dollars(reserved),
+            }
+
+    def project_summary(p):
+        size = per_project.get(p.project, 0)
+        amount = archive_budget.price(size, rate)
+        return {
+            "project": p.project,
+            **_amounts(*by_project[p.project], micro(p.limit_usd), amount),
+            **({"archive_bytes": size, "archive_reserve_usd": dollars(amount)} if rate else {}),
+        }
+
+    summary = _amounts(held, charged, micro(policy.limit_usd) if policy else None, fixed + reserved)
     result = {
         **summary,
+        **archive,
         "revision": row["revision"] if row else 0,
         "reset_day": day,
         "period_start": start.isoformat(),
         "next_reset": end.isoformat(),
-        "storage_reserve_usd": dollars(storage),
+        "storage_reserve_usd": dollars(fixed),
         "usage": {k: _amounts(*v) for k, v in by_kind.items()},
-        "projects": [
-            {"project": p.project, **_amounts(*by_project[p.project], micro(p.limit_usd))}
-            for p in (policy.projects if policy else ())
-        ],
+        "projects": [project_summary(p) for p in (policy.projects if policy else ())],
     }
     if history:
         result["history"] = [
@@ -262,16 +300,39 @@ def notice(store):
         }
 
 
-def require_funds(db, required: dict[str, int]):
+def archive_allowance(db, size):
+    """A stable upper bound for a reviewed run, unaffected by other projects' rounding."""
+    if size and (row := _latest(db)):
+        rate = Policy.model_validate_json(row["policy"]).archive_usd_per_gib_month
+        return archive_budget.price(size, rate)
+    return 0
+
+
+def require_funds(db, required: dict[str, int], *, archive_bytes=0):
     """Call under the caller's write lock before dispatch. Also safe in previews."""
     if not _latest(db):
         return
     summary = snapshot(db)
-    total = sum(required.values())
+
+    def increase(scope):
+        # Round the whole scope once, exactly as the post-admission snapshot will.
+        rate = summary.get("archive_usd_per_gib_month")
+        if not rate or not archive_bytes:
+            return 0
+        before = scope["archive_bytes"]
+        return archive_budget.price(before + archive_bytes, rate) - archive_budget.price(
+            before, rate
+        )
+
+    if archive_bytes and len(required) != 1:
+        raise Conflict("A new archive must belong to one project")
+    total = sum(required.values()) + increase(summary)
     if total > _available(summary):
         raise BudgetExceeded("workspace", _available(summary), total)
     for project in summary["projects"]:
-        amount = required.get(project["project"], 0)
+        if project["project"] not in required:
+            continue
+        amount = required[project["project"]] + increase(project)
         if amount > _available(project):
             raise BudgetExceeded("project", _available(project), amount)
 
@@ -279,15 +340,17 @@ def require_funds(db, required: dict[str, int]):
 def read(store, *, history=False):
     with store.connection() as db:
         db.execute("BEGIN")
-        return snapshot(db, history=history)
+        return snapshot(db, history=history, include_archives=True)
 
 
 def preview(store, reset_day):
     """Amounts already committed in the proposed period, without writing a policy."""
     with store.connection() as db:
         db.execute("BEGIN")
-        info = snapshot(db, preview_day=reset_day)
+        info = snapshot(db, preview_day=reset_day, include_archives=True)
     keys = ("revision", "reset_day", "period_start", "next_reset", "held_usd", "recorded_usd")
+    if info.get("archive_bytes"):
+        keys += ("archive_bytes",)
     return {key: info[key] for key in keys}
 
 
@@ -299,6 +362,12 @@ def save(store, change: Change, actor: str):
         current = row["revision"] if row else 0
         if change.expected_revision != current:
             raise Conflict("This budget changed. Reload Budgets before saving again.")
+        if (
+            row
+            and "archive_usd_per_gib_month" not in change.model_fields_set
+            and json.loads(row["policy"]).get("archive_usd_per_gib_month")
+        ):
+            raise Conflict("Include the current archive rate or explicitly set it to null.")
         stamp = utc_now()
         at = stamp.date()
         start, _ = _edit_period(row, change.reset_day, at)
@@ -307,4 +376,4 @@ def save(store, change: Change, actor: str):
             "VALUES(?,?,?,?,?)",
             (stamp.isoformat(), actor, start.isoformat(), change.reset_day, json.dumps(policy)),
         )
-        return snapshot(db, history=True, at=at)
+        return snapshot(db, history=True, at=at, include_archives=True)

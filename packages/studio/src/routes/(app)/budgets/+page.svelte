@@ -8,6 +8,7 @@
     import { useStudio } from "#lib/state/context.ts";
     import { budgetMoney } from "#lib/format/index.ts";
     import { dateLabel, type Summary } from "#lib/features/budgets/budget.ts";
+    import { archiveSize } from "#lib/features/models/storage.ts";
     import Editor from "#lib/features/budgets/editor.svelte";
 
     const studio = useStudio();
@@ -41,10 +42,21 @@
                       color: "bg-amber-500",
                   },
                   {
-                      name: "Storage reserve",
+                      name: record.archive_usd_per_gib_month
+                          ? "Fixed storage reserve"
+                          : "Storage reserve",
                       value: record.storage_reserve_usd,
                       color: "bg-violet-500",
                   },
+                  ...(record.archive_usd_per_gib_month
+                      ? [
+                            {
+                                name: "Archive reserve",
+                                value: record.archive_reserve_usd ?? "0",
+                                color: "bg-sky-500",
+                            },
+                        ]
+                      : []),
               ]
             : [],
     );
@@ -182,7 +194,14 @@
                     {/each}
                 </div>
             {/if}
-            <dl class="grid gap-3 tabular-nums sm:grid-cols-3">
+            <dl
+                class={[
+                    "grid gap-3 tabular-nums",
+                    b.archive_usd_per_gib_month
+                        ? "sm:grid-cols-2 lg:grid-cols-4"
+                        : "sm:grid-cols-3",
+                ]}
+            >
                 {#each segments as s (s.name)}
                     <div
                         class="flex flex-wrap items-center justify-between gap-1 sm:grid"
@@ -261,10 +280,41 @@
                     </span>
                 {/each}
             </div>
-            <p class="mt-5 text-sm text-muted-foreground">
-                Storage is set aside manually. Provider fees and credits can
-                differ from these amounts.
-            </p>
+            {#if b.archive_accounting_unavailable}
+                <p class="mt-5 text-sm text-muted-foreground">
+                    Archive sizes are unavailable. Only the fixed storage
+                    reserve applies.
+                </p>
+            {:else if b.archive_usd_per_gib_month || b.archive_bytes}
+                <div class="mt-5 grid gap-1 border-t pt-4 text-sm">
+                    <div
+                        class="flex flex-wrap justify-between gap-2 font-medium"
+                    >
+                        <span>Model archives</span>
+                        <span>{archiveSize(b.archive_bytes ?? 0)}</span>
+                    </div>
+                    <p class="text-muted-foreground">
+                        {archiveSize(
+                            (b.archive_bytes ?? 0) -
+                                (b.archive_pending_bytes ?? 0),
+                        )} published · {archiveSize(
+                            b.archive_pending_bytes ?? 0,
+                        )} pending
+                        {#if b.archive_usd_per_gib_month}
+                            · ${b.archive_usd_per_gib_month} per GiB-month
+                        {:else}· No rate set{/if}
+                    </p>
+                    <p class="text-xs text-muted-foreground">
+                        {#if b.archive_usd_per_gib_month}
+                            This estimate uses published sizes and pending size
+                            limits. Provider invoices may differ.
+                        {:else if admin}
+                            Set an archive rate in the budget to reserve storage
+                            automatically.
+                        {/if}
+                    </p>
+                </div>
+            {/if}
         </Panel>
         {#if b.projects.length}
             <Panel title="Project limits" count={b.projects.length}>
@@ -281,6 +331,10 @@
                                     {budgetMoney(p.recorded_usd)} recorded · {budgetMoney(
                                         p.held_usd,
                                     )} held
+                                    {#if p.archive_reserve_usd}
+                                        · {budgetMoney(p.archive_reserve_usd)} for
+                                        archives
+                                    {/if}
                                 </p>
                             </div>
                             <p class="text-sm tabular-nums">
@@ -333,6 +387,10 @@
                                 Reset day {version.policy.reset_day} · {budgetMoney(
                                     version.policy.storage_reserve_usd,
                                 )} for storage
+                                {#if version.policy.archive_usd_per_gib_month}
+                                    · Archives at ${version.policy
+                                        .archive_usd_per_gib_month} per GiB-month
+                                {/if}
                             </span>
                             {#each version.policy.projects as p (p.project)}
                                 <span>
