@@ -16,6 +16,7 @@ from ..open_models import Results as OpenModelResults
 from ..open_models import Search as OpenModelSearch
 from ..record_practice import RecordPractice
 from ..source_data import encode
+from ..synthetic_examples import SyntheticExamples
 from ..trace_models import TraceExport
 from ..trace_redaction import redact
 from . import (
@@ -43,7 +44,6 @@ from . import (
     workflows,
 )
 from .operator import Operator, Page, Problem, Start, Stop
-from .wording import SyntheticPreview
 
 
 async def find_open_models(op, args):
@@ -242,7 +242,7 @@ READS = {
     "task_economics": (workflows.Economics, workflows.task_economics),
     "cost_plan": (training.Run, workflows.cost_plan),
     "workspace": (data.WorkspacePage, data.workspace),
-    "preview_synthetic": (SyntheticPreview, data.preview_synthetic),
+    "preview_synthetic": (SyntheticExamples, data.preview_synthetic),
     "preview_record_practice": (RecordPractice, data.preview_record_practice),
     "inspect_data": (intake.Export, intake.inspect_data),
     "preview_paste": (intake.Paste, data.preview_paste),

@@ -36,6 +36,11 @@ class ReviewedUpload(Contract):
     principals: list[Actor] = Field(min_length=1, max_length=100)
     approved_for_training_and_evaluation: StrictBool
     rows: list[Example] = Field(min_length=3, max_length=1000)
+    test_only_group: Digest | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Require this synthetic group to be present in the final test.",
+    )
 
     @model_validator(mode="after")
     def require_review(self):
@@ -43,6 +48,12 @@ class ReviewedUpload(Contract):
             raise ValueError("Explicit review is required")
         if len({item.rejected is not None for item in self.rows}) != 1:
             raise ValueError("Provide one rejected answer for every preference")
+        if self.test_only_group is not None and (
+            self.evidence_kind != "synthetic"
+            or not any(row.group == self.test_only_group for row in self.rows)
+            or SourceStore._split(self.test_only_group, partition(self)) != "test"
+        ):
+            raise ValueError("The reserved synthetic group must stay in the final test")
         return self
 
 

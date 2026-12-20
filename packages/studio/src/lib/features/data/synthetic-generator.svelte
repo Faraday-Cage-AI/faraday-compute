@@ -65,6 +65,14 @@
     let seed = $state(stockRecipe.seed);
     let edge = $state(stockRecipe.edge_percent);
     let pairs = $state(stockRecipe.pairs);
+    let extraTests = $state(0);
+    const extra = $derived(rule.task === "compare" ? extraTests : 0);
+    const stockRequests = $derived(
+        rule.left === "Stock" &&
+            rule.right === "Demand" &&
+            rule.yes === "yes" &&
+            rule.no === "no",
+    );
     let open = $state(untrack(() => startOpen));
     let pending = $state(false);
     let problem = $state("");
@@ -86,6 +94,16 @@
         seed,
         edge_percent: edge,
         pairs: feedback && pairs,
+        ...(extra
+            ? {
+                  wording_test: {
+                      count: extra,
+                      style: stockRequests
+                          ? ("stock_request" as const)
+                          : ("fields" as const),
+                  },
+              }
+            : {}),
     });
     const recipe = $derived<Recipe | PracticeRecipe>(
         matched
@@ -102,7 +120,7 @@
     const valid = $derived(
         Number.isInteger(count) &&
             (matched ? count >= 12 && count % 4 === 0 : count >= 3) &&
-            count <= 1000 &&
+            count + extra <= 1000 &&
             Number.isInteger(seed) &&
             seed >= 0 &&
             seed <= 2147483647 &&
@@ -112,16 +130,16 @@
     const blocked = $derived(
         busy || pending || !studio.connected || studio.epoch !== epoch,
     );
-    async function generate(extra = 0) {
-        if (blocked || !valid) return;
+    async function generate(appendCount = 0) {
+        if (blocked || !valid || (appendCount && extra)) return;
         const requested = key;
-        const current = extra ? result : null;
+        const current = appendCount ? result : null;
         pending = true;
         problem = "";
         try {
             const part = await requestExamples(
                 studio,
-                { ...recipe, count: extra || count },
+                { ...recipe, count: appendCount || count },
                 current?.count,
             );
             if (studio.epoch !== epoch || key !== requested) return;
@@ -426,6 +444,8 @@
                     {:else if matched}
                         Use a multiple of four from 12 to 1,000 and a whole seed
                         from 0 to 2147483647.
+                    {:else if extra && count + extra > 1000}
+                        Reduce the base set to {1000 - extra} examples or fewer.
                     {:else if valid && orderRelease}
                         {near} of {count} examples are at the stock limit or one unit
                         away.
@@ -434,6 +454,27 @@
                     {:else}Use 3–1,000 examples, 0–100% edge cases and a seed
                         from 0 to 2147483647. Whole numbers only.{/if}
                 </p>
+                {#if rule.task === "compare"}
+                    <label class="flex flex-wrap items-center gap-2">
+                        Extra tests with new wording
+                        <select
+                            class="rounded-md border bg-background px-2 py-1"
+                            bind:value={extraTests}
+                        >
+                            <option value={0}>None</option>
+                            {#each [24, 48, 120, 240] as n (n)}
+                                <option value={n}>{n} questions</option>
+                            {/each}
+                        </select>
+                    </label>
+                    {#if extra}
+                        <p class="text-xs text-muted-foreground">
+                            These {extra} questions use new values and four ways of
+                            asking the same question. They only appear in the final
+                            test.
+                        </p>
+                    {/if}
+                {/if}
                 {#if feedback && !matched}<label
                         class="flex items-center gap-2"
                     >
@@ -450,7 +491,7 @@
                             {pending
                                 ? "Working…"
                                 : valid
-                                  ? "Preview " + count + " examples"
+                                  ? "Preview " + (count + extra) + " examples"
                                   : "Preview examples"}
                         </Button>
                         <span class="text-xs text-muted-foreground">
@@ -467,6 +508,16 @@
                             {#if result.labels}{#each Object.entries(result.labels) as [label, n] (label)}
                                     · {n} {label}{/each}{/if}
                         </p>
+                        {#if result.wording_test}
+                            {@const split = result.wording_test.counts}
+                            <div class="space-y-1 p-3 text-xs">
+                                <strong>
+                                    {split.train} train · {split.dev} development
+                                    · {split.test} test
+                                </strong>
+                                <p>Test only · {result.rows[count].prompt}</p>
+                            </div>
+                        {/if}
                         {#each result.rows.slice(0, matched ? 4 : 3) as row (row.row)}
                             <div
                                 class="flex flex-wrap items-center justify-between gap-2 p-3 text-xs"
@@ -488,12 +539,12 @@
                             </div>
                         {/each}
                     </div>
-                    <MoreExamples
-                        count={result.count}
-                        step={matched ? 4 : 1}
-                        disabled={blocked}
-                        append={generate}
-                    />
+                    {#if !extra}<MoreExamples
+                            count={result.count}
+                            step={matched ? 4 : 1}
+                            disabled={blocked}
+                            append={generate}
+                        />{/if}
                     {@const file =
                         (matched
                             ? variedWording

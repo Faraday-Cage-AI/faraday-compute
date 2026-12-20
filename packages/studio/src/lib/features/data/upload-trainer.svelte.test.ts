@@ -12,6 +12,7 @@ import {
 import type { ManagedWorkflow } from "#lib/features/training/types.ts";
 import UploadTrainer from "./upload-trainer.svelte";
 import { practiceOrders } from "./upload.ts";
+import { stockRecipe, type PracticeSet } from "./synthetic.ts";
 import { endpoint } from "../environments/comparisons/testing/fixtures.ts";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -23,6 +24,7 @@ function show(
     wrongRecipe = false,
     rawOrderMinimum?: number | null,
     plan?: ManagedWorkflow,
+    practiceSet?: PracticeSet,
 ) {
     const h = connectHarness(createHarness());
     const close = vi.fn();
@@ -56,7 +58,11 @@ function show(
         kind: "datasets",
         evidence_kind: synthetic ? "synthetic" : "customer",
         name: "company-examples",
-        counts: { train: 37, dev: 10, test: 12 },
+        counts: practiceSet?.data.wording_test?.counts ?? {
+            train: 37,
+            dev: 10,
+            test: 12,
+        },
     };
     let activeDataset = dataset;
     let first = true;
@@ -170,6 +176,7 @@ function show(
                 instance_type,
                 method,
                 short_answers,
+                full_test_split,
                 batch_size = 1,
                 max_steps,
                 lora_rank,
@@ -184,6 +191,7 @@ function show(
                           ? "dpo"
                           : "sft"
                     : method;
+            const firstQuote = first;
             const blocked = plan && first;
             first = false;
             return h.response(200, {
@@ -226,7 +234,10 @@ function show(
                         min_score: short_answers ? 1 : 0.9,
                         max_tokens: short_answers ? 32 : 256,
                         metric: "exact_match",
-                        max_samples: 100,
+                        max_samples:
+                            full_test_split && !firstQuote
+                                ? activeDataset.counts.test
+                                : 100,
                     },
                     serving_seconds: 900,
                     serving_requests,
@@ -246,7 +257,7 @@ function show(
         return h.normal(url);
     };
     render(UploadTrainer, {
-        props: { close },
+        props: { close, practiceSet },
         context: studioContext(h.studio),
     });
     return { h, detail, close };
@@ -502,6 +513,58 @@ it("re-quotes each GPU stop choice and submits exactly the reviewed limit", asyn
     expect(
         JSON.parse(String(posts.at(-1)?.options.body)).serving_requests,
     ).toBe(0);
+});
+
+it("requires a full test quote before starting DPO with new wording", async () => {
+    const reserved = "f".repeat(64);
+    const { h } = show(true, false, false, false, undefined, undefined, {
+        recipe: {
+            ...stockRecipe,
+            pairs: true,
+            wording_test: { style: "fields", count: 120 },
+        },
+        data: {
+            count: 180,
+            metric: "exact_match",
+            evidence_kind: "synthetic",
+            labels: null,
+            edge_cases: 95,
+            model_requests: 0,
+            wording_test: {
+                count: 120,
+                seed: 43,
+                shares_test_group: false,
+                first_test_row: 13,
+                last_test_row: 132,
+                counts: { train: 38, dev: 10, test: 132 },
+            },
+            rows: Array.from({ length: 180 }, (_, i) => ({
+                row: i + 1,
+                prompt: "Request " + i,
+                answer: i % 2 ? "ship" : "hold",
+                rejected: i % 2 ? "hold" : "ship",
+                group: i < 60 ? i.toString(16).padStart(64, "0") : reserved,
+            })),
+        },
+    });
+    await page
+        .getByRole("checkbox", { name: /I reviewed the retained rows/ })
+        .click();
+    await button("Save and build evals").click();
+    await expect.element(page.getByText(/Settings changed/)).toBeVisible();
+    expect(writesOf(h.calls).some((c) => c.path === "/v1/managed-runs")).toBe(
+        false,
+    );
+    await button("Review run").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const posts = writesOf(h.calls).map((c) =>
+        JSON.parse(String(c.options.body)),
+    );
+    expect(posts[0].test_only_group).toBe(reserved);
+    expect(posts.at(-1)).toMatchObject({
+        method: "dpo",
+        full_test_split: true,
+    });
 });
 
 it("uses pairs for DPO and prices the reward step separately before RLHF", async () => {

@@ -352,6 +352,11 @@
     }
     let generator = $state.raw<Recipe | PracticeRecipe>();
     const generated = $derived(!!generator);
+    const wording = $derived(
+        generator && "wording_test" in generator
+            ? generator.wording_test
+            : undefined,
+    );
     const standalone = $derived(
         !!studio.workspace?.eval_suites &&
             studio.connected &&
@@ -444,6 +449,7 @@
     async function appendExamples(n: number) {
         if (
             !generator ||
+            wording ||
             !parsed ||
             busy ||
             editing ||
@@ -696,6 +702,22 @@
             const rows = generated
                 ? review.rows
                 : await projectRows(review.rows);
+            const testGroup = wording ? rows.at(-1)?.group : undefined;
+            if (
+                wording &&
+                (!generator ||
+                    !testGroup ||
+                    rows.length !== generator.count + wording.count ||
+                    rows
+                        .slice(generator.count)
+                        .some((row) => row.group !== testGroup) ||
+                    edits.length ||
+                    excluded.size)
+            ) {
+                throw new Error(
+                    "The test set changed. Generate a new preview.",
+                );
+            }
             if (
                 (blocked && !practice && !evalOnly) ||
                 permission ||
@@ -713,6 +735,7 @@
                 principals: [approver.trim()],
                 rights_ref: rights.trim(),
                 approved_for_training_and_evaluation: approved,
+                ...(testGroup ? { test_only_group: testGroup } : {}),
                 rows,
             };
             if (practice) {
@@ -825,6 +848,7 @@
         quote = null;
         const id = crypto.randomUUID();
         const useQuick = compact;
+        const fullTest = !!wording && method !== "reward";
         try {
             const result = await studio.post<Quote>(
                 "/v1/managed-runs/prepare?include_blocked=true",
@@ -833,6 +857,7 @@
                     name: dataset.name,
                     dataset: dataset.id,
                     method: automatic ? "auto" : method,
+                    ...(fullTest ? { full_test_split: true } : {}),
                     ...(method === "reward"
                         ? {
                               feedback_origin:
@@ -862,6 +887,8 @@
                 req.source.id !== dataset.id ||
                 req.source.kind !== "datasets" ||
                 req.model !== model ||
+                (fullTest &&
+                    req.evaluation.max_samples !== dataset.counts?.test) ||
                 (req.instance_type ?? "") !== gpu ||
                 (method !== "reward" &&
                     requests !== undefined &&
@@ -1172,12 +1199,18 @@
                                 in training or evaluation.
                             </p>
                         {/if}
-                        <MoreExamples
-                            count={parsed.inputs.length}
-                            step={matchedOrders(generator) ? 4 : 1}
-                            disabled={busy || !!editing}
-                            append={appendExamples}
-                        />
+                        {#if wording}
+                            <p class="text-sm text-muted-foreground">
+                                The last {wording.count} questions are for the final
+                                test only. Generate a new set to change these examples.
+                            </p>
+                        {:else}
+                            <MoreExamples
+                                count={parsed.inputs.length}
+                                step={matchedOrders(generator) ? 4 : 1}
+                                disabled={busy || !!editing}
+                                append={appendExamples}
+                            />{/if}
                     </div>
                 {:else}
                     {@const canReject =
@@ -1434,7 +1467,7 @@
                     {#if review.skipped.length}
                         <CleanupIssues
                             skipped={review.skipped}
-                            disabled={busy || !!editing}
+                            disabled={busy || !!editing || !!wording}
                             fix={editRow}
                             restore={(row) => {
                                 excluded = new Set(
@@ -1598,7 +1631,9 @@
                                                     size="sm"
                                                     aria-label={"Edit row " +
                                                         r.row}
-                                                    disabled={busy || !!editing}
+                                                    disabled={busy ||
+                                                        !!editing ||
+                                                        !!wording}
                                                     onclick={() =>
                                                         editRow(r.row)}
                                                 >
@@ -1609,7 +1644,9 @@
                                                     size="sm"
                                                     aria-label={"Exclude row " +
                                                         r.row}
-                                                    disabled={busy || !!editing}
+                                                    disabled={busy ||
+                                                        !!editing ||
+                                                        !!wording}
                                                     onclick={() =>
                                                         remove(r.row)}
                                                 >
@@ -2060,9 +2097,11 @@
                             {/if}
                         {:else if quote.request.serving_requests === 0}
                             <p>
-                                Run the held-out tests and shut down the GPU.
-                                Start inference later from Models if the model
-                                passes.
+                                Run {wording
+                                    ? "all " +
+                                      quote.request.evaluation.max_samples
+                                    : "the"} held-out tests and shut down the GPU.
+                                Start inference later from Models if the model passes.
                             </p>
                         {:else}
                             <p>
