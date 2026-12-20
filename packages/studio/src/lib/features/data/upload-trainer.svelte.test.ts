@@ -269,6 +269,11 @@ it("reviews stock balance separately before submitting the selected order recipe
     await button("Save and check evals").click();
     await button("Include stock balance").click();
     await expect.element(button("Use original inputs")).toBeVisible();
+    await page
+        .getByRole("combobox", { name: "GPU", exact: true })
+        .selectOptions("ml.g5.xlarge");
+    await button("Review run").click();
+    await expect.element(button("Use original inputs")).toBeVisible();
     const calls = writesOf(h.calls);
     expect(JSON.parse(String(calls.at(-1)?.options.body)).order_balance).toBe(
         true,

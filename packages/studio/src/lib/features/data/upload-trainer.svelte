@@ -187,6 +187,7 @@
     let offset = $state(0);
     let dataset = $state<DataArtifact | null>(null);
     let quote = $state<Quote | null>(null);
+    let balanceDataset = $state("");
     let quick = $state(false);
     let loraEdits = $state<LoRASettings>({});
     function editLoRA(values: LoRASettings) {
@@ -275,6 +276,7 @@
         ...(mapping.group === independent ? [] : [mapping.group]),
     ]);
     function resetFields() {
+        balanceDataset = "";
         mask = false;
         showInput = false;
         editing = null;
@@ -811,7 +813,7 @@
     }
     function prepare() {
         return reviewTraining(
-            quote?.request.recipe.order_balance === "v1" && method === "sft",
+            balanceDataset === dataset?.id && method === "sft",
         );
     }
     async function reviewTraining(balance: boolean) {
@@ -890,6 +892,7 @@
             )
                 throw new Error("Settings changed. Review this run again.");
             trainingProfile(catalog, result);
+            balanceDataset = balance ? req.source.id : "";
             quote = result;
         } catch (err) {
             problem = message(err);
