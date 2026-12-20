@@ -20,6 +20,7 @@ for (const blocked of [false, true]) {
         const origin = new URL(baseURL ?? "").origin;
         const prefix = "/w/" + space.id;
         const reads: string[] = [];
+        let reportReads = 0;
         if (blocked)
             await page.addInitScript(() => {
                 Object.defineProperty(window, "sessionStorage", {
@@ -39,6 +40,7 @@ for (const blocked of [false, true]) {
             await page.route(origin + root + "/v1/**", (route) => {
                 const req = route.request();
                 const path = new URL(req.url()).pathname;
+                if (path === root + "/v1/learning/reports") reportReads++;
                 if (path === root + "/v1/session")
                     return route.fulfill({
                         json: {
@@ -83,6 +85,7 @@ for (const blocked of [false, true]) {
             page.getByRole("main").getByText(name, { exact: true }),
         ).toBeVisible();
         await expect(page.getByText("No payment method on file")).toBeVisible();
+        await expect(page.locator("footer")).toContainText("Updated");
         await expect(
             page.getByRole("button", { name: "Add payment method" }),
         ).toBeVisible();
@@ -121,6 +124,18 @@ for (const blocked of [false, true]) {
         await expect(
             page.getByRole("main").getByText(otherName, { exact: true }),
         ).toBeVisible();
+        await expect(button("Add payment method")).toBeVisible();
+        expect(
+            reads.filter((path) => !path.startsWith("/w/" + other.id + "/")),
+        ).toEqual([]);
+        expect(reportReads).toBe(0);
+        await page.getByRole("button", { name: "Search workspace" }).click();
+        const palette = page.getByRole("dialog", { name: "Search workspace" });
+        await expect(palette).toBeVisible();
+        await expect.poll(() => reportReads).toBe(1);
+        await expect(palette.getByRole("status")).toHaveCount(0);
+        await page.keyboard.press("Escape");
+        await expect(palette).toBeHidden();
         await expect(button("Add payment method")).toBeVisible();
         expect(
             reads.filter((path) => !path.startsWith("/w/" + other.id + "/")),
