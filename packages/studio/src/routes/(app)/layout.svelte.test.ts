@@ -73,6 +73,7 @@ it("groups the sidebar navigation in the original order", async () => {
     expect(names("Workspace settings")).toEqual([
         "Reviews",
         "Budgets",
+        "Billing",
         "Deployment",
     ]);
     expect(names("Resources")).toEqual(["Developer tools"]);

@@ -925,6 +925,9 @@ dependencies = [
 aws = [
     { name = "isal" },
 ]
+billing = [
+    { name = "stripe" },
+]
 harbor = [
     { name = "harbor", marker = "python_full_version >= '3.12'" },
 ]
@@ -951,6 +954,7 @@ dev = [
     { name = "opentelemetry-sdk" },
     { name = "pytest" },
     { name = "ruff" },
+    { name = "stripe" },
 ]
 
 [package.metadata]
@@ -967,12 +971,13 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.10,<3" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.15.1,<3" },
     { name = "pyyaml", specifier = ">=6,<7" },
+    { name = "stripe", marker = "extra == 'billing'", specifier = "==17.2.0" },
     { name = "torch", marker = "extra == 'training'", specifier = ">=2.13,<2.15" },
     { name = "trl", marker = "extra == 'training'", specifier = "==1.19.0" },
     { name = "typer", specifier = ">=0.15,<1" },
     { name = "uvicorn", specifier = ">=0.34,<1" },
 ]
-provides-extras = ["mcp", "aws", "harbor", "training", "telemetry"]
+provides-extras = ["billing", "mcp", "aws", "harbor", "training", "telemetry"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -983,6 +988,7 @@ dev = [
     { name = "opentelemetry-sdk", specifier = "==1.46.1" },
     { name = "pytest", specifier = ">=8,<10" },
     { name = "ruff", specifier = ">=0.11,<1" },
+    { name = "stripe", specifier = "==17.2.0" },
 ]
 
 [[package]]
@@ -3561,10 +3567,10 @@ name = "requests"
 version = "2.34.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "certifi", marker = "python_full_version >= '3.12'" },
-    { name = "charset-normalizer", marker = "python_full_version >= '3.12'" },
-    { name = "idna", marker = "python_full_version >= '3.12'" },
-    { name = "urllib3", marker = "python_full_version >= '3.12'" },
+    { name = "certifi" },
+    { name = "charset-normalizer" },
+    { name = "idna" },
+    { name = "urllib3" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/ac/c3/e2a2b89f2d3e2179abd6d00ebd70bff6273f37fb3e0cc209f48b39d00cbf/requests-2.34.2.tar.gz", hash = "sha256:f288924cae4e29463698d6d60bc6a4da69c89185ad1e0bcc4104f584e960b9ed", size = 142856, upload-time = "2026-05-14T19:25:27.735Z" }
 wheels = [
@@ -3884,6 +3890,19 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/48/bb/3d8757f21e9a53d9035c9eb039a777047139a16bfdbedfc7a58241c3d914/starlette-1.10.0.tar.gz", hash = "sha256:b8399098d4c1e3522734f7235dc79b1fc967f96cf139c81e0fa30479e0685f9b", size = 2734356, upload-time = "2026-10-24T15:04:12.342Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/88/2e/947cfe02def9371c07cd5bf5b6b61c829e9aecb9904db02a66cfafbc1eec/starlette-1.10.0-py3-none-any.whl", hash = "sha256:478c0ab3b4ced6e82719849c118fa406f0278a3499c1a898cd15cd31bdc38ce4", size = 80571, upload-time = "2026-10-24T15:04:10.371Z" },
+]
+
+[[package]]
+name = "stripe"
+version = "17.2.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "requests" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/49/3e/fc0c249fc117758f511d7e2d2b185e8fa9eb56a9327e8710fa707dd1de46/stripe-17.2.0.tar.gz", hash = "sha256:6ff18e0ddffdefae2f85171fee0c265c0d572efad3c6462bd3c8afda56efc1ff", size = 1747779, upload-time = "2026-12-17T20:47:59.555Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/47/fa/ee61b38d7c7b9afa1ca83e9e0564d37c3daed375e67f6516169a002f7bff/stripe-17.2.0-py3-none-any.whl", hash = "sha256:75c8dff060b32b50fda9d077d02cbc8392828fd462c51b671237521a82ff0919", size = 2923605, upload-time = "2026-12-17T20:47:57.119Z" },
 ]
 
 [[package]]

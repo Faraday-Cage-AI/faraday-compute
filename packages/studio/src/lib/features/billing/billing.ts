@@ -1,0 +1,92 @@
+export interface Contact {
+    admins: Record<string, string>;
+    member: string | null;
+    revision: number;
+}
+
+interface RecordBase {
+    created: number;
+    status: string;
+    currency: string;
+}
+interface Invoice extends RecordBase {
+    number: string | null;
+    total: number;
+    amount_remaining: number;
+}
+interface Payment extends RecordBase {
+    amount_capturable: number;
+    amount_received: number;
+    amount_refunded: number;
+}
+
+export type Summary =
+    | { state: "disabled" }
+    | { state: "unlinked" }
+    | {
+          state: "linked";
+          has_payment_method: boolean;
+          has_contact: boolean;
+          credits: Record<string, number>;
+          invoices: Invoice[];
+          more_invoices: boolean;
+          payments: Payment[];
+          more_payments: boolean;
+      };
+
+// Stripe amounts are in minor units, including hundredths for ISK and UGX.
+const zeroDecimals = new Set(
+    "bif clp djf gnf jpy kmf krw mga pyg rwf vnd vuv xaf xof xpf".split(" "),
+);
+export function amount(value: number, currency: string) {
+    const code = currency.toLowerCase();
+    const formatter = new Intl.NumberFormat("en-US", {
+        style: "currency",
+        currency: code,
+        ...(zeroDecimals.has(code)
+            ? { minimumFractionDigits: 0, maximumFractionDigits: 0 }
+            : {}),
+    });
+    const digits =
+        code === "isk" || code === "ugx"
+            ? 2
+            : (formatter.resolvedOptions().maximumFractionDigits ?? 2);
+    return formatter.format(value / 10 ** digits);
+}
+
+export function paymentLabel(payment: Payment) {
+    if (payment.amount_refunded)
+        return payment.amount_refunded === payment.amount_received
+            ? "Refunded"
+            : "Partly refunded";
+    switch (payment.status) {
+        case "requires_payment_method":
+            return "Payment method needed";
+        case "requires_capture":
+            return "Authorized";
+        case "requires_confirmation":
+            return "Awaiting confirmation";
+        case "requires_action":
+            return "Action needed";
+        case "succeeded":
+            return "Paid";
+        case "canceled":
+            return "Canceled";
+        default:
+            return "Pending";
+    }
+}
+
+export function date(seconds: number) {
+    return new Date(seconds * 1000).toLocaleDateString(undefined, {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+    });
+}
+
+export function portalUrl(value: string) {
+    if (!/^https:\/\/billing\.stripe\.com\/p\/session[/?][!-~]+$/.test(value))
+        throw new Error("Invalid billing link");
+    return value;
+}

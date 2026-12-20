@@ -26,6 +26,7 @@ faraday-studio-mcp = "faraday_compute.mcp.account:main"
 faraday-private-mcp = "faraday_compute.mcp.private:main"
 
 [project.optional-dependencies]
+billing = ["stripe==17.2.0"]
 mcp = [
     "asyncssh>=2.22,<3",
     "httpx>=0.28,<1",
@@ -48,6 +49,7 @@ telemetry = [
 
 [dependency-groups]
 dev = [
+    "stripe==17.2.0",
     "mcp>=2.3,<3",
     "httpx>=0.28,<1",
     "pytest>=8,<10",
