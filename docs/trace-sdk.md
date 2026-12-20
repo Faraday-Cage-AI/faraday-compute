@@ -5,7 +5,8 @@ code without making setup difficult, and keep cost and governance central. The
 SDK observes explicitly selected work. It does not connect to an ERP, initiate
 business actions, retry tools or approve training examples.
 
-Install this repository's package (`uv pip install .` from the checkout). Create
+Install this repository's package (`uv pip install .` from the checkout) on
+Python 3.12 or later; applications still on Python 3.11 must upgrade first. Create
 one client after worker processes fork, reuse it, and close it during shutdown.
 For async applications, use `await asyncio.to_thread(traces.close)` at shutdown
 so a bounded delivery wait does not block the event loop.
