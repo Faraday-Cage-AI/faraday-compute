@@ -166,7 +166,7 @@ class WarmBatches:
                 [m.body for m in group.members.values()],
                 group=group,
             )
-            mapped = {row["id"]: row for row in result["items"]}
+            mapped = {row["id"]: row.get("review", row) for row in result["items"]}
             if len(mapped) == len(result["items"]) and mapped.keys() == group.members.keys():
                 replies = mapped
         except (InferenceError, InferenceCredentialError, HTTPException) as exc:
