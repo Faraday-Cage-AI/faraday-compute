@@ -595,8 +595,20 @@ Keep the same compute target throughout. The check stops after grading.
 Call `compare_base` again with the original training ID. Report a change only
 when `comparison.difference` is present.
 
+For a completed SageMaker training job with a hold, an administrator can
+call `training_status` with `verify_aws_usage=true`. This requests a fresh
+provider check using Studio's workload role. `training_meter` reports the
+matched run and revision, GPU instance, billable seconds and check time
+after confirming cleanup. No charge is recorded or hold released. Omit
+the flag for ordinary polling without extra AWS reads.
+
 
 ## Prepare an export with an agent
+
+In Private Studio, `next_step` can suggest a synthetic preview in an empty
+workspace even when local training is disabled. With one saved dataset it
+suggests `check_dataset` to inspect the split. Neither action starts a GPU
+or transfers the dataset. Training still needs a connected compute profile.
 
 Try this request with a sanitized sample in a trusted client.
 
