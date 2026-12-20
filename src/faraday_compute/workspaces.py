@@ -73,6 +73,14 @@ class WorkspaceDirectory:
                     realm TEXT NOT NULL, space TEXT NOT NULL, member TEXT,
                     revision INTEGER NOT NULL, PRIMARY KEY (realm,space)
                 );
+                CREATE TABLE IF NOT EXISTS budget_emails (
+                    realm TEXT NOT NULL, space TEXT NOT NULL, member TEXT NOT NULL,
+                    enabled INTEGER NOT NULL, revision INTEGER NOT NULL,
+                    period TEXT, notified TEXT NOT NULL DEFAULT '{}',
+                    attempt TEXT, attempted_at TEXT, status TEXT,
+                    retry_at INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (realm, space, member)
+                );
                 CREATE TABLE IF NOT EXISTS billing_accounts (
                     space TEXT PRIMARY KEY, realm TEXT NOT NULL, reference TEXT UNIQUE NOT NULL,
                     started INTEGER NOT NULL, customer TEXT UNIQUE
@@ -119,6 +127,25 @@ class WorkspaceDirectory:
                     (self.realm, HOME),
                 )
                 self._audit(db, HOME, "configuration", "billing_contact_cleared")
+
+            # An administrator removed from the installation must opt in again
+            # even if their address is later restored to the allowlist.
+            for member, email in db.execute(
+                "SELECT b.member,m.email FROM budget_emails b LEFT JOIN workspace_members m "
+                "ON m.id=b.member AND m.realm=b.realm AND m.space=b.space "
+                "WHERE b.realm=? AND b.space=? AND b.enabled=1",
+                (self.realm, HOME),
+            ).fetchall():
+                if not email or self._role(db, HOME, email) != "admin":
+                    self._disable_budget_emails(db, HOME, member, "configuration")
+
+    def _disable_budget_emails(self, db, space, member, actor):
+        if db.execute(
+            "UPDATE budget_emails SET enabled=0,revision=revision+1,attempt=NULL "
+            "WHERE realm=? AND space=? AND member=? AND enabled=1",
+            (self.realm, space, member),
+        ).rowcount:
+            self._audit(db, space, actor, "budget_emails_disabled")
 
     @staticmethod
     def _audit(db, space, actor, action, email=None, role=None):
@@ -347,6 +374,7 @@ class WorkspaceDirectory:
                     (identifier,),
                 )
             if role != "admin":
+                self._disable_budget_emails(db, space, identifier, actor)
                 db.execute(
                     "UPDATE billing_contacts SET member=NULL,revision=revision+1 "
                     "WHERE realm=? AND space=? AND member=?",

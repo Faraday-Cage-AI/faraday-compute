@@ -67,6 +67,65 @@ and holds. Never add the totals together.
 Provider invoices may include usage outside Faraday or charges above the
 original holds. Use provider controls for account-wide spend.
 
+## Get a budget warning with Studio closed
+
+Open **Budgets → Budget alerts** as a company admin and choose **Turn on
+budget emails**. This applies to your own company sign-in in the current
+workspace. Each admin can choose independently. The billing contact
+and payment settings are unchanged. **Turn off budget emails** cancels
+future notifications. Removing admin access also turns them off.
+
+While editing a limit, check the 80% warning amount and how much more you
+can commit before the warning. With a $10 cap, $4 of holds and a $2 storage
+reserve, the warning starts at $8 and another $2 would trigger it.
+A draft never sends a message. The estimate works even with email disabled.
+
+When configured, the operator checks saved budgets approximately once a
+minute. It groups new warnings for the workspace and projects into one
+message per admin. An exhausted limit takes precedence over its 80%
+warning. Releasing a hold and crossing the same threshold again in the
+same period does not trigger another message. Removing and restoring a
+project cap also preserves these warnings until the next monthly reset.
+Very short spikes between checks can be missed. Admission still enforces
+limits synchronously.
+
+Messages include the warning level, the number of affected projects and the
+Studio link. The link includes an opaque workspace ID. Studio checks access
+to that workspace before displaying its budget. Workspace and project names,
+balances and training data stay out of the email. Sign in to review the amounts.
+An alert already handed to the email service cannot be recalled.
+
+### Operator setup
+
+Email is off by default. Configure the **operator** with a verified sender
+and a region, then restart it. Leave both variables unset to disable delivery.
+Company sign-in must be enabled. No Stripe configuration is required.
+
+```sh
+FARADAY_BUDGET_EMAIL_FROM=alerts@example.org
+FARADAY_BUDGET_EMAIL_REGION=us-east-1
+```
+
+Use a sender identity verified in the selected region and grant the
+operator role [SES sending permission](https://docs.aws.amazon.com/ses/latest/dg/control-user-access.html)
+for that identity only. Allow HTTPS to the regional SES API. In the
+[SES sandbox](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html),
+use verified recipients. Check the sender and delivery events in a test
+workspace before rollout. Keep credentials out of training jobs and Studio.
+
+- `GET /v1/workspace-budget/email` returns availability, the signed-in
+  admin's preference, revision and last attempt. Availability means that
+  the sender is configured. It does not test sending permission.
+- `POST /v1/workspace-budget/email` accepts only `enabled` and
+  `expected_revision`. Refresh after a conflict. Both routes require
+  company admin access. Machine tokens cannot subscribe a recipient.
+- An `accepted` result means [SES accepted the request](https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_SendEmail.html).
+  Check provider events for delivery. For a known rejection or a failure
+  before submission, the worker checks again after five minutes and only
+  retries if the warning still applies. An uncertain handoff stays
+  `unconfirmed` and is never automatically replayed. Check the current
+  balance in Studio if an email is missing.
+
 ## See where the money is committed
 
 Admins can open **Budgets → Project spending** before setting a limit. Expand

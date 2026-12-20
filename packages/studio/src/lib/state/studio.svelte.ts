@@ -57,6 +57,8 @@ import type {
     StudioEnvironment,
 } from "./types.ts";
 
+const workspaceIdPattern = /^(home|ws-[a-f0-9]{16})$/;
+
 function saveFile(blob: Blob, filename: string): void {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -233,18 +235,33 @@ export class Studio {
     }
 
     start(): Promise<void> {
-        const link =
-            typeof location === "undefined"
-                ? null
-                : new SvelteURLSearchParams(location.search).get("invite");
-        if (link && /^[a-f0-9]{32}$/.test(link)) this.invitation = link;
+        const params = new SvelteURLSearchParams(
+            typeof location === "undefined" ? "" : location.search,
+        );
+        const invite = params.get("invite");
+        if (invite && /^[a-f0-9]{32}$/.test(invite)) this.invitation = invite;
         this.workspaceId = this.invitation ? "home" : currentWorkspace();
+        // Ask for the linked workspace's session before loading any balances.
+        // A link never grants access or accepts an invitation.
+        if (
+            this.page === "budgets" &&
+            !this.invitation &&
+            params.has("workspace")
+        ) {
+            const ids = params.getAll("workspace");
+            if (ids.length !== 1 || !workspaceIdPattern.test(ids[0])) {
+                this.checkingSession = false;
+                this.connectionIssue =
+                    "Invalid budget link. Open Budgets from Studio.";
+                return Promise.resolve();
+            }
+            this.workspaceId = ids[0];
+        }
         return this.connectCompanySession();
     }
 
     async switchWorkspace(id: string): Promise<void> {
-        if (!/^(home|ws-[a-f0-9]{16})$/.test(id))
-            throw new Error("Unknown workspace.");
+        if (!workspaceIdPattern.test(id)) throw new Error("Unknown workspace.");
         if (
             this.writes ||
             this.inference.pending ||

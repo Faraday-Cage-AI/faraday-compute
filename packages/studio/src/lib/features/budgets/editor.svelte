@@ -14,6 +14,7 @@
         decimal,
         dateLabel,
         projectBalance,
+        warningLabel,
         type Preview,
         remaining,
         type Summary,
@@ -180,7 +181,7 @@
     }}
 >
     <Dialog.Content
-        class="max-h-[90dvh] overflow-y-auto sm:max-w-lg"
+        class="max-h-[90dvh] scroll-pb-36 overflow-y-auto pb-0 sm:max-w-lg"
         showCloseButton={!sending}
         escapeKeydownBehavior={sending ? "ignore" : "close"}
         interactOutsideBehavior={sending ? "ignore" : "close"}
@@ -373,6 +374,14 @@
                                     {/if}
                                     {#if estimate.shared}
                                         (workspace limit){/if}
+                                    {#if estimate.available > 0n}
+                                        <p>
+                                            {warningLabel(
+                                                project.limit_usd,
+                                                estimate.left,
+                                            )}
+                                        </p>
+                                    {/if}
                                 </div>
                             {/if}
                         {/if}
@@ -408,31 +417,18 @@
                                 </span>
                             </div>
                         {/if}
-                        {#if left <= 0n}
-                            <strong>New paid work will be blocked.</strong>
-                        {:else}
-                            <div class="flex flex-wrap justify-between gap-1">
-                                Estimated available after saving <strong>
-                                    {budgetMoney(Number(left) / 1000000)}
-                                </strong>
-                            </div>
-                            {#if original.compute_profile && left > managedMicros(original.compute_profile.available_usd)}
-                                {@const profile = original.compute_profile}
-                                <p
-                                    class="mt-2 text-sm [overflow-wrap:anywhere]"
-                                >
-                                    {"The compute allowance for " +
-                                        profile.project +
-                                        (Number(profile.available_usd) === 0
-                                            ? " is exhausted."
-                                            : " has " +
-                                              budgetMoney(
-                                                  profile.available_usd,
-                                              ) +
-                                              " left.") +
-                                        " Only your operator can raise it."}
-                                </p>
-                            {/if}
+                        {#if left > 0n && original.compute_profile && left > managedMicros(original.compute_profile.available_usd)}
+                            {@const profile = original.compute_profile}
+                            <p class="mt-2 text-sm [overflow-wrap:anywhere]">
+                                {"The compute allowance for " +
+                                    profile.project +
+                                    (Number(profile.available_usd) === 0
+                                        ? " is exhausted."
+                                        : " has " +
+                                          budgetMoney(profile.available_usd) +
+                                          " left.") +
+                                    " Only your operator can raise it."}
+                            </p>
                         {/if}
                     {:else if !draft.limit_usd}
                         Enter a monthly limit to check the balance.
@@ -444,22 +440,45 @@
             {#if error}<p role="alert" class="mt-3 text-destructive">
                     {error}
                 </p>{/if}
-            <Dialog.Footer class="mt-5">
-                <Button
-                    type="button"
-                    variant="outline"
-                    disabled={sending}
-                    onclick={cancel}
-                >
-                    Cancel
-                </Button>
-                <Button
-                    type="submit"
-                    disabled={sending || !!error || !!invalid || !period}
-                >
-                    {sending ? "Saving…" : "Save budget"}
-                </Button>
-            </Dialog.Footer>
+            <div
+                class="bottom-0 mt-4 border-t bg-popover pt-3 pb-4 [@media(min-height:480px)]:sticky"
+            >
+                {#if left !== null && !error}
+                    <div
+                        class="mb-3 [overflow-wrap:anywhere]"
+                        aria-live="polite"
+                    >
+                        {#if left <= 0n}
+                            <strong>New paid work will be blocked.</strong>
+                        {:else}
+                            <div class="flex flex-wrap justify-between gap-1">
+                                Estimated available after saving <strong>
+                                    {budgetMoney(Number(left) / 1000000)}
+                                </strong>
+                            </div>
+                            <p class="mt-1 text-xs text-muted-foreground">
+                                {warningLabel(draft.limit_usd, left)}
+                            </p>
+                        {/if}
+                    </div>
+                {/if}
+                <Dialog.Footer class="grid grid-cols-2 sm:flex">
+                    <Button
+                        type="button"
+                        variant="outline"
+                        disabled={sending}
+                        onclick={cancel}
+                    >
+                        Cancel
+                    </Button>
+                    <Button
+                        type="submit"
+                        disabled={sending || !!error || !!invalid || !period}
+                    >
+                        {sending ? "Saving…" : "Save budget"}
+                    </Button>
+                </Dialog.Footer>
+            </div>
         </form>
     </Dialog.Content>
 </Dialog.Root>
