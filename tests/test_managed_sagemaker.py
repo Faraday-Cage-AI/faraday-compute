@@ -505,11 +505,13 @@ def test_schema_bound_isolated_training_arms_guard_first_and_excludes_heldout(aw
     assert len([x for x in cloud.calls if x[0] == "create_training_job"]) == 1
 
 
-def test_sft_thinking_mode_is_bound_to_the_training_contract(aws_managed):
+@pytest.mark.parametrize("method", ["sft", "dpo"])
+def test_thinking_mode_is_bound_to_the_training_contract(aws_managed, method):
     from faraday_compute.training_artifact import binding_for
 
-    runs, backend, _, _ = aws_managed
+    runs, backend, _, request = aws_managed
     backend.aws.enable_thinking = False
+    request.recipe.method = method
     run = staged(aws_managed)
     path = runs.files.folder(run["id"]) / "control/training.json"
     config = json.loads(path.read_text())

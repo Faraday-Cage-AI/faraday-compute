@@ -32,10 +32,10 @@ def test_only_approved_feedback_is_exported_and_never_overwritten(tmp_path):
 
 @pytest.mark.parametrize(
     ("method", "chat_template"),
-    [("sft", False), ("sft", True), ("dpo", False), ("reward", False)],
+    [("sft", False), ("sft", True), ("dpo", False), ("dpo", True), ("reward", False)],
 )
 def test_real_trl_training_on_tiny_local_model(
-    tmp_path, method, chat_template, offline_model_kernels
+    tmp_path, method, chat_template, offline_model_kernels, monkeypatch
 ):
     pytest.importorskip("trl")
     from tokenizers import Tokenizer
@@ -62,12 +62,31 @@ def test_real_trl_training_on_tiny_local_model(
     base = tmp_path / "base"
     base.mkdir()
     vocab = {word: i for i, word in enumerate(["<pad>", "<eos>", "<unk>", "hello", "good", "bad"])}
+    chat_dpo = chat_template and method == "dpo"
+    if chat_dpo:
+        vocab.update(assistant=6, think=7)
     raw = Tokenizer(WordLevel(vocab, unk_token="<unk>"))
     raw.pre_tokenizer = Whitespace()
     tokenizer = PreTrainedTokenizerFast(
         tokenizer_object=raw, pad_token="<pad>", eos_token="<eos>", unk_token="<unk>"
     )
-    if chat_template:
+    if chat_dpo:
+        from trl import DPOTrainer
+
+        tokenizer.chat_template = (
+            "{{ messages[0].content | trim }} assistant "
+            "{% if enable_thinking is not false %}think {% endif %}"
+            "{% if messages | length > 1 %}{{ messages[1].content }}{% endif %}"
+        )
+        original_train = DPOTrainer.train
+        processed = []
+
+        def record_tokens(trainer, *args, **kwargs):
+            processed.append(trainer.train_dataset[0])
+            return original_train(trainer, *args, **kwargs)
+
+        monkeypatch.setattr(DPOTrainer, "train", record_tokens)
+    elif chat_template:
         tokenizer.chat_template = (
             "{% for message in messages %}{{ message['content'] }}{% endfor %}"
         )
@@ -114,6 +133,11 @@ def test_real_trl_training_on_tiny_local_model(
         config.update(feedback_origin="synthetic", feedback_ref="local randomized CPU smoke test")
     config = authorize(config)
     report = train(config)
+    if chat_dpo:
+        (pair,) = processed
+        assert pair["prompt_ids"] == [vocab["hello"], vocab["assistant"]]
+        assert pair["chosen_ids"] == [vocab["good"], tokenizer.eos_token_id]
+        assert pair["rejected_ids"] == [vocab["bad"], tokenizer.eos_token_id]
     from faraday_compute.training_metrics import collect_metrics
 
     metrics = collect_metrics(tmp_path / "output", config["artifact_binding"])

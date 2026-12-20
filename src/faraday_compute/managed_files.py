@@ -119,7 +119,7 @@ class ManagedFiles:
         }
         if (
             aws
-            and request["recipe"]["method"] == "sft"
+            and request["recipe"]["method"] in {"sft", "dpo"}
             and self.profile.compute.aws.enable_thinking is not None
         ):
             # Train with the same assistant prefix that the serving worker uses.

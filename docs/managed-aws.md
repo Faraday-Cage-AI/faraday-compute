@@ -287,8 +287,12 @@ validated by `managed_sagemaker_models.SageMakerCompute`:
 - Optional `enable_thinking` selects the model's documented chat-template mode.
   Leave it unset to preserve the template default, or set it to `false` for a
   supported non-thinking model such as Qwen3. The setting is frozen in the
-  deployment contract and SFT training contract, so both use the same assistant
-  prefix. Benchmark base and trained models with the same mode.
+  deployment, SFT and DPO training contracts. With a chat template, the DPO
+  worker formats each pair as a user message and two alternative assistant
+  replies. It rejects pairs that change the serving prefix, exceed the sequence
+  limit or tokenize to identical answers. Plain text models keep their original
+  pair format. Pin a training image with this support before relying on it.
+  Benchmark base and trained models with the same mode.
 - Optional `compute.aws.evaluation_batch_size` groups held-out prompts from a
   single run into one signed invocation. It defaults to 1. Pin a serving image
   built with batch support before enabling it in a new profile. Start with 4
