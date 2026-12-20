@@ -17,7 +17,11 @@ import {
     sagemakerCatalog,
 } from "#lib/features/training/testing/fixtures.ts";
 import { gotoCalls } from "#lib/test/app-navigation.ts";
-import { createHarness, type Harness } from "#lib/test/studio-harness.ts";
+import {
+    createHarness,
+    deferred,
+    type Harness,
+} from "#lib/test/studio-harness.ts";
 
 beforeEach(async () => {
     await desktop();
@@ -385,17 +389,101 @@ it("shows an unfinished run's status and opens its progress instead of a missing
     ).toHaveLength(0);
 });
 
-it("offers an explicit handoff for older models when recent runs are capped", async () => {
+it("finds older models by method and normalized name without changing filters or sending the query", async () => {
     const { h } = await connected();
+    const run = servableRun();
     h.studio.managed.items = Array.from({ length: 100 }, (_, i) => ({
-        ...managedRun(),
+        ...run,
         id: String(i).padStart(32, "0"),
     }));
     h.studio.modelInventory.filters = { method: "dpo" };
+    const older = {
+        ...trainedModel("b"),
+        name: "harbor-rl",
+        method: "grpo_env",
+    };
+    const paths: string[] = [];
+    h.route = async (path) => {
+        paths.push(path);
+        const next = path.endsWith("&before=98");
+        return h.response(200, {
+            query: "",
+            filters: {},
+            errors: [],
+            next_cursor: next ? null : 98,
+            items: next
+                ? [older]
+                : [{ ...trainedModel(), id: h.studio.managed.items[0].id }],
+        });
+    };
     pressShortcut({ ctrlKey: true });
-    await userEvent.fill(palette().getByRole("combobox"), "older name");
-    await palette().getByRole("option", { name: "Search all models" }).click();
-    await expect.poll(() => gotoCalls).toEqual(["/studio/models"]);
-    expect(h.studio.modelInventory.query).toBe("older name");
-    expect(h.studio.modelInventory.filters).toEqual({});
+    const input = palette().getByRole("combobox");
+    await userEvent.fill(input, "Harbor RL");
+    await palette()
+        .getByRole("option", { name: "Search older models" })
+        .click();
+    const match = palette().getByRole("option", { name: /harbor-rl/ });
+    await expect.element(match).toBeVisible();
+    await userEvent.fill(input, "grpo_env");
+    await expect.element(match).toBeVisible();
+    expect(paths).toEqual([
+        "/v1/trained-models?limit=100&query=",
+        "/v1/trained-models?limit=100&query=&before=98",
+    ]);
+    expect(gotoCalls).toEqual([]);
+    expect(h.studio.modelInventory.filters).toEqual({ method: "dpo" });
+    expect(h.studio.modelInventory.items).toHaveLength(0);
+});
+
+it("drops late history pages on close and keeps failed reads retryable", async () => {
+    const { h } = await connected();
+    h.studio.managed.error = "Temporarily unavailable";
+    const late = deferred<Response>();
+    let calls = 0;
+    h.route = async () => (++calls === 1 ? late.wait() : h.response(503, {}));
+    async function search() {
+        pressShortcut({ ctrlKey: true });
+        await userEvent.fill(palette().getByRole("combobox"), "owned-a");
+        await palette()
+            .getByRole("option", { name: "Search older models" })
+            .click();
+    }
+    await search();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(palette()).not.toBeInTheDocument();
+    await search();
+    late.resolve(
+        h.response(200, {
+            query: "",
+            errors: [],
+            items: [trainedModel()],
+            next_cursor: null,
+        }),
+    );
+    await expect
+        .element(
+            palette().getByRole("option", {
+                name: "Retry loading older models",
+            }),
+        )
+        .toBeVisible();
+    await expect
+        .element(palette().getByRole("option", { name: /owned-a/ }))
+        .not.toBeInTheDocument();
+});
+
+it("reaches matches beyond the initial 12 rows without an API call", async () => {
+    const { h } = await connected();
+    h.studio.managed.items = Array.from({ length: 14 }, (_, i) => ({
+        ...managedRun(),
+        id: String(i).padStart(32, "0"),
+    }));
+    const before = h.calls.length;
+    pressShortcut({ ctrlKey: true });
+    await userEvent.fill(palette().getByRole("combobox"), "first-run");
+    await palette().getByRole("option", { name: "Show more results" }).click();
+    await expect
+        .element(palette().getByRole("option", { name: /first-run/ }))
+        .toHaveLength(14);
+    expect(h.calls.length).toBe(before);
 });

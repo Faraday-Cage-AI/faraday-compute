@@ -62,13 +62,14 @@ function text(value: unknown): string {
 
 /**
  * Pages and loaded records whose name or ID contains `query`, ignoring case, in the
- * order of the palette groups, and at most `searchLimit` of them.
+ * order of the palette groups, and at most `limit` of them.
  * Records without an ID are left out, since nothing could open them.
  */
 export function searchWorkspace(
     source: SearchSource,
     query: string,
     work: readonly WorkResult[] = [],
+    limit = searchLimit,
 ): SearchResult[] {
     const results: SearchResult[] = pages.map((page) => ({
         action: "page",
@@ -134,7 +135,7 @@ export function searchWorkspace(
                 (item.id &&
                     `${item.name} ${item.id}`.toLowerCase().includes(needle)),
         )
-        .slice(0, searchLimit)
+        .slice(0, limit)
         .map(displayResult);
 }
 
