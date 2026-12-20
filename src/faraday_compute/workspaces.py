@@ -51,17 +51,19 @@ def deny():
     raise HTTPException(403, "You do not have access to this workspace action.")
 
 
+def workspace_realm(settings):
+    return hashlib.sha256(
+        "\0".join([settings.access_team, settings.access_audience, settings.studio_origin]).encode()
+    ).hexdigest()
+
+
 class WorkspaceDirectory:
     def __init__(self, settings):
         self.store = Store(settings.data_dir)
         self.settings = settings
         self.configured = tuple(dict.fromkeys(e.lower() for e in settings.access_emails))
         # Never carry invitations or privileges into another identity provider.
-        self.realm = hashlib.sha256(
-            "\0".join(
-                [settings.access_team, settings.access_audience, settings.studio_origin]
-            ).encode()
-        ).hexdigest()
+        self.realm = workspace_realm(settings)
         with self.store.connection() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS workspaces (
@@ -75,6 +77,11 @@ class WorkspaceDirectory:
                     space TEXT PRIMARY KEY, realm TEXT NOT NULL, reference TEXT UNIQUE NOT NULL,
                     started INTEGER NOT NULL, customer TEXT UNIQUE
                 );
+                CREATE TABLE IF NOT EXISTS billing_event_receipts (
+                    event_digest TEXT PRIMARY KEY, reference TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS billing_receipts_by_reference
+                    ON billing_event_receipts(reference);
                 CREATE TABLE IF NOT EXISTS workspace_members (
                     realm TEXT NOT NULL, space TEXT NOT NULL, email TEXT NOT NULL,
                     id TEXT NOT NULL UNIQUE, role TEXT NOT NULL, status TEXT NOT NULL,

@@ -51,6 +51,7 @@ return address. Responses are marked `no-store`.
 | `GET /v1/billing/contact` | Admin choices, selected member ID and revision |
 | `POST /v1/billing/contact` | Pass `member` and `expected_revision`. A null member clears it. Refresh after a conflict. |
 | `GET /v1/billing` | Disabled, unlinked or linked. Linked accounts show up to ten invoices and ten payment attempts. |
+| `GET /v1/billing/revision` | Admin-only local change count for linked accounts with event updates enabled |
 | `POST /v1/billing/portal` | Pass `{"action":"manage"}` or `{"action":"payment_method"}` to request a hosted test session. |
 
 The directory commits a unique reference before the first remote write. A retry
@@ -62,13 +63,46 @@ references, switch Stripe accounts or move the directory to a different sign-in
 realm during enrollment.
 
 Refresh reads Stripe directly. Payments and invoices can describe the same sale,
-so the page never sums them. It accepts no webhook deliveries and has no payment
-creation, capture, refund or subscription endpoint. No local transactions are
-generated from a browser return or replayed events.
+so the page never sums them. Studio has no payment creation, capture, refund
+or subscription endpoint. No local transactions are generated from a browser
+return or replayed events.
+
+## Optional local updates from Stripe test events
+
+In a development installation with the billing extra, enable the hosted test
+setup above. Use a single Stripe sandbox throughout. Keep the receiver on the
+same machine as Studio. Never forward Stripe events to the operator API.
+
+1. Start Studio with `FARADAY_STRIPE_TEST_EVENTS=1`. Link a test account in
+   **Billing** and leave that page open.
+2. Follow [Stripe’s local webhook instructions](https://docs.stripe.com/webhooks)
+   using the same sandbox. Run
+   `stripe listen --all-snapshot --forward-to 127.0.0.1:8045/stripe`. Save the
+   listener signing secret in a private file outside the repository.
+3. In a separate terminal, use the same data directory, Access team, Access
+   audience and Studio origin as Studio. Set
+   `FARADAY_STRIPE_TEST_WEBHOOK_SECRET_FILE` to the private file path and run
+   `faraday billing-events`. This loopback process needs no Stripe API key.
+   Only the Studio process reads Stripe customer data. If the CLI changes
+   its signing secret, restart the listener with the updated file.
+4. Make a test payment method or invoice change in the sandbox. A visible
+   Billing page checks the local revision every 20 seconds and when the tab
+   becomes visible. A new revision triggers a fresh Stripe read. Use **Refresh**
+   if the listener is off or a change was missed.
+
+The listener [checks signatures](https://docs.stripe.com/webhooks/signature)
+on the raw body, accepts test snapshot deliveries within five minutes of
+signing, and ignores unlinked customers and unrelated events. It records
+only a digest of the event ID and the local account reference. A retry cannot
+increment the revision twice. An old delivery can prompt a fresh read, but
+its amounts and status are never applied. The signing time is checked
+independently of the event creation time. Delivery is limited to 512 KiB.
+A database error returns HTTP 503 so the delivery can be retried. The listener
+does not handle live payments or connected accounts.
 
 ## Checks before enabling live billing
 
-Run `uv run --locked pytest tests/test_billing.py` and the Studio billing component
+Run `uv run --locked pytest tests/test_billing.py tests/test_billing_events.py` and the Studio billing component
 tests for offline coverage. These use a local HTTP transport. Separately qualify
 the following against an actual Stripe sandbox.
 
@@ -79,7 +113,5 @@ the following against an actual Stripe sandbox.
   refund a payment. Verify current amounts, PDF and receipt downloads.
 - Switch workspaces and revoke an admin during setup. Confirm access is denied.
 
-Live payments require a separate release. Before using push events, implement
-[signature verification](https://docs.stripe.com/webhooks/signature), deduplication
-and reconciliation against provider state. Never infer a customer price from the
-provider cost ledger.
+Live payments and a production event destination require a separate release.
+Never infer a customer price from the provider cost ledger.

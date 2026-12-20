@@ -11,6 +11,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import Field
 
+from .billing_events import revision
 from .learning_models import Contract
 from .workspaces import WorkspaceDirectory
 
@@ -213,6 +214,20 @@ def billing_router(directory: WorkspaceDirectory, space: str):
         require_admin(request)
         return bool(os.environ.get("FARADAY_STRIPE_TEST_KEY_FILE"))
 
+    def watching():
+        return os.environ.get("FARADAY_STRIPE_TEST_EVENTS") == "1"
+
+    @router.get("/revision")
+    def current_revision(request: Request):
+        if not enabled(request) or not watching():
+            raise HTTPException(404, "Billing updates are disabled.")
+        account = _account(directory, space)
+        if not account or not account["customer"]:
+            raise HTTPException(404, "No billing account is connected.")
+        current = revision(directory.store, account["reference"])
+        require_admin(request)
+        return {"revision": current}
+
     @router.get("/contact")
     def contact(request: Request):
         return directory.billing_contact(space, request.state.principal["email"])
@@ -226,6 +241,13 @@ def billing_router(directory: WorkspaceDirectory, space: str):
         if not enabled(request):
             return {"state": "disabled"}
         account = _account(directory, space)
+        # Read before asking Stripe so deliveries during the read trigger
+        # another refresh, even if the result was already stale on arrival.
+        before = (
+            revision(directory.store, account["reference"])
+            if account and account["customer"] and watching()
+            else None
+        )
         with _provider() as (client, configuration):
             _check_configuration(client, configuration)
             summary = (
@@ -234,6 +256,8 @@ def billing_router(directory: WorkspaceDirectory, space: str):
                 else {"state": "unlinked"}
             )
         require_admin(request)
+        if before is not None:
+            summary["event_revision"] = before
         return summary
 
     @router.post("/portal")
