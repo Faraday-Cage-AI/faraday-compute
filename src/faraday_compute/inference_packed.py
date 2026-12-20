@@ -7,6 +7,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from . import inference_daily
 from .aws_inference import AwsCompleter, AwsFailure
 from .inference_capacity import MAX_BATCH_SIZE
 from .inference_models import ChatMessage, ChatRequest, InferenceEndpoint, InferenceError
@@ -174,7 +175,7 @@ def dispatch_conversations(
         # Publish the whole group and its budget receipts in one transaction.
         # Do not hold a database lock during the network call or GPU generation.
         with service.store.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
+            inference_daily.begin_write(db)
             return {
                 "id": ids[0],
                 "model": first.model,

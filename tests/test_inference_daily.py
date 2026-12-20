@@ -167,3 +167,27 @@ def test_malformed_subtotal_cannot_authorize_new_work(setup):
     with pytest.raises(Conflict, match="Incomplete"):
         svc.complete(chat())
     assert not calls
+
+
+@pytest.mark.parametrize("damage", ["missing_bucket", "missing_trigger"])
+def test_live_reconciliation_repairs_under_write_lock_without_restart(setup, monkeypatch, damage):
+    svc, calls, _ = setup
+    svc.complete(chat())
+    svc.complete(chat("two"))
+    first, second = [r["id"] for r in svc.requests()]
+    with svc.store.connection() as db:
+        if damage == "missing_bucket":
+            db.execute("DELETE FROM inference_budget_days WHERE day=''")
+        else:
+            db.execute("DROP TRIGGER daily_inference_budget_events_insert_after")
+        assert not inference_daily.ready(db)
+    assert svc.budgets.get("pilot-budget")["held_usd"] == "0.200000"
+
+    svc.budgets.reconcile(first, charge(".07"))
+    svc.budgets.reconcile(second, charge(".08"))
+    assert svc.budgets.get("pilot-budget")["recorded_charges_usd"] == "0.150000"
+    with svc.store.connection() as db:
+        compare(db, monkeypatch)
+    svc.complete(chat())
+    assert svc.budgets.get("pilot-budget")["available_usd"] == "0.050000"
+    assert len(calls) == 3

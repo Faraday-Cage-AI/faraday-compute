@@ -115,8 +115,17 @@ def ready(db):
 
 def install(db):
     """Build once, atomically. A partial or interrupted installation is never used."""
-    if ready(db):
-        return
+    if not ready(db):
+        begin_write(db)
+
+
+def begin_write(db):
+    """Check once per writer transaction, including a packed settlement.
+
+    Raw reads tolerate missing buckets, but applying deltas to a partial index
+    could double-count a hold or underflow on a later correction. Restore it
+    from the receipts before any mutation and roll back with the caller.
+    """
     db.execute("BEGIN IMMEDIATE")
     if ready(db):
         return

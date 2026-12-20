@@ -334,7 +334,7 @@ class BudgetLedger:
 
     def reconcile(self, request_id: str, charge: ReconcileCharge) -> dict:
         with self.store.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
+            inference_daily.begin_write(db)
             row = db.execute(
                 "SELECT b.*, r.status FROM inference_budget_reservations b "
                 "JOIN inference_requests r ON r.id=b.request_id WHERE request_id=?",
