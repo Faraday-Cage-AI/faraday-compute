@@ -47,6 +47,14 @@ def price(workload, option, windows, idle):
 def measurement_issue(workload, option):
     """Check the actual sample window before adding repeats, startup or idle time."""
     train = workload["operation"] == "train"
+    # Historical studies predate the explicit capacity field. Never mix a
+    # commitment or spot quote into the live on-demand ranking.
+    if any(
+        row.get(k, "on_demand") != "on_demand"
+        for row in (workload, option)
+        for k in ("capacity_type", "rental_type")
+    ):
+        return "On-demand capacity required"
     fields = ("id", "sku", "region") if train else ("id", "sku", "region", "batching")
     if any(not isinstance(option[k], str) or not option[k].strip() for k in fields):
         return "Incomplete evidence"

@@ -3106,6 +3106,13 @@ def test_pin_is_bound_to_the_run_and_both_aws_stages(aws_managed, monkeypatch):
         ),
     )
     assert backend.candidate_ready(runs.journal.get(run["id"]))
+    variant = endpoint["ProductionVariants"][0]
+    variant["CapacityReservationConfig"] = {
+        "CapacityReservationPreference": "capacity-reservations-only"
+    }
+    with pytest.raises(Conflict, match="on-demand"):
+        backend.candidate_ready(runs.journal.get(run["id"]))
+    del variant["CapacityReservationConfig"]
 
     # A confirmed mismatch must clean up the owned endpoint, including its run slot.
     endpoint["ProductionVariants"][0]["InstancePools"][0]["CurrentInstanceCount"] = 2
@@ -3120,6 +3127,23 @@ def test_pin_is_bound_to_the_run_and_both_aws_stages(aws_managed, monkeypatch):
         runs.controller.tick(run["id"])
     failed = runs.journal.get(run["id"])
     assert failed["phase"] == "failed" and failed["result"]["cleanup_complete"]
+
+
+@pytest.mark.parametrize(
+    "field,value", [("TrainingPlanArn", "unapproved"), ("KeepAlivePeriodInSeconds", 600)]
+)
+def test_unapproved_capacity_cannot_publish_training_artifacts(aws_managed, field, value):
+    runs, _, cloud, _ = aws_managed
+    run, job = exported(aws_managed)
+    job["ResourceConfig"][field] = value
+    runs.controller.tick(run["id"])
+    assert "artifact" not in runs.journal.get(run["id"])["result"]
+    assert runs.get(run["id"])["phase"] == "stopping"
+    for _ in range(4):
+        runs.controller.tick(run["id"])
+    failed = runs.journal.get(run["id"])
+    assert failed["phase"] == "failed" and failed["result"]["cleanup_complete"]
+    assert not any(name == "create_endpoint" for name, _ in cloud.calls)
 
 
 def test_wrong_gpu_cannot_publish_training_artifacts(aws_managed):

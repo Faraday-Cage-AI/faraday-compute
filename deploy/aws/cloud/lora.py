@@ -184,8 +184,14 @@ def inspect(job, stop):
     if (
         any(row.get(k) != expected[k] for k in ("TrainingJobName", "RoleArn", "Environment"))
         or row.get("EnableNetworkIsolation") is not True
-        or row.get("EnableManagedSpotTraining")
-        or config.get("KeepAlivePeriodInSeconds")
+        or (
+            not stop
+            and (
+                row.get("EnableManagedSpotTraining")
+                or config.get("KeepAlivePeriodInSeconds")
+                or config.get("TrainingPlanArn")
+            )
+        )
         or any(config.get(k) != v for k, v in expected["ResourceConfig"].items())
         or config.get("SelectedInstanceCount", 1) != 1
         or (sku and sku not in slots)

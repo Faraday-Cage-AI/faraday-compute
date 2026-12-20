@@ -545,6 +545,8 @@ def test_cloud_lora_signed_capacity_and_receipt(batch, monkeypatch):
     row = batch.rows[0]
     assert row["EnableNetworkIsolation"] and row["ResourceConfig"]["InstanceCount"] == 1
     assert row["Environment"]["ORDER_PROTOCOL"] == "balance"
+    assert row["EnableManagedSpotTraining"] is False
+    assert "TrainingPlanArn" not in row["ResourceConfig"]
     assert row["AlgorithmSpecification"]["ContainerEntrypoint"][0] == "python"
     assert "RetryStrategy" not in row
     assert batch.submit(q)["replayed"] and len(batch.rows) == 1

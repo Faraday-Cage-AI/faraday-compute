@@ -382,9 +382,11 @@ class SageMakerBackend:
         self.owned(receipt, current, receipt["uid"])
         if role == "training":
             status = current["TrainingJobStatus"]
+            resource = current.get("ResourceConfig", {})
+            if resource.get("TrainingPlanArn") or resource.get("KeepAlivePeriodInSeconds"):
+                raise PlacementMismatch("Expected on-demand training without a retained worker")
             if status == "Completed":
                 run = self.runs.journal.get(identifier)
-                resource = current.get("ResourceConfig", {})
                 instance = resource.get("SelectedInstanceType")
                 if selected := run["request"].get("instance_type"):
                     if instance != selected or resource.get("SelectedInstanceCount") != 1:
@@ -553,6 +555,11 @@ class SageMakerBackend:
             ):
                 return False
             self.owned(contract, current)
+            if any(
+                variant.get("CapacityReservationConfig")
+                for variant in current.get("ProductionVariants", [])
+            ):
+                raise PlacementMismatch("Expected on-demand endpoint capacity")
             if contract["kind"] == "Job":
                 created, ready = current.get("CreationTime"), current.get("LastModifiedTime")
                 pools = [

@@ -225,8 +225,6 @@ def inspect(job, stop=False):
             or row["AlgorithmSpecification"]["TrainingImage"] != job["image"]
             or row["RoleArn"] != os.environ["JOB_ROLE"]
             or not row["EnableNetworkIsolation"]
-            or row.get("EnableManagedSpotTraining")
-            or row["ResourceConfig"].get("KeepAlivePeriodInSeconds")
             or row["ResourceConfig"]["InstanceType"] != job["sku"]
             or row["ResourceConfig"]["InstanceCount"] != 1
             or row["StoppingCondition"]["MaxRuntimeInSeconds"] != job["runtime_s"]
@@ -242,6 +240,12 @@ def inspect(job, stop=False):
         if state == "running" and stop:
             client.stop_training_job(TrainingJobName=handle)
             return "stopping"
+        if not stop and (
+            row.get("EnableManagedSpotTraining")
+            or row["ResourceConfig"].get("KeepAlivePeriodInSeconds")
+            or row["ResourceConfig"].get("TrainingPlanArn")
+        ):
+            raise ValueError("Unexpected AWS capacity")
         return state
     if provider == "modal":
         headers = modal_headers(job["host"])
