@@ -70,7 +70,11 @@ it("groups the sidebar navigation in the original order", async () => {
         "Environments",
         "Evaluations",
     ]);
-    expect(names("Workspace settings")).toEqual(["Reviews", "Deployment"]);
+    expect(names("Workspace settings")).toEqual([
+        "Reviews",
+        "Budgets",
+        "Deployment",
+    ]);
     expect(names("Resources")).toEqual(["Developer tools"]);
     await expect.element(screen.getByText("Data & evaluation")).toBeVisible();
 });

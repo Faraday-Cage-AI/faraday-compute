@@ -18,11 +18,13 @@ from .environment_runtime import (
 )
 from .environment_schedule import batches, selected_tasks
 from .inference import InferenceService
+from .inference_budget import micro
 from .inference_models import ChatRequest
 from .provider_config import personal_destination
 from .source_data import encode, sha
 from .source_eligibility import SourceEligibility
 from .store import Conflict, now
+from .workspace_budget import BudgetExceeded, require_funds
 
 
 class EnvironmentService:
@@ -212,7 +214,18 @@ class EnvironmentService:
                 if not fits:
                     issues.append(issue("context_limit", endpoint=name))
                     break
+        # Combine all endpoints, including different budgets under the same project.
+        projects = {
+            e["budget"]["config"]["name"]: e["budget"]["config"]["project"]
+            for e in endpoints
+            if e["budget"]
+        }
+        required_by_project = {}
         for name, item in reservations.items():
+            project = projects[name]
+            required_by_project[project] = required_by_project.get(project, 0) + micro(
+                item["reserved_usd"]
+            )
             if item["max_concurrency"] < spec.concurrency:
                 issues.append(issue("comparison_budget_concurrency", budget=name))
             if not item["enabled"]:
@@ -220,6 +233,12 @@ class EnvironmentService:
             if item["reserved_usd"] > Decimal(item["available_usd"]):
                 issues.append(issue("budget_allowance", budget=name))
             item["reserved_usd"] = str(item["reserved_usd"])
+        with self.store.connection() as db:
+            db.execute("BEGIN")
+            try:
+                require_funds(db, required_by_project)
+            except BudgetExceeded as exc:
+                issues.append(issue("monthly_budget", budget=exc.scope))
         body = {
             "environment_id": identifier,
             **({"dataset_id": manifest["dataset_id"]} if manifest.get("dataset_id") else {}),

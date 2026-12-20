@@ -536,7 +536,9 @@ job. Set retention on the entire dedicated prefix, including partial uploads.
 Ask your client to call `capabilities` to see tools grouped by workflow, the connected
 workspace and the configured maximum hold. The catalog lists what the bridge can
 request. Use `training_catalog`, `list_budgets` and `list_endpoints` to find out
-what the workspace can actually run.
+what the workspace can actually run. The `workspace` field in `list_budgets`
+shows the [monthly balance and project limits](workspace-budgets.md) separately
+from the endpoint allowances. Revision zero means no monthly limit is configured.
 
 The [example client](../examples/mcp_inventory.py) starts a real stdio server and
 uses the same environment variables as the configuration above. It checks 200

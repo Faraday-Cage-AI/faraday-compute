@@ -121,12 +121,16 @@ class BudgetLedger:
                     review_required INTEGER NOT NULL DEFAULT 0,
                     revision INTEGER NOT NULL DEFAULT 0
                 );
+                CREATE INDEX IF NOT EXISTS unsettled_request_holds
+                    ON inference_budget_reservations(held_micro) WHERE held_micro > 0;
                 CREATE INDEX IF NOT EXISTS inference_budget_requests
                     ON inference_budget_reservations(budget);
                 CREATE TABLE IF NOT EXISTS inference_budget_events (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT, budget TEXT NOT NULL,
                     request_id TEXT, at TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL
                 );
+                CREATE INDEX IF NOT EXISTS request_charge_dates
+                    ON inference_budget_events(at, request_id) WHERE action='charge_reconciled';
             """)
 
     @staticmethod

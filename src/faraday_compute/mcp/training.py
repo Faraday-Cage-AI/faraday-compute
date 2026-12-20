@@ -76,7 +76,7 @@ class Workflow(Contract):
 
 
 class Blocker(Contract):
-    reason: Literal["active_runs", "compute", "requests"]
+    reason: Literal["active_runs", "compute", "requests", "workspace", "project"]
     available_usd: Amount | None = None
     required_usd: Amount | None = None
 

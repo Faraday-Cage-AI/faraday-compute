@@ -13,6 +13,7 @@ describe("Studio pages", () => {
             "Environments",
             "Evaluations",
             "Reviews",
+            "Budgets",
             "Deployment",
             "Developer tools",
         ]);

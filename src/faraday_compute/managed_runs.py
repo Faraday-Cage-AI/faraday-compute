@@ -537,7 +537,8 @@ class ManagedRuns:
         resolved = ManagedRunOptions.model_validate(fields)
         return resolved, {"method": method, "reason": reason, "adapter": "lora"}
 
-    def _check_requests(self, request, budget):
+    def _check_requests(self, db, request, budget):
+        amount = request.max_training_usd + request.max_serving_usd
         if self.profile.compute.aws and request.recipe.method != "reward":
             unit = Decimal(budget["config"]["reserve_per_request_usd"])
             required = unit * request.serving_requests
@@ -548,6 +549,9 @@ class ManagedRuns:
                     budget["available_usd"],
                     required,
                 )
+            # Check the complete plan but hold the request portion only on dispatch.
+            amount += required
+        self.journal.check_monthly(db, self.profile, amount)
 
     def prepare(self, options, compare_to=None, include_blocked=False):
         if self.placement_blocked():
@@ -596,7 +600,7 @@ class ManagedRuns:
             compute, holds = self.journal.capacity_with_holds(db, self.profile)
             blocked = {}
             try:
-                self._check_requests(request, budget)
+                self._check_requests(db, request, budget)
                 self.journal.check_allowance(compute, self.profile, amount)
             except CapacityBlocked as exc:
                 if not include_blocked:
@@ -780,7 +784,7 @@ class ManagedRuns:
         if request.weights_from and not serving_from and not reviewed_workflow:
             raise Conflict("Review the workflow and starting weights before training")
         model, source, budget, reward = self._validate(db, request, serving_from)
-        self._check_requests(request, budget)
+        self._check_requests(db, request, budget)
         test_sha, check = review_split(self, source, request.model_dump(mode="json"))
         if check:
             check.require_policy()

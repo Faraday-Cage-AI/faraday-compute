@@ -178,6 +178,8 @@ class SavedServing:
             + profile.compute.per_run_overhead_usd
         ).quantize(Decimal("0.000001"), rounding=ROUND_CEILING)
         runs.journal.check_capacity(db, profile, amount)
+        if requests:
+            runs.journal.check_monthly(db, profile, amount + requests * per_request)
         review = {
             "run_id": identifier,
             "artifact_sha256": result["artifact"]["sha256"],

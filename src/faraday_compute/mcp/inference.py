@@ -85,8 +85,15 @@ def allowance(budget):
 
 
 async def list_budgets(op, args):
-    """Read inference allowances, unresolved holds and charges. No billing changes."""
-    return args.select([allowance(b) for b in await op.request("inference/budgets")])
+    """Read shared inference budgets and the workspace monthly cap. No billing changes."""
+    page = args.select([allowance(b) for b in await op.request("inference/budgets")])
+    monthly = await op.request("workspace-budget")
+    keys = "limit_usd available_usd held_usd recorded_usd over_limit_usd status"
+    page["workspace"] = {
+        **fields(monthly, keys + " revision period_start next_reset storage_reserve_usd"),
+        "projects": [fields(p, "project " + keys) for p in monthly["projects"][:32]],
+    }
+    return page
 
 
 async def contract(op, args, ids, sent=0):
@@ -137,6 +144,10 @@ async def contract(op, args, ids, sent=0):
     reserve = money(budget["config"]["reserve_per_request_usd"])
     if reserve <= 0 or reserve * remaining > money(budget["available_usd"]):
         raise Problem("The shared inference allowance cannot cover this request.")
+    if "monthly_available_usd" in entry and reserve * remaining > money(
+        entry["monthly_available_usd"]
+    ):
+        raise Problem("The monthly budget cannot cover this request. Review Budgets in Studio.")
     delivery = "sequential" if width == 1 else "packed"
     if groups:
         delivery = "auto"

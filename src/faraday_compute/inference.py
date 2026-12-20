@@ -11,7 +11,7 @@ from decimal import Decimal
 from .aws_inference import AwsCompleter, AwsFailure, access_plan, readiness
 from .config import Settings
 from .inference_aliases import InferenceAliases
-from .inference_budget import BudgetLedger
+from .inference_budget import BudgetLedger, micro
 from .inference_credentials import InferenceCredentials
 from .inference_models import ChatRequest, InferenceEndpoint, InferenceError
 from .inference_recovery import InferenceRecovery, RunnerActive
@@ -23,6 +23,7 @@ from .portability import CompletionSettings, HTTPCompleter
 from .portable_runtime import content_digest
 from .provider_config import personal_destination
 from .store import Conflict, now
+from .workspace_budget import BudgetExceeded, available, require_funds
 
 
 class InferenceService:
@@ -136,7 +137,12 @@ class InferenceService:
             row = db.execute("SELECT * FROM inference_endpoints WHERE name=?", (name,)).fetchone()
             if row is None:
                 raise KeyError(name)
-            return self._describe(db, row, usage=usage)
+            result = self._describe(db, row, usage=usage)
+            if usage and (budget := result["budget"]):
+                left = available(db, budget["config"]["project"])
+                if left is not None:
+                    result["monthly_available_usd"] = left
+            return result
 
     def endpoints(self) -> list[dict]:
         with self.store.connection() as db:
@@ -277,6 +283,18 @@ class InferenceService:
                     raise InferenceError(503, "Managed model controller is unavailable")
                 options = {"batch_size": size} if batch else {}
                 self.managed_guard(db, managed["run_id"], entries[0][1], **options)
+            if allowance := profile["budget"]:
+                cfg = allowance["config"]
+                amount = size * micro(Decimal(cfg["reserve_per_request_usd"]))
+                try:
+                    require_funds(db, {cfg["project"]: amount})
+                except BudgetExceeded as exc:
+                    detail = (
+                        "Monthly budget reached. Ask a workspace admin to review Budgets."
+                        if application
+                        else str(exc)
+                    )
+                    raise InferenceError(429, detail, code="monthly_budget") from None
             budget = self.budgets.reserve(db, profile["budget"], ids)
             if application:
                 self.credentials.consume(db, application, entries, profile, budget)

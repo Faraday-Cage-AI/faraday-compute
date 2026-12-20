@@ -1,0 +1,91 @@
+import { managedMicros } from "#lib/features/training/managed.ts";
+
+export type Project = { project: string; limit_usd: string };
+export type Policy = {
+    limit_usd: string;
+    reset_day: number;
+    storage_reserve_usd: string;
+    projects: Project[];
+};
+type Amounts = { held_usd: string; recorded_usd: string };
+type Limit = Amounts & {
+    limit_usd: string;
+    available_usd: string;
+    over_limit_usd: string;
+    status: "ok" | "near" | "exhausted";
+};
+export type Summary = Amounts & {
+    revision: number;
+    period_start: string;
+    next_reset: string;
+    reset_day: number;
+    storage_reserve_usd: string;
+    limit_usd?: string;
+    available_usd?: string;
+    over_limit_usd?: string;
+    status?: Limit["status"];
+    usage: Partial<
+        Record<"training" | "serving" | "inference" | "evaluation", Amounts>
+    >;
+    projects: (Project & Limit)[];
+    history?: {
+        revision: number;
+        changed_at: string;
+        actor: string;
+        policy: Policy;
+    }[];
+};
+export const amountPattern = "[0-9]{1,10}([.][0-9]{1,6})?";
+const amount = new RegExp("^" + amountPattern + "$");
+export function checkDraft(draft: Policy) {
+    const values = [
+        draft.limit_usd,
+        draft.storage_reserve_usd,
+        ...draft.projects.map((p) => p.limit_usd),
+    ];
+    if (
+        values.some(
+            (v) => !amount.test(v) || managedMicros(v) > 1000000000000000n,
+        )
+    )
+        return "Use USD amounts from 0 to 1 billion with up to six decimal places.";
+    if (
+        values
+            .slice(1)
+            .some((v) => managedMicros(v) > managedMicros(draft.limit_usd))
+    )
+        return "Each project limit and the storage reserve must fit within the workspace limit.";
+    if (
+        new Set(draft.projects.map((p) => p.project)).size !==
+        draft.projects.length
+    )
+        return "Enter each project once.";
+    if (draft.projects.some((p) => !/^[a-z][a-z0-9-]{0,62}$/.test(p.project)))
+        return "Use a project name that starts with a lowercase letter and contains only lowercase letters, digits and hyphens.";
+    if (
+        !Number.isInteger(draft.reset_day) ||
+        draft.reset_day < 1 ||
+        draft.reset_day > 31
+    )
+        return "Choose a day from 1 to 31.";
+    return "";
+}
+export function remaining(summary: Summary, draft: Policy) {
+    return (
+        managedMicros(draft.limit_usd) -
+        managedMicros(summary.recorded_usd) -
+        managedMicros(summary.held_usd) -
+        managedMicros(draft.storage_reserve_usd)
+    );
+}
+export function decimal(value: string) {
+    return value.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+}
+export function dateLabel(utc: string) {
+    return new Date(utc + "T00:00:00Z").toLocaleDateString(undefined, {
+        timeZone: "UTC",
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+    });
+}

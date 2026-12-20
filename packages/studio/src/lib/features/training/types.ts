@@ -234,7 +234,7 @@ interface InferenceWindow {
 export type CapacityBlock =
     | { reason: "active_runs" }
     | {
-          reason: "compute" | "requests";
+          reason: "compute" | "requests" | "workspace" | "project";
           available_usd: string;
           required_usd: string;
       };

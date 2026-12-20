@@ -65,6 +65,28 @@ def call(api, credential, identifier=None, **changes):
     )
 
 
+def test_monthly_budget_blocks_before_dispatch_without_disclosing_workspace_finances(setup):
+    service, api, _ = setup
+    credential = issue(setup)
+    route = "/v1/workspace-budget"
+    policy = {
+        "expected_revision": 0,
+        "limit_usd": "0.003789",
+        "reset_day": 1,
+        "projects": [],
+        "storage_reserve_usd": "0",
+    }
+    assert api.post(route, json=policy).status_code == 200
+    assert api.get(route, headers=headers(credential)).status_code == 403
+    assert api.post(route, json=policy, headers=headers(credential)).status_code == 403
+    response = call(api, credential)
+    assert response.status_code == 429 and response.json()["code"] == "monthly_budget"
+    assert "0.003789" not in response.text and "$" not in response.text
+    assert not service.requests()
+    assert api.get(route).json()["held_usd"] == "0.000000"
+    assert api.get("/v1/inference/credentials/" + credential["id"]).json()["used"] == 0
+
+
 def test_issue_once_and_never_store_the_application_secret(setup):
     service, api, _ = setup
     spec = policy(service)

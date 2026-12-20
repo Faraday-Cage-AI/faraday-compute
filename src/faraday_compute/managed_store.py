@@ -11,6 +11,7 @@ from decimal import Decimal
 from .inference_budget import dollars, micro
 from .source_data import encode, sha
 from .store import Conflict, now
+from .workspace_budget import BudgetExceeded, require_funds
 
 MAX_CREATE_REJECTIONS = 8
 TERMINAL = {"stopped", "failed", "evaluation_failed", "artifact_ready"}
@@ -76,6 +77,10 @@ class ManagedStore:
                     at TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL,
                     detail TEXT NOT NULL
                 );
+                CREATE INDEX IF NOT EXISTS compute_charge_dates
+                    ON managed_events(at,run_id) WHERE action='charge_reconciled';
+                CREATE INDEX IF NOT EXISTS unsettled_compute_holds
+                    ON managed_compute_holds(held_micro) WHERE held_micro>0;
             """)
 
     @staticmethod
@@ -232,8 +237,16 @@ class ManagedStore:
             },
         }
 
+    @staticmethod
+    def check_monthly(db, profile, amount):
+        try:
+            require_funds(db, {profile.project: micro(amount)})
+        except BudgetExceeded as exc:
+            raise CapacityBlocked(str(exc), exc.scope, exc.available, amount) from None
+
     def check_capacity(self, db, profile, amount):
         self.check_allowance(self.capacity(db, profile), profile, amount)
+        self.check_monthly(db, profile, amount)
 
     @staticmethod
     def check_allowance(capacity, profile, amount):

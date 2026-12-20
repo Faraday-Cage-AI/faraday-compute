@@ -34,6 +34,8 @@ export interface SearchSource {
 }
 
 export const searchLimit = 12;
+// On open, leave room for the first work item as navigation grows.
+export const initialSearchLimit = Math.max(searchLimit, pages.length + 1);
 
 /** Group headings in result order. */
 export const searchGroups: { action: SearchAction; heading: string }[] = [
@@ -69,7 +71,7 @@ export function searchWorkspace(
     source: SearchSource,
     query: string,
     work: readonly WorkResult[] = [],
-    limit = searchLimit,
+    limit = query.trim() ? searchLimit : initialSearchLimit,
 ): SearchResult[] {
     const results: SearchResult[] = pages.map((page) => ({
         action: "page",
