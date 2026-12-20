@@ -102,6 +102,16 @@ it("compares saved scores, keeps unknown cost distinct from zero, and swaps dire
     );
     await choose.selectOptions(b.id);
     await expect.element(page.getByText("-25 pp")).toBeVisible();
+    for (const side of ["baseline", "candidate"]) {
+        await expect
+            .element(
+                page.getByRole("button", {
+                    name: "View run for " + side,
+                    exact: true,
+                }),
+            )
+            .toBeVisible();
+    }
     await expect
         .element(page.getByRole("table").getByText("$0.000042"))
         .toBeVisible();

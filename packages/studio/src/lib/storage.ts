@@ -53,3 +53,69 @@ export function rememberSidebarCompact(compact: boolean): void {
         // Storage can be disabled or full; the sidebar still works for this page.
     }
 }
+
+// Only column names are kept for this tab. Never store a query, run ID, project or model value.
+export const modelColumnNames = [
+    "Method",
+    "Evaluation",
+    "Inference",
+    "Updated",
+    "Run ID",
+    "Base model",
+    "Created",
+    "Project",
+    "Archive size",
+    "Training steps",
+] as const;
+export type ModelColumn = (typeof modelColumnNames)[number];
+export const defaultModelColumns: ModelColumn[] = [
+    "Method",
+    "Evaluation",
+    "Inference",
+    "Updated",
+];
+
+function columnsKey(workspace: string) {
+    return workspace === "home" || /^ws-[a-f0-9]{16}$/.test(workspace)
+        ? "faraday.studio.model-columns.v1." + workspace
+        : null;
+}
+
+export function modelColumns(workspace: string): ModelColumn[] {
+    const key = columnsKey(workspace);
+    if (key) {
+        try {
+            const saved = sessionStorage.getItem(key);
+            if (saved && saved.length < 256) {
+                const names: unknown = JSON.parse(saved);
+                if (Array.isArray(names)) {
+                    const visible = modelColumnNames.filter((name) =>
+                        names.includes(name),
+                    );
+                    if (visible.length === names.length) return visible;
+                }
+            }
+        } catch {
+            /* storage may be unavailable */
+        }
+    }
+    return defaultModelColumns;
+}
+
+export function rememberModelColumns(
+    workspace: string,
+    columns: ModelColumn[],
+): void {
+    const key = columnsKey(workspace);
+    if (!key) return;
+    try {
+        sessionStorage.setItem(
+            key,
+            JSON.stringify(
+                modelColumnNames.filter((name) => columns.includes(name)),
+            ),
+        );
+    } catch {
+        /* allow the current view even if storage is blocked */
+    }
+}

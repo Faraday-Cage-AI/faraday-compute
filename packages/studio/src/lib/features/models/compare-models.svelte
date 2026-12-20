@@ -184,7 +184,7 @@
         size="sm"
         variant="link"
         class="h-auto max-w-full p-0 text-xs whitespace-normal"
-        aria-label={label}
+        aria-label="View run for {label}"
         onclick={() => openManagedRun(studio, { id: side.evaluation_run_id })}
     >
         <span>View run</span><span aria-hidden="true" class="max-sm:hidden">
@@ -424,9 +424,9 @@
                 </tr>
                 <tr>
                     <th scope="row">Run</th><td>
-                        {@render record(a, "View baseline run")}
+                        {@render record(a, "baseline")}
                     </td><td>
-                        {@render record(b, "View candidate run")}
+                        {@render record(b, "candidate")}
                     </td>{#if diff}<td>—</td>{/if}
                 </tr>
             </tbody>

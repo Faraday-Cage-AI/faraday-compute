@@ -1,6 +1,6 @@
 <script lang="ts">
     import { Input } from "#lib/components/ui/input/index.js";
-    import { gib, storageReport } from "./storage.ts";
+    import { gib, storageReport, archiveSize } from "./storage.ts";
     import type { TrainedModel } from "./types.ts";
 
     let {
@@ -14,7 +14,6 @@
         currency: "USD",
         maximumFractionDigits: 4,
     });
-    const volume = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
     let custom = $state("");
 
     const { rows, groups } = $derived(storageReport(models));
@@ -25,13 +24,6 @@
     );
     const input = $derived(custom.trim() || standard);
     const rate = $derived(validRate.test(input) ? Number(input) : null);
-
-    function size(bytes: number) {
-        if (bytes >= gib) return volume.format(bytes / gib) + " GiB";
-        if (bytes >= 2 ** 20) return volume.format(bytes / 2 ** 20) + " MiB";
-        if (bytes >= 1024) return volume.format(bytes / 1024) + " KiB";
-        return bytes + " B";
-    }
 
     function total(items: typeof rows) {
         return items.reduce((sum, row) => sum + row.size, 0);
@@ -51,7 +43,7 @@
         <summary class="cursor-pointer py-1">
             Archive storage
             <span class="ml-1 text-xs text-muted-foreground">
-                {size(total(rows))} · {rows.length} of {models.length} shown
+                {archiveSize(total(rows))} · {rows.length} of {models.length} shown
             </span>
         </summary>
         <div class="mt-2 flex flex-col gap-3 rounded-lg border p-3">
@@ -92,7 +84,7 @@
                             {project}
                         </span>
                         <span class="tabular-nums">
-                            {size(total(items))}{rate !== null
+                            {archiveSize(total(items))}{rate !== null
                                 ? " · " + estimate(total(items)) + "/mo"
                                 : ""}
                         </span>
@@ -108,7 +100,7 @@
                                 </span>
                             </span>
                             <span class="tabular-nums">
-                                {size(item.size)}{rate !== null
+                                {archiveSize(item.size)}{rate !== null
                                     ? " · " + estimate(item.size) + "/mo"
                                     : ""}
                             </span>
