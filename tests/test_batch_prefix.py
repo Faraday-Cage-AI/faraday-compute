@@ -544,7 +544,13 @@ def test_frozen_order_adapter_preserves_absolute_positions_and_cache(worker, mon
         torch.manual_seed(147)
         net = get_peft_model(
             worker.model,
-            LoraConfig(task_type="CAUSAL_LM", r=2, target_modules=["q_proj", "v_proj"]),
+            LoraConfig(
+                task_type="CAUSAL_LM",
+                r=2,
+                lora_alpha=2,
+                target_modules=["q_proj", "v_proj"],
+                init_lora_weights=False,
+            ),
         ).eval()
     tok = SimpleNamespace(
         pad_token_id=0,
@@ -563,6 +569,11 @@ def test_frozen_order_adapter_preserves_absolute_positions_and_cache(worker, mon
         vectors.append(result.last_hidden_state[:, -1, :].clone())
 
     with net.get_base_model().model.register_forward_hook(record, with_kwargs=True):
+        # A default zero-B adapter would make a lost adapter indistinguishable from success.
+        with net.disable_adapter():
+            reference(prompts)
+        reference(prompts)
+        assert not torch.allclose(vectors[-2], vectors[-1])
         for group, lengths in [
             (prompts, [12, 4]),
             (prompts[::-1], [12, 4]),
