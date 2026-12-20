@@ -12,7 +12,12 @@ from . import routing
 from .access import aws
 
 WORKLOAD = "qwen3-4b-lora-balance-v1"
-DEVICES = {"ml.g6.2xlarge": "NVIDIA L4", "ml.g5.4xlarge": "NVIDIA A10G"}
+DEVICES = {
+    "ml.g6.xlarge": "NVIDIA L4",
+    "ml.g6.2xlarge": "NVIDIA L4",
+    "ml.g5.xlarge": "NVIDIA A10G",
+    "ml.g5.4xlarge": "NVIDIA A10G",
+}
 STAGES = {
     "Starting": "Starting GPU",
     "Pending": "Waiting for capacity",
@@ -121,6 +126,7 @@ def spec(job):
             WANDB_MODE="disabled",
         ),
         EnableNetworkIsolation=True,
+        EnableManagedSpotTraining=False,
         OutputDataConfig=dict(S3OutputPath=os.environ["OUTPUT_PREFIX"]),
         StoppingCondition=dict(MaxRuntimeInSeconds=job["runtime_s"], MaxPendingTimeInSeconds=1800),
         ResourceConfig=dict(
@@ -169,6 +175,15 @@ def verified_result(job, raw, expected_gpu):
     )
 
 
+def check_termination(row):
+    """Never count a terminal job as released while retention is unresolved."""
+    warm = row.get("WarmPoolStatus")
+    if warm is None and not row["ResourceConfig"].get("KeepAlivePeriodInSeconds"):
+        return
+    if not warm or warm.get("Status") != "Terminated":
+        raise ValueError("SageMaker worker termination unconfirmed")
+
+
 def inspect(job, stop):
     """A terminated rental alone cannot attest to an evaluated checkpoint."""
     expected = spec(job)
@@ -183,7 +198,14 @@ def inspect(job, stop):
     if (
         any(row.get(k) != expected[k] for k in ("TrainingJobName", "RoleArn", "Environment"))
         or row.get("EnableNetworkIsolation") is not True
-        or row.get("EnableManagedSpotTraining")
+        or (
+            not stop
+            and (
+                row.get("EnableManagedSpotTraining")
+                or config.get("KeepAlivePeriodInSeconds")
+                or config.get("TrainingPlanArn")
+            )
+        )
         or any(config.get(k) != v for k, v in expected["ResourceConfig"].items())
         or config.get("SelectedInstanceCount", 1) != 1
         or (sku and sku not in slots)
@@ -214,6 +236,7 @@ def inspect(job, stop):
         return "stopping", dict(updates, stage="Stop requested")
     if status in ("InProgress", "Stopping"):
         return ("running" if status == "InProgress" else "stopping"), updates
+    check_termination(row)
     billed = row.get("BillableTimeInSeconds")
     if sku and type(billed) is int and billed >= 0:
         updates.update(
