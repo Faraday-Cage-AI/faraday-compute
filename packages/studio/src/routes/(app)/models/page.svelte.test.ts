@@ -896,3 +896,32 @@ it("combines checkpoint filters with search and resets without starting a sessio
     expect(h.calls.at(-1)?.path).toBe("/v1/trained-models?limit=50&query=");
     expect(writesOf(h.calls)).toEqual([]);
 });
+
+it("retains the archive rate across pages and resets it for a new workspace", async () => {
+    const saved = (id: string) => ({
+        ...trainedModel(id),
+        storage: { project: "project", archive_bytes: 2 ** 30 },
+    });
+    const more = deferred<Response>();
+    const h = await show({
+        route: (url) => {
+            if (!url.startsWith("/v1/trained-models?")) return undefined;
+            return url.includes("before=80")
+                ? more.wait()
+                : response(200, inventoryPage([saved("a")], "", 80));
+        },
+    });
+    await page.getByText("Archive storage").click();
+    const rate = page.getByLabelText("USD per GiB-month");
+    await rate.fill("0.025");
+    await expect.element(page.getByText("$0.025 per month")).toBeVisible();
+    await page.getByRole("button", { name: "Load more" }).click();
+    await expect.poll(() => more.requested).toBe(true);
+    more.resolve(response(200, inventoryPage([saved("b")])));
+    await expect.element(page.getByText("2 GiB · 2 of 2 shown")).toBeVisible();
+    await expect.element(rate).toHaveValue("0.025");
+    await expect.element(page.getByText("$0.05 per month")).toBeVisible();
+    h.studio.epoch++;
+    await expect.element(rate).toHaveValue("");
+    expect(writesOf(h.calls)).toEqual([]);
+});

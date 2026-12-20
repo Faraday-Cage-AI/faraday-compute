@@ -276,14 +276,15 @@
             {/if}
         </div>
 
-        {#if !inventory.error && !inventory.loading}
+        {#key studio.epoch}
             <ArchiveStorage
-                {models}
+                models={inventory.error ? [] : models}
                 partial={searching ||
+                    inventory.loading ||
                     !!inventory.next_cursor ||
                     !!inventory.errors.length}
             />
-        {/if}
+        {/key}
 
         <div
             class="model-list border-y"
