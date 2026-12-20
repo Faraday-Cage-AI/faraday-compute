@@ -54,7 +54,7 @@
         <a class="text-primary underline" href={resolve("/(app)/budgets")}>
             Workspace budgets
         </a>
-        also cover training and evaluations. Provider charges can differ.
+        also cover training and evaluations. This does not cap your AWS bill.
     </p>
     <div>
         <Button onclick={() => openCreateBudget(studio)}>Create budget</Button>
