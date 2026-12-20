@@ -1,20 +1,22 @@
 import { expect, test } from "./fixtures.ts";
 import { callApi, token, uniqueName, url } from "./helpers.ts";
 
+// These tests only read the workspaces. Share a pair per browser project
+// so the full suite stays below the operator's installation limit.
+const name = uniqueName("billing");
+const otherName = uniqueName("other");
+let space: { id: string };
+let other: { id: string };
+test.beforeAll(async ({ request }) => {
+    space = await callApi(request, "/v1/workspaces", { name });
+    other = await callApi(request, "/v1/workspaces", { name: otherName });
+});
+
 for (const blocked of [false, true]) {
     test(`a payment return stays in its workspace with tab storage ${blocked ? "blocked" : "enabled"}`, async ({
         page,
-        request,
         baseURL,
     }) => {
-        const name = uniqueName("billing");
-        const space = await callApi<{ id: string }>(request, "/v1/workspaces", {
-            name,
-        });
-        const otherName = uniqueName("other");
-        const other = await callApi<{ id: string }>(request, "/v1/workspaces", {
-            name: otherName,
-        });
         const origin = new URL(baseURL ?? "").origin;
         const prefix = "/w/" + space.id;
         const reads: string[] = [];
@@ -103,6 +105,7 @@ for (const blocked of [false, true]) {
         const button = (label: string) =>
             page.getByRole("button", { name: label, exact: true });
         await button("Workspaces · " + name).click();
+        await expect(button("People in " + home.id)).toBeVisible();
         await button("Open " + home.id).click();
         await expect(button("Add payment method")).toBeVisible();
         await expect(page).toHaveURL(
@@ -111,6 +114,7 @@ for (const blocked of [false, true]) {
         expect(reads).toContain("/v1/billing");
         reads.length = 0;
         await button("Workspaces · " + home.id).click();
+        await expect(button("People in " + otherName)).toBeVisible();
         await button("Open " + otherName).click();
         await expect(button("Add payment method")).toBeVisible();
         await page.reload();
