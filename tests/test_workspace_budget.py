@@ -123,6 +123,48 @@ def test_projects_hold_precision_and_lifetime_still_applies(setup):
     assert len(calls) == 3
 
 
+def test_first_period_preview_includes_prior_month_and_retains_open_charges(
+    setup, settings, monkeypatch
+):
+    service, _, _ = setup
+    stamp = datetime(2028, 1, 31, 12, tzinfo=UTC)
+    monkeypatch.setattr(monthly, "utc_now", lambda: stamp)
+    monkeypatch.setattr("faraday_compute.inference_budget.now", lambda: stamp.isoformat())
+    service.complete(chat())
+    service.complete(chat())
+    first = service.requests()[0]["id"]
+    service.budgets.reconcile(first, charge(".06"))
+    stamp = datetime(2028, 2, 15, tzinfo=UTC)
+    original = monthly.read(service.store, history=True)
+    assert original["recorded_usd"] == "0.000000" and not original["history"]
+
+    with TestClient(
+        create_app(settings), headers={"Authorization": "Bearer " + settings.token}
+    ) as api:
+        route = ROUTE + "/preview"
+        for day in ("0", "32", "1.2"):
+            assert api.get(route, params={"reset_day": day}).status_code == 422
+        shown = api.get(route, params={"reset_day": 31}).json()
+        assert shown == {
+            "revision": 0,
+            "reset_day": 31,
+            "period_start": "2028-01-31",
+            "next_reset": "2028-02-29",
+            "recorded_usd": "0.060000",
+            "held_usd": "0.100000",
+        }
+        assert monthly.read(service.store, history=True) == original
+        saved = api.post(ROUTE, json=policy(".20", reset_day=31)).json()
+        assert all(saved[k] == v for k, v in shown.items() if k != "revision")
+        assert saved["available_usd"] == "0.040000"
+        next_view = api.get(route, params={"reset_day": 10}).json()
+        assert next_view["revision"] == 1
+        assert next_view["period_start"] == "2028-01-31"
+        assert next_view["next_reset"] == "2028-03-10"
+        assert next_view["recorded_usd"] == "0.060000"
+        assert api.get(ROUTE).json()["reset_day"] == 31
+
+
 def test_month_rollover_keeps_holds_and_corrects_charges_once(setup, monkeypatch):
     service, _, _ = setup
     day = datetime(2028, 2, 28, 23, 59, tzinfo=UTC)
@@ -197,6 +239,8 @@ def test_workspace_scope_roles_history_and_conflict(access):
             api.post(people + "/invitations/" + invitation + "/accept", headers=member).status_code
             == 200
         )
+        assert api.get(path + "/preview?reset_day=15", headers=member).status_code == 403
+        assert api.get(path + "/preview?reset_day=15", headers=owner).json()["revision"] == 0
         assert api.post(path, headers=member, json=policy()).status_code == 403
         assert api.post(path, headers=owner, json=policy("0")).json()["revision"] == 1
         assert api.post(path, headers=owner, json=policy()).status_code == 409

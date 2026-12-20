@@ -27,7 +27,9 @@ active jobs. Stopping a job still requires the normal stop action.
   Either the operator or the endpoint can impose a tighter limit.
 - The next reset occurs at 00:00 UTC. Days 29–31 fall on the last day of
   shorter months when necessary. Changing the reset day preserves the current
-  period's charges. Unsettled holds count across resets until reconciled.
+  period's charges. For a first limit, the selected reset day sets the start
+  of the period. The preview includes charges since then, even if that date
+  falls in the previous month. Holds count across resets until reconciled.
   The ledger counts a confirmed charge once at its latest reconciliation.
 - Studio warns at 80% committed or when exhausted on workspace load or refresh.
   If a request is blocked, review the workspace and project balances, then
@@ -40,7 +42,10 @@ original holds. Use provider controls for account-wide spend.
 
 ## API, CLI and MCP
 
-Read `GET /v1/workspace-budget` in the intended workspace. For a named
+Read `GET /v1/workspace-budget` in the intended workspace. Admins can preview
+a proposed reset day with `GET /v1/workspace-budget/preview?reset_day=15`.
+The response includes the revision, covered dates, charges and holds. Previewing
+does not change the policy or reserve money. Usage can change before saving. For a named
 workspace prefix the route with `/w/{workspace}`. Admins can include
 `?history=true`. Use the returned `revision` as `expected_revision` on
 `POST /v1/workspace-budget`. Send the complete policy, including all projects.
