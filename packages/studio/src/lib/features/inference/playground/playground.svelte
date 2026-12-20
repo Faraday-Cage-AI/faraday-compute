@@ -5,6 +5,7 @@
     limits and recent requests. The conversation stays in this tab.
 -->
 <script lang="ts">
+    import { resolve } from "$app/paths";
     import ArrowUpIcon from "@lucide/svelte/icons/arrow-up";
     import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
     import SparklesIcon from "@lucide/svelte/icons/sparkles";
@@ -23,6 +24,7 @@
     import { budgetMoney } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { cn } from "#lib/utils.js";
+    import { availableLabel, fundingBlock, requestLabel } from "../funding.ts";
     import BudgetCard from "../budgets/budget-card.svelte";
     import {
         openInferenceAlias,
@@ -60,6 +62,7 @@
     const chat = $derived(studio.inference);
     const endpoint = $derived(selectedInferenceEndpoint(studio, chat.model));
     const config = $derived(endpoint?.config);
+    const monthlyBlock = $derived(endpoint && fundingBlock(endpoint));
     const blocked = $derived(inferenceBlocked(studio, endpoint));
     const streaming = $derived(supportsStreaming(endpoint));
     const keyProvider = $derived(inferenceKeyField(studio, endpoint));
@@ -122,10 +125,26 @@
     function keydown(event: KeyboardEvent) {
         if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
-            (event.currentTarget as HTMLTextAreaElement).form?.requestSubmit();
+            if (!blocked && !chat.pending)
+                (
+                    event.currentTarget as HTMLTextAreaElement
+                ).form?.requestSubmit();
         }
     }
+
+    function refreshOnReturn() {
+        if (
+            document.visibilityState === "visible" &&
+            studio.connected &&
+            endpoint &&
+            !chat.pending &&
+            !chat.usagePending
+        )
+            refreshInference(studio).catch(() => {});
+    }
 </script>
+
+<svelte:document onvisibilitychange={refreshOnReturn} />
 
 <div class="flex flex-col gap-4">
     <div class="flex flex-wrap items-center justify-between gap-3">
@@ -133,11 +152,11 @@
             class="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm text-muted-foreground"
         >
             {#if endpoint}
-                <span>{endpoint.requests_remaining} requests left</span>
+                <span>{requestLabel(endpoint)}</span>
                 {#if endpoint.budget}
-                    <span>
-                        {budgetMoney(endpoint.budget.available_usd)} available
-                    </span>
+                    {#if availableLabel(endpoint)}
+                        <span>{availableLabel(endpoint)}</span>
+                    {/if}
                     <small class="text-xs">
                         {budgetMoney(
                             endpoint.budget.config.reserve_per_request_usd,
@@ -493,8 +512,16 @@
                             {blocked}
                         </p>
                     {/if}
-                    {#if chat.usageError}
-                        <div>
+                    {#if chat.usageError || monthlyBlock}
+                        <div class="flex flex-wrap items-center gap-4">
+                            {#if monthlyBlock && studio.workspace?.workspace_role === "admin"}
+                                <a
+                                    class="text-sm text-primary underline"
+                                    href={resolve("/(app)/budgets")}
+                                >
+                                    Review budgets
+                                </a>
+                            {/if}
                             <ActionButton
                                 type="button"
                                 variant="link"

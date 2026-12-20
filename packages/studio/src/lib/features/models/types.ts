@@ -21,7 +21,8 @@ export interface TrainedModelServing {
     l4_only?: boolean;
     /** Requests the serving session still allows. */
     requests_remaining?: number | null;
-    /** Number of prompt holds the shared budget can still cover. */
+    funded_requests?: number;
+    /** Whole prompt holds covered by the shared and monthly budgets. */
     budget_requests_remaining?: number | null;
     /** Prompts one batch may hold now; 0 while a request is in flight. */
     max_batch_size?: number | null;

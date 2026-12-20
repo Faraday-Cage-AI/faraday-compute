@@ -55,6 +55,9 @@ describe("model sessions", () => {
             session: "d".repeat(32),
         });
 
+        c.serving.funded_requests = 2;
+        expect(modelSessionStatus(c, catalog, now).detail).toMatch(/^2 left /);
+        delete c.serving.funded_requests;
         c.serving.hourly_usd = "1.515";
         c.serving.idle_expires_at = now / 1000 + 30;
         expect(modelSessionStatus(c, catalog, now).detail).toBe(

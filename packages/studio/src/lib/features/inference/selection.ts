@@ -10,7 +10,10 @@ export function defaultInferenceModel(
     endpoints: readonly InferenceEndpoint[],
 ): string {
     const ready = endpoints.find(
-        (e) => e.enabled && (e.credential_configured || e.config.aws),
+        (e) =>
+            e.enabled &&
+            e.funded_requests !== 0 &&
+            (e.credential_configured || e.config.aws),
     );
     return (ready ?? endpoints[0])?.config.name ?? "";
 }

@@ -110,6 +110,10 @@ export interface InferenceEndpoint {
     requests_used?: number;
     pending?: number;
     requests_remaining?: number;
+    funded_requests?: number;
+    funding_limit?:
+        "endpoint" | "shared" | "workspace" | "project" | "unavailable";
+    monthly_available_usd?: string;
     credential_configured?: boolean | null;
     alias?: InferenceAlias;
     [key: string]: unknown;

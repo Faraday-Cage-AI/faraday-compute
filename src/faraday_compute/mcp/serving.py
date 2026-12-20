@@ -19,6 +19,7 @@ from .training import Run, evaluation_fields, status
 SESSION = (
     "session_id session_phase model available state expires_at idle_seconds idle_expires_at "
     "instance hourly_usd startup_ms requests_remaining budget_requests_remaining "
+    "funded_requests funding_limit "
     "request_hold_usd max_output_tokens max_concurrency max_batch_size in_flight "
     "ready_at l4_only evaluation_only"
 )

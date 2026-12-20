@@ -271,13 +271,12 @@ def _available(item):
     return micro(Decimal(item["available_usd"]))
 
 
-def available(db, project):
+def current_limits(db) -> tuple[int | None, dict[str, int]]:
+    """Monthly balances in microdollars. An unset policy adds no restrictions."""
     if not _latest(db):
-        return None
+        return None, {}
     summary = snapshot(db)
-    limits = [_available(summary)]
-    limits.extend(_available(p) for p in summary["projects"] if p["project"] == project)
-    return dollars(min(limits))
+    return _available(summary), {p["project"]: _available(p) for p in summary["projects"]}
 
 
 def notice(store):

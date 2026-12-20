@@ -99,7 +99,8 @@ export function modelChoices(studio: Catalog): ModelChoice[] {
                     ? "Request limit reached"
                     : endpoint.budget?.enabled === false
                       ? "Budget paused"
-                      : endpoint.budget?.can_dispatch === false
+                      : endpoint.funded_requests === 0 ||
+                          endpoint.budget?.can_dispatch === false
                         ? "Budget unavailable"
                         : "";
             const details = [base, host, personal ? "Your key" : ""];
