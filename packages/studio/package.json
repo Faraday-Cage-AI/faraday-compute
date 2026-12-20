@@ -21,7 +21,7 @@
         "format": "prettier --write .",
         "test:unit": "svelte-kit sync && vitest run --config vitest.unit.config.ts --project server",
         "test:component": "svelte-kit sync && vitest run --config vitest.unit.config.ts --project client",
-        "test:e2e": "playwright test"
+        "test:e2e": "npm run build && playwright test"
     },
     "devDependencies": {
         "@axe-core/playwright": "^4.14.1",

@@ -17,20 +17,20 @@ async function fixture(t) {
     return { directory, digest, wait, delays };
 }
 
-test("a rate limit is respected and a second build needs no download", async (t) => {
+test("two maximum rate limits are respected and a second build needs no download", async (t) => {
     const setup = await fixture(t);
     let calls = 0;
     const download = async () =>
-        ++calls === 1
+        ++calls <= 2
             ? new Response(null, {
                   status: 429,
-                  headers: { "Retry-After": "61" },
+                  headers: { "Retry-After": "90" },
               })
             : new Response(bytes);
     for (let i = 0; i < 2; i++)
         assert.deepEqual(await speechWeights({ ...setup, download }), bytes);
-    assert.deepEqual(setup.delays, [61000]);
-    assert.equal(calls, 2);
+    assert.deepEqual(setup.delays, [90000, 90000]);
+    assert.equal(calls, 3);
     assert.deepEqual(await readdir(setup.directory), [digest]);
 });
 
