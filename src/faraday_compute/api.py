@@ -10,7 +10,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from . import workspace_budget
+from . import billing, workspace_budget
 from .access import OperatorAuthentication
 from .api_schema import register_json_models
 from .body_limit import InferenceBodyLimit
@@ -231,6 +231,8 @@ def create_app(
         api.include_router(workspace_router(directory))
         api.include_router(study_router(settings.tenant))
         api.mount("/w", children)
+
+    api.include_router(billing.billing_router(directory, HOME if home else settings.tenant))
 
     def budget_admin(request: Request):
         return (

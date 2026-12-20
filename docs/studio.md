@@ -114,6 +114,12 @@ Cancel a pending invitation to issue a new one. Removing access blocks later wor
 
 The first configured address is the protected recovery administrator. Other configuration entries seed home administrators once. Revoking a seeded account in Studio persists across restarts. The installation token can administer every workspace. Use this for one trusted organization. Shared server processes, storage and host authority remain a single trust boundary.
 
+### Budgets and billing
+
+Use [Budgets](workspace-budgets.md) for monthly limits and project caps.
+Company admins can [choose a billing contact](workspace-billing.md) from active
+workspace admins. The optional Stripe portal supports test payments only.
+
 ### Workspace API
 
 Send directory requests to the installation root. Choose a workspace for all data, eval, training and inference calls by prefixing each path with `/w/{id}` for a named workspace. Home keeps the original `/v1/...` addresses. There is no global active-workspace setting.

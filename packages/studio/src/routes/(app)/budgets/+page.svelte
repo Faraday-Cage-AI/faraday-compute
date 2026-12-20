@@ -31,7 +31,7 @@
         record
             ? [
                   {
-                      name: "Recorded charges",
+                      name: "Recorded compute costs",
                       value: record.recorded_usd,
                       color: "bg-primary",
                   },
@@ -295,7 +295,16 @@
             </Panel>
         {/if}
         <p class="text-sm text-muted-foreground">
-            For per-request holds and shared endpoint allowances, open <a
+            {#if admin}
+                Customer invoices and payment methods are in <a
+                    class="text-primary underline"
+                    href={resolve("/(app)/billing")}
+                >
+                    Billing
+                </a>.
+            {/if}
+            For per-request holds and shared endpoint allowances, open
+            <a
                 class="text-primary underline"
                 href={resolve("/(app)/inference")}
             >

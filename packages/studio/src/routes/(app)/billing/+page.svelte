@@ -1,0 +1,292 @@
+<script lang="ts">
+    import { untrack } from "svelte";
+    import { resolve } from "$app/paths";
+    import RefreshIcon from "@lucide/svelte/icons/refresh-cw";
+    import Panel from "#lib/components/studio/panel.svelte";
+    import PageHeading from "#lib/components/studio/page-heading.svelte";
+    import { Button } from "#lib/components/ui/button/index.js";
+    import { useStudio } from "#lib/state/context.ts";
+    import Contact from "#lib/features/billing/contact.svelte";
+    import {
+        amount,
+        date,
+        paymentLabel,
+        portalUrl,
+        type Summary,
+    } from "#lib/features/billing/billing.ts";
+
+    const studio = useStudio();
+    const admin = $derived(studio.workspace?.workspace_role === "admin");
+    const company = $derived(
+        studio.session?.method === "cloudflare_access" && !studio.token,
+    );
+    const scope = $derived(
+        admin && company && studio.connected
+            ? [studio.epoch, studio.workspaceId, studio.session?.email].join(
+                  "/",
+              )
+            : "",
+    );
+    let summary = $state.raw<Summary>();
+    let busy = $state<"refresh" | "manage" | "payment_method" | null>(null);
+    let error = $state("");
+    let ticket = 0;
+
+    async function run(action: "refresh" | "manage" | "payment_method") {
+        if (!scope || busy) return;
+        const id = ++ticket;
+        const requestScope = scope;
+        const current = () => id === ticket && scope === requestScope;
+        busy = action;
+        error = "";
+        try {
+            if (action === "refresh") {
+                const result = await studio.api<Summary>("/v1/billing");
+                if (current()) summary = result;
+            } else {
+                const result = await studio.post<{ url: string }>(
+                    "/v1/billing/portal",
+                    { action },
+                );
+                if (current()) studio.env.assign(portalUrl(result.url));
+            }
+        } catch {
+            if (current()) {
+                summary = undefined;
+                error =
+                    action === "refresh"
+                        ? "Couldn’t load billing. Refresh to try again."
+                        : "Couldn’t open Stripe. Refresh and try again.";
+            }
+        } finally {
+            if (id === ticket) busy = null;
+        }
+    }
+
+    $effect(() => {
+        const active = scope;
+        untrack(() => {
+            summary = undefined;
+            busy = null;
+            error = "";
+            if (active) void run("refresh");
+        });
+        return () => {
+            ticket++;
+        };
+    });
+</script>
+
+<svelte:window
+    onpageshow={(event) => {
+        if (event.persisted) void run("refresh");
+    }}
+/>
+
+{#snippet actions()}
+    <Button variant="outline" href={resolve("/(app)/budgets")}>
+        View budgets
+    </Button>
+    {#if scope}
+        <Button
+            variant="outline"
+            disabled={!!busy}
+            onclick={() => run("refresh")}
+        >
+            <RefreshIcon data-icon="inline-start" />Refresh
+        </Button>
+    {/if}
+{/snippet}
+
+<div class="grid min-w-0 gap-5">
+    <PageHeading title="Billing" {actions} />
+    {#if !admin}
+        <p>Ask a workspace admin to manage billing.</p>
+    {:else if !company}
+        <p>Billing requires a company sign-in with workspace admin access.</p>
+    {:else}
+        {#key scope}
+            <Contact />
+        {/key}
+        {#if error}
+            <p role="alert">{error}</p>
+        {:else if !summary}
+            <p role="status">Loading billing…</p>
+        {:else if summary.state === "disabled"}
+            <Panel title="Payments">
+                <p class="text-sm text-muted-foreground">
+                    Online billing is off. You can still set a monthly spending
+                    limit in Budgets.
+                </p>
+            </Panel>
+        {:else}
+            {@const linked = summary.state === "linked"}
+            <section
+                class="grid min-w-0 gap-4 rounded-xl border bg-card p-5 shadow-xs sm:p-6"
+                aria-label="Payment methods"
+            >
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <h2 class="font-semibold">Payment methods</h2>
+                    <span class="rounded-full bg-muted px-2.5 py-1 text-xs">
+                        Stripe test mode
+                    </span>
+                </div>
+                <p class="text-sm text-muted-foreground">
+                    Use test details only. No real payments are taken.
+                </p>
+                {#if summary.state === "linked"}
+                    <dl class="grid gap-3 sm:grid-cols-3">
+                        <div>
+                            <dt class="text-sm text-muted-foreground">
+                                Default method
+                            </dt>
+                            <dd class="font-medium">
+                                {summary.has_payment_method
+                                    ? "On file"
+                                    : "None"}
+                            </dd>
+                        </div>
+                        <div>
+                            <dt class="text-sm text-muted-foreground">
+                                Invoice email
+                            </dt>
+                            <dd class="font-medium">
+                                {summary.has_contact ? "On file" : "Unset"}
+                            </dd>
+                        </div>
+                        <div>
+                            <dt class="text-sm text-muted-foreground">
+                                Invoice credit
+                            </dt>
+                            <dd class="font-medium tabular-nums">
+                                {Object.entries(summary.credits)
+                                    .map(([code, value]) => amount(value, code))
+                                    .join(" · ") || "None"}
+                            </dd>
+                        </div>
+                    </dl>
+                {/if}
+                <div class="flex flex-wrap gap-2">
+                    <Button
+                        disabled={!!busy}
+                        onclick={() => run("payment_method")}
+                    >
+                        {busy === "payment_method"
+                            ? "Opening Stripe…"
+                            : summary.state === "linked" &&
+                                summary.has_payment_method
+                              ? "Replace payment method"
+                              : "Add payment method"}
+                    </Button>
+                    <Button
+                        variant="outline"
+                        disabled={!!busy}
+                        onclick={() => run("manage")}
+                    >
+                        {busy === "manage"
+                            ? "Opening Stripe…"
+                            : linked
+                              ? "Invoice details and receipts"
+                              : "Set up invoice details"}
+                    </Button>
+                </div>
+            </section>
+            {#if summary.state === "linked"}
+                <div class="grid min-w-0 items-start gap-5 lg:grid-cols-2">
+                    <Panel title="Recent invoices">
+                        <ul class="divide-y text-sm">
+                            {#each summary.invoices as invoice (invoice)}
+                                <li
+                                    class="flex flex-wrap justify-between gap-2 py-3"
+                                >
+                                    <div class="min-w-0">
+                                        <p class="font-medium break-all">
+                                            {invoice.number || "Draft"}
+                                        </p>
+                                        <p class="text-muted-foreground">
+                                            {date(invoice.created)} · {invoice.status}
+                                        </p>
+                                    </div>
+                                    <div class="text-end tabular-nums">
+                                        <p>
+                                            {amount(
+                                                invoice.total,
+                                                invoice.currency,
+                                            )}
+                                        </p>
+                                        {#if invoice.status === "open"}<p
+                                                class="text-muted-foreground"
+                                            >
+                                                {amount(
+                                                    invoice.amount_remaining,
+                                                    invoice.currency,
+                                                )} due
+                                            </p>{/if}
+                                    </div>
+                                </li>
+                            {:else}
+                                <li class="text-muted-foreground">
+                                    No invoices yet.
+                                </li>
+                            {/each}
+                        </ul>
+                        {#if summary.more_invoices}<p
+                                class="text-sm text-muted-foreground"
+                            >
+                                Open Stripe for older invoices.
+                            </p>{/if}
+                    </Panel>
+                    <Panel title="Recent payments">
+                        <ul class="divide-y text-sm">
+                            {#each summary.payments as payment (payment)}
+                                <li
+                                    class="flex flex-wrap justify-between gap-2 py-3"
+                                >
+                                    <div>
+                                        <p class="font-medium">
+                                            {paymentLabel(payment)}
+                                        </p>
+                                        <p class="text-muted-foreground">
+                                            {date(payment.created)}
+                                        </p>
+                                    </div>
+                                    <div class="text-end tabular-nums">
+                                        {#if payment.amount_received}<p>
+                                                {amount(
+                                                    payment.amount_received,
+                                                    payment.currency,
+                                                )} collected
+                                            </p>{/if}
+                                        {#if payment.amount_capturable}<p>
+                                                {amount(
+                                                    payment.amount_capturable,
+                                                    payment.currency,
+                                                )} on hold
+                                            </p>{/if}
+                                        {#if payment.amount_refunded}<p
+                                                class="text-muted-foreground"
+                                            >
+                                                {amount(
+                                                    payment.amount_refunded,
+                                                    payment.currency,
+                                                )} refunded
+                                            </p>{/if}
+                                    </div>
+                                </li>
+                            {:else}
+                                <li class="text-muted-foreground">
+                                    No payments yet.
+                                </li>
+                            {/each}
+                        </ul>
+                        {#if summary.more_payments}<p
+                                class="text-sm text-muted-foreground"
+                            >
+                                Showing the latest 10 payments.
+                            </p>{/if}
+                    </Panel>
+                </div>
+            {/if}
+        {/if}
+    {/if}
+</div>
