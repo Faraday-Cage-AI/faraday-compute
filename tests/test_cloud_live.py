@@ -458,6 +458,15 @@ def test_shared_input_keeps_a_real_suffix_even_for_equal_prompts():
     assert replica.prefix_tokens([[2], [3]]) == []
 
 
+def test_reuse_requires_independent_hardware_and_runtime_evidence():
+    profile = ("1", "NVIDIA A10G", "2.14.1+cu130", "5.26.0")
+    assert replica.reuse_allowed(*profile)
+    for i, unverified in enumerate([None, "NVIDIA L4", "2.14.1+cu128", "5.27.0"]):
+        changed = list(profile)
+        changed[i] = unverified
+        assert not replica.reuse_allowed(*changed)
+
+
 def test_kernel_selection_is_scoped_to_the_calibrated_batch_size():
     reference = Mock(side_effect=lambda block: (block, 20))
     candidate = Mock(side_effect=lambda block: (block, 15))

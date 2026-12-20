@@ -196,10 +196,22 @@ def inference_kernels(net, token, calibration):
     return reference, candidate
 
 
+def reuse_allowed(enabled, device, torch_version, transformers_version):
+    # L4 passed development calibration but changed decisions under sustained
+    # traffic. Require independent qualification for each device and runtime.
+    return (enabled, device, torch_version, transformers_version) == (
+        "1",
+        "NVIDIA A10G",
+        "2.14.1+cu130",
+        "5.26.0",
+    )
+
+
 def cuda():
     start = time.monotonic()
     import gpu
     import torch
+    import transformers
     from peft import PeftModel
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -227,7 +239,12 @@ def cuda():
     net = net.eval()
     # A short drill cannot recover the cost of timing two paths. Only a
     # sustained synthetic run may request calibration, never the caller.
-    reuse = os.getenv("FARADAY_REPLICA_MLP_REUSE") == "1"
+    reuse = reuse_allowed(
+        os.getenv("FARADAY_REPLICA_MLP_REUSE"),
+        torch.cuda.get_device_name(0),
+        str(torch.__version__),
+        transformers.__version__,
+    )
     calibration = [row["prompt"] for row in dev] if reuse else []
     reference, candidate = inference_kernels(net, token, calibration)
     serving = choose_kernel(reference, candidate, calibration)

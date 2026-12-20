@@ -62,6 +62,16 @@ unknown widths, unmatched prefixes and excessive left padding use the original
 path. Training always uses the original path. This optimization requires
 a serial, frozen replica. Keep it disabled for concurrent model access.
 
+Only the tested A10G runtime (Torch 2.14.1+cu130, Transformers 5.26.0)
+is eligible. A paired run on 96 fixed orders and two sets of 400
+synthetic orders matched all 19,040 decisions across repeated passes.
+On the second 400-order set, the lowest pass score was 394/400
+on both paths. The timed GPU cost per 1,000 correct answers fell from
+$0.00455 to $0.00418 at $1.408/hour. The roughly 2.1 seconds spent on
+calibration are separate. These are batch measurements with a supplied
+balance field. The L4 trial changed 143 decisions across 16,960 requests
+despite passing calibration, so it stays on the original path.
+
 Check the resulting decisions on the separate test set, count false releases
 and compare p95 before using a measurement. For warm GPU cost per 1,000
 correct decisions, multiply the hourly rate by measured seconds and 1,000,
