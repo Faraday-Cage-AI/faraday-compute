@@ -128,11 +128,12 @@ export function managedMoney(value: unknown): string {
 
 export function capacityNotice(
     block: import("./types.ts").CapacityBlock,
+    admin = false,
 ): string {
     if (block.reason === "active_runs")
         return "All run slots are in use. Check again when another run finishes.";
     if (block.reason === "workspace" || block.reason === "project")
-        return `This run needs ${managedMoney(block.required_usd)}. The monthly ${block.reason} budget has ${managedMoney(block.available_usd)} left. Ask an admin to review Budgets. Nothing reserved.`;
+        return `This run needs ${managedMoney(block.required_usd)}. The monthly ${block.reason} budget has ${managedMoney(block.available_usd)} left. ${admin ? "You can edit monthly limits in Budgets." : "Ask an admin to review Budgets."} Nothing reserved.`;
     const name = block.reason === "requests" ? "Inference" : "Compute";
     return (
         name +

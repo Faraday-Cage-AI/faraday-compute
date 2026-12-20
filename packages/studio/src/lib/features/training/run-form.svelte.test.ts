@@ -5,6 +5,7 @@ import FormHost from "#lib/components/studio/form-host.svelte";
 import { studioContext } from "#lib/state/context.ts";
 import { gotoCalls } from "#lib/test/app-navigation.ts";
 import {
+    companySession,
     connectHarness,
     createHarness,
     deferred,
@@ -470,9 +471,28 @@ it("refreshes a released hold in the same form without changing the reviewed req
         .element(form().getByRole("button", { name: "Copy JSON" }))
         .not.toBeInTheDocument();
     await expect.element(start).toBeDisabled();
+    const link = form().getByRole("link", {
+        name: "Open Budgets in a new tab",
+    });
+    await expect.element(link).not.toBeInTheDocument();
+    if (!h.studio.workspace) throw new Error("Workspace missing");
+    h.studio.workspace = { ...h.studio.workspace, workspace_role: "admin" };
+    await expect.element(link).not.toBeInTheDocument();
+    h.studio.session = companySession();
+    h.studio.token = "";
+    await expect
+        .element(link)
+        .toHaveAttribute("href", "/studio/budgets?workspace=home");
+    await expect.element(link).toHaveAttribute("target", "_blank");
+    await expect.element(link).toHaveAttribute("rel", "noopener noreferrer");
+    await expect
+        .element(form().getByText("You can edit monthly limits"))
+        .toBeVisible();
+    await expect.element(start).toBeDisabled();
     low = false;
     await check.click();
     await expect.element(form().getByText("$4 available")).toBeVisible();
+    await expect.element(link).not.toBeInTheDocument();
     await expect
         .element(form().getByText("These limits overlap"))
         .not.toBeInTheDocument();

@@ -60,6 +60,11 @@ together or add them to the monthly balance a second time.
 
 ## Why a larger budget can still block a run
 
+If a run hits a funding limit, a signed-in workspace admin can select
+**Open Budgets in a new tab**. The original tab keeps the draft. Review the
+shortfall, return to the draft and check again. The link includes only the
+workspace ID. Token connections stay in their original tab.
+
 When a managed profile is configured, admins can see its **Compute allowance**
 on **Budgets**. Choose **Review in Training** to open the compute breakdown on the
 Runs tab. Choose a receipt by name, date and the stage still on hold. Its charges appear first. If a receipt falls

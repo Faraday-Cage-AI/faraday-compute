@@ -1,9 +1,17 @@
 <script lang="ts">
+    import { resolve } from "$app/paths";
+    import { useStudio } from "#lib/state/context.ts";
     import { capacityNotice, managedMoney } from "./managed.ts";
     import type { CapacityBlock } from "./types.ts";
 
     let { first, checks }: { first: CapacityBlock; checks?: CapacityBlock[] } =
         $props();
+    const studio = useStudio();
+    // A new tab must authenticate independently. A token only exists in this tab.
+    const admin = $derived(studio.workspace?.workspace_role === "admin");
+    const canOpen = $derived(
+        admin && studio.session && !studio.token && studio.connected,
+    );
     const names = {
         requests: "Inference",
         workspace: "Monthly workspace budget",
@@ -11,12 +19,14 @@
         compute: "Compute",
     };
     const gaps = $derived(
-        checks?.filter((item) => item.reason !== "active_runs").length ?? 0,
+        (checks?.length ? checks : [first]).filter(
+            (item) => item.reason !== "active_runs",
+        ).length,
     );
 </script>
 
 {#if !checks?.length}
-    <p class="text-sm" role="status">{capacityNotice(first)}</p>
+    <p class="text-sm" role="status">{capacityNotice(first, admin)}</p>
 {:else}
     <div
         class="min-w-0 rounded-md border bg-muted/30 p-3 text-sm break-words"
@@ -52,7 +62,11 @@
             <p class="mt-2 border-t pt-2 text-xs leading-relaxed">
                 {#if gaps > 1}These limits overlap. Don’t add the gaps together.{/if}
                 {#if checks.some((item) => item.reason === "workspace" || item.reason === "project")}
-                    Ask a workspace admin to review Budgets.
+                    {#if admin}
+                        You can edit monthly limits in Budgets.
+                    {:else}
+                        Ask a workspace admin to review Budgets.
+                    {/if}
                 {/if}
                 {#if checks.some((item) => item.reason === "requests")}
                     Reduce serving requests or ask the operator to review the
@@ -65,4 +79,20 @@
             </p>
         {/if}
     </div>
+{/if}
+{#if gaps && canOpen}
+    <p class="mt-2 text-xs leading-relaxed text-muted-foreground">
+        <a
+            class="font-medium text-primary underline underline-offset-2"
+            href={resolve(
+                `/(app)/budgets?workspace=${encodeURIComponent(studio.workspaceId)}`,
+            )}
+            target="_blank"
+            rel="noopener noreferrer"
+        >
+            Open Budgets in a new tab
+        </a>
+        <span aria-hidden="true">↗</span>
+        Return here to check the run again.
+    </p>
 {/if}
