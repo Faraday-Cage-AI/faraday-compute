@@ -6,11 +6,13 @@ import {
     connectHarness,
     createHarness,
     deferred,
+    until,
     response,
 } from "#lib/test/studio-harness.ts";
 import { studioContext } from "#lib/state/context.ts";
 import type { Summary } from "#lib/features/budgets/budget.ts";
 import Page from "./+page.svelte";
+import "../../layout.css";
 
 const empty: Summary = {
     revision: 0,
@@ -268,4 +270,86 @@ it("keeps unavailable archive data distinct from zero bytes", async () => {
     await expect
         .element(page.getByRole("dialog").getByLabelText(/Archive rate/))
         .not.toBeInTheDocument();
+});
+
+it("keeps usage current between edits and discards a late read after opening the editor", async () => {
+    const h = show("admin", active);
+    await expect.element(button("Edit budget")).toBeVisible();
+    h.route = async () =>
+        response(200, {
+            ...active,
+            status: "exhausted",
+            available_usd: "0.000000",
+            held_usd: "4",
+        });
+    expect(await h.tick()).toBe(30000);
+    await expect
+        .element(page.getByText(/New paid work is blocked/))
+        .toBeVisible();
+    const pending = deferred<Response>();
+    h.route = () => pending.wait();
+    const reading = h.tick();
+    await until(() => pending.requested);
+    await button("Edit budget").click();
+    const limit = page
+        .getByRole("dialog")
+        .getByLabelText("Monthly limit (USD)");
+    await limit.fill("19");
+    expect(h.studio.polls.has("budget.summary")).toBe(false);
+    pending.resolve(response(200, empty));
+    await reading;
+    await expect.element(limit).toHaveValue("19");
+    expect(h.studio.workspace?.budget_alert?.status).toBe("exhausted");
+    await button("Cancel").click();
+    h.route = async () => response(200, empty);
+    await h.tick();
+    await expect.element(button("Set monthly budget")).toBeVisible();
+    expect(h.studio.workspace?.budget_alert).toBeUndefined();
+});
+
+it("labels a stale balance and suspends edits until a successful read", async () => {
+    const h = show("admin", active);
+    await expect.element(button("Edit budget")).toBeVisible();
+    h.route = async () => response(503, {});
+    await h.tick();
+    await expect
+        .element(page.getByText(/Showing the last known balance/))
+        .toBeVisible();
+    await expect.element(button("Edit budget")).toBeDisabled();
+    h.route = async () => response(200, active);
+    await button("Refresh").click();
+    await expect.element(button("Edit budget")).toBeEnabled();
+    await expect
+        .element(page.getByText(/Showing the last known balance/))
+        .not.toBeInTheDocument();
+    h.route = async () => response(200, empty);
+    await h.tick();
+    await expect.element(button("Set monthly budget")).toBeVisible();
+    expect(h.calls.every((c) => !c.options.method)).toBe(true);
+});
+
+it("distinguishes an exhausted project from an available workspace on small screens", async () => {
+    await page.viewport(360, 850);
+    show("admin", {
+        ...active,
+        status: "ok",
+        available_usd: "7.000000",
+        storage_reserve_usd: "0",
+        projects: [
+            {
+                project: "p".repeat(63),
+                limit_usd: "2",
+                status: "exhausted",
+                available_usd: "0",
+                over_limit_usd: "0",
+                recorded_usd: "1",
+                held_usd: "1",
+            },
+        ],
+    });
+    await expect
+        .element(page.getByText(/New paid work is blocked for this\s+project/))
+        .toBeVisible();
+    await expect.element(page.getByText(/\$2.00 limit reached/)).toBeVisible();
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(360);
 });

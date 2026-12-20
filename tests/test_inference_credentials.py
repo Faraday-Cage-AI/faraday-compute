@@ -78,6 +78,7 @@ def test_monthly_budget_blocks_before_dispatch_without_disclosing_workspace_fina
     }
     assert api.post(route, json=policy).status_code == 200
     assert api.get(route, headers=headers(credential)).status_code == 403
+    assert api.get(route + "/notice", headers=headers(credential)).status_code == 403
     assert api.post(route, json=policy, headers=headers(credential)).status_code == 403
     response = call(api, credential)
     assert response.status_code == 429 and response.json()["code"] == "monthly_budget"

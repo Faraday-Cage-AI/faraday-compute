@@ -9,6 +9,7 @@
     import { budgetMoney } from "#lib/format/index.ts";
     import { dateLabel, type Summary } from "#lib/features/budgets/budget.ts";
     import { archiveSize } from "#lib/features/models/storage.ts";
+    import { watchBudget } from "#lib/features/budgets/watch.ts";
     import Editor from "#lib/features/budgets/editor.svelte";
 
     const studio = useStudio();
@@ -20,7 +21,9 @@
     let editing = $state(false);
     let error = $state(false);
     let loading = $state(false);
-    let ticket = 0;
+    let ticket = $state(0);
+    let stale = $state(false);
+    const showingBalance = $derived(!!record && !editing && !loading && !error);
     const kinds = {
         training: "Training",
         serving: "GPU serving",
@@ -67,13 +70,16 @@
         ),
     );
     function setSummary(info: Summary) {
+        stale = false;
         record = info;
         if (admin && studio.workspace) {
-            const warning = [info, ...info.projects]
+            studio.workspace.budget_notice_unavailable = false;
+            const warnings = [info, ...info.projects]
                 .filter((x) => x.status && x.status !== "ok")
                 .sort(
                     (a, b) => Number(a.available_usd) - Number(b.available_usd),
-                )[0];
+                );
+            const warning = warnings[0];
             studio.workspace.budget_alert =
                 warning?.status && warning.status !== "ok"
                     ? {
@@ -82,6 +88,7 @@
                           project:
                               "project" in warning ? warning.project : null,
                           next_reset: info.next_reset,
+                          other_alerts: warnings.length - 1,
                       }
                     : undefined;
         }
@@ -119,6 +126,38 @@
             ticket++;
         };
     });
+    // Keep the editor pinned to its reviewed version. A background read that
+    // started before an edit or manual refresh can never replace their result.
+    $effect(() => {
+        const role = workspaceRole;
+        if (!studio.connected || !role || !showingBalance) return;
+        const epoch = studio.epoch;
+        const workspace = studio.workspaceId;
+        const id = ticket;
+        return watchBudget(studio, "budget.summary", async (tick) => {
+            const active = () =>
+                tick.active &&
+                showingBalance &&
+                studio.epoch === epoch &&
+                workspace === studio.workspaceId &&
+                workspaceRole === role &&
+                ticket === id;
+            if (!active()) return;
+            try {
+                const updated = await studio.api<Summary>(
+                    "/v1/workspace-budget?history=true",
+                    { signal: tick.signal },
+                );
+                if (active()) setSummary(updated);
+            } catch {
+                if (!active()) return;
+                stale = true;
+                if (admin && studio.workspace)
+                    studio.workspace.budget_notice_unavailable = true;
+            }
+        });
+    });
+
     function saved(summary: Summary) {
         editing = false;
         setSummary(summary);
@@ -135,7 +174,7 @@
         <RefreshIcon data-icon="inline-start" />Refresh
     </Button>
     {#if admin && record}<Button
-            disabled={loading}
+            disabled={loading || stale}
             onclick={() => (editing = true)}
         >
             {record.revision ? "Edit budget" : "Set monthly budget"}
@@ -150,6 +189,12 @@
         </p>
     {:else if record}
         {@const b = record}
+        {#if stale}
+            <p role="alert" class="rounded-lg border bg-card p-3 text-sm">
+                Showing the last known balance. Refresh to check for new
+                spending.
+            </p>
+        {/if}
         <section
             class="grid min-w-0 gap-5 rounded-xl border bg-card p-5 shadow-xs sm:p-6"
             aria-label="Monthly budget"
@@ -337,11 +382,25 @@
                                     {/if}
                                 </p>
                             </div>
-                            <p class="text-sm tabular-nums">
-                                {p.status === "exhausted"
-                                    ? "Limit reached"
-                                    : budgetMoney(p.available_usd) + " left"} of
-                                {budgetMoney(p.limit_usd)}
+                            <p
+                                class="min-w-0 text-sm [overflow-wrap:anywhere] tabular-nums"
+                            >
+                                {#if p.status === "exhausted"}
+                                    {budgetMoney(p.limit_usd)} limit reached
+                                    <span class="block font-medium">
+                                        New paid work is blocked for this
+                                        project.
+                                    </span>
+                                {:else}
+                                    {budgetMoney(p.available_usd)} left of {budgetMoney(
+                                        p.limit_usd,
+                                    )}
+                                    {#if p.status === "near"}
+                                        <span class="block font-medium">
+                                            At least 80% committed
+                                        </span>
+                                    {/if}
+                                {/if}
                             </p>
                         </li>
                     {/each}

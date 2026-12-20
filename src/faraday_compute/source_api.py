@@ -387,9 +387,15 @@ def data_router(
             link["private_mcp_directory"] = str(settings.data_dir)
             if settings.private_mcp_desktop and desktop_launcher_available(settings.data_dir):
                 link["private_mcp_desktop"] = True
+        if getattr(request.state, "workspace_role", "admin") == "admin":
+            try:
+                link.update(workspace_budget.notice(environments.store))
+            except (ValueError, sqlite3.Error):
+                # Keep Stop and other recovery actions reachable. Paid admissions
+                # continue to check the original ledger under the write lock.
+                link["budget_notice_unavailable"] = True
         return {
             **link,
-            **workspace_budget.notice(environments.store),
             "tenant": settings.tenant,
             "synthetic_only": request.app.state.synthetic_only,
             "eval_suites": request.app.state.managed_runs.profile is None,

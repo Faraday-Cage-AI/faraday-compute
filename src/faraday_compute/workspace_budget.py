@@ -14,7 +14,7 @@ from typing import Annotated
 
 from pydantic import Field, model_validator
 
-from . import archive_budget
+from . import archive_budget, inference_daily
 from .inference_budget import USD, dollars, micro
 from .learning_models import Contract, Name
 from .store import Conflict
@@ -131,6 +131,9 @@ def _entries(db, start):
 
 
 def _inference_entries(db, start):
+    if inference_daily.ready(db):
+        yield from inference_daily.monthly(db, start)
+        return
     # A corrected request can have several events. Select its current row once.
     source = """
         FROM inference_budget_reservations
@@ -296,6 +299,7 @@ def notice(store):
                 "available_usd": top["available_usd"],
                 "project": top.get("project"),
                 "next_reset": info["next_reset"],
+                "other_alerts": len(warnings) - 1,
             }
         }
 

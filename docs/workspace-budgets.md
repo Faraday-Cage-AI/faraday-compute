@@ -2,8 +2,9 @@
 
 Open **Studio → Budgets**. Members can review current usage. A workspace admin
 can select **Set monthly budget** or **Edit budget**, enter a USD limit, review
-the effect on the balance and save. Choose **Refresh** to check for new holds
-and charges. Admins can review the last ten revisions in **Budget history**.
+the effect on the balance and save. The balance updates automatically while
+the page is visible. Choose **Refresh** to check immediately. Admins can
+review the last ten revisions in **Budget history**.
 
 A workspace starts without a monthly cap. Existing operator allowances, endpoint
 limits and application permissions continue to apply. Setting the cap to zero
@@ -31,8 +32,14 @@ active jobs. Stopping a job still requires the normal stop action.
   of the period. The preview includes charges since then, even if that date
   falls in the previous month. Holds count across resets until reconciled.
   The ledger counts a confirmed charge once at its latest reconciliation.
-- Studio warns at 80% committed or when exhausted on workspace load or refresh.
-  If a request is blocked, review the workspace and project balances, then
+- Studio warns admins at 80% committed and when a limit runs out. The banner
+  shows the workspace or project with the least left and counts other warnings.
+  **Review budget** opens the full breakdown. These are in-app notices.
+- Studio checks every 30 seconds while visible and when a hidden tab returns.
+  Edits pause automatic checks so a new balance cannot overwrite a draft.
+  Usage can change while you edit. If a background check fails, Studio marks
+  the displayed amounts as stale and disables editing until a read succeeds.
+- If a request is blocked, review the workspace and project balances, then
   check **Inference → Manage → Budgets** for the endpoint allowance.
   Ask a workspace admin about monthly limits and an operator about provider
   holds. An outstanding hold can only be settled using verified cost evidence.
@@ -72,7 +79,10 @@ subtracted at workspace level.
 
 ## API, CLI and MCP
 
-Read `GET /v1/workspace-budget` in the intended workspace. Admins can preview
+Read `GET /v1/workspace-budget` in the intended workspace. Admins can read
+`GET /v1/workspace-budget/notice` for just the most urgent alert and the count of
+other affected limits. The API returns `{"alert": null}` when no limits need
+attention. Application keys have no access to this route. Admins can preview
 a proposed reset day with `GET /v1/workspace-budget/preview?reset_day=15`.
 The response includes the revision, covered dates, charges and holds. Previewing
 does not change the policy or reserve money. Usage can change before saving. For a named
@@ -110,3 +120,21 @@ Local operators can inspect the configured data directory with
 `faraday managed workspace-budget --set-from policy.json`. The
 [workspace MCP server](workspace-mcp.md) includes a read-only monthly summary in
 `list_budgets`. Use Studio or the admin API to change a limit.
+
+## Checking performance with a long request history
+
+The operator builds daily inference totals for each shared budget on first
+open. It indexes the latest charge date and updates the totals in the same
+SQLite transaction as the underlying receipt, request or correction. Allow time
+for a one-time scan on upgrade. A missing index or mismatched receipt count
+uses the original receipts for reads and triggers a rebuild on operator startup.
+Application and endpoint limits still check their own usage directly.
+
+Run `uv run python scripts/benchmark_budget.py` in a checkout to compare versions.
+It creates temporary workspaces with up to 50,000 synthetic receipts against the
+same shared budget. One quarter remain on hold. It checks the shared and monthly
+balances after a series of requests on a new endpoint. Each line reports 21
+timed requests after four warmups, with p50 and p95 in milliseconds. Admission
+includes the database transaction and the endpoint, application and monthly
+checks. Settlement and reading the monthly balance are timed separately.
+The benchmark makes no model calls and measures no GPU or network time.

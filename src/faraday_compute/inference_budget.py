@@ -9,6 +9,7 @@ from typing import Annotated
 
 from pydantic import Field, model_validator
 
+from . import inference_daily
 from .inference_models import InferenceError
 from .learning_models import Contract, Name
 from .portable_runtime import content_digest
@@ -59,6 +60,8 @@ class BudgetBinding(Contract):
 
 def ledger_totals(db, identifier, *, application=False):
     """Count actual receipts in this snapshot. No process-local counters or floating sums."""
+    if not application and inference_daily.ready(db):
+        return inference_daily.usage(db, identifier)
     if application:
         source = (
             "FROM inference_credential_requests c "
@@ -132,6 +135,7 @@ class BudgetLedger:
                 CREATE INDEX IF NOT EXISTS request_charge_dates
                     ON inference_budget_events(at, request_id) WHERE action='charge_reconciled';
             """)
+            inference_daily.install(db)
 
     @staticmethod
     def event(db, budget, action, detail, request_id=None):
