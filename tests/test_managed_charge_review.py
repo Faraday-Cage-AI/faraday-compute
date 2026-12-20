@@ -15,6 +15,7 @@ from test_managed_sagemaker import stopped_model as stopped_model
 from typer.testing import CliRunner
 
 from faraday_compute.cli import app
+from faraday_compute.compute_policy import CLOUD_REQUIRED, cloud_only
 from faraday_compute.managed_charge_review import review_holds
 from faraday_compute.source_data import encode, sha
 from faraday_compute.store import Conflict, Store
@@ -118,6 +119,21 @@ def test_changed_receipt_fails_closed_even_with_a_new_operation_digest(stopped_m
 
 def test_unconfirmed_cleanup_and_non_aws_hold_require_review(managed):
     runs, request = managed
+    if cloud_only():
+        with pytest.raises(Conflict, match=CLOUD_REQUIRED):
+            runs.submit(request, "test")
+        assert review_holds(runs.settings)["items"] == []
+        return
+    check_unconfirmed(runs, request, "2.000000")
+
+
+def test_unconfirmed_cleanup_without_an_aws_job_requires_review(aws_managed):
+    runs, _, cloud, request = aws_managed
+    check_unconfirmed(runs, request, "4.000000")
+    assert not cloud.calls
+
+
+def check_unconfirmed(runs, request, amount):
     identifier = runs.submit(request, "test")["id"]
     finish(runs, identifier)
     with runs.store.connection() as db:
@@ -126,7 +142,7 @@ def test_unconfirmed_cleanup_and_non_aws_hold_require_review(managed):
         run["digest"] = sha(encode(run))
         db.execute("UPDATE managed_runs SET body=? WHERE id=?", (json.dumps(run), identifier))
     report = review_holds(runs.settings)
-    assert report["finished_held_usd"] == report["held_usd"] == "2.000000"
+    assert report["finished_held_usd"] == report["held_usd"] == amount
     assert {r["status"] for r in report["items"]} == {"needs_cleanup"}
     assert all(r["lookup_arn"] is None for r in report["items"])
 

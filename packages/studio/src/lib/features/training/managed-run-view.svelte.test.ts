@@ -826,3 +826,98 @@ it.each([
     expect(view.getByText(/Private storage/).query()).toBeNull();
     expect(writesOf(h.calls)).toHaveLength(0);
 });
+
+const usagePath = `/v1/managed-runs/${runId}/training-meter/verify`;
+
+function heldRun(): CheckedManagedRun {
+    return {
+        ...managedRun("evaluation_failed", 7),
+        compute: [
+            {
+                stage: "training",
+                reserved_usd: "1.5",
+                held_usd: "1.5",
+                recorded_charge_usd: null,
+            },
+        ],
+        compute_estimates: {
+            training: {
+                instance: "ml.g5.xlarge",
+                seconds: 255,
+                hourly_usd: "1.408",
+                estimated_usd: "0.099733",
+            },
+        },
+    };
+}
+
+it("only checks a held training job on request, with its exact revision and no billing write", async () => {
+    const h = connectHarness(createHarness(), { workspace_role: "admin" });
+    const run = heldRun();
+    const view = await show(h, runId, { [runId]: run }, (url, options) => {
+        if (url !== usagePath) return;
+        expect(options.method).toBe("POST");
+        expect(JSON.parse(String(options.body))).toEqual({ revision: 7 });
+        return Promise.resolve(
+            h.response(200, {
+                run_id: runId,
+                revision: 7,
+                instance: "ml.g5.xlarge",
+                status: "usage_verified",
+                billable_seconds: 255,
+                checked_at: "2026-12-19T15:47:00Z",
+            }),
+        );
+    });
+    await view
+        .getByRole("button", { name: "Compute and request details" })
+        .click();
+    const check = view.getByRole("button", {
+        name: "Verify AWS training usage",
+    });
+    await expect.element(check).toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await check.click();
+    const evidence = view.getByText(
+        /AWS confirmed 255 billable seconds on ml.g5.xlarge/,
+    );
+    await expect.element(evidence).toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(1);
+    await expect
+        .element(view.getByRole("table", { name: "Compute charges" }))
+        .toHaveTextContent("Unrecorded");
+    if (!h.studio.workspace) throw new Error("Missing test workspace");
+    h.studio.workspace.workspace_role = "operator";
+    await expect.element(check).not.toBeInTheDocument();
+    await expect.element(evidence).not.toBeInTheDocument();
+});
+
+it("discards AWS usage for a different receipt and keeps the hold", async () => {
+    const h = connectHarness(createHarness(), { workspace_role: "admin" });
+    const view = await show(h, runId, { [runId]: heldRun() }, (url) => {
+        if (url !== usagePath) return;
+        return Promise.resolve(
+            h.response(200, {
+                run_id: sessionId,
+                revision: 7,
+                instance: "ml.g5.xlarge",
+                status: "usage_verified",
+                billable_seconds: 255,
+                checked_at: "2026-12-19T15:47:00Z",
+            }),
+        );
+    });
+    await view
+        .getByRole("button", { name: "Compute and request details" })
+        .click();
+    await view
+        .getByRole("button", { name: "Verify AWS training usage" })
+        .click();
+    await expect
+        .element(view.getByText(/Couldn’t verify AWS usage/))
+        .toBeVisible();
+    await expect
+        .element(view.getByText(/AWS confirmed/))
+        .not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(1);
+});

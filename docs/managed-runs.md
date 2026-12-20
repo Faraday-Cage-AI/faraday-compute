@@ -437,6 +437,24 @@ those stages only. A missing receipt, missing estimate or mismatched total
 hides the estimate. It excludes storage, shared overhead and credits.
 The estimate never changes the available balance.
 
+### Verify a finished SageMaker training job
+
+In Training, open the held run, expand **Compute and request details** and
+select **Verify AWS training usage**. This is available to workspace admins
+for finished training with recorded GPU usage and an outstanding hold. The
+server uses its existing workload role. No personal AWS login is needed.
+
+An admin or operator token can also POST the run's current integer `revision`
+to `/v1/managed-runs/{id}/training-meter/verify` as JSON. The server checks
+the saved job identity, tags, contract, single on-demand instance, billable
+seconds and absence of the run's scheduled stops and serving resources.
+If the profile, run, hold or provider evidence has changed, refresh and
+investigate. No resources are created or deleted.
+
+The result confirms metered training time as of the check. It does not
+confirm a price, serving cost, invoice or credits. It makes no ledger
+changes. Use the billing review below to record a final charge.
+
 ### Find outstanding compute reservations
 
 On the operator host, select the workspace's existing `FARADAY_DATA_DIR` and

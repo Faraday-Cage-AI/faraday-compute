@@ -11,6 +11,7 @@ from pydantic import Field, StrictBool, TypeAdapter
 from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..evaluator import valid_failure_counts
 from ..learning_models import Contract, Digest
+from ..managed_meter import MeterRequest, TrainingMeter
 from ..managed_models import ManagedRunCreate, ManagedRunOptions
 from ..managed_recovery import CheckedStep, StepChoice, StepPage
 from ..source_data import encode, sha
@@ -43,6 +44,7 @@ class Run(Contract):
 
 class RunStatus(Run):
     compare_to: UUID | None = None
+    verify_aws_usage: StrictBool = False
     include_steps: StrictBool = False
     include_step_storage: StrictBool = False
     before_step: int | None = Field(default=None, strict=True, ge=1, le=10000)
@@ -477,6 +479,8 @@ async def start_training(op, args):
 
 async def training_status(op, args):
     """Read progress, costs and release checks. Use include_steps to list private SFT saves.
+    Admins can set verify_aws_usage to recheck a finished, held SageMaker training job.
+    This checks billable seconds and cleanup only. It cannot release a hold or confirm an invoice.
     If present, synthetic_test_rows lists one-based test positions before batching.
     Keep incorrect answers separate from errors. Missing positions are not a passing score.
     Set include_step_storage for the total count and bytes from all private save receipts.
@@ -489,6 +493,16 @@ async def training_status(op, args):
     if UUID(run["id"]) != args.run_id:
         raise Problem("Unexpected training run. Check the workspace and run ID.")
     result = status(run, prior)
+    if args.verify_aws_usage:
+        check = MeterRequest(revision=run["revision"])
+        meter = TrainingMeter.model_validate(
+            await op.request(
+                f"managed-runs/{args.run_id}/training-meter/verify", check.model_dump()
+            )
+        )
+        if meter.run_id != args.run_id.hex or meter.revision != check.revision:
+            raise Problem("Training usage does not match the requested run and revision.")
+        result["training_meter"] = meter.model_dump(mode="json")
     if run.get("private_steps") is True:
         result["private_steps"] = True
     root = f"managed-runs/{args.run_id}/training-steps"

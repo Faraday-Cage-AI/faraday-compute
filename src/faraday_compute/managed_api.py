@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
+from .managed_meter import MeterRequest, TrainingMeter, verify_training_meter
 from .managed_models import (
     EvaluateSavedModel,
     ManagedDraftRunCreate,
@@ -173,6 +174,16 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     @router.get("/{identifier}/events")
     def events(identifier: UUID):
         return call(runs.events, identifier.hex)
+
+    @router.post("/{identifier}/training-meter/verify", response_model=TrainingMeter)
+    def training_meter(identifier: UUID, body: MeterRequest, request: Request):
+        """Verify billable time and cleanup for a held job. Leaves both holds unchanged."""
+        if (
+            request.state.principal["method"] != "operator_token"
+            and getattr(request.state, "workspace_role", None) != "admin"
+        ):
+            raise HTTPException(403, "Workspace administrator access required")
+        return call(verify_training_meter, runs, identifier.hex, body.revision)
 
     @router.get("/{identifier}/metrics")
     def metrics(identifier: UUID):

@@ -3625,3 +3625,166 @@ def test_aws_role_documents_scope_listing_and_resource_use(aws_managed):
         type(backend.aws).model_validate(
             {**backend.aws.model_dump(), "execution_role_arn": backend.aws.cleanup_role_arn}
         )
+
+
+def finished_training(fixture, monkeypatch):
+    runs, backend, cloud, request = fixture
+    saved = request.model_copy(update={"serving_requests": 0})
+    fixture = (runs, backend, cloud, saved)
+    pair = exported(fixture)
+    run, job = pair
+    job["SecondaryStatus"] = "Completed"
+    _, endpoint = evaluating(fixture, monkeypatch, pass_gate=False, prepared=pair)
+    for _ in range(3):
+        runs.controller.tick(run["id"])
+    assert cloud.objects.pop(endpoint)["EndpointStatus"] == "Deleting"
+    for _ in range(5):
+        runs.controller.tick(run["id"])
+    current = runs.journal.get(run["id"])
+    assert current["phase"] == "evaluation_failed" and current["result"]["cleanup_complete"]
+    cloud.calls.clear()
+    return current, job
+
+
+def test_verify_training_usage_requires_admin_and_never_settles(aws_managed, monkeypatch):
+    runs, _, cloud, _ = aws_managed
+    run, job = finished_training(aws_managed, monkeypatch)
+    app = FastAPI()
+    app.include_router(managed_router(runs))
+    role = "operator"
+
+    @app.middleware("http")
+    async def session(request, call_next):
+        request.state.principal = {"method": "cloudflare_access"}
+        request.state.workspace_role = role
+        return await call_next(request)
+
+    endpoint = f"/v1/managed-runs/{run['id']}/training-meter/verify"
+    body = {"revision": run["revision"]}
+    with TestClient(app) as client:
+        assert client.post(endpoint, json=body).status_code == 403
+        role = "admin"
+        assert client.post(endpoint, json={**body, "charge": 0}).status_code == 422
+        assert client.post(endpoint, json={"revision": True}).status_code == 422
+        assert not cloud.calls
+        response = client.post(endpoint, json=body)
+        assert response.status_code == 200
+        data = response.json()
+        assert data.pop("checked_at")
+        assert data == {
+            "run_id": run["id"],
+            "revision": run["revision"],
+            "instance": "ml.g5.xlarge",
+            "billable_seconds": 360,
+            "status": "usage_verified",
+        }
+        assert job["TrainingJobArn"] not in response.text and ACCOUNT not in response.text
+        assert sorted(c[0] for c in cloud.calls) == sorted(
+            [
+                "get_caller_identity",
+                "describe_training_job",
+                "list_tags",
+                "get_schedule",
+                "get_schedule",
+                "describe_endpoint",
+                "describe_endpoint_config",
+                "describe_model",
+            ]
+        )
+        assert runs.journal.get(run["id"]) == run
+
+
+def test_meter_rejects_stale_foreign_and_ambiguous_receipts(aws_managed, monkeypatch):
+    from faraday_compute.managed_meter import verify_training_meter
+
+    runs, backend, cloud, _ = aws_managed
+    run, job = finished_training(aws_managed, monkeypatch)
+    key = run["id"], run["revision"]
+    with pytest.raises(Conflict):
+        verify_training_meter(runs, key[0], key[1] - 1)
+    with pytest.raises(KeyError):
+        verify_training_meter(runs, uuid4().hex, key[1])
+    assert not cloud.calls
+    for field, changed in (
+        ("TrainingJobStatus", "Stopped"),
+        ("SecondaryStatus", "Starting"),
+        ("BillableTimeInSeconds", 361),
+        ("BillableTimeInSeconds", True),
+        ("EnableNetworkIsolation", False),
+        ("EnableManagedSpotTraining", True),
+        ("TrainingJobArn", "another job"),
+        ("Tags", []),
+        ("CreationTime", job["CreationTime"] + timedelta(seconds=1)),
+        ("ResourceConfig", {**job["ResourceConfig"], "SelectedInstanceCount": 2}),
+        ("ResourceConfig", {**job["ResourceConfig"], "SelectedInstanceType": "ml.g6.xlarge"}),
+        ("WarmPoolStatus", {"Status": "Available"}),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setitem(job, field, changed)
+            with pytest.raises(Conflict):
+                verify_training_meter(runs, *key)
+    cloud.hidden = True
+    with pytest.raises(Conflict):
+        verify_training_meter(runs, *key)
+    cloud.hidden = False
+    with monkeypatch.context() as patch:
+        patch.setattr(backend.session, "method", "sso")
+        with pytest.raises(Conflict):
+            verify_training_meter(runs, *key)
+    with monkeypatch.context() as patch:
+        patch.setattr(cloud, "get_schedule", lambda **_: {"State": "DISABLED"})
+        with pytest.raises(Conflict, match="still reports"):
+            verify_training_meter(runs, *key)
+
+    def denied(**kwargs):
+        raise error("AccessDenied", "private details")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cloud, "get_schedule", denied)
+        with pytest.raises(Conflict, match="AWS could not confirm") as exc:
+            verify_training_meter(runs, *key)
+        assert "private details" not in str(exc.value)
+    assert runs.journal.get(key[0]) == run
+    original = backend.identity
+
+    def settle_during_read():
+        original()
+        runs.journal.reconcile(key[0], "training", Decimal("0.1"), "fixture", 0, "operator")
+
+    monkeypatch.setattr(backend, "identity", settle_during_read)
+    with pytest.raises(Conflict):
+        verify_training_meter(runs, *key)
+    cloud.calls.clear()
+    with pytest.raises(Conflict):
+        verify_training_meter(runs, *key)
+    assert not cloud.calls
+
+
+def test_mcp_explicitly_checks_training_usage_through_api(aws_managed, settings, monkeypatch):
+    import asyncio
+
+    from test_workspace_mcp import operator, stdio, tool
+
+    from faraday_compute import api
+
+    runs, _, cloud, _ = aws_managed
+    run, _ = finished_training(aws_managed, monkeypatch)
+    monkeypatch.setattr(api, "ManagedRuns", lambda *args: runs)
+    monkeypatch.setattr(api, "ManagedController", lambda *args: runs.controller)
+    monkeypatch.setattr(runs.controller, "start", lambda: None)
+    monkeypatch.setattr(runs.controller, "close", lambda: None)
+    with operator(settings) as http:
+
+        async def exercise():
+            async with stdio(http, settings) as client:
+                first = await tool(client, "training_status", run_id=run["id"])
+                assert "training_meter" not in first and not cloud.calls
+                checked = await tool(
+                    client, "training_status", run_id=run["id"], verify_aws_usage=True
+                )
+                meter = checked.pop("training_meter")
+                assert meter["billable_seconds"] == 360 and meter["status"] == "usage_verified"
+                assert ACCOUNT not in str(meter) and checked == first
+
+        asyncio.run(exercise())
+    assert runs.journal.get(run["id"]) == run

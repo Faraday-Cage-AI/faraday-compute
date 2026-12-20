@@ -18,8 +18,9 @@ from test_reviewed_lora import enabled as enabled
 from test_workspace_mcp import REVIEW, approval, operator, refused, tool
 
 from faraday_compute.api import create_app
+from faraday_compute.compute_policy import CLOUD_REQUIRED, cloud_only
 from faraday_compute.mcp import private
-from faraday_compute.mcp.server import PRIVATE_TOOLS
+from faraday_compute.mcp.server import LOCAL_TOOLS, PRIVATE_TOOLS
 
 
 @pytest.fixture
@@ -63,7 +64,8 @@ def test_two_clients_share_ui_state_and_isolate_approvals(linked):
     async def exercise():
         async with client(settings) as one, client(settings) as two:
             exposed = await one.list_tools()
-            assert {t.name for t in exposed.tools} == PRIVATE_TOOLS
+            names = {t.name for t in exposed.tools}
+            assert names == (PRIVATE_TOOLS - LOCAL_TOOLS if cloud_only() else PRIVATE_TOOLS)
             assert (
                 not {"start_training", "start_inference", "capabilities", "transfer_checkpoint"}
                 & PRIVATE_TOOLS
@@ -73,6 +75,15 @@ def test_two_clients_share_ui_state_and_isolate_approvals(linked):
             assert settings.token not in json.dumps(result)
             assert str(settings.data_dir) not in str(await tool(one, "workspace"))
             assert result["targets"][0]["per_action_hold_usd"] == "0.00"
+            if cloud_only():
+                plan = await tool(one, "next_step")
+                assert plan["detail"] == CLOUD_REQUIRED
+                assert list(await follow(one, plan)) == ["check_dataset"]
+                assert plan["calls"][0]["arguments"]["dataset_id"] == ds
+                await refused(two, "quote_local_lora", dataset_id=ds)
+                await refused(one, "start_local_lora")
+                assert not workers
+                return
             assert result["targets"][0]["local_training"]["saved_datasets"]
             assert (await tool(one, "next_step", goal="sample"))["calls"][0][
                 "tool"
@@ -114,7 +125,7 @@ def test_two_clients_share_ui_state_and_isolate_approvals(linked):
         ds = save(api, sheet())["dataset_id"]
         asyncio.run(exercise())
     assert not address.exists()
-    assert len(workers) == 1
+    assert len(workers) == (0 if cloud_only() else 1)
 
 
 def test_desktop_launcher_is_opt_in_and_checked_before_copy(linked):
@@ -201,23 +212,28 @@ def test_long_private_directory_supports_reconnect_and_cleans_up(linked):
     assert not path.exists()
 
 
-def test_preview_and_save_follow_the_same_studio_permissions(linked):
+@pytest.mark.parametrize("restrict_compute", [False, True])
+def test_preview_and_save_follow_the_same_studio_permissions(linked, monkeypatch, restrict_compute):
     settings, workers = linked
+    if restrict_compute:
+        monkeypatch.setenv("FARADAY_CLOUD_ONLY", "1")
 
     async def exercise():
         async with client(settings) as c:
             plan = await tool(c, "next_step")
             trial = (await follow(c, plan))["preview_synthetic"]
+            assert trial["count"] == 60 and not workers
             body = {**REVIEW, "preview_id": trial["preview_id"]}
             await refused(c, "save_data", **{**body, "approved_for_training_and_evaluation": False})
             saved = await tool(c, "save_data", **body)
             ds = saved["dataset"]["id"]
             assert ds in {r["id"] for r in api.get("/v1/data/workspace").json()["artifacts"]}
-            assert (await tool(c, "next_step", goal="train"))["calls"][0]["arguments"][
+            goal = "auto" if cloud_only() else "train"
+            assert (await tool(c, "next_step", goal=goal))["calls"][0]["arguments"][
                 "dataset_id"
             ] == ds
             save(api, sheet(), name="other")
-            p = await tool(c, "next_step", goal="train")
+            p = await tool(c, "next_step", goal=goal)
             assert [r["tool"] for r in p["calls"]] == ["workspace"]
             assert (await tool(c, "next_step", goal="train", dataset_id=ds))["calls"][0][
                 "arguments"
