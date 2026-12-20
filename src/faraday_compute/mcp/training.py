@@ -210,6 +210,15 @@ async def prepare(op, options):
         {k: v for k, v in request.items() if k != "instance_type"}
     )
     selected = next((m for m in catalog["models"] if m["name"] == run.model), None)
+    if options.get("full_test_split"):
+        counts = preview.get("counts")
+        total = counts.get("test") if isinstance(counts, dict) else None
+        if (
+            type(total) is not int
+            or run.recipe.method not in {"sft", "dpo", "grpo"}
+            or run.evaluation.max_samples != total
+        ):
+            raise Problem("The operator did not confirm full test coverage. Request a new quote.")
     if (
         not selected
         or preview["reserved"] is not False
@@ -279,6 +288,7 @@ async def prepare(op, options):
 
 async def quote_training(op, args):
     """Preview a managed LoRA job and holds. Use dataset ID, or environment ID for *_env.
+    Set full_test_split for all held-out text cases on a new SFT, DPO or GRPO run.
     For a new SFT optimizer on the same dataset, set start_from to the saved run ID.
     This uses its merged weights and held-out cases with zero serving requests.
     No reservation. Review the request, stages and limits. Use compare_to for changes

@@ -6,6 +6,7 @@ from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
 
 from .compute_policy import CLOUD_REQUIRED, cloud_only
+from .evaluator import load_cases
 from .inference import InferenceService
 from .inference_economics import inference_economics
 from .managed_files import ManagedFiles
@@ -570,12 +571,22 @@ class ManagedRuns:
             model, source, budget, reward = self._validate(db, request)
             short = isinstance(options, ManagedRunOptions) and not request.weights_from
             test_sha, check = review_split(self, source, body, expand=short)
-            if short and check and check.total > request.evaluation.max_samples:
-                # Studio and MCP supply no sample limit. Pin the full costed split
-                # in their preview, without widening a caller's explicit request.
-                if check.total + request.serving_requests > 10000:
-                    raise Conflict("Reduce serving requests to fit the full raw order test split")
-                body["evaluation"]["max_samples"] = check.total
+            samples = request.evaluation.max_samples
+            if short and options.full_test_split:
+                # Read one past the managed limit. A prefix must never qualify as full coverage.
+                path, digest = self.files.held_out({"source": source, "request": body})
+                samples = len(load_cases(path, digest, 1001, request.evaluation.metric))
+                if samples > 1000:
+                    raise Conflict("Full evaluation supports up to 1,000 held-out text cases")
+                if digest != test_sha or samples != source["counts"]["test"]:
+                    raise Conflict("The held-out file does not match the reviewed test split")
+            elif short and check:
+                # A raw order release always covers the complete reviewed split.
+                samples = max(samples, check.total)
+            if samples != request.evaluation.max_samples:
+                if samples + request.serving_requests > 10000:
+                    raise Conflict("Reduce serving requests to fit the full test split")
+                body["evaluation"]["max_samples"] = samples
                 request = ManagedRunCreate.model_validate(body)
             if self.journal.existing(db, request.id.hex, sha(encode(body))):
                 raise Conflict("Run already submitted. Check the existing run ID")
