@@ -1,6 +1,7 @@
 """One ephemeral synthetic-only replica. No arbitrary text, weights, or shell input."""
 
 import json
+import math
 import os
 import re
 import select
@@ -34,6 +35,146 @@ def batch(query):
     return query["indices"]
 
 
+def prefix_tokens(rows):
+    """Use only tokens common to the calibration prompts. Leave a real final query."""
+    prefix = []
+    for column in zip(*rows, strict=False):
+        if len(set(column)) != 1:
+            break
+        prefix.append(column[0])
+    if rows and len(prefix) == min(map(len, rows)):
+        return prefix[:-1]
+    return prefix
+
+
+def padded_prefixes(prefix, pad):
+    """Retain the original absolute position of every token, including left padding."""
+    # Row i supplies the first n columns for an input with exactly i leading pads.
+    # At most one calibration batch's worth of prefix states stays resident.
+    return [[pad] * i + prefix[: len(prefix) - i] for i in range(min(16, len(prefix)))]
+
+
+def choose_kernel(reference, candidate, calibration):
+    """Compare like-for-like, including tokenization. Never use test answers to select a kernel."""
+    # The six 16-order batches in the traffic drill are the only calibrated shape.
+    width = 16
+    blocks = [calibration[i : i + width] for i in range(0, len(calibration), width)]
+    if candidate is reference or len(blocks) < 3 or any(len(block) != width for block in blocks):
+        return reference
+    # Warm both paths, then alternate which runs first.
+    if reference(blocks[0])[0] != candidate(blocks[0])[0]:
+        return reference
+    original, trial = [], []
+    for i, block in enumerate(blocks):
+        if i % 2:
+            result, fast = candidate(block)
+            expected, normal = reference(block)
+        else:
+            expected, normal = reference(block)
+            result, fast = candidate(block)
+        if result != expected or any(not math.isfinite(t) or t <= 0 for t in (normal, fast)):
+            return reference
+        original.append(normal)
+        trial.append(fast)
+    if max(trial) > max(original) or sum(trial) >= 0.90 * sum(original):
+        return reference
+
+    def predict(prompts):
+        return candidate(prompts) if len(prompts) == width else reference(prompts)
+
+    return predict
+
+
+def inference_kernels(net, token, calibration):
+    """Full logits and a fixed two-token projection for one frozen synthetic adapter."""
+    import torch
+    from transformers import DynamicCache
+
+    labels = ("ship", "hold")
+    choices = [token.encode(x, add_special_tokens=False) for x in labels]
+    if any(len(x) != 1 for x in choices) or choices[0] == choices[1]:
+        raise ValueError("Labels must be distinct tokens")
+    device = net.get_output_embeddings().weight.device
+    index = torch.tensor([x[0] for x in choices], device=device)
+    pad = token.pad_token_id
+
+    def encode(prompts):
+        return [
+            token.apply_chat_template(
+                [dict(role="user", content=prompt)],
+                add_generation_prompt=True,
+                tokenize=True,
+                return_dict=False,
+                enable_thinking=False,
+            )
+            for prompt in prompts
+        ]
+
+    def classify(scores, start):
+        if not torch.isfinite(scores).all():
+            raise ValueError("Invalid logits")
+        answers = [labels[k] for k in scores.argmax(dim=-1).tolist()]
+        return answers, (time.monotonic() - start) * 1000
+
+    def padded(rows):
+        width = max(map(len, rows))
+        return torch.tensor([[pad] * (width - len(row)) + row for row in rows], device=device)
+
+    def full(ids, start):
+        x = padded(ids)
+        scores = (
+            net(input_ids=x, attention_mask=x.ne(pad).long(), use_cache=False, logits_to_keep=1)
+            .logits[:, -1, :]
+            .index_select(1, index)
+        )
+        return classify(scores, start)
+
+    @torch.inference_mode()
+    def reference(prompts):
+        start = time.monotonic()
+        return full(encode(prompts), start)
+
+    prefix = prefix_tokens(encode(calibration))
+    n = len(prefix)
+    if not n or pad in prefix or net.config.model_type != "qwen3":
+        return reference, reference
+    decoder = net.get_base_model().model
+    bank = padded_prefixes(prefix, pad)
+    with torch.inference_mode():
+        head = net.get_output_embeddings().weight.index_select(0, index)
+        initial = torch.tensor(bank, device=device)
+        cache = decoder(
+            input_ids=initial,
+            attention_mask=initial.ne(pad).long(),
+            use_cache=True,
+            return_dict=True,
+        ).cache
+        state = tuple((layer.keys, layer.values) for layer in cache.layers)
+
+    @torch.inference_mode()
+    def candidate(prompts):
+        start = time.monotonic()
+        rows = encode(prompts)
+        width = max(map(len, rows))
+        gaps = [width - len(row) for row in rows]
+        if max(gaps) >= len(bank) or any(len(row) <= n or row[:n] != prefix for row in rows):
+            return full(rows, start)
+        # Fresh cache wrappers per request. Never retain a suffix or another request's data.
+        active = DynamicCache(ddp_cache_data=state)
+        active.batch_select_indices(torch.tensor(gaps, device=device))
+        x = padded(rows)
+        h = decoder(
+            input_ids=x[:, n:],
+            attention_mask=x.ne(pad).long(),
+            cache=active,
+            use_cache=True,
+            return_dict=True,
+        ).last_hidden_state[:, -1, :]
+        return classify(torch.nn.functional.linear(h, head), start)
+
+    return reference, candidate
+
+
 def cuda():
     start = time.monotonic()
     import gpu
@@ -46,7 +187,7 @@ def cuda():
     torch.set_num_threads(4)
     base = Path(os.environ["MODEL_DIR"])
     gpu.base_identity(base)
-    train, _, test, _ = gpu.split("balance")
+    train, dev, test, _ = gpu.split("balance")
     training = gpu.digest(train)
     adapter = HERE / "adapter"
     if gpu.digest(test) != FIXTURE or gpu.sha(adapter / "adapter_model.safetensors") != ADAPTER:
@@ -63,41 +204,18 @@ def cuda():
     ).to("cuda")
     net = PeftModel.from_pretrained(net, str(adapter), is_trainable=False, local_files_only=True)
     net = net.eval()
-    labels = ("ship", "hold")
-    choices = [token.encode(x, add_special_tokens=False) for x in labels]
-    if any(len(x) != 1 for x in choices) or choices[0] == choices[1]:
-        raise ValueError("Labels must be distinct tokens")
-    index = torch.tensor([x[0] for x in choices], device="cuda")
-    pad = token.pad_token_id
+    calibration = [row["prompt"] for row in dev]
+    reference, candidate = inference_kernels(net, token, calibration)
+    serving = choose_kernel(reference, candidate, calibration)
 
-    @torch.inference_mode()
     def predict(indices):
-        t = time.monotonic()
-        ids = [
-            token.apply_chat_template(
-                [dict(role="user", content=test[i]["prompt"])],
-                add_generation_prompt=True,
-                tokenize=True,
-                return_dict=False,
-                enable_thinking=False,
-            )
-            for i in indices
-        ]
-        n = max(map(len, ids))
-        x = torch.tensor([[pad] * (n - len(s)) + s for s in ids], device="cuda")
-        scores = (
-            net(input_ids=x, attention_mask=x.ne(pad).long(), use_cache=False, logits_to_keep=1)
-            .logits[:, -1, :]
-            .index_select(1, index)
-        )
-        if not torch.isfinite(scores).all():
-            raise ValueError("Invalid logits")
-        answers = [labels[k] for k in scores.argmax(dim=-1).tolist()]
-        return answers, (time.monotonic() - t) * 1000
+        # Optimizer drills can change the adapter mid-request. Never use the
+        # resident adapter's cached activations while evaluating a new one.
+        return reference([test[i]["prompt"] for i in indices])
 
-    predict(range(16))
     intro = dict(
         gpu=torch.cuda.get_device_name(0),
+        kernel="shared_prefix" if serving is not reference else "full",
         adapter=ADAPTER,
         fixture=FIXTURE,
         load_s=round(time.monotonic() - start, 3),
@@ -110,7 +228,7 @@ def cuda():
             part = continuation.advance(query, net, token, train, training, ADAPTER, predict)
             print("FC " + json.dumps(dict(**part, **intro)), flush=True)
             continue
-        result, ms = predict(batch(query))
+        result, ms = serving([test[i]["prompt"] for i in batch(query)])
         print(
             "FC " + json.dumps(dict(**query, **intro, answers=result, ms=round(ms, 3))), flush=True
         )

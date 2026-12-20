@@ -45,6 +45,28 @@ receives no deployment keys and has outbound networking blocked. It streams a
 digest and 256 KiB chunks to avoid a separate storage connection. The controller
 owns durable private storage, billing reconciliation and checking app termination.
 
+## Reduce the cost of repeated decisions
+
+The synthetic Qwen3-4B replica compares the original forward pass with a
+shared instruction prefix and a projection onto the two permitted labels.
+At startup, it times both paths on 48 development prompts in batches of 16.
+Every decision must match. The candidate must take less than 90% of the
+reference time without increasing the slowest batch. A different batch
+size, a different prefix or more padding than the cache covers uses the
+original forward pass. The worker reports its selection in `kernel`.
+
+Only the common development prefix stays in this worker. It has a separate
+entry for each leading pad count so all remaining token positions stay
+unchanged. Each batch gets its own cache wrapper. The training drill always
+uses the full forward pass while the adapter is changing.
+
+Check the resulting decisions on the separate test set, count false releases
+and compare p95 before using a measurement. For warm GPU cost per 1,000
+correct decisions, multiply the hourly rate by measured seconds and 1,000,
+then divide by 3,600 and the number of correct decisions across all passes.
+Report actual billed job time separately. A faster batch may have little
+effect on a short session dominated by startup.
+
 ## Concurrent traffic and allocation loss
 
 Use the operator-only AWS load runner with the plan field `exercise` set to
