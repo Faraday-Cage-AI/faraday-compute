@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 from pydantic import Field, TypeAdapter
 
-from .. import request_holds
+from .. import compute_holds, request_holds
 from ..evaluator import prompt_order
 from ..inference_capacity import MAX_BATCH_SIZE
 from ..inference_monitor import Monitor
@@ -97,7 +97,7 @@ def _usage(record):
 
 async def list_budgets(op, args):
     """Read shared inference budgets and the workspace monthly cap.
-    Use list_request_holds to inspect outstanding requests. No billing changes.
+    Inspect reservations with list_compute_holds or list_request_holds. No billing changes.
     """
     page = args.select([allowance(b) for b in await op.request("inference/budgets")])
     monthly = await op.request("workspace-budget")
@@ -142,20 +142,32 @@ async def list_request_holds(op, args):
     Totals include all outcomes. Filter rows with status, page with next_after as after.
     Check an individual request_id with inference_status. No charges, retries or model calls.
     """
+    return await _holds(op, args, "request", request_holds.Page)
+
+
+async def list_compute_holds(op, args):
+    """Inspect open compute reservations by project, profile and status as an admin.
+    Each row is one stage, so a run may appear twice. Totals cover every status in scope.
+    Continue with next_after as after. Inspect a run_id with training_status.
+    No provider calls or balance changes. A hold is not a final charge.
+    """
+    return await _holds(op, args, "compute", compute_holds.Page)
+
+
+async def _holds(op, args, kind, schema):
     query = urlencode(args.model_dump(exclude_none=True))
-    page = request_holds.Page.model_validate(
-        await op.request(f"workspace-budget/request-holds?{query}")
-    )
+    page = schema.model_validate(await op.request(f"workspace-budget/{kind}-holds?{query}"))
     if (
         page.project != args.project
         or page.status != args.status
+        or (kind == "compute" and page.profile != args.profile)
         or len(page.items) > args.limit
         or (
             page.next_after is not None
             and (page.next_after <= args.after or len(page.items) != args.limit)
         )
     ):
-        raise Problem("Unexpected request holds. Refresh Budgets in Studio.")
+        raise Problem(f"Unexpected {kind} holds. Refresh Budgets in Studio.")
     return {**page.model_dump(mode="json"), "studio_path": op.budget_path}
 
 

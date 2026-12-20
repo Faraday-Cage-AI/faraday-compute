@@ -3,10 +3,11 @@
 import re
 import sqlite3
 
+from . import compute_holds
 from .config import Settings
 from .inference_budget import dollars
 from .managed_sagemaker_contracts import RUN_TAG, resource_name
-from .managed_store import TERMINAL, ManagedStore
+from .managed_store import ManagedStore
 from .store import Conflict, Store
 
 
@@ -46,7 +47,7 @@ def _report(journal, db, profile):
 
     items = []
     active = finished = 0
-    # Use the full tenant ledger. The UI samples ten runs for the current profile
+    # Use the full tenant ledger. Training samples ten runs for the current profile
     # and the history list is limited to the latest hundred across profiles.
     rows = db.execute(
         "SELECT h.* FROM managed_compute_holds h JOIN managed_runs r ON r.id=h.run_id "
@@ -56,15 +57,7 @@ def _report(journal, db, profile):
     )
     for row in rows:
         identifier, stage, held = row["run_id"], row["stage"], row["held_micro"]
-        if (
-            stage not in {"training", "serving"}
-            or type(held) is not int
-            or held < 0
-            or held != row["reserved_micro"]
-            or row["charge_micro"] is not None
-            or row["revision"] != 0
-        ):
-            raise Conflict("Inconsistent compute hold")
+        compute_holds.check_hold(row)
         run, _ = journal._row(db, identifier)
         saved = journal.saved_profile(db, run)
         role = "training" if stage == "training" else "candidate"
@@ -72,12 +65,11 @@ def _report(journal, db, profile):
         lookup = None
         if saved.compute.backend == "aws-sagemaker" and op and op["state"] == "observed":
             lookup = _resource(saved.compute.aws, run, role, op)
-        if run["phase"] in TERMINAL:
-            finished += held
-            status = "needs_evidence" if run["result"].get("cleanup_complete") else "needs_cleanup"
-        else:
+        status = compute_holds.hold_status(run["phase"], run["result"].get("cleanup_complete"))
+        if status == "active":
             active += held
-            status = "active"
+        else:
+            finished += held
         items.append(
             {
                 "run_id": identifier,
@@ -104,12 +96,18 @@ def _report(journal, db, profile):
     }
 
 
-def review_holds(settings: Settings, profile: str | None = None) -> dict:
+def review_holds(
+    settings: Settings, profile: str | None = None, *, page: compute_holds.Query | None = None
+) -> dict:
     """No controller, migrations, provider calls or inferred charges."""
     journal = ManagedStore(Store(settings.data_dir, read_only=True), settings.tenant)
     try:
         with journal.store.connection() as db:
             db.execute("BEGIN")
+            if page is not None:
+                if profile is not None:
+                    raise Conflict("Set the compute profile on the page query")
+                return compute_holds.read_page(journal, db, page).model_dump(mode="json")
             return _report(journal, db, profile)
     except sqlite3.Error:
         raise Conflict("Cannot read the managed compute ledger. Check FARADAY_DATA_DIR.") from None

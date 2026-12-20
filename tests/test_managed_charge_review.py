@@ -14,6 +14,7 @@ from test_managed_sagemaker import aws_managed as aws_managed
 from test_managed_sagemaker import stopped_model as stopped_model
 from typer.testing import CliRunner
 
+from faraday_compute import compute_holds
 from faraday_compute.cli import app
 from faraday_compute.compute_policy import CLOUD_REQUIRED, cloud_only
 from faraday_compute.managed_charge_review import review_holds
@@ -73,6 +74,19 @@ def test_review_keeps_unlaunched_holds_and_scopes_profiles_and_tenants(aws_manag
     assert len(history) == 100 and first not in {run["id"] for run in history}
     report = review_holds(runs.settings)
     assert len(report["items"]) == 208
+    seen = set()
+    cursor = 0
+    while True:
+        page = compute_holds.read(runs.journal, compute_holds.Query(after=cursor, limit=17))
+        assert page.total.count == 208 and page.total.held_usd == report["held_usd"]
+        assert not any((item.run_id, item.kind) in seen for item in page.items)
+        seen.update((item.run_id, item.kind) for item in page.items)
+        if page.next_after is None:
+            break
+        assert page.next_after > cursor
+        cursor = page.next_after
+    assert seen == {(r["run_id"], r["stage"]) for r in report["items"]}
+
     assert report["held_usd"] == "416.000000"
     assert report["finished_held_usd"] == "412.000000"
     assert report["active_held_usd"] == "4.000000"

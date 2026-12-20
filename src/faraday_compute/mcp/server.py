@@ -9,7 +9,7 @@ from mcp import stdio_server, types
 from mcp.server import Server
 from pydantic import ValidationError
 
-from .. import __version__, request_holds
+from .. import __version__, compute_holds, request_holds
 from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..learning_models import Contract
 from ..open_models import Results as OpenModelResults
@@ -163,6 +163,7 @@ async def capabilities(op, args):
                 "find_open_models",
                 "list_endpoints",
                 "list_budgets",
+                "list_compute_holds",
                 "list_request_holds",
                 "quote_inference",
                 "start_inference",
@@ -234,6 +235,7 @@ READS = {
     "training_metrics": (training.Run, serving.training_metrics),
     "quote_serving": (serving.Serving, serving.quote_serving),
     "list_budgets": (Page, inference.list_budgets),
+    "list_compute_holds": (compute_holds.Query, inference.list_compute_holds),
     "list_request_holds": (request_holds.Query, inference.list_request_holds),
     "quote_inference": (inference.Inference, inference.quote_inference),
     "inference_status": (inference.Receipt, inference.inference_status),
