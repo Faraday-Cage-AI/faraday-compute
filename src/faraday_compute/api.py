@@ -247,6 +247,12 @@ def create_app(
             summary["suggested_archive_usd_per_gib_month"] = settings.archive_usd_per_gib_month
         return summary
 
+    @api.get("/v1/workspace-budget/notice", tags=["Workspaces"])
+    def monthly_budget_notice(request: Request):
+        if not budget_admin(request):
+            raise HTTPException(403, "Budget notices are for workspace admins.")
+        return {"alert": workspace_budget.notice(inference.store).get("budget_alert")}
+
     @api.get("/v1/workspace-budget/preview", tags=["Workspaces"])
     def preview_monthly_budget(request: Request, reset_day: Annotated[int, Query(ge=1, le=31)]):
         if not budget_admin(request):

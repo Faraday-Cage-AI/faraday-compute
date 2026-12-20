@@ -8,6 +8,7 @@ import uuid
 from contextlib import nullcontext
 from decimal import Decimal
 
+from . import inference_daily
 from .aws_inference import AwsCompleter, AwsFailure, access_plan, readiness
 from .config import Settings
 from .inference_aliases import InferenceAliases
@@ -225,7 +226,7 @@ class InferenceService:
         # The dispatcher locks every ID and validates every conversation before admission.
         # Never reuse the preview or hold this write lock during generation.
         with self.store.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
+            inference_daily.begin_write(db)
             for request_id in ids:
                 if db.execute(
                     "SELECT 1 FROM inference_requests WHERE id=?", (request_id,)
@@ -332,7 +333,7 @@ class InferenceService:
     ):
         with self.store.connection() if transaction is None else nullcontext(transaction) as db:
             if transaction is None:
-                db.execute("BEGIN IMMEDIATE")
+                inference_daily.begin_write(db)
             row = db.execute(
                 "SELECT body FROM inference_requests WHERE id=? AND status='pending'", (request_id,)
             ).fetchone()

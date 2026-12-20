@@ -239,11 +239,18 @@ def test_workspace_scope_roles_history_and_conflict(access):
             api.post(people + "/invitations/" + invitation + "/accept", headers=member).status_code
             == 200
         )
+        assert api.get(path + "/notice", headers=member).status_code == 403
+        assert api.get(path + "/notice", headers=owner).json() == {"alert": None}
         assert api.get(path + "/preview?reset_day=15", headers=member).status_code == 403
         assert api.get(path + "/preview?reset_day=15", headers=owner).json()["revision"] == 0
         assert api.post(path, headers=member, json=policy()).status_code == 403
         assert api.post(path, headers=owner, json=policy("0")).json()["revision"] == 1
         assert api.post(path, headers=owner, json=policy()).status_code == 409
+        notice = api.get(path + "/notice", headers=owner).json()["alert"]
+        assert notice["status"] == "exhausted" and notice["other_alerts"] == 0
+        assert api.get(ROUTE + "/notice", headers=owner).json() == {"alert": None}
+        data = api.get(f"/w/{space}/v1/data/workspace", headers=member).json()
+        assert "budget_alert" not in data
         assert "history" not in api.get(path + "?history=true", headers=member).json()
         body = api.get(path + "?history=true", headers=owner).json()
         assert (
@@ -370,3 +377,41 @@ def test_invalid_rows_cannot_disappear_in_a_subtotal(setup, bad_hold, bad_charge
         )
         with pytest.raises(Conflict, match="Incomplete"):
             monthly.snapshot(db)
+
+
+def test_budget_notices_follow_charges_and_recovery_without_reloading(setup, settings, monkeypatch):
+    service, _, _ = setup
+    with TestClient(
+        create_app(settings), headers={"Authorization": "Bearer " + settings.token}
+    ) as api:
+        route = ROUTE + "/notice"
+        assert api.get(route).json() == {"alert": None}
+        result = change(service.store, ".125", projects=[{"project": "pilot", "limit_usd": ".10"}])
+        assert api.get(route).json() == {"alert": None}
+        service.complete(chat())
+        assert api.get(route).json() == {
+            "alert": {
+                "project": "pilot",
+                "status": "exhausted",
+                "available_usd": "0.000000",
+                "next_reset": result["next_reset"],
+                "other_alerts": 1,
+            }
+        }
+        rid = service.requests()[0]["id"]
+        service.budgets.reconcile(rid, charge(".08"))
+        alert = api.get(route).json()["alert"]
+        assert alert["status"] == "near" and alert["available_usd"] == "0.020000"
+        assert alert["other_alerts"] == 0
+        service.budgets.reconcile(rid, charge(".07", 1))
+        assert api.get(route).json() == {"alert": None}
+
+        def incomplete(*_, **__):
+            raise Conflict("Incomplete archive accounting")
+
+        monkeypatch.setattr(monthly, "snapshot", incomplete)
+        assert api.get("/v1/data/workspace").json()["budget_notice_unavailable"] is True
+        assert api.get(route).status_code == 409
+        with pytest.raises(Conflict, match="Incomplete"):
+            service.complete(chat())
+        assert len(service.requests()) == 1
