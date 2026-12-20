@@ -180,12 +180,55 @@
                 </p>
             {/if}
             <p class="text-sm text-muted-foreground">
-                {#if !b.revision}{admin
-                        ? "Set one cap for training, serving and evaluations."
+                {#if !b.revision}
+                    {admin
+                        ? "Set a monthly cap for training, serving, evaluations and inference."
                         : "A workspace admin can set a monthly limit."}
-                {/if}Compute and endpoint limits still apply. Outstanding holds
-                carry over until reconciled.
+                {/if}
+                Unsettled holds carry over at reset.
             </p>
+            {#if admin && b.compute_profile}
+                {@const profile = b.compute_profile}
+                <section
+                    aria-label="Compute allowance"
+                    class="grid gap-1 border-t pt-3 text-sm [overflow-wrap:anywhere]"
+                >
+                    <div
+                        class="flex flex-wrap items-center justify-between gap-2"
+                    >
+                        <h3 class="font-medium">
+                            Compute allowance · {profile.project}
+                        </h3>
+                        <a
+                            class="text-primary underline"
+                            href={resolve("/(app)/training")}
+                        >
+                            Review in Training
+                        </a>
+                    </div>
+                    <p class="tabular-nums">
+                        <strong>
+                            {budgetMoney(profile.available_usd)} left
+                        </strong>
+                        of {budgetMoney(profile.limit_usd)} · {budgetMoney(
+                            profile.recorded_charges_usd,
+                        )} recorded · {budgetMoney(profile.held_usd)} held
+                    </p>
+                    <p class="text-muted-foreground">
+                        {#if Number(profile.finished_held_usd) > 0}
+                            Finished jobs account for {budgetMoney(
+                                profile.finished_held_usd,
+                            )} of these holds.
+                        {/if}
+                        Your operator sets this limit for {profile.name}.
+                        Monthly resets don't refill it.
+                    </p>
+                </section>
+            {:else}
+                <p class="text-sm text-muted-foreground">
+                    Compute and endpoint limits still apply.
+                </p>
+            {/if}
         </section>
         <Panel title="Activity since {dateLabel(b.period_start)}">
             <div
@@ -311,7 +354,7 @@
         {/if}
         <p class="text-sm text-muted-foreground">
             {#if admin}
-                Customer invoices and payment methods are in <a
+                Check your billing contact and payment setup in <a
                     class="text-primary underline"
                     href={resolve("/(app)/billing")}
                 >

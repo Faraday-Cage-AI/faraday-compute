@@ -13,6 +13,19 @@ limits and application permissions continue to apply. Setting the cap to zero
 blocks new paid reservations. Lowering the cap preserves charges, holds and
 active jobs. Stopping a job still requires the normal stop action.
 
+## Why a larger budget can still block a run
+
+When a managed profile is configured, admins can see its **Compute allowance**
+on **Budgets**. Choose **Review in Training** to inspect reserved runs. The
+operator sets this allowance across the life of the profile. It does not
+reset each month. If the workspace has $40 left but the profile has $3,
+a $5 compute reservation still fails. A lower project limit or a separate
+request allowance can also block a launch.
+
+The admin API and MCP `list_budgets` return this summary as `compute_profile`
+alongside the monthly amounts. The two views can include the same charges
+and holds. Never add the totals together.
+
 ## What the balance covers
 
 - Faraday subtracts recorded charges, outstanding holds and the storage reserve

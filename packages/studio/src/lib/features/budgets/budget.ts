@@ -55,6 +55,15 @@ export type Summary = Amounts &
         status?: Limit["status"];
         usage: Activity;
         project_usage?: ProjectUsage[];
+        compute_profile?: {
+            name: string;
+            project: string;
+            limit_usd: string;
+            available_usd: string;
+            recorded_charges_usd: string;
+            held_usd: string;
+            finished_held_usd: string;
+        };
         projects: (Project & Limit & { archive_reserve_usd?: string })[];
         history?: {
             revision: number;

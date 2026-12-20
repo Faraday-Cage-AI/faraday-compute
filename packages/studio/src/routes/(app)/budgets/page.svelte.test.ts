@@ -49,6 +49,63 @@ function show(role: "admin" | "viewer" | "operator", initial: Summary) {
     return h;
 }
 
+const profile = {
+    name: "team-compute",
+    project: "inventory-review",
+    limit_usd: "10.000000",
+    available_usd: "1.250001",
+    recorded_charges_usd: "0.750000",
+    held_usd: "7.999999",
+    finished_held_usd: "7.999999",
+};
+
+it("separates operator funds from the monthly budget and warns on a larger draft", async () => {
+    await page.viewport(360, 800);
+    const h = show("admin", { ...empty, compute_profile: profile });
+    const section = page.getByRole("region", { name: "Compute allowance" });
+    await expect.element(section.getByText("$1.250001 left")).toBeVisible();
+    await expect
+        .element(section.getByText(/Finished jobs account for \$7.999999/))
+        .toBeVisible();
+    await expect
+        .element(section.getByRole("link", { name: "Review in Training" }))
+        .toHaveAttribute("href", "/studio/training");
+    await expect
+        .element(
+            page.getByText(/evaluations and inference\.\s+Unsettled holds/),
+        )
+        .toBeVisible();
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
+        innerWidth,
+    );
+    await button("Set monthly budget").click();
+    const dialog = page.getByRole("dialog");
+    const input = dialog.getByLabelText("Monthly limit (USD)");
+    await input.fill("100");
+    const warning = dialog.getByText(/Only your operator can raise it/);
+    await expect.element(warning).toBeVisible();
+    await input.fill("4");
+    await expect.element(warning).not.toBeInTheDocument();
+    await button("Cancel").click();
+    expect(h.calls.every((c) => c.options.method !== "POST")).toBe(true);
+});
+it("hides the compute profile when workspace access changes", async () => {
+    const h = show("admin", {
+        ...empty,
+        compute_profile: { ...profile, available_usd: "0" },
+    });
+    const section = page.getByRole("region", { name: "Compute allowance" });
+    await expect.element(section).toBeVisible();
+    await button("Set monthly budget").click();
+    await page.getByLabelText("Monthly limit (USD)").fill("20");
+    await expect
+        .element(page.getByText(/inventory-review is exhausted/))
+        .toBeVisible();
+    await button("Cancel").click();
+    h.studio.workspace!.workspace_role = "viewer";
+    await expect.element(section).not.toBeInTheDocument();
+});
+
 const orders = {
     project: "inventory-review",
     recorded_usd: "1.000000",

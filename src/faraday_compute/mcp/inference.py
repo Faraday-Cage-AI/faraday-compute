@@ -102,6 +102,11 @@ async def list_budgets(op, args):
             for p in monthly["projects"][:32]
         ],
     }
+    if "compute_profile" in monthly:
+        page["workspace"]["compute_profile"] = fields(
+            monthly["compute_profile"],
+            "name project limit_usd available_usd recorded_charges_usd held_usd finished_held_usd",
+        )
     if "project_usage" in monthly:
         projects = args.select(monthly["project_usage"])
         for i, item in enumerate(projects["items"]):

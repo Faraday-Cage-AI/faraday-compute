@@ -3,6 +3,7 @@
     import { Input } from "#lib/components/ui/input/index.js";
     import { Button } from "#lib/components/ui/button/index.js";
     import { budgetMoney } from "#lib/format/index.ts";
+    import { managedMicros } from "#lib/features/training/managed.ts";
     import { archiveSize } from "#lib/features/models/storage.ts";
     import { refreshInference } from "#lib/features/inference/state.ts";
     import { useStudio } from "#lib/state/context.ts";
@@ -415,6 +416,23 @@
                                     {budgetMoney(Number(left) / 1000000)}
                                 </strong>
                             </div>
+                            {#if original.compute_profile && left > managedMicros(original.compute_profile.available_usd)}
+                                {@const profile = original.compute_profile}
+                                <p
+                                    class="mt-2 text-sm [overflow-wrap:anywhere]"
+                                >
+                                    {"The compute allowance for " +
+                                        profile.project +
+                                        (Number(profile.available_usd) === 0
+                                            ? " is exhausted."
+                                            : " has " +
+                                              budgetMoney(
+                                                  profile.available_usd,
+                                              ) +
+                                              " left.") +
+                                        " Only your operator can raise it."}
+                                </p>
+                            {/if}
                         {/if}
                     {:else if !draft.limit_usd}
                         Enter a monthly limit to check the balance.

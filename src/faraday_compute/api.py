@@ -244,7 +244,7 @@ def create_app(
     def monthly_budget(request: Request, history: bool = False):
         admin = budget_admin(request)
         summary = workspace_budget.read(
-            inference.store, history=history and admin, include_projects=admin
+            inference.store, history=history and admin, include_projects=admin, managed=managed
         )
         if settings.archive_usd_per_gib_month and budget_admin(request):
             summary["suggested_archive_usd_per_gib_month"] = settings.archive_usd_per_gib_month
@@ -273,7 +273,7 @@ def create_app(
         if not budget_admin(request):
             raise HTTPException(403, "Ask a workspace admin to change the monthly budget.")
         actor = request.state.principal["email"] or "operator-token"
-        summary = workspace_budget.save(inference.store, body, actor)
+        summary = workspace_budget.save(inference.store, body, actor, managed=managed)
         if settings.archive_usd_per_gib_month:
             summary["suggested_archive_usd_per_gib_month"] = settings.archive_usd_per_gib_month
         return summary
