@@ -85,6 +85,16 @@ def _period(row, at):
     return start, end
 
 
+def _edit_period(row, day, at):
+    """A first cap starts on its selected day. Edits retain the current period's spend."""
+    if row and row["reset_day"] == day:
+        return _period(row, at)
+    start, end = boundaries(day, at)
+    if row:
+        start = _period(row, at)[0]
+    return start, end
+
+
 def _entries(db, start):
     """Count outstanding holds of any age and the final amount of each charge
     posted or corrected since the reset. A correction replaces a charge.
@@ -171,11 +181,12 @@ def _amounts(held, charged, limit=None, reserve=0):
     return result
 
 
-def snapshot(db, *, history=False, at=None):
+def snapshot(db, *, history=False, at=None, preview_day=None):
     at = at or utc_now().date()
     row = _latest(db)
     policy = Policy.model_validate_json(row["policy"]) if row else None
-    start, end = _period(row, at) if row else boundaries(1, at)
+    day = preview_day if preview_day is not None else (policy.reset_day if policy else 1)
+    start, end = _edit_period(row, day, at)
     by_project = defaultdict(lambda: [0, 0])
     by_kind = defaultdict(lambda: [0, 0])
     held = charged = 0
@@ -193,7 +204,7 @@ def snapshot(db, *, history=False, at=None):
     result = {
         **summary,
         "revision": row["revision"] if row else 0,
-        "reset_day": policy.reset_day if policy else 1,
+        "reset_day": day,
         "period_start": start.isoformat(),
         "next_reset": end.isoformat(),
         "storage_reserve_usd": dollars(storage),
@@ -271,6 +282,15 @@ def read(store, *, history=False):
         return snapshot(db, history=history)
 
 
+def preview(store, reset_day):
+    """Amounts already committed in the proposed period, without writing a policy."""
+    with store.connection() as db:
+        db.execute("BEGIN")
+        info = snapshot(db, preview_day=reset_day)
+    keys = ("revision", "reset_day", "period_start", "next_reset", "held_usd", "recorded_usd")
+    return {key: info[key] for key in keys}
+
+
 def save(store, change: Change, actor: str):
     policy = change.model_dump(mode="json", exclude={"expected_revision"})
     with store.connection() as db:
@@ -281,7 +301,7 @@ def save(store, change: Change, actor: str):
             raise Conflict("This budget changed. Reload Budgets before saving again.")
         stamp = utc_now()
         at = stamp.date()
-        start = _period(row, at)[0] if row else boundaries(change.reset_day, at)[0]
+        start, _ = _edit_period(row, change.reset_day, at)
         db.execute(
             "INSERT INTO workspace_budget_versions(changed_at,actor,period_start,reset_day,policy) "
             "VALUES(?,?,?,?,?)",

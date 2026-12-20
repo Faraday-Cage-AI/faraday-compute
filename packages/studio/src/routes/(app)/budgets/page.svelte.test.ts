@@ -140,3 +140,56 @@ it("keeps a draft on session renewal and dismisses it if admin access ends", asy
     await expect.element(button("Edit budget")).not.toBeInTheDocument();
     expect(h.calls.every((c) => c.options.method !== "POST")).toBe(true);
 });
+
+it("uses only the latest reset day's ledger and never submits a pending preview", async () => {
+    const h = show("admin", empty);
+    await button("Set monthly budget").click();
+    const d = page.getByRole("dialog");
+    const day = d.getByLabelText("Reset day (UTC)");
+    const save = button("Save budget");
+    await d.getByLabelText("Monthly limit (USD)").fill("10");
+    await expect.element(d.getByText("$7.00", { exact: true })).toBeVisible();
+    const slow = deferred<Response>();
+    h.route = (path) =>
+        path.endsWith("=28")
+            ? slow.wait()
+            : Promise.resolve(
+                  response(200, {
+                      revision: 0,
+                      reset_day: 31,
+                      period_start: "2028-01-31",
+                      next_reset: "2028-02-29",
+                      recorded_usd: "4.00",
+                      held_usd: "2.00",
+                  }),
+              );
+    await day.fill("28");
+    await expect.element(save).toBeDisabled();
+    expect(h.calls.at(-1)?.path).toBe(
+        "/v1/workspace-budget/preview?reset_day=28",
+    );
+    await day.fill("31");
+    await expect.element(d.getByText("$4.00", { exact: true })).toBeVisible();
+    slow.resolve(response(200, { ...empty, reset_day: 28 }));
+    await tick();
+    await expect.element(save).toBeEnabled();
+    await expect.element(d.getByText("$4.00", { exact: true })).toBeVisible();
+    await expect.element(d.getByText(/Resets.*2028 UTC/)).toBeVisible();
+    expect(h.calls.every((call) => call.options.method !== "POST")).toBe(true);
+    await day.fill("1");
+    await expect.element(d.getByText("$7.00", { exact: true })).toBeVisible();
+});
+
+it("refuses a stale preview when another admin edits the same policy", async () => {
+    const h = show("admin", active);
+    await button("Edit budget").click();
+    const d = page.getByRole("dialog");
+    h.route = async () =>
+        response(200, { ...active, reset_day: 25, revision: 5 });
+    await d.getByLabelText("Reset day (UTC)").fill("25");
+    await expect
+        .element(d.getByRole("alert"))
+        .toHaveTextContent("Close and refresh");
+    await expect.element(button("Save budget")).toBeDisabled();
+    expect(h.calls.every((call) => call.options.method !== "POST")).toBe(true);
+});

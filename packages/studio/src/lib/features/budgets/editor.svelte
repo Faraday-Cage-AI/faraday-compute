@@ -8,6 +8,8 @@
         amountPattern,
         checkDraft,
         decimal,
+        dateLabel,
+        type Preview,
         remaining,
         type Summary,
         type Policy,
@@ -38,13 +40,63 @@
     let sending = $state(false);
     let error = $state("");
     const invalid = $derived(checkDraft(draft));
-    const left = $derived(invalid ? null : remaining(original, draft));
     const workspace = untrack(() => studio.epoch);
+    let preview = $state.raw<Preview>();
+    let previewError = $state("");
+    const period = $derived(
+        draft.reset_day === original.reset_day
+            ? original
+            : preview?.reset_day === draft.reset_day
+              ? preview
+              : undefined,
+    );
+    const left = $derived(invalid || !period ? null : remaining(period, draft));
+
+    // A first cap can include charges from last month or exclude earlier
+    // charges this month. Ask the ledger which entries the chosen dates cover.
+    $effect(() => {
+        const day = draft.reset_day;
+        preview = undefined;
+        previewError = "";
+        if (
+            day === original.reset_day ||
+            !Number.isInteger(day) ||
+            day < 1 ||
+            day > 31
+        )
+            return;
+        const controller = new AbortController();
+        const { signal } = controller;
+        untrack(async () => {
+            try {
+                const next = await studio.api<Preview>(
+                    "/v1/workspace-budget/preview?reset_day=" + day,
+                    { signal },
+                );
+                if (signal.aborted || workspace !== studio.epoch) return;
+                if (
+                    next.revision !== original.revision ||
+                    next.reset_day !== day
+                ) {
+                    error =
+                        "This budget changed. Close and refresh Budgets before saving.";
+                    return;
+                }
+                preview = next;
+            } catch {
+                if (!signal.aborted)
+                    previewError =
+                        "Couldn’t check this reset day. Choose another day or reopen Budgets.";
+            }
+        });
+        return () => controller.abort();
+    });
     async function save(event: SubmitEvent) {
         event.preventDefault();
         if (
             sending ||
             invalid ||
+            !period ||
             error ||
             workspace !== studio.epoch ||
             studio.workspace?.workspace_role !== "admin"
@@ -201,12 +253,21 @@
                     {/each}
                 </div>
                 <div class="rounded-lg bg-muted p-3" aria-live="polite">
-                    {#if left !== null}
+                    {#if !invalid && !period}
+                        {#if previewError}<p role="alert">
+                                {previewError}
+                            </p>{:else if !error}Checking this period…{/if}
+                    {:else if left !== null && period}
+                        <p class="mb-1 text-xs text-muted-foreground">
+                            From {dateLabel(period.period_start)} · Resets {dateLabel(
+                                period.next_reset,
+                            )} UTC
+                        </p>
                         {#if left <= 0n}
                             <strong>New paid work will be blocked.</strong>
                         {:else}
                             <div class="flex flex-wrap justify-between gap-1">
-                                Available after saving <strong>
+                                Estimated available after saving <strong>
                                     {budgetMoney(Number(left) / 1000000)}
                                 </strong>
                             </div>
@@ -232,7 +293,7 @@
                 </Button>
                 <Button
                     type="submit"
-                    disabled={sending || !!error || !!invalid}
+                    disabled={sending || !!error || !!invalid || !period}
                 >
                     {sending ? "Saving…" : "Save budget"}
                 </Button>

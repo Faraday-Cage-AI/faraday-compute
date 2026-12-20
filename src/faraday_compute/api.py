@@ -3,7 +3,7 @@ from threading import Event
 from typing import Annotated
 
 import yaml
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -243,6 +243,12 @@ def create_app(
     @api.get("/v1/workspace-budget", tags=["Workspaces"])
     def monthly_budget(request: Request, history: bool = False):
         return workspace_budget.read(inference.store, history=history and budget_admin(request))
+
+    @api.get("/v1/workspace-budget/preview", tags=["Workspaces"])
+    def preview_monthly_budget(request: Request, reset_day: Annotated[int, Query(ge=1, le=31)]):
+        if not budget_admin(request):
+            raise HTTPException(403, "Ask a workspace admin to preview budget changes.")
+        return workspace_budget.preview(inference.store, reset_day)
 
     @api.post("/v1/workspace-budget", tags=["Workspaces"])
     def change_monthly_budget(request: Request, body: workspace_budget.Change):

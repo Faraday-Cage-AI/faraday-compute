@@ -70,7 +70,16 @@ export function checkDraft(draft: Policy) {
         return "Choose a day from 1 to 31.";
     return "";
 }
-export function remaining(summary: Summary, draft: Policy) {
+export type Preview = Pick<
+    Summary,
+    | "revision"
+    | "reset_day"
+    | "period_start"
+    | "next_reset"
+    | "held_usd"
+    | "recorded_usd"
+>;
+export function remaining(summary: Amounts, draft: Policy) {
     return (
         managedMicros(draft.limit_usd) -
         managedMicros(summary.recorded_usd) -
