@@ -20,7 +20,13 @@
 
     $effect(() => {
         const current = workspace;
-        if (!visible || !current || current === denied) return;
+        // A signed-in admin on Billing already gets the entire balance including
+        // project alerts. Avoid a second timer racing a newer balance after save.
+        const fullBalance =
+            studio.page === "billing" &&
+            studio.session?.method === "cloudflare_access" &&
+            !studio.token;
+        if (!visible || fullBalance || !current || current === denied) return;
         const epoch = studio.epoch;
         const id = studio.workspaceId;
         return watchBudget(studio, "budget.notice", async (tick) => {

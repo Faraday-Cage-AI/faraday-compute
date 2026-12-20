@@ -5,9 +5,12 @@ Open **Billing** with a company admin sign-in. Pick an active admin and select
 references the existing membership, sends no email and shares nothing with a
 payment provider. Removing or demoting the person clears the assignment.
 
-**[Budgets](workspace-budgets.md)** controls compute limits. An infrastructure cost,
-an inference hold and storage reserves can affect availability. None creates
-an invoice or requests a payment.
+Select **Set monthly budget** on the same page to limit spending, even when
+online billing is off. Enter the workspace cap, reset day and any project or
+storage limits. Review the amount left, then select **Save budget**. Use
+**View budgets** for the [usage breakdown and change history](workspace-budgets.md).
+Compute costs, pending holds and storage reserves affect availability. None
+creates an invoice or requests a payment.
 
 ## Hosted payments in test mode
 
@@ -31,7 +34,10 @@ add `--extra billing` to the usual `uv sync --locked` command.
    These actions create or reuse the workspace test customer. Enter test data on
    Stripe. Return to Studio and use **Refresh** to check the default method,
    invoice email, outstanding amounts, credits, authorizations and refunds.
-   Open **Invoice details and receipts** for hosted history and downloads.
+   Select **Invoice PDF** or **Receipt** on a recent entry to open it on
+   Stripe. These actions appear when Stripe provides a supported link for
+   a finalized invoice or successful charge. For older entries or missing
+   links, open **Invoice details and receipts** for hosted history.
 
 The internal workspace contact and Stripe invoice email have separate purposes.
 Use a synthetic address for the latter. Studio sends only a random reference to
@@ -51,8 +57,17 @@ return address. Responses are marked `no-store`.
 | `GET /v1/billing/contact` | Admin choices, selected member ID and revision |
 | `POST /v1/billing/contact` | Pass `member` and `expected_revision`. A null member clears it. Refresh after a conflict. |
 | `GET /v1/billing` | Disabled, unlinked or linked. Linked accounts show up to ten invoices and ten payment attempts. |
+| `POST /v1/billing/document` | Pass `{"kind":"invoice","reference":"…"}` or use `receipt`. Take the reference from the row’s `document` field. Returns the requested Stripe link. |
 | `GET /v1/billing/revision` | Admin-only local change count for linked accounts with event updates enabled |
 | `POST /v1/billing/portal` | Pass `{"action":"manage"}` or `{"action":"payment_method"}` to request a hosted test session. |
+
+The summary omits document links and Stripe IDs. A document request rechecks
+the account, retrieves the latest ten entries for the chosen category and
+checks admin access again before returning one link. A replaced charge or an
+entry outside that window returns HTTP 409. Refresh before trying again.
+[Receipt links](https://docs.stripe.com/receipts) and
+[invoice links](https://docs.stripe.com/invoicing/hosted-invoice-page) can
+expire. Keep them private. Studio neither downloads nor stores the files.
 
 The directory commits a unique reference before the first remote write. A retry
 uses the same [Stripe idempotency key](https://docs.stripe.com/api/idempotent_requests).

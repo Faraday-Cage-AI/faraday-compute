@@ -4,7 +4,9 @@ export interface Contact {
     revision: number;
 }
 
+export type DocumentKind = "invoice" | "receipt";
 interface RecordBase {
+    document?: string;
     created: number;
     status: string;
     currency: string;
@@ -89,5 +91,17 @@ export function date(seconds: number) {
 export function portalUrl(value: string) {
     if (!/^https:\/\/billing\.stripe\.com\/p\/session[/?][!-~]+$/.test(value))
         throw new Error("Invalid billing link");
+    return value;
+}
+
+const documents = {
+    invoice:
+        /^https:\/\/(?:pay\.stripe\.com\/invoice|invoice\.stripe\.com\/i)\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_=-]+\/pdf(?:\?[a-zA-Z0-9_=&%-]+)?$/,
+    receipt:
+        /^https:\/\/pay\.stripe\.com\/receipts\/(?:payment\/)?[a-zA-Z0-9_=-]+(?:\?[a-zA-Z0-9_=&%-]+)?$/,
+};
+export function documentUrl(kind: DocumentKind, value: string) {
+    if (!documents[kind].test(value))
+        throw new Error("Invalid billing document");
     return value;
 }

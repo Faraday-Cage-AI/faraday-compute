@@ -1,10 +1,12 @@
 # Monthly workspace budgets
 
-Open **Studio → Budgets**. Members can review current usage. A workspace admin
-can select **Set monthly budget** or **Edit budget**, enter a USD limit, review
-the effect on the balance and save. The balance updates automatically while
-the page is visible. Choose **Refresh** to check immediately. Admins can
-review the last ten revisions in **Budget history**.
+Open **Studio → Budgets** to review current usage. A workspace admin can
+select **Set monthly budget** or **Edit budget**, enter a USD limit, review
+the effect on the balance and save. With company sign-in, admins can open the
+same editor on [Billing](workspace-billing.md) even when online payments are off.
+
+The balance updates automatically while the page is visible. Choose **Refresh**
+to check immediately. Admins can review the last ten revisions in **Budget history**.
 
 A workspace starts without a monthly cap. Existing operator allowances, endpoint
 limits and application permissions continue to apply. Setting the cap to zero
