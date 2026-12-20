@@ -97,6 +97,7 @@ function bitsCommandWithoutInlineStyle(): Plugin {
 }
 
 export default defineConfig({
+    worker: { format: "es" },
     plugins: [
         announcerWithoutInlineStyle(),
         bitsCommandWithoutInlineStyle(),

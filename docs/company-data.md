@@ -216,6 +216,11 @@ also works. Studio uses the standard tasks when both the standard and UI version
 of a scenario are present. A single folder lets you inspect a task. Saving requires
 at least three independent task patterns.
 
+Studio scans the files in your browser and shows how many tasks it has read.
+Choose **Cancel import** to stop or **Choose another file** to replace the
+current selection with a ZIP or data file. To switch to a folder, cancel first.
+Opening a different workspace cancels the import. Nothing is saved during preview.
+
 Choose **Read orders** for the order count, units and earliest deadline, or
 **Audit a plan** for stock, purchases, builds and unmet demand. The latter includes
 proposed quantities as input. Open a task to review the exact prompt and expected JSON.
