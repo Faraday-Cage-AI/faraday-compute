@@ -50,6 +50,26 @@ source and evaluation, current permission and the retained merged export.
 Faraday verifies the merged files before starting compute. It never substitutes
 the catalog weights, trains on the test split or loads private optimizer files.
 
+## Estimate archive storage
+
+In **Models → Archive storage**, enter your rate in USD per GiB-month. Studio
+shows the monthly estimate for each recorded serving archive and groups the
+loaded results by project. Clear filters and load all pages to include all
+visible exports. A trial rate stays in the browser and never changes a budget.
+
+The API, CLI and MCP inventory use the original run's publication receipt.
+Serving sessions add no extra copies to this report. The optional `storage`
+field includes `project` and `archive_bytes`. Set
+`FARADAY_ARCHIVE_USD_PER_GIB_MONTH` on the operator to supply a default and
+include `usd_per_gib_month` and `estimated_monthly_usd` as decimal strings.
+The estimate equals the recorded byte count divided by 1,073,741,824 times
+the rate. Without a rate, only the size and project are reported.
+
+An inaccessible source or missing or inconsistent receipt leaves storage
+unknown. The report never polls S3 and cannot confirm current retention,
+removal or actual billing. Private optimizer state, other file copies, requests,
+transfers and GPU charges are outside this estimate.
+
 ## API and operator CLI
 
 Use operator access, not an application inference or trace-capture credential.

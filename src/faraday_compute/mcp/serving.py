@@ -62,6 +62,15 @@ def model_info(info):
             "serving_from weights_from files_verified_now",
         ),
         "access": fields(info["access"], "allowed state"),
+        **(
+            {
+                "storage": fields(
+                    info["storage"], "project archive_bytes usd_per_gib_month estimated_monthly_usd"
+                )
+            }
+            if info["access"].get("allowed") is True and info.get("storage")
+            else {}
+        ),
         "source": fields(info["source"], "id kind name evidence_kind"),
         "training": fields(info["training"], "steps training_loss learning_kind"),
         "evaluation": evaluation_fields(info.get("evaluation") or {}),
@@ -72,7 +81,7 @@ def model_info(info):
 async def list_models(op, args):
     """Find saved weights by run, name, dataset or digest. Combine exact filters across pages.
     Keep the same filters with before=next_cursor. A passed evaluation does not imply current
-    access or a live session. No GPU start.
+    access or a live session. Storage covers recorded serving archives only. No GPU start.
     """
     options = args.model_dump(exclude_none=True)
     if not args.query:

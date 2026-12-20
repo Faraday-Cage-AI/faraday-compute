@@ -1026,6 +1026,13 @@ and `approved: true`. The operator rechecks the sources. `environment_status`
 shows eligibility. `verify_environment` replays reference paths without making
 model requests. A successful replay verifies the task package, not model quality.
 
+## Inspect archive sizes
+
+`list_models` and `model_status` include [recorded archive sizes](model-inventory.md#estimate-archive-storage)
+in `storage` when the operator can verify a publication receipt and source access.
+Only report a monthly estimate if a rate is available. Keep missing records
+unknown, and follow `next_cursor` before aggregating a project's exports.
+
 ## Compare saved scores
 
 Use `list_models` to choose two accessible language model exports. Call

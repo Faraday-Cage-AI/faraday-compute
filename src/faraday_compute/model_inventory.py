@@ -14,7 +14,13 @@ from pydantic import TypeAdapter
 
 from .checkpoint_comparison import BaseCheck, Comparison, compare_base, compare_models
 from .learning_models import Contract, Digest, Name
-from .managed_serving import active_session, idle_deadline, idle_limit, warm_options
+from .managed_serving import (
+    active_session,
+    idle_deadline,
+    idle_limit,
+    serving_archive_receipt,
+    warm_options,
+)
 from .models import TrainingMethod
 from .source_data import encode, sha
 from .store import Conflict, now
@@ -145,6 +151,23 @@ class ModelInventory:
             return {**result, "state": "unavailable"}
         return {**result, "available": True, "state": "serving"}
 
+    def _storage(self, run, db, profile):
+        """One published archive per original run, independent of subsequent serving sessions."""
+        aws = profile.compute.aws
+        if not aws or "serving_from" in run:
+            return None
+        try:
+            archive = serving_archive_receipt(self.runs, db, run, aws, aws)
+            size = archive["bytes"]
+        except (KeyError, ValueError, TypeError):
+            # A missing or untrusted receipt is never a zero-byte archive.
+            return None
+        storage = {"project": profile.project, "archive_bytes": size}
+        if (rate := self.runs.settings.archive_usd_per_gib_month) is not None:
+            storage["usd_per_gib_month"] = rate
+            storage["estimated_monthly_usd"] = format(Decimal(rate) * size / 2**30, "f")
+        return storage
+
     def describe(self, run, db):
         artifact = run["result"].get("artifact")
         if not artifact or run.get("serving_from", {}).get("evaluation_only") == "base":
@@ -160,8 +183,10 @@ class ModelInventory:
             "state": "unavailable",
             "detail": "Source approval could not be checked.",
         }
+        storage = None
         try:
-            self.runs.artifact_access(run, db=db)
+            profile = self.runs.artifact_access(run, db=db)
+            storage = self._storage(run, db, profile)
             access = {
                 "allowed": True,
                 "state": "approved",
@@ -215,6 +240,7 @@ class ModelInventory:
             },
             "source": {key: run["source"][key] for key in ("id", "kind", "name", "evidence_kind")},
             "access": access,
+            **({"storage": storage} if storage else {}),
             "evaluation": evaluation,
             "original_startup_ms": run["result"].get("endpoint_startup_ms"),
             "serving": self.serving(db, active, access["allowed"]),

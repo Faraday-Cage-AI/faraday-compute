@@ -61,6 +61,13 @@ export interface TrainedModel {
     weights_from?: import("#lib/features/training/types.ts").StartingWeights;
     method?: string;
     kind?: "causal-lm" | "reward-model";
+    /** Size at publication. A missing receipt cannot be treated as zero bytes. */
+    storage?: {
+        project: string;
+        archive_bytes: number;
+        usd_per_gib_month?: string;
+        estimated_monthly_usd?: string;
+    };
     artifact_sha256?: string;
     model_sha256?: string;
     training?: {
