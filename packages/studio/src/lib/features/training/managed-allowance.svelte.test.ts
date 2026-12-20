@@ -3,7 +3,7 @@ import { render } from "vitest-browser-svelte";
 import { studioContext } from "#lib/state/context.ts";
 import { createHarness, connectHarness } from "#lib/test/studio-harness.ts";
 import ManagedAllowance from "./managed-allowance.svelte";
-import { sagemakerCatalog, writesOf } from "./testing/fixtures.ts";
+import { managedRun, sagemakerCatalog, writesOf } from "./testing/fixtures.ts";
 
 const run = "a".repeat(32);
 const catalog = sagemakerCatalog({
@@ -40,10 +40,10 @@ it("shows why the budget is held with zero active runs and opens the receipt", a
     await expect
         .element(view.getByText("$4.49", { exact: true }))
         .toBeVisible();
-    await view.getByRole("button", { name: "Open run " + run }).click();
+    await view.getByRole("button", { name: /View receipt for Run 1/ }).click();
     expect(h.studio.detail).toMatchObject({
         view: "managed-run",
-        params: { id: run },
+        params: { id: run, section: "charges" },
     });
     expect(writesOf(h.calls)).toHaveLength(0);
 });
@@ -59,7 +59,7 @@ it("keeps review inside the new run dialog with no nested run links", async () =
         .element(view.getByText("Held for finished training"))
         .toBeVisible();
     await expect
-        .element(view.getByRole("button", { name: "Open run " + run }))
+        .element(view.getByRole("button", { name: /View receipt/ }))
         .not.toBeInTheDocument();
 });
 
@@ -97,5 +97,73 @@ it("shows the complete GPU estimate separately from the balance and hides it on 
     await expect
         .element(view.getByText("$9.59 held for 1 finished run"))
         .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("distinguishes repeated names without leaking managed IDs through accessible labels", async () => {
+    const h = connectHarness(createHarness());
+    const ids = [run, "b".repeat(32), "c".repeat(32)];
+    const rows = ids.map((id, i) => {
+        const data = managedRun("stopped");
+        return {
+            ...data,
+            id,
+            request: {
+                ...data.request,
+                name: i === 2 ? "managed-" + id : "Dispatch review",
+            },
+            compute: [
+                {
+                    stage: "training",
+                    held_usd: "0",
+                    recorded_charge_usd: "0.05",
+                },
+                { stage: "serving", held_usd: "1.10" },
+            ],
+        };
+    });
+    h.studio.managed.items = [...rows].reverse();
+    const view = await render(ManagedAllowance, {
+        props: {
+            catalog: sagemakerCatalog({
+                ...catalog,
+                compute_holds: {
+                    active_usd: "0",
+                    finished: {
+                        run_count: 3,
+                        training_usd: "0",
+                        serving_usd: "3.30",
+                        total_usd: "3.30",
+                        items: ids.map((run_id) => ({
+                            run_id,
+                            held_usd: "1.10",
+                        })),
+                    },
+                },
+            }),
+            showRuns: true,
+            review: true,
+        },
+        context: studioContext(h.studio),
+    });
+    const list = view.getByRole("list", { name: "Outstanding receipts" });
+    await expect.element(list).toBeVisible();
+    await expect
+        .element(
+            list.getByRole("button", {
+                name: /Dispatch review.*Serving.*Run 1/,
+            }),
+        )
+        .toBeVisible();
+    await expect
+        .element(list.getByRole("button", { name: /Training run.*Serving/ }))
+        .toBeVisible();
+    await expect
+        .element(list.getByRole("button", { name: /[a-f0-9]{10}/i }))
+        .not.toBeInTheDocument();
+    await list
+        .getByRole("button", { name: /Dispatch review.*Serving.*Run 2/ })
+        .click();
+    expect(h.studio.detail?.params).toEqual({ id: ids[1], section: "charges" });
     expect(writesOf(h.calls)).toHaveLength(0);
 });

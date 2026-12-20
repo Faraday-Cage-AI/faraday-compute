@@ -6,9 +6,9 @@
 -->
 <script lang="ts">
     import { Button } from "#lib/components/ui/button/index.js";
-    import { short } from "#lib/format/index.ts";
+    import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
     import { useStudio } from "#lib/state/context.ts";
-    import { heldEstimate } from "./held-estimate.ts";
+    import { heldEstimate, heldReceipts } from "./held-estimate.ts";
     import { openManagedRun } from "./open.ts";
     import { managedAllowance, managedMoney } from "./managed.ts";
     import type { ManagedCatalog } from "./types.ts";
@@ -16,14 +16,20 @@
     interface Props {
         catalog: ManagedCatalog | null;
         showRuns?: boolean;
+        review?: boolean;
     }
 
-    let { catalog, showRuns = false }: Props = $props();
+    let { catalog, showRuns = false, review = false }: Props = $props();
     const studio = useStudio();
     const cost = $derived(catalog?.compute_allowance);
     const breakdown = $derived(catalog?.compute_holds);
     const holds = $derived(breakdown?.finished);
 
+    const receipts = $derived(
+        showRuns && holds
+            ? heldReceipts(holds.items, studio.managed.items)
+            : [],
+    );
     const estimate = $derived(heldEstimate(holds, studio.managed.items));
     const allowance = $derived(managedAllowance(catalog));
 </script>
@@ -50,8 +56,14 @@
         {/if}
     </dl>
     {#if cost && breakdown && holds && (holds.run_count || Number(breakdown.active_usd) > 0 || Number(cost.recorded_charges_usd) > 0)}
-        <details class="max-w-xl text-xs" aria-label="Compute budget">
-            <summary class="cursor-pointer py-1 font-medium text-foreground">
+        <details
+            open={review}
+            class="max-w-xl text-xs"
+            aria-label="Compute budget"
+        >
+            <summary
+                class="w-fit cursor-pointer rounded-sm py-1.5 font-medium text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            >
                 {#if holds.run_count}
                     {managedMoney(holds.total_usd)} held for {holds.run_count} finished
                     {holds.run_count === 1 ? "run" : "runs"}
@@ -107,25 +119,45 @@
                             ? `Showing ${holds.items.length} of ${holds.run_count} runs`
                             : "Runs with outstanding holds"}
                     </p>
-                    <ul class="divide-y">
-                        {#each holds.items as row (row.run_id)}
-                            <li class="flex items-center justify-between gap-2">
+                    <ul aria-label="Outstanding receipts" class="mt-1 divide-y">
+                        {#each receipts as row (row.run.id)}
+                            <li>
                                 <Button
-                                    size="sm"
-                                    variant="link"
+                                    variant="ghost"
                                     type="button"
-                                    class="px-0"
-                                    aria-label={`Open run ${row.run_id}`}
+                                    class="h-auto min-h-11 w-full justify-between gap-2 px-1 py-2 text-left whitespace-normal"
                                     onclick={() =>
-                                        openManagedRun(studio, {
-                                            id: row.run_id,
-                                        })}
+                                        openManagedRun(
+                                            studio,
+                                            row.run,
+                                            "charges",
+                                        )}
                                 >
-                                    {short(row.run_id)}
+                                    <span class="min-w-0 flex-1">
+                                        <span class="sr-only">
+                                            View receipt for
+                                        </span>
+                                        <span class="block truncate">
+                                            {row.name}
+                                        </span>
+                                        {#if row.detail}
+                                            <span
+                                                class="block text-xs font-normal text-muted-foreground"
+                                            >
+                                                {row.detail}
+                                            </span>
+                                        {/if}
+                                    </span>
+                                    <span class="shrink-0 tabular-nums">
+                                        {row.amount}<span class="sr-only">
+                                            held
+                                        </span>
+                                    </span>
+                                    <ChevronRightIcon
+                                        aria-hidden="true"
+                                        class="text-muted-foreground"
+                                    />
                                 </Button>
-                                <span class="tabular-nums">
-                                    {managedMoney(row.held_usd)}
-                                </span>
                             </li>
                         {/each}
                     </ul>

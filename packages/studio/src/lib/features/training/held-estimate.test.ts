@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { heldEstimate } from "./held-estimate.ts";
+import { heldEstimate, heldReceipts } from "./held-estimate.ts";
 import type { ManagedRun } from "./types.ts";
 
 const holds = {
@@ -130,4 +130,23 @@ it("rejects ambiguous stages and invalid amounts without breaking the budget", (
         };
         expect(heldEstimate(holds, runs)).toBeNull();
     }
+});
+
+it("shows only verified stages, keeping a link to each missing or stale receipt", () => {
+    const runs = receipts();
+    const stages = (items: ManagedRun[]) =>
+        heldReceipts(holds.items, items).map((row) => [row.run.id, row.stage]);
+    expect(stages(runs)).toEqual([
+        ["one", "Training and serving"],
+        ["two", "Serving"],
+    ]);
+    runs[0].compute![0].held_usd = "0.10";
+    expect(stages(runs.slice(0, 1))).toEqual([
+        ["one", ""],
+        ["two", ""],
+    ]);
+    expect(stages([...runs, runs[1]])).toEqual([
+        ["one", ""],
+        ["two", ""],
+    ]);
 });

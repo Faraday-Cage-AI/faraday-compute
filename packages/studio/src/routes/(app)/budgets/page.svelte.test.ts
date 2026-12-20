@@ -69,7 +69,7 @@ it("separates operator funds from the monthly budget and warns on a larger draft
         .toBeVisible();
     await expect
         .element(section.getByRole("link", { name: "Review in Training" }))
-        .toHaveAttribute("href", "/studio/training");
+        .toHaveAttribute("href", "/studio/training?review=holds");
     await expect
         .element(
             page.getByText(/evaluations and inference\.\s+Unsettled holds/),
