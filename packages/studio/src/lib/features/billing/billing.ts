@@ -17,6 +17,7 @@ interface Invoice extends RecordBase {
     amount_remaining: number;
 }
 interface Payment extends RecordBase {
+    declined?: boolean;
     amount_capturable: number;
     amount_received: number;
     amount_refunded: number;
@@ -64,7 +65,7 @@ export function paymentLabel(payment: Payment) {
             : "Partly refunded";
     switch (payment.status) {
         case "requires_payment_method":
-            return "Payment method needed";
+            return payment.declined ? "Card declined" : "Payment method needed";
         case "requires_capture":
             return "Authorized";
         case "requires_confirmation":

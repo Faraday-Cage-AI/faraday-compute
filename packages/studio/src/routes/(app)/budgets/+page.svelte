@@ -1,9 +1,6 @@
 <script lang="ts">
-    import { onMount } from "svelte";
-    import { replaceState } from "$app/navigation";
-    import { page } from "$app/state";
     import { resolve } from "$app/paths";
-    import { rememberWorkspace } from "#lib/storage.ts";
+    import { rememberLinkedWorkspace } from "#lib/session/workspace-link.ts";
     import RefreshIcon from "@lucide/svelte/icons/refresh-cw";
     import Panel from "#lib/components/studio/panel.svelte";
     import PageHeading from "#lib/components/studio/page-heading.svelte";
@@ -19,17 +16,7 @@
     import BudgetEmails from "#lib/features/budgets/budget-emails.svelte";
 
     const studio = useStudio();
-    // The page mounts only after the session and workspace have loaded.
-    // Consume the alert target once, so a later switch survives a reload.
-    onMount(() => {
-        if (!studio.session || !location.search) return;
-        const target = new URL(location.href);
-        if (target.searchParams.get("workspace") !== studio.workspaceId) return;
-        rememberWorkspace(studio.workspaceId);
-        target.searchParams.delete("workspace");
-        // eslint-disable-next-line svelte/no-navigation-without-resolve -- same page, remove the consumed workspace parameter.
-        replaceState(target, page.state);
-    });
+    rememberLinkedWorkspace(studio);
     const budget = workspaceBudget({ history: true });
     const record = $derived(budget.record);
     const admin = $derived(budget.admin);
@@ -96,7 +83,11 @@
 {/snippet}
 
 <div class="grid min-w-0 gap-5">
-    <PageHeading title="Budgets" {actions} />
+    <PageHeading
+        title="Budgets"
+        description={studio.workspace?.workspace_name}
+        {actions}
+    />
     {#if budget.error}
         <p role="alert">
             Couldn’t load the monthly budget. Refresh to try again.

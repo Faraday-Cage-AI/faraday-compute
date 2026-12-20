@@ -56,66 +56,84 @@ describe("Studio", () => {
         expect(studio.notice.visible).toBe(false);
     });
 
-    it("opens the linked budget only after the named workspace accepts the session", async () => {
-        const h = createHarness();
-        const space = "ws-0123012301230123";
-        const prefix = "/w/" + space;
-        vi.stubGlobal("location", { search: "?workspace=" + space });
-        h.studio.pageChanged("budgets");
-        h.route = async (path) => {
-            if (path === prefix + "/v1/session")
-                return response(200, { ...h.session, tenant: space });
-            if (path === prefix + "/v1/data/workspace")
-                return response(200, {
-                    tenant: space,
-                    errors: [],
-                    artifacts: [],
-                });
-            return h.normal(path.slice(prefix.length));
-        };
-        await h.studio.start();
-        expect(h.calls[0].path).toBe(prefix + "/v1/session");
-        expect(h.studio.workspace?.tenant).toBe(space);
-        expect(h.calls.some((call) => call.path.startsWith("/v1/"))).toBe(
-            false,
-        );
-    });
-
-    it("never reads Home or another budget after denied access to an alert", async () => {
-        const h = createHarness();
-        const space = "ws-0123012301230123";
-        vi.stubGlobal("location", { search: "?workspace=" + space });
-        h.studio.pageChanged("budgets");
-        h.route = async () => response(403, {});
-        await h.studio.start();
-        expect(h.calls.map(({ path }) => path)).toEqual([
-            "/w/" + space + "/v1/session",
-        ]);
-        expect(h.studio.workspace).toBeNull();
-        expect(h.studio.sessionIssue).toContain("cannot open");
-    });
-
-    it.each(["?workspace=../admin", "?workspace=home&workspace=home"])(
-        "rejects an invalid budget link %s before loading data",
-        async (search) => {
+    it.each(["budgets", "billing"] as const)(
+        "opens %s only after the named workspace accepts the session",
+        async (page) => {
             const h = createHarness();
-            vi.stubGlobal("location", { search });
-            h.studio.pageChanged("budgets");
+            const space = "ws-0123012301230123";
+            const prefix = "/w/" + space;
+            vi.stubGlobal("location", { search: "?workspace=" + space });
+            h.studio.pageChanged(page);
+            h.route = async (path) => {
+                if (path === prefix + "/v1/session")
+                    return response(200, { ...h.session, tenant: space });
+                if (path === prefix + "/v1/data/workspace")
+                    return response(200, {
+                        tenant: space,
+                        errors: [],
+                        artifacts: [],
+                    });
+                return h.normal(path.slice(prefix.length));
+            };
             await h.studio.start();
-            expect(h.calls).toHaveLength(0);
-            expect(h.studio.connectionIssue).toContain("Invalid budget link");
+            expect(h.calls[0].path).toBe(prefix + "/v1/session");
+            expect(h.studio.workspace?.tenant).toBe(space);
+            expect(h.calls.some((call) => call.path.startsWith("/v1/"))).toBe(
+                false,
+            );
         },
     );
 
-    it("respects an explicit Home alert over a previous named workspace", async () => {
-        const h = createHarness();
-        h.storage.set("faraday.studio.workspace", "ws-0123012301230123");
-        vi.stubGlobal("location", { search: "?workspace=home" });
-        h.studio.pageChanged("budgets");
-        await h.studio.start();
-        expect(h.calls[0].path).toBe("/v1/session");
-        expect(h.studio.workspace?.tenant).toBe("synthetic");
-    });
+    it.each(["budgets", "billing"] as const)(
+        "never reads Home after denied access to a %s link",
+        async (page) => {
+            const h = createHarness();
+            const space = "ws-0123012301230123";
+            vi.stubGlobal("location", { search: "?workspace=" + space });
+            h.studio.pageChanged(page);
+            h.route = async () => response(403, {});
+            await h.studio.start();
+            expect(h.calls.map(({ path }) => path)).toEqual([
+                "/w/" + space + "/v1/session",
+            ]);
+            expect(h.studio.workspace).toBeNull();
+            expect(h.studio.sessionIssue).toContain("cannot open");
+        },
+    );
+
+    it.each(["budgets", "billing"] as const)(
+        "rejects invalid %s links before loading data",
+        async (page) => {
+            for (const search of [
+                "?workspace=../admin",
+                "?workspace=home&workspace=home",
+            ]) {
+                const h = createHarness();
+                vi.stubGlobal("location", { search });
+                h.studio.pageChanged(page);
+                await h.studio.start();
+                expect(h.calls).toHaveLength(0);
+                expect(h.studio.connectionIssue).toContain(
+                    page === "billing"
+                        ? "Invalid billing link"
+                        : "Invalid budget link",
+                );
+            }
+        },
+    );
+
+    it.each(["budgets", "billing"] as const)(
+        "respects an explicit Home %s link over a previous named workspace",
+        async (page) => {
+            const h = createHarness();
+            h.storage.set("faraday.studio.workspace", "ws-0123012301230123");
+            vi.stubGlobal("location", { search: "?workspace=home" });
+            h.studio.pageChanged(page);
+            await h.studio.start();
+            expect(h.calls[0].path).toBe("/v1/session");
+            expect(h.studio.workspace?.tenant).toBe("synthetic");
+        },
+    );
 
     it("downloads files and announces each export", async () => {
         const h = createHarness();

@@ -25,7 +25,9 @@
         <div class={["min-w-0 flex-1", !filters && "basis-[12rem]"]}>
             <h1 class="studio-title">{title}</h1>
             {#if description}
-                <p class="mt-1.5 max-w-prose text-base text-muted-foreground">
+                <p
+                    class="mt-1.5 max-w-prose text-base [overflow-wrap:anywhere] text-muted-foreground"
+                >
                     {description}
                 </p>
             {/if}
