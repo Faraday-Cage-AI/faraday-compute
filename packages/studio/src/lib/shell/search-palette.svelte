@@ -38,6 +38,10 @@
     let launcher: McpLauncher;
     let input: HTMLInputElement | null = $state(null);
 
+    // The input stays mounted through the exit animation. Keep the results
+    // in place until then, but stop accepting work as soon as closing begins.
+    const visible = $derived(open || !!input);
+
     async function setQuery(value: string) {
         query = value;
         await tick();
@@ -54,7 +58,7 @@
     }
 
     const shortcuts = $derived(
-        open
+        visible
             ? matchingTasks(query).filter(
                   (task) =>
                       !studio.workspace?.private_mcp_directory ||
@@ -63,6 +67,7 @@
             : [],
     );
     function selectTask(goal: Goal) {
+        if (!open) return;
         const epoch = studio.epoch;
         pending = () => {
             if (epoch === studio.epoch && studio.connected) launcher.show(goal);
@@ -92,7 +97,7 @@
     }
     let history = $state(newHistory());
     const active = $derived(
-        open && studio.connected && history.epoch === studio.epoch,
+        visible && studio.connected && history.epoch === studio.epoch,
     );
     const work = $derived(
         active
@@ -133,6 +138,7 @@
     /** Opens the palette once Studio is connected; otherwise starts connecting. */
     export function show() {
         if (!studio.requireConnection()) return;
+        pending = null;
         query = "";
         expanded = { query: "", limit: searchLimit };
         history = newHistory();
@@ -161,8 +167,9 @@
     }
 
     async function loadOlder() {
-        if (!canSearchOlder || history.loading) return;
+        if (!open || !canSearchOlder || history.loading) return;
         const request = history;
+        const current = () => open && active && request === history;
         const known = new Set(
             work
                 .filter((item) => item.action === "model")
@@ -178,7 +185,7 @@
                     studio,
                     request.next ?? undefined,
                 );
-                if (!active || request !== history) return;
+                if (!current()) return;
                 // A matching run may lack source names available in inventory.
                 // workIndex merges both by ID.
                 request.models.push(...page.items);
@@ -191,14 +198,17 @@
                     break;
             }
         } catch {
-            request.failed = true;
+            if (current()) request.failed = true;
         } finally {
-            request.loading = false;
-            if (active && request === history) input?.focus();
+            if (current()) {
+                request.loading = false;
+                input?.focus();
+            }
         }
     }
 
     function select(item: SearchResult) {
+        if (!open) return;
         const epoch = studio.epoch;
         pending = () => {
             if (epoch !== studio.epoch || !studio.connected) return;
