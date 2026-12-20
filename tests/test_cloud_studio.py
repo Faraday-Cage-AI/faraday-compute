@@ -440,6 +440,11 @@ def test_measured_route_respects_cost_quality_and_expiry(cloud):
     training["options"][1]["best_correct"] = 91
     choice = select(training, {"aws", "modal"}, today=day)["choice"]
     assert choice["provider"] == "modal" and choice["passed_eval"]
+    for changes in (dict(unsafe=2), dict(unsafe=0.5), dict(p95_ms=501), dict(p95_ms=None)):
+        trial = dict(
+            training, options=[training["options"][0], dict(training["options"][1], **changes)]
+        )
+        assert select(trial, {"aws", "modal"}, today=day)["choice"]["provider"] == "aws"
     training["options"] = [dict(baseline, best_correct=79, seconds=290)]
     assert select(training, {"aws"}, today=day)["choice"] is None
     training["options"] = [dict(baseline, best_correct=79, seconds=170)]

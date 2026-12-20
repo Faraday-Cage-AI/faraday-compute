@@ -251,6 +251,13 @@ measured option with this workload ID, a 300–1,200 second runtime and a hold
 that covers the most expensive approved choice. The preview groups only
 independently eligible L4 and A10G options with identical constraints. One
 SageMaker request asks for one instance, preferring the cheapest measured run.
+The recipe accepts `ml.g6.xlarge` and `ml.g6.2xlarge` for L4 and
+`ml.g5.xlarge` and `ml.g5.4xlarge` for A10G. Measure each host separately,
+including model download and checkpoint upload. A smaller host can take
+longer even with the same GPU. A new host requires its own approved evidence.
+Set `max_unsafe` and `max_p95_ms` on the training study to exclude runs that
+exceed either limit. Both limits are mandatory for the three-provider fleet.
+
 A queued request is recoverable until its quote expires. A claimed request is
 never automatically submitted twice. When a response is lost, reconcile by
 `fc-batch-<job_id>`. Keep the hold until billing reconciliation.

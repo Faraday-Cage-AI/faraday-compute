@@ -544,6 +544,23 @@ def batch(env, monkeypatch):
     return env
 
 
+@pytest.mark.parametrize("sku", ["ml.g5.xlarge", "ml.g6.xlarge"])
+def test_lower_rate_host_needs_its_own_measurement_and_approval(batch, sku):
+    item = batch.work["options"][0]
+    item.update(sku=sku, hourly_usd=1.10)
+    # Changing the SKU or price invalidates the original ticket.
+    assert [r["sku"] for r in batch.preview()["capacity"]] == ["ml.g6.2xlarge"]
+    binding = batch.ticket["profiles"][item["id"]]
+    binding.update(evidence=batch.e.fingerprint(item))
+    q = batch.preview()
+    assert [r["sku"] for r in q["capacity"]] == [sku, "ml.g6.2xlarge"]
+    assert batch.submit(q)["job"]["state"] == "submitted"
+    (row,) = batch.rows
+    assert row["EnableNetworkIsolation"] and row["EnableManagedSpotTraining"] is False
+    assert row["ResourceConfig"]["InstancePreferences"][0]["InstanceType"] == sku
+    assert row["ResourceConfig"]["InstanceCount"] == 1
+
+
 def test_cloud_lora_signed_capacity_and_receipt(batch, monkeypatch):
     from deploy.aws.cloud import views
 
@@ -795,6 +812,34 @@ def test_fleet_quote_age_budget_and_quality(routed):
     assert not r.preview()["launch_enabled"]
     b["training_sha"] = "x"
     assert "error" in r.preview()
+
+
+def test_fleet_compares_total_rental_time_and_false_releases_on_smaller_hosts(routed):
+    study = routed.cfg["study"]
+    study.update(min_correct=90, max_unsafe=3, max_p95_ms=100)
+    large = study["options"][0]
+    large.update(seconds=198, overhead_s=0, hourly_usd=2.03, best_correct=92, unsafe=1)
+    small = dict(large, id="small", sku="ml.g5.xlarge", hourly_usd=1.408, seconds=187)
+    light = dict(
+        large,
+        id="light",
+        sku="ml.g6.xlarge",
+        hourly_usd=1.127,
+        seconds=179,
+        best_correct=93,
+        unsafe=3,
+    )
+    study["options"].extend([small, light])
+
+    def aws_route():
+        (row,) = [r for r in routed.fleet.rank(routed.cfg) if r["provider"] == "aws"]
+        return row["profile"]
+
+    assert aws_route() == "light"
+    study["max_unsafe"] = 1
+    assert aws_route() == "small"
+    small["overhead_s"] = 140
+    assert aws_route() == large["id"]
 
 
 def test_fleet_unavailable_then_confirmed_success_stops(routed, monkeypatch):

@@ -90,7 +90,7 @@ def measurement_issue(workload, option):
         or type(option["failures"]) is not int
     ):
         return "Invalid sample counts"
-    if not train and (
+    if (not train or "max_unsafe" in workload) and (
         type(option["unsafe"]) is not int or not 0 <= option["unsafe"] <= samples - correct
     ):
         return "Invalid error counts"
@@ -150,13 +150,19 @@ def reason(workload, option, connected, today, idle, *, public_fixture=False):
             workload["deadline_s"]
         ):
             return "Over training deadline"
-    else:
-        if number(option["correct"]) < number(workload["min_correct"]):
-            return "Below accuracy floor"
-        if number(option["unsafe"]) > number(workload["max_unsafe"]):
-            return "More false releases"
-        if not 0 < number(option["p95_ms"]) <= number(workload["max_p95_ms"]):
-            return "Outside latency limit"
+    elif number(option["correct"]) < number(workload["min_correct"]):
+        return "Below accuracy floor"
+    # Older training studies only declared a score floor and deadline.
+    # Never silently omit release or latency limits when a study sets them.
+    inference = workload["operation"] == "inference"
+    if (inference or "max_unsafe" in workload) and number(option["unsafe"]) > number(
+        workload["max_unsafe"]
+    ):
+        return "More false releases"
+    if (inference or "max_p95_ms" in workload) and not 0 < number(option["p95_ms"]) <= number(
+        workload["max_p95_ms"]
+    ):
+        return "Outside latency limit"
     return None
 
 
