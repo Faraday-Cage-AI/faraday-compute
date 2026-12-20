@@ -2,10 +2,12 @@
 
 import re
 from typing import Annotated, Literal
+from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
 from pydantic import Field, TypeAdapter
 
+from .. import request_holds
 from ..evaluator import prompt_order
 from ..inference_capacity import MAX_BATCH_SIZE
 from ..inference_monitor import Monitor
@@ -94,7 +96,9 @@ def _usage(record):
 
 
 async def list_budgets(op, args):
-    """Read shared inference budgets and the workspace monthly cap. No billing changes."""
+    """Read shared inference budgets and the workspace monthly cap.
+    Use list_request_holds to inspect outstanding requests. No billing changes.
+    """
     page = args.select([allowance(b) for b in await op.request("inference/budgets")])
     monthly = await op.request("workspace-budget")
     keys = "limit_usd available_usd held_usd recorded_usd over_limit_usd status"
@@ -131,6 +135,28 @@ async def list_budgets(op, args):
             }
         page["workspace"]["project_usage"] = projects
     return page
+
+
+async def list_request_holds(op, args):
+    """Inspect outstanding request holds by project and outcome, including earlier months.
+    Totals include all outcomes. Filter rows with status, page with next_after as after.
+    Check an individual request_id with inference_status. No charges, retries or model calls.
+    """
+    query = urlencode(args.model_dump(exclude_none=True))
+    page = request_holds.Page.model_validate(
+        await op.request(f"workspace-budget/request-holds?{query}")
+    )
+    if (
+        page.project != args.project
+        or page.status != args.status
+        or len(page.items) > args.limit
+        or (
+            page.next_after is not None
+            and (page.next_after <= args.after or len(page.items) != args.limit)
+        )
+    ):
+        raise Problem("Unexpected request holds. Refresh Budgets in Studio.")
+    return {**page.model_dump(mode="json"), "studio_path": op.budget_path}
 
 
 async def contract(op, args, ids, sent=0):

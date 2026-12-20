@@ -670,3 +670,90 @@ it("ignores an email response from the previous workspace", async () => {
         .not.toBeInTheDocument();
     expect(h.studio.polls.has("budget.email")).toBe(false);
 });
+
+const requests: Summary = {
+    ...empty,
+    held_usd: "0.100001",
+    usage: { inference: { held_usd: "0.100001", recorded_usd: "0" } },
+};
+const receipt = {
+    request_id: "f72d3da5-eaa5-4981-891b-183fde1bb3c9",
+    project: "orders",
+    endpoint: "warehouse",
+    budget: "weekly",
+    started_at: "2026-11-30T10:00:00Z",
+    review_required: false,
+    status: "completed",
+    held_usd: "0.100001",
+};
+function report(held_usd = "0.100001") {
+    const zero = { count: 0, held_usd: "0.000000" };
+    const total = { count: 1, held_usd };
+    return {
+        total,
+        project: null,
+        status: null,
+        next_after: null,
+        items: [{ ...receipt, held_usd }],
+        by_status: {
+            pending: zero,
+            failed: zero,
+            unknown: zero,
+            completed: total,
+        },
+    };
+}
+
+it("withholds mismatched request balances until both reads agree", async () => {
+    const h = show("admin", requests);
+    const open = button("Review request holds");
+    await expect.element(open).toBeVisible();
+    const request = button("warehouse · f72d3da5-e · Open request");
+    const path = "/v1/workspace-budget/request-holds";
+    let current = report("0.100000");
+    h.route = async (p) =>
+        response(200, p.startsWith(path) ? current : requests);
+    await open.click();
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("Request holds changed");
+    await expect.element(request).not.toBeInTheDocument();
+    current = report();
+    await button("Refresh balances").click();
+    await expect.element(request).toBeVisible();
+    await request.click();
+    expect(h.studio.detail?.params?.id).toBe(receipt.request_id);
+    expect(
+        h.calls.every((c) => !c.options.method || c.options.method === "GET"),
+    ).toBe(true);
+});
+
+it("ignores late receipts after losing admin rights, even with a request in flight", async () => {
+    const h = show("admin", requests);
+    const open = button("Review request holds");
+    await expect.element(open).toBeVisible();
+    const pending = deferred<Response>();
+    h.route = () => pending.wait();
+    await open.click();
+    await until(() => pending.requested);
+    const prior = h.studio.workspace;
+    if (!prior) throw new Error("Workspace missing");
+    h.route = async () => response(200, requests);
+    h.studio.workspace = { ...prior, workspace_role: "operator" };
+    await tick();
+    pending.resolve(response(200, report()));
+    await expect.element(open).not.toBeInTheDocument();
+    await expect.element(page.getByText(/warehouse/)).not.toBeInTheDocument();
+});
+
+it("does not show receipts when the report omits an outcome", async () => {
+    const h = show("admin", requests);
+    const open = button("Review request holds");
+    await expect.element(open).toBeVisible();
+    h.route = async () => response(200, { ...report(), by_status: {} });
+    await open.click();
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("Couldn’t verify request holds");
+    await expect.element(page.getByText(/warehouse/)).not.toBeInTheDocument();
+});

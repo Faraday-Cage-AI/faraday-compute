@@ -8,7 +8,7 @@ from uuid import UUID
 import typer
 import yaml
 
-from . import workspace_budget
+from . import request_holds, workspace_budget
 from .checkpoint_comparison import compare_base, compare_models
 from .cli_support import handled, output
 from .config import Settings
@@ -39,6 +39,22 @@ def monthly_budget(
     else:
         change = workspace_budget.Change.model_validate_json(set_from.read_bytes())
         output(workspace_budget.save(store, change, "local-operator"))
+
+
+@managed.command("request-holds")
+@handled
+def held_requests(
+    project: Annotated[str | None, typer.Option(help="Only this project.")] = None,
+    status: Annotated[
+        str | None, typer.Option(help="pending, completed, failed or unknown.")
+    ] = None,
+    after: Annotated[int, typer.Option(min=0, max=2**53 - 1)] = 0,
+    limit: Annotated[int, typer.Option(min=1, max=50)] = 20,
+):
+    """Inspect outstanding inference and evaluation request holds without changing the ledger."""
+    filters = request_holds.Query(project=project, status=status, after=after, limit=limit)
+    store = Store(Settings.from_env().data_dir, read_only=True)
+    output(request_holds.read(store, filters).model_dump(mode="json"))
 
 
 def configuration(profile: Path, setup: Path):

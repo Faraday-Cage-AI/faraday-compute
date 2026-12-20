@@ -554,6 +554,12 @@ uncapped projects. Its `items` and `next_offset` use the same `limit` and
 more projects even when there are no more inference budgets. Finished compute
 holds are still reserved. Only an operator can settle them with billing evidence.
 
+Call `list_request_holds` for a read-only [request breakdown](workspace-budgets.md#find-the-requests-holding-funds).
+For example, pass `project="orders"`, `status="failed"` and `limit=10`.
+The outcome filter narrows the rows while totals still include every outcome.
+Pass `next_after` as `after` to continue. Check one returned `request_id` with
+`inference_status`. No request text or provider credentials are returned.
+
 The [example client](../examples/mcp_inventory.py) starts a real stdio server and
 uses the same environment variables as the configuration above. It checks 200
 synthetic stock decisions, including equality and one-unit differences. The default
