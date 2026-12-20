@@ -95,7 +95,7 @@ def _entries(db, start):
             """
             SELECT json_extract(p.body, '$.project') AS project,
                    CASE WHEN h.stage='serving' AND
-                       json_extract(r.body, '$.serving_from.evaluation_only')
+                       json_extract(r.body, '$.serving_from.evaluation_only') IS NOT NULL
                        THEN 'evaluation' ELSE h.stage END AS kind,
                    h.held_micro, h.charge_micro
             FROM managed_compute_holds h
