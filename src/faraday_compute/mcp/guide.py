@@ -164,13 +164,26 @@ async def local_trial(op, goal, dataset):
     )
 
 
+async def private_dataset(op, goal, dataset):
+    if cloud_only():
+        return (
+            "Check the saved dataset",
+            CLOUD_REQUIRED,
+            "data",
+            [("check_dataset", {"dataset_id": dataset})],
+        )
+    return await local_trial(op, goal, dataset)
+
+
 async def private_plan(op, goal, dataset):
     if goal == "sample":
         return sample()
-    if cloud_only():
+    # Placement is a training constraint. Empty private workspaces can still
+    # generate examples and check a saved split without requesting a worker.
+    if cloud_only() and goal != "auto" and not (goal == "train" and dataset):
         return "Connect AWS training", CLOUD_REQUIRED, "training", [("workspace", {})]
     if dataset:
-        return await local_trial(op, goal, dataset)
+        return await private_dataset(op, goal, dataset)
     page = await data.workspace(op, Page(limit=50))
     datasets = [row["id"] for row in page["items"] if row.get("kind") == "datasets"]
     if (
@@ -187,7 +200,7 @@ async def private_plan(op, goal, dataset):
         )
     if not datasets:
         return sample()
-    return await local_trial(op, goal, datasets[0])
+    return await private_dataset(op, goal, datasets[0])
 
 
 async def prepare(op, goal):
