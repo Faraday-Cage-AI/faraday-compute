@@ -39,18 +39,29 @@ SPEECH = {
     ".webm": "matroska",
 }
 FFMPEG = ("ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "pipe")
+# Only these exit codes from our own child carry setup advice. Never forward decoder stderr.
+SPEECH_ERRORS = {
+    71: "Install Faraday's mcp and speech extras in the MCP server environment, then restart.",
+    72: "Check the offline tiny.en model and tokenizer in the MCP host user's default cache.",
+}
 # Run ASR in a killable, offline child. Whisper can otherwise fetch a missing tokenizer.
 TRANSCRIBE = """
 import sys
 from pathlib import Path
-import numpy as np
-from faster_whisper import WhisperModel
-from faster_whisper.utils import download_model
-path = download_model("tiny.en", local_files_only=True)
-if not (Path(path) / "tokenizer.json").is_file():
-    raise ValueError
-model = WhisperModel(path, device="cpu", compute_type="int8",
-                     cpu_threads=2, local_files_only=True)
+try:
+    import numpy as np
+    from faster_whisper import WhisperModel
+    from faster_whisper.utils import download_model
+except (ImportError, OSError):
+    sys.exit(71)
+try:
+    path = download_model("tiny.en", local_files_only=True)
+    if not (Path(path) / "tokenizer.json").is_file():
+        sys.exit(72)
+    model = WhisperModel(path, device="cpu", compute_type="int8",
+                         cpu_threads=2, local_files_only=True)
+except (OSError, RuntimeError, ValueError):
+    sys.exit(72)
 audio = np.frombuffer(sys.stdin.buffer.read(), dtype=np.float32).copy()
 parts, _ = model.transcribe(audio, language="en", beam_size=5)
 for part in parts:
@@ -103,7 +114,7 @@ def _read(folder, name, limit):
         return raw
 
 
-async def _run(command, raw, limit=16_000):
+async def _run(command, raw, limit=16_000, *, setup_errors=None):
     env = {k: os.environ[k] for k in ("HOME", "PATH") if k in os.environ}
     proc = await asyncio.create_subprocess_exec(
         *command,
@@ -120,7 +131,10 @@ async def _run(command, raw, limit=16_000):
             try:
                 await proc.stdout.readexactly(limit + 1)
             except asyncio.IncompleteReadError as result:
-                if await proc.wait() == 0 and result.partial:
+                code = await proc.wait()
+                if setup_errors and code in setup_errors:
+                    raise Problem(setup_errors[code]) from None
+                if code == 0 and result.partial:
                     return result.partial
             raise ValueError
     finally:
@@ -206,7 +220,7 @@ async def _extract(ext, raw):
             raw,
             360 * 16000 * 4,
         )
-        text = await _run((sys.executable, "-I", "-c", TRANSCRIBE), pcm)
+        text = await _run((sys.executable, "-I", "-c", TRANSCRIBE), pcm, setup_errors=SPEECH_ERRORS)
         return "speech", text.decode()
     raise ValueError
 
