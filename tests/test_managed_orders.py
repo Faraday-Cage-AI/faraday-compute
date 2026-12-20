@@ -6,7 +6,7 @@ from test_managed_sagemaker import evaluating
 from test_reviewed_uploads import upload
 
 from faraday_compute.local_lora.orders import HEADER
-from faraday_compute.managed_models import ManagedProfile, ManagedRunCreate
+from faraday_compute.managed_models import ManagedRunCreate
 from faraday_compute.managed_orders import ShipmentCheck, shipment_check
 from faraday_compute.managed_serving import SavedServing
 from faraday_compute.mcp.training import status
@@ -43,7 +43,9 @@ def orders(settings, fixture, threshold=0.90, *, bad=False, size=60):
     runs, backend, cloud, request = fixture
     profile = runs.profile.model_dump(mode="json")
     assert "raw_order_min_score" not in profile
-    runs.profile = ManagedProfile.model_validate({**profile, "raw_order_min_score": threshold})
+    # Preserve the shared compute configuration held by the backend and the file stager.
+    runs.profile = runs.profile.model_copy(update={"raw_order_min_score": threshold})
+    assert runs.profile.compute.aws is backend.aws is runs.files.profile.compute.aws
     body = upload()
     body["evidence_kind"] = "synthetic"
     body["project"] = runs.profile.project
