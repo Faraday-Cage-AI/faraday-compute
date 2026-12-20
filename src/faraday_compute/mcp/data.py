@@ -16,10 +16,11 @@ from ..reviewed_uploads import (
     partition,
     structured,
 )
-from ..source_data import encode, sha
-from ..synthetic_examples import synthetic_examples
+from ..source_data import SourceStore, encode, sha
+from ..synthetic_examples import SyntheticExamples, synthetic_examples
 from .intake import project
 from .operator import Page, Problem, fields
+from .wording import add_wording_test
 
 SUMMARY = "id kind name project counts group_counts evidence_kind metric dataset_id"
 
@@ -75,7 +76,7 @@ def page(op, args):
         **fields(
             preview,
             "recipe version evidence_kind edge_cases labels metric model_requests "
-            "excluded_records mapping",
+            "excluded_records mapping wording_test",
         ),
         "preview_id": str(args.preview_id),
         "count": len(rows),
@@ -116,16 +117,20 @@ async def preview_synthetic(op, args):
     Use input_format json for bare two-field compare or difference inputs on a dedicated model.
     For order_release, supply task, seed and count. Every 48 orders cover QA A–Z. Only A/B
     with Stock minus Reserved covering Order can ship. Review the split before training.
+    On a comparison worksheet, wording_test adds fresh test-only questions in blocks of 24.
+    Use style fields, or stock_request for Stock, Demand, yes and no. Quote full_test_split.
     """
-    body = args.model_dump()
+    body = args.model_dump(exclude={"wording_test"})
     if args.input_format == "worksheet":
         body.pop("input_format")  # Default, also supported by earlier operators.
     preview = await op.request("data/synthetic-examples", body)
-    if encode(preview) != encode(synthetic_examples(args)):
+    if encode(preview) != encode(synthetic_examples(SyntheticExamples.model_validate(body))):
         raise Problem("The practice cases did not match the approved recipe.")
     rows = TypeAdapter(list[Example]).validate_python(preview["rows"])
     if len(rows) != args.count or preview["evidence_kind"] != "synthetic":
         raise Problem("Unexpected generator response.")
+    if args.wording_test:
+        add_wording_test(args, rows, preview)
     identifier = op.remember("data", {**preview, "rows": rows})
     return page(op, Review(preview_id=identifier))
 
@@ -167,7 +172,12 @@ async def save_data(op, args):
     )
     try:
         check_examples(body)
-        partition(body)
+        split = partition(body)
+        if preview.get("wording_test") and any(
+            SourceStore._split(row.group, split) != "test"
+            for row in body.rows[-preview["wording_test"]["count"] :]
+        ):
+            raise Problem("The wording test changed. Review a new preview.")
     except (ValueError, RecursionError):
         raise Problem("Check permissions, examples and group split before saving.") from None
     payload = body.model_dump(exclude_none=True)
