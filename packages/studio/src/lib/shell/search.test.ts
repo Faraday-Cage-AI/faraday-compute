@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { pages } from "#lib/navigation.ts";
-import {
-    searchGroups,
-    searchLimit,
-    searchWorkspace,
-    type SearchSource,
-} from "./search.ts";
+import { searchGroups, searchWorkspace, type SearchSource } from "./search.ts";
 
 const empty: SearchSource = {
     plans: [],
@@ -46,7 +41,7 @@ describe("searchWorkspace", () => {
                 type: "sft plan",
             },
         ]);
-        expect(results).toHaveLength(searchLimit);
+        expect(results).toHaveLength(pages.length + 1);
     });
 
     it("labels each record type", () => {

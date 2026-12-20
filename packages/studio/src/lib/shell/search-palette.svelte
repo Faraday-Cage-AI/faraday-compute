@@ -25,6 +25,7 @@
     import * as Dialog from "#lib/components/ui/dialog/index.js";
     import { useStudio } from "#lib/state/context.ts";
     import {
+        initialSearchLimit,
         searchGroups,
         searchLimit,
         searchWorkspace,
@@ -110,7 +111,11 @@
     // Reset the visible window as soon as the query changes.
     let expanded = $state({ query: "", limit: searchLimit });
     const limit = $derived(
-        expanded.query === query ? expanded.limit : searchLimit,
+        !query.trim()
+            ? initialSearchLimit
+            : expanded.query === query
+              ? expanded.limit
+              : searchLimit,
     );
     const matches = $derived(
         active ? searchWorkspace(studio, query, work, limit + 1) : [],

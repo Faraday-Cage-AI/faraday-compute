@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { pages } from "#lib/navigation.ts";
 import {
     preview,
     snapshotManifest,
@@ -110,7 +111,7 @@ it("asks for a connection before searching", async () => {
     await expect.element(palette()).not.toBeInTheDocument();
 });
 
-it("groups pages and loaded records, at most 12, and reports no matches", async () => {
+it("shows all pages and the first record before filtering, and reports no matches", async () => {
     const { screen } = await connected();
     const search = screen.getByRole("button", { name: /Search/ });
     await expect
@@ -125,7 +126,9 @@ it("groups pages and loaded records, at most 12, and reports no matches", async 
     await expect
         .element(input)
         .toHaveAttribute("placeholder", "Search names and IDs…");
-    await expect.element(palette().getByRole("option")).toHaveLength(12);
+    await expect
+        .element(palette().getByRole("option"))
+        .toHaveLength(pages.length + 1);
     await expect
         .element(palette().getByText("Pages", { exact: true }))
         .toBeVisible();
@@ -133,6 +136,12 @@ it("groups pages and loaded records, at most 12, and reports no matches", async 
         .element(palette().getByText("Plans", { exact: true }))
         .toBeVisible();
 
+    await expect
+        .element(palette().getByRole("option", { name: /Budgets/ }))
+        .toBeInTheDocument();
+    await expect
+        .element(palette().getByRole("option", { name: /Ticket triage/ }))
+        .toBeInTheDocument();
     await userEvent.fill(input, "-1");
     const options = palette().getByRole("option");
     await expect.element(options).toHaveLength(4);
@@ -281,7 +290,9 @@ it("opens with Cmd+K or Ctrl+K and starts from an empty query", async () => {
     pressShortcut({ ctrlKey: true, key: "K" });
     await expect.element(palette()).toBeVisible();
     await expect.element(palette().getByRole("combobox")).toHaveValue("");
-    await expect.element(palette().getByRole("option")).toHaveLength(12);
+    await expect
+        .element(palette().getByRole("option"))
+        .toHaveLength(pages.length + 1);
 });
 
 it("ignores the shortcut while another dialog is open", async () => {
