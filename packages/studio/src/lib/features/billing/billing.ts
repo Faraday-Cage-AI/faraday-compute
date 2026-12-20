@@ -39,13 +39,19 @@ const zeroDecimals = new Set(
     "bif clp djf gnf jpy kmf krw mga pyg rwf vnd vuv xaf xof xpf".split(" "),
 );
 export function amount(value: number, currency: string) {
-    const digits = zeroDecimals.has(currency) ? 0 : 2;
-    return new Intl.NumberFormat("en-US", {
+    const code = currency.toLowerCase();
+    const formatter = new Intl.NumberFormat("en-US", {
         style: "currency",
-        currency,
-        minimumFractionDigits: digits,
-        maximumFractionDigits: digits,
-    }).format(value / 10 ** digits);
+        currency: code,
+        ...(zeroDecimals.has(code)
+            ? { minimumFractionDigits: 0, maximumFractionDigits: 0 }
+            : {}),
+    });
+    const digits =
+        code === "isk" || code === "ugx"
+            ? 2
+            : (formatter.resolvedOptions().maximumFractionDigits ?? 2);
+    return formatter.format(value / 10 ** digits);
 }
 
 export function paymentLabel(payment: Payment) {

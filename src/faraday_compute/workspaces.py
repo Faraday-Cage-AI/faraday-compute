@@ -97,6 +97,22 @@ class WorkspaceDirectory:
                     (self.realm, HOME, email, secrets.token_hex(16)),
                 )
 
+            # A change to the configured home admins can remove access without
+            # going through change(). Never revive a contact on a later restart.
+            contact = db.execute(
+                "SELECT m.id,m.email FROM billing_contacts c "
+                "LEFT JOIN workspace_members m ON m.id=c.member AND m.realm=c.realm "
+                "AND m.space=c.space WHERE c.realm=? AND c.space=? AND c.member IS NOT NULL",
+                (self.realm, HOME),
+            ).fetchone()
+            if contact and (not contact["id"] or self._role(db, HOME, contact["email"]) != "admin"):
+                db.execute(
+                    "UPDATE billing_contacts SET member=NULL,revision=revision+1 "
+                    "WHERE realm=? AND space=?",
+                    (self.realm, HOME),
+                )
+                self._audit(db, HOME, "configuration", "billing_contact_cleared")
+
     @staticmethod
     def _audit(db, space, actor, action, email=None, role=None):
         db.execute(

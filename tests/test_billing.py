@@ -1,6 +1,7 @@
 """Exercise the real Stripe SDK with an in-memory HTTP transport and signed Studio sessions."""
 
 import json
+from dataclasses import replace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -310,3 +311,26 @@ def test_contact_is_local_versioned_and_loses_eligibility_with_admin_access(acce
         cleared = api.post(path, headers=headers, json={"member": None, "expected_revision": 1})
         assert cleared.json()["member"] is None
     assert not processor.calls
+
+
+def test_removed_seed_admin_does_not_regain_contact_on_reconfiguration(access):
+    primary = access[0]
+    both = replace(primary, access_emails=(*primary.access_emails, "billing@example.org"))
+    headers = login(access)
+    path = BILLING + "/contact"
+    with TestClient(create_app(both)) as api:
+        members = api.get(path, headers=headers).json()["admins"]
+        member = next(k for k, email in members.items() if email == "billing@example.org")
+        assert (
+            api.post(path, headers=headers, json={"member": member, "expected_revision": 0}).json()[
+                "revision"
+            ]
+            == 1
+        )
+    with TestClient(create_app(primary)) as api:
+        result = api.get(path, headers=headers).json()
+        assert result["revision"] == 2 and result["member"] is None
+    with TestClient(create_app(both)) as api:
+        result = api.get(path, headers=headers).json()
+        assert member in result["admins"]
+        assert result["revision"] == 2 and result["member"] is None
