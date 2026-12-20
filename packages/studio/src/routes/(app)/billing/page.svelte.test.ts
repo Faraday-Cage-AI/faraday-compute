@@ -1,4 +1,4 @@
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { tick } from "svelte";
 import { render } from "vitest-browser-svelte";
@@ -39,8 +39,8 @@ function show(
     }
     h.route = async (path) =>
         response(200, path.endsWith("/contact") ? contact : summary);
-    render(Page, { context: studioContext(h.studio) });
-    return h;
+    const screen = render(Page, { context: studioContext(h.studio) });
+    return Object.assign(h, { screen });
 }
 
 it("saves the selected admin while payments are off, with no portal request", async () => {
@@ -267,4 +267,39 @@ it("clears a prior account summary if the billing check fails", async () => {
     await expect
         .element(button("Replace payment method"))
         .not.toBeInTheDocument();
+});
+
+it("checks every 20 seconds only while the billing page is visible and mounted", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    try {
+        const h = show("admin", watching);
+        // Vitest's locator retries advance the fake clock. Let the initial
+        // fetch settle without consuming any of the first polling period.
+        await until(() =>
+            document.body.innerText.includes("Replace payment method"),
+        );
+        h.route = async () => response(200, { revision: 0 });
+        const checks = () =>
+            h.calls.filter((c) => c.path === "/v1/billing/revision").length;
+        await vi.advanceTimersByTimeAsync(19999);
+        expect(checks()).toBe(0);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(checks()).toBe(1);
+        hidden.mockReturnValue(true);
+        document.dispatchEvent(new Event("visibilitychange"));
+        await vi.advanceTimersByTimeAsync(60000);
+        expect(checks()).toBe(1);
+        hidden.mockReturnValue(false);
+        await vi.advanceTimersByTimeAsync(20000);
+        expect(checks()).toBe(2);
+        const screen = await h.screen;
+        await screen.unmount();
+        document.dispatchEvent(new Event("visibilitychange"));
+        await vi.advanceTimersByTimeAsync(40000);
+        expect(checks()).toBe(2);
+    } finally {
+        hidden.mockRestore();
+        vi.useRealTimers();
+    }
 });
