@@ -239,6 +239,15 @@ intent commits. An interrupted evaluation fails closed rather than replaying its
 requests. Unknown creation retains its independent cleanup guard through the
 original deadline and cleanup window. Source withdrawal blocks new work.
 
+If SageMaker returns HTTP 400 with `ResourceLimitExceeded` while creating a
+training job or endpoint, Studio shows **Waiting for AWS quota**. MCP reports
+`provider_status` as `quota_wait`. The worker keeps the same job name, GPU
+selection, budget hold and shutdown deadline. It waits 15 seconds, then 30,
+then 60 and then 90 between attempts. Eight quota refusals end the run.
+You can stop while it waits. If a retry loses its reply, the worker checks for
+the job and keeps the original shutdown guard until the outcome is known.
+Compute holds still require billing reconciliation.
+
 ## Restart and stop
 
 After an operator restart, new inference waits until the controller confirms

@@ -679,6 +679,17 @@ describe("managed run catalog and sessions", () => {
         };
         expect(managedStatusLabel(pending)).toBe("Waiting for GPU");
         expect(managedRunMessage(pending)).toBe("Waiting for GPU capacity.");
+        for (const phase of ["training", "candidate"]) {
+            const queued = {
+                ...record(phase),
+                progress: { provider_status: "quota_wait" },
+            };
+            expect(managedStatusLabel(queued)).toBe("Waiting for AWS quota");
+            expect(managedRunMessage(queued)).toContain("same budget hold");
+            expect(
+                managedStatusLabel({ ...queued, stop_requested: true }),
+            ).toBe("Stopping");
+        }
         expect(
             managedStatusLabel({
                 ...pending,

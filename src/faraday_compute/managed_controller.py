@@ -24,8 +24,8 @@ from .managed_serving import (
     idle_limit,
     require_base_worker,
 )
-from .managed_store import TERMINAL
-from .managed_wait import PlacementMismatch, ProviderWait, ShutdownGuardLost
+from .managed_store import MAX_CREATE_REJECTIONS, TERMINAL
+from .managed_wait import PlacementMismatch, ProviderWait, QuotaWait, ShutdownGuardLost
 from .managed_workflow import harness
 from .source_data import encode, sha
 from .store import Conflict
@@ -548,9 +548,7 @@ class ManagedController:
                 )
             except (ProviderWait, ScheduledStartBlocked) as exc:
                 if allow_create and (isinstance(exc, ScheduledStartBlocked) or exc.retry_create):
-                    with self.store.connection() as db:
-                        db.execute("BEGIN IMMEDIATE")
-                        self.journal.rejected(db, run["id"], name)
+                    self._record_rejection(run["id"], name, isinstance(exc, QuotaWait))
                 raise
             with self.store.connection() as db:
                 db.execute("BEGIN IMMEDIATE")
@@ -560,6 +558,31 @@ class ManagedController:
         if final_receipt is None:
             raise Conflict("Managed execution contract has no worker")
         return final_receipt
+
+    def _record_rejection(self, identifier, name, quota):
+        # Commit the decision and its visible state together. Even after a restart,
+        # a dispatcher may only retry within the original deadline and budget.
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            attempts = self.journal.rejected(db, identifier, name, quota=quota)
+            if not quota:
+                return
+            current = self.journal.get(identifier, db)
+            if current["stop_requested"]:
+                return
+            if attempts >= MAX_CREATE_REJECTIONS:
+                self.journal.save(
+                    db,
+                    current,
+                    phase="stopping",
+                    result={
+                        "provider_status": "quota_exceeded",
+                        "reason": "AWS GPU quota remained full. Try again later.",
+                        "final_phase": "failed",
+                    },
+                )
+            elif current["result"].get("provider_status") != "quota_wait":
+                self.journal.save(db, current, result={"provider_status": "quota_wait"})
 
     def job_operation(self, run, role):
         kind = "Process" if isinstance(self.backend, LocalQualification) else "Job"
@@ -587,6 +610,15 @@ class ManagedController:
                         if isinstance(self.backend, LocalQualification)
                         else self.backend.discover(contract, run["id"], role)
                     )
+                    # AWS refused this create, no later intent committed, and
+                    # discovery just confirmed absence. A lost reply stays guarded.
+                    if (
+                        operation["state"] == "rejected"
+                        and operation.get("quota")
+                        and receipt
+                        and receipt.get("uncertain")
+                    ):
+                        continue
                 if receipt and not self.backend.remove(run["id"], role, receipt):
                     return False
         return True

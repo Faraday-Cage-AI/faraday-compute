@@ -12,6 +12,7 @@ from .inference_budget import dollars, micro
 from .source_data import encode, sha
 from .store import Conflict, now
 
+MAX_CREATE_REJECTIONS = 8
 TERMINAL = {"stopped", "failed", "evaluation_failed", "artifact_ready"}
 TRANSITIONS = {
     "queued": {"staging", "stopping", "failed"},
@@ -493,17 +494,18 @@ class ManagedStore:
         self.event(db, current["id"], "operation_intent", "managed-controller", operation)
         return operation
 
-    def rejected(self, db, identifier, name):
+    def rejected(self, db, identifier, name, *, quota=False):
         """Only an explicit pre-acceptance rejection may permit another create."""
         operation = self.operation(db, identifier, name)
         if not operation or operation["receipt"] is not None:
             raise Conflict("Cannot retry an observed operation")
         attempts = operation.get("rejections", 0) + 1
-        if attempts > 8:
+        if attempts > MAX_CREATE_REJECTIONS:
             raise Conflict("AWS repeatedly rejected the operation; inspect provider readiness")
         operation.pop("digest")
+        delay = min(90, 15 * 2 ** (attempts - 1)) if quota else min(30, attempts * 5)
         operation.update(
-            state="rejected", rejections=attempts, retry_at=time.time() + min(30, attempts * 5)
+            state="rejected", rejections=attempts, retry_at=time.time() + delay, quota=quota
         )
         operation["digest"] = sha(encode(operation))
         db.execute(
@@ -511,6 +513,7 @@ class ManagedStore:
             (json.dumps(operation), identifier, name),
         )
         self.event(db, identifier, "operation_rejected", "managed-controller", operation)
+        return attempts
 
     def receipt(self, db, identifier, name, receipt):
         operation = self.operation(db, identifier, name)
