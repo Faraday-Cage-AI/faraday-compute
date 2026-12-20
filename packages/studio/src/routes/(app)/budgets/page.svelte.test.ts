@@ -3,6 +3,7 @@ import { page } from "vitest/browser";
 import { tick } from "svelte";
 import { render } from "vitest-browser-svelte";
 import {
+    companySession,
     connectHarness,
     createHarness,
     deferred,
@@ -146,6 +147,29 @@ it("starts an exact project limit from uncapped activity and previews the tighte
     await expect
         .element(box.getByText(/\$3.25 committed · \$1.75 available/))
         .toBeVisible();
+    await expect
+        .element(box.getByText("80% warning at $8.00 · $0.75 to go"))
+        .toBeVisible();
+    await expect
+        .element(box.getByText("80% warning at $4.00 · $0.75 to go"))
+        .toBeVisible();
+    // Keep the result and the action visible when editing the first field on a phone.
+    box.element().scrollTop = 0;
+    await tick();
+    for (const item of [
+        button("Save budget"),
+        box.getByText("80% warning at $8.00 · $0.75 to go"),
+    ]) {
+        const bounds = item.element().getBoundingClientRect();
+        expect(bounds.bottom).toBeLessThanOrEqual(
+            box.element().getBoundingClientRect().bottom,
+        );
+        expect(bounds.top).toBeGreaterThan(0);
+    }
+    await box.getByLabelText("Project limit in USD 1").fill("4");
+    await expect
+        .element(box.getByText("Already at the 80% warning ($3.20)."))
+        .toBeVisible();
     await box.getByLabelText("Project limit in USD 1").fill("9");
     await expect
         .element(
@@ -153,6 +177,10 @@ it("starts an exact project limit from uncapped activity and previews the tighte
                 /\$2.75 available to inventory-review.*workspace limit/,
             ),
         )
+        .toBeVisible();
+    // Use the project's own remaining funds, even when the workspace is tighter.
+    await expect
+        .element(box.getByText("80% warning at $7.20 · $3.95 to go"))
         .toBeVisible();
     await box.getByLabelText("Project limit in USD 1").fill("3.25");
     await expect
@@ -512,4 +540,133 @@ it("distinguishes an exhausted project from an available workspace on small scre
         .toBeVisible();
     await expect.element(page.getByText(/\$2.00 limit reached/)).toBeVisible();
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(360);
+});
+
+const emailPath = "/v1/workspace-budget/email";
+const preference = {
+    enabled: false,
+    available: true,
+    revision: 0,
+    last_attempt_at: null,
+    last_status: null,
+};
+
+function withEmail(available = true) {
+    const h = connectHarness(createHarness(), { workspace_role: "admin" });
+    h.studio.page = "budgets";
+    h.studio.token = "";
+    h.studio.session = companySession();
+    h.route = async (path) =>
+        response(
+            200,
+            path === emailPath ? { ...preference, available } : active,
+        );
+    render(Page, { context: studioContext(h.studio) });
+    return h;
+}
+
+it("keeps in-app warnings available when the operator has no email sender", async () => {
+    const h = withEmail(false);
+    await expect.element(page.getByText(/Email delivery is off/)).toBeVisible();
+    await expect
+        .element(button("Turn on budget emails"))
+        .not.toBeInTheDocument();
+    await expect.element(button("Edit budget")).toBeEnabled();
+    expect(h.calls.every((c) => c.options.method !== "POST")).toBe(true);
+});
+
+it("opts in the signed-in admin with no recipient override and stops polling after opt-out", async () => {
+    await page.viewport(360, 800);
+    const h = withEmail();
+    const on = button("Turn on budget emails");
+    const off = button("Turn off budget emails");
+    await expect.element(on).toBeVisible();
+    await expect
+        .element(page.getByText(/Get these alerts at operator@example.com/))
+        .toBeVisible();
+    let state = { ...preference };
+    h.route = async (path, opts) => {
+        if (path !== emailPath) return response(200, active);
+        if (opts.method === "POST") {
+            const body = JSON.parse(String(opts.body));
+            expect(body).toEqual({
+                enabled: !state.enabled,
+                expected_revision: state.revision,
+            });
+            state = {
+                ...state,
+                enabled: body.enabled,
+                revision: state.revision + 1,
+            };
+        }
+        return response(200, state);
+    };
+    await on.click();
+    await expect.element(off).toBeEnabled();
+    expect(h.studio.polls.has("budget.email")).toBe(true);
+    await off.click();
+    await expect.element(on).toBeEnabled();
+    expect(h.studio.polls.has("budget.email")).toBe(false);
+    expect(state.revision).toBe(2);
+    expect(
+        h.calls.filter((r) => r.options.method === "POST").map((r) => r.path),
+    ).toEqual([emailPath, emailPath]);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(360);
+});
+
+it("reloads a conflicting email setting and hides it immediately on admin revocation", async () => {
+    const h = withEmail();
+    const on = button("Turn on budget emails");
+    await expect.element(on).toBeVisible();
+    h.route = async (path, opts) =>
+        path !== emailPath
+            ? response(200, active)
+            : opts.method === "POST"
+              ? response(409, { detail: "stale" })
+              : response(200, {
+                    ...preference,
+                    enabled: true,
+                    revision: 1,
+                    last_status: "unconfirmed",
+                    last_attempt_at: "2026-11-10T08:00:00Z",
+                });
+    await on.click();
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("Couldn’t confirm");
+    await button("Reload setting").click();
+    await expect
+        .element(page.getByText(/Last email unconfirmed/))
+        .toBeVisible();
+    h.studio.workspace!.workspace_role = "operator";
+    await expect
+        .element(page.getByRole("region", { name: "Budget alerts" }))
+        .not.toBeInTheDocument();
+    expect(h.studio.polls.has("budget.email")).toBe(false);
+});
+
+it("ignores an email response from the previous workspace", async () => {
+    const h = withEmail();
+    const on = button("Turn on budget emails");
+    await expect.element(on).toBeVisible();
+    const pending = deferred<Response>();
+    h.route = () => pending.wait();
+    await on.click();
+    await until(() => pending.requested);
+    h.route = async (path) =>
+        response(
+            200,
+            path === emailPath ? { ...preference, available: false } : active,
+        );
+    h.studio.workspaceId = "ws-0123012301230123";
+    h.studio.epoch++;
+    await tick();
+    pending.resolve(
+        response(200, { ...preference, enabled: true, revision: 1 }),
+    );
+    await expect.element(page.getByText(/Email delivery is off/)).toBeVisible();
+    await expect
+        .element(button("Turn off budget emails"))
+        .not.toBeInTheDocument();
+    expect(h.studio.polls.has("budget.email")).toBe(false);
 });

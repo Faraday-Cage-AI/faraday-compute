@@ -14,6 +14,7 @@ from . import billing, workspace_budget
 from .access import OperatorAuthentication
 from .api_schema import register_json_models
 from .body_limit import InferenceBodyLimit
+from .budget_emails import BudgetEmails
 from .cluster import ClusterProfile, ClusterSetup, check_cluster
 from .compute_policy import cloud_only
 from .config import Settings
@@ -151,6 +152,7 @@ def create_app(
     )
     draining = _draining or Event()
     children = WorkspaceApps(directory, create_app, draining) if home else None
+    emails = BudgetEmails(directory, HOME if home else settings.tenant, inference.store, draining)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -167,7 +169,7 @@ def create_app(
                 from .mcp.private import listen
 
                 link = listen(app, settings)
-            async with children or nullcontext(), link:
+            async with children or nullcontext(), link, emails.run():
                 yield
         finally:
             try:
@@ -233,6 +235,7 @@ def create_app(
         api.mount("/w", children)
 
     api.include_router(billing.billing_router(directory, HOME if home else settings.tenant))
+    api.include_router(emails.router())
 
     def budget_admin(request: Request):
         return (

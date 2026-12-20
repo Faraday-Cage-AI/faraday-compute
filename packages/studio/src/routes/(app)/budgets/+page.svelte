@@ -11,6 +11,10 @@
     import { workspaceBudget } from "#lib/features/budgets/workspace.svelte.ts";
     import Editor from "#lib/features/budgets/editor.svelte";
 
+    import { useStudio } from "#lib/state/context.ts";
+    import BudgetEmails from "#lib/features/budgets/budget-emails.svelte";
+
+    const studio = useStudio();
     const budget = workspaceBudget({ history: true });
     const record = $derived(budget.record);
     const admin = $derived(budget.admin);
@@ -299,6 +303,11 @@
                 </div>
             {/if}
         </Panel>
+        {#if admin && studio.connected && !studio.token && studio.session?.method === "cloudflare_access"}
+            {#key [studio.epoch, studio.workspaceId, studio.session.email].join("/")}
+                <BudgetEmails hasLimit={b.revision > 0} />
+            {/key}
+        {/if}
         {#if admin && b.project_usage?.length}
             <ProjectSpending
                 summary={b}
