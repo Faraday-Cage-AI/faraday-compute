@@ -35,6 +35,25 @@ def _resource(aws, run, role, operation):
     return f"arn:aws:sagemaker:{aws.region}:{aws.account_id}:{resource}/{name}"
 
 
+def check_hold(row):
+    stage, held = row["stage"], row["held_micro"]
+    if (
+        stage not in {"training", "serving"}
+        or type(held) is not int
+        or held < 0
+        or held != row["reserved_micro"]
+        or row["charge_micro"] is not None
+        or row["revision"] != 0
+    ):
+        raise Conflict("Inconsistent compute hold")
+
+
+def hold_status(phase, cleanup_complete):
+    if phase not in TERMINAL:
+        return "active"
+    return "needs_evidence" if cleanup_complete is True else "needs_cleanup"
+
+
 def _report(journal, db, profile):
     if (
         profile is not None
@@ -46,7 +65,7 @@ def _report(journal, db, profile):
 
     items = []
     active = finished = 0
-    # Use the full tenant ledger. The UI samples ten runs for the current profile
+    # Use the full tenant ledger. Training samples ten runs for the current profile
     # and the history list is limited to the latest hundred across profiles.
     rows = db.execute(
         "SELECT h.* FROM managed_compute_holds h JOIN managed_runs r ON r.id=h.run_id "
@@ -56,15 +75,7 @@ def _report(journal, db, profile):
     )
     for row in rows:
         identifier, stage, held = row["run_id"], row["stage"], row["held_micro"]
-        if (
-            stage not in {"training", "serving"}
-            or type(held) is not int
-            or held < 0
-            or held != row["reserved_micro"]
-            or row["charge_micro"] is not None
-            or row["revision"] != 0
-        ):
-            raise Conflict("Inconsistent compute hold")
+        check_hold(row)
         run, _ = journal._row(db, identifier)
         saved = journal.saved_profile(db, run)
         role = "training" if stage == "training" else "candidate"
@@ -72,12 +83,11 @@ def _report(journal, db, profile):
         lookup = None
         if saved.compute.backend == "aws-sagemaker" and op and op["state"] == "observed":
             lookup = _resource(saved.compute.aws, run, role, op)
-        if run["phase"] in TERMINAL:
-            finished += held
-            status = "needs_evidence" if run["result"].get("cleanup_complete") else "needs_cleanup"
-        else:
+        status = hold_status(run["phase"], run["result"].get("cleanup_complete"))
+        if status == "active":
             active += held
-            status = "active"
+        else:
+            finished += held
         items.append(
             {
                 "run_id": identifier,

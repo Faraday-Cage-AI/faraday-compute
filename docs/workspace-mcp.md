@@ -554,6 +554,13 @@ uncapped projects. Its `items` and `next_offset` use the same `limit` and
 more projects even when there are no more inference budgets. Finished compute
 holds are still reserved. Only an operator can settle them with billing evidence.
 
+Call `list_compute_holds` for a [stage breakdown](workspace-budgets.md#find-the-runs-holding-funds).
+Use `profile` from `workspace.compute_profile.name` to see the Training allowance
+or omit the filter to include prior profiles. Narrow the rows with
+`status="needs_cleanup"` or `status="needs_evidence"`. Pass `next_after` as
+`after` for the next page. Inspect a `run_id` with `training_status`.
+Each stage keeps its own reservation until reconciliation.
+
 Call `list_request_holds` for a read-only [request breakdown](workspace-budgets.md#find-the-requests-holding-funds).
 For example, pass `project="orders"`, `status="failed"` and `limit=10`.
 The outcome filter narrows the rows while totals still include every outcome.

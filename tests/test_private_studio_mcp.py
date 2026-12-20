@@ -52,6 +52,7 @@ def test_private_session_has_no_workspace_budget_access(linked):
             await refused(session, "next_step", goal="budgets")
             await refused(session, "list_budgets")
             await refused(session, "list_request_holds")
+            await refused(session, "list_compute_holds")
 
     with operator(settings):
         asyncio.run(exercise())

@@ -8,7 +8,7 @@
     import { budgetMoney } from "#lib/format/index.ts";
     import { dateLabel, kinds } from "#lib/features/budgets/budget.ts";
     import ProjectSpending from "#lib/features/budgets/project-spending.svelte";
-    import RequestHolds from "#lib/features/budgets/request-holds.svelte";
+    import HoldReview from "#lib/features/budgets/hold-review.svelte";
     import { archiveSize } from "#lib/features/models/storage.ts";
     import { workspaceBudget } from "#lib/features/budgets/workspace.svelte.ts";
     import Editor from "#lib/features/budgets/editor.svelte";
@@ -274,15 +274,26 @@
                     </span>
                 {/each}
             </div>
-            {#if admin && Number(b.usage.inference?.held_usd) > 0}
+            {#if admin}
                 {#key [studio.epoch, studio.workspaceId].join("/")}
-                    <RequestHolds
-                        summary={b}
-                        refresh={budget.refresh}
-                        disabled={budget.loading ||
-                            budget.stale ||
-                            budget.editing}
-                    />
+                    {@const disabled =
+                        budget.loading || budget.stale || budget.editing}
+                    {#if Number(b.active_compute_held_usd) > 0 || Number(b.finished_compute_held_usd) > 0}
+                        <HoldReview
+                            ledger="compute"
+                            summary={b}
+                            refresh={budget.refresh}
+                            {disabled}
+                        />
+                    {/if}
+                    {#if Number(b.usage.inference?.held_usd) > 0}
+                        <HoldReview
+                            ledger="request"
+                            summary={b}
+                            refresh={budget.refresh}
+                            {disabled}
+                        />
+                    {/if}
                 {/key}
             {/if}
             {#if b.archive_accounting_unavailable}

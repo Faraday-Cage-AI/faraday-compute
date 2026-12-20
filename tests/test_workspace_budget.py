@@ -343,7 +343,9 @@ def test_workspace_scope_roles_history_and_conflict(access):
         assert "compute_profile" not in api.get(path, headers=member).json()
         assert api.get(path, headers=owner).json()["project_usage"] == []
         assert api.get(path + "/request-holds", headers=member).status_code == 403
+        assert api.get(path + "/compute-holds", headers=member).status_code == 403
         assert api.get(path + "/request-holds", headers=owner).json()["items"] == []
+        assert api.get(path + "/compute-holds", headers=owner).json()["items"] == []
         assert (
             api.get(path + "/preview?reset_day=1&include_projects=true", headers=member).status_code
             == 403
@@ -378,6 +380,7 @@ def test_workspace_scope_roles_history_and_conflict(access):
         )
         assert api.post(path, headers=member, json=policy(expected_revision=1)).status_code == 200
         assert api.get(path + "/request-holds", headers=member).status_code == 200
+        assert api.get(path + "/compute-holds", headers=member).status_code == 200
         assert api.post("/v1/operator/drain", headers=member).status_code == 403
 
 

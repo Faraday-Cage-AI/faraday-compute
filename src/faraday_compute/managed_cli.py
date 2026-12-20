@@ -8,7 +8,7 @@ from uuid import UUID
 import typer
 import yaml
 
-from . import request_holds, workspace_budget
+from . import compute_holds, request_holds, workspace_budget
 from .checkpoint_comparison import compare_base, compare_models
 from .cli_support import handled, output
 from .config import Settings
@@ -39,6 +39,26 @@ def monthly_budget(
     else:
         change = workspace_budget.Change.model_validate_json(set_from.read_bytes())
         output(workspace_budget.save(store, change, "local-operator"))
+
+
+@managed.command("compute-holds")
+@handled
+def held_compute(
+    project: str | None = None,
+    profile: str | None = None,
+    status: Annotated[
+        str | None, typer.Option(help="active, needs_cleanup or needs_evidence.")
+    ] = None,
+    after: Annotated[int, typer.Option(min=0, max=2**53 - 1)] = 0,
+    limit: Annotated[int, typer.Option(min=1, max=50)] = 20,
+):
+    """List compute reservations across profiles without provider details or ledger changes."""
+    settings = Settings.from_env()
+    filters = compute_holds.Query(
+        project=project, profile=profile, status=status, after=after, limit=limit
+    )
+    journal = ManagedStore(Store(settings.data_dir, read_only=True), settings.tenant)
+    output(compute_holds.read(journal, filters).model_dump(mode="json"))
 
 
 @managed.command("request-holds")

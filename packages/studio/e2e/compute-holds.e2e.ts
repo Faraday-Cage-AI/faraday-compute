@@ -125,3 +125,170 @@ test("an admin can review a hold by keyboard and return to the same receipt", as
     await expect(second).toBeFocused();
     expect(writes).toEqual([]);
 });
+
+test("inspect older compute outside Training history and narrow to the current profile", async ({
+    page,
+}) => {
+    const saved = managedRun("stopped");
+    const old = {
+        ...saved,
+        id: "a".repeat(32),
+        request: { ...saved.request, name: "Earlier run" },
+        compute: [
+            {
+                stage: "serving",
+                held_usd: "1.25",
+                reserved_usd: "1.25",
+                recorded_charge_usd: null,
+            },
+        ],
+    };
+    const first = {
+        created_at: "2026-10-10T10:00:00Z",
+        project: "orders",
+        profile: "previous",
+        run_id: old.id,
+        status: "needs_evidence",
+        kind: "serving",
+        held_usd: "1.25",
+    };
+    const rows = [
+        ...Array.from({ length: 10 }, (_, i) => ({
+            ...first,
+            profile: "current",
+            run_id: i + "b".repeat(31),
+            kind: "training",
+            status: "active",
+            held_usd: "0.1",
+        })),
+        first,
+    ];
+    const balances = {
+        held_usd: "2.25",
+        recorded_usd: "0",
+        active_compute_held_usd: "1",
+        finished_compute_held_usd: "1.25",
+        usage: {
+            training: { recorded_usd: "0", held_usd: "1" },
+            serving: { recorded_usd: "0", held_usd: "1.25" },
+        },
+    };
+    const profile = {
+        name: "current",
+        project: "orders",
+        limit_usd: "4.00",
+        available_usd: "3.00",
+        recorded_charges_usd: "0",
+        held_usd: "1",
+        finished_held_usd: "0",
+    };
+    const writes: string[] = [];
+    let reads = 0;
+    await page.route(
+        /\/v1\/(?:managed-runs|workspace-budget)/,
+        async (route) => {
+            const request = route.request();
+            const { pathname, searchParams } = new URL(request.url());
+            if (request.method() !== "GET") {
+                writes.push(pathname);
+                return route.abort();
+            }
+            if (pathname === "/v1/workspace-budget")
+                return route.fulfill({
+                    json: {
+                        revision: 0,
+                        reset_day: 1,
+                        period_start: "2026-12-01",
+                        next_reset: "2027-01-01",
+                        storage_reserve_usd: "0",
+                        projects: [],
+                        ...balances,
+                        project_usage: [{ ...balances, project: "orders" }],
+                        compute_profile: profile,
+                    },
+                });
+            if (pathname === "/v1/workspace-budget/compute-holds") {
+                reads++;
+                const project = searchParams.get("project");
+                const current = searchParams.get("profile");
+                const status = searchParams.get("status");
+                const after = Number(searchParams.get("after"));
+                const matches = rows.filter(
+                    (r) =>
+                        (!current || current === r.profile) &&
+                        (!project || project === r.project),
+                );
+                const filtered = matches.filter(
+                    (r) => !status || status === r.status,
+                );
+                const sum = (items: typeof rows) => ({
+                    count: items.length,
+                    held_usd: items
+                        .reduce((n, row) => n + Number(row.held_usd), 0)
+                        .toFixed(6),
+                });
+                return route.fulfill({
+                    json: {
+                        project,
+                        profile: current,
+                        status,
+                        total: sum(matches),
+                        by_status: Object.fromEntries(
+                            ["active", "needs_cleanup", "needs_evidence"].map(
+                                (k) => [
+                                    k,
+                                    sum(matches.filter((r) => r.status === k)),
+                                ],
+                            ),
+                        ),
+                        items: filtered.slice(after, after + 10),
+                        next_after:
+                            filtered.length > after + 10 ? after + 10 : null,
+                    },
+                });
+            }
+            if (pathname === "/v1/managed-runs")
+                return route.fulfill({ json: { items: [] } });
+            if (pathname === "/v1/managed-runs/" + old.id)
+                return route.fulfill({ json: old });
+            return route.continue();
+        },
+    );
+
+    await openConnected(page, "/budgets");
+    const section = page.getByRole("region", { name: "Compute holds" });
+    const open = section.getByRole("button", { name: "Review compute holds" });
+    await expect(open).toBeVisible();
+    expect(reads).toBe(0);
+    await open.press("Enter");
+    await expect(section.getByRole("listitem")).toHaveCount(10);
+    await section.getByRole("button", { name: "Next holds" }).click();
+    const row = section.getByRole("button", { name: /GPU serving.*Open run/ });
+    await row.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Earlier run" });
+    const charges = dialog.getByRole("table", { name: "Compute charges" });
+    await expect(charges).toBeInViewport();
+    await expect(charges).toContainText("$1.25");
+    await page.keyboard.press("Escape");
+    await expect(row).toBeFocused();
+    await expect(section.getByText("Page 2")).toBeVisible();
+    const select = section.getByRole("combobox");
+    await select.selectOption({ label: "Current profile · current" });
+    await expect(section.getByRole("listitem")).toHaveCount(10);
+    await expect(row).toBeHidden();
+    await expect(
+        section.getByRole("button", { name: "Next holds" }),
+    ).toBeHidden();
+    await select.selectOption("orders");
+    await section
+        .getByRole("button", { name: /Check charge.*1.*1\.25/ })
+        .click();
+    await expect(row).toBeVisible();
+    await expect(section.getByRole("listitem")).toHaveCount(1);
+    expect(
+        await page.evaluate(
+            () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+    ).toBe(true);
+    expect(writes).toEqual([]);
+});

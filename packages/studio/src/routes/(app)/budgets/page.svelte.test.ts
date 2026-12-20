@@ -757,3 +757,82 @@ it("does not show receipts when the report omits an outcome", async () => {
         .toHaveTextContent("Couldn’t verify request holds");
     await expect.element(page.getByText(/warehouse/)).not.toBeInTheDocument();
 });
+
+const withCompute = {
+    ...empty,
+    active_compute_held_usd: "0.000000",
+    finished_compute_held_usd: "2.000000",
+};
+function computeReport(status: "active" | "needs_evidence") {
+    const zero = { count: 0, held_usd: "0.000000" };
+    const total = { count: 1, held_usd: "2.000000" };
+    return {
+        total,
+        project: null,
+        profile: null,
+        status: null,
+        next_after: null,
+        items: [
+            {
+                run_id: "a".repeat(32),
+                profile: "first",
+                project: "orders",
+                kind: "training",
+                created_at: receipt.started_at,
+                status,
+                held_usd: total.held_usd,
+            },
+        ],
+        by_status: {
+            active: zero,
+            needs_cleanup: zero,
+            needs_evidence: zero,
+            [status]: total,
+        },
+    };
+}
+
+it("compares active and finished compute even when the grand total matches", async () => {
+    const h = show("admin", withCompute);
+    const open = button("Review compute holds");
+    await expect.element(open).toBeVisible();
+    const row = button("Training · aaaaaaaaaa · Open run");
+    const path = "/v1/workspace-budget/compute-holds";
+    let current = computeReport("active");
+    h.route = async (p) =>
+        response(200, p.startsWith(path) ? current : withCompute);
+    await open.click();
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("Compute holds changed");
+    await expect.element(row).not.toBeInTheDocument();
+    current = computeReport("needs_evidence");
+    await button("Refresh balances").click();
+    await expect.element(row).toBeVisible();
+    await row.click();
+    expect(h.studio.detail?.params).toMatchObject({
+        id: "a".repeat(32),
+        section: "charges",
+    });
+    expect(
+        h.calls.every((c) => !c.options.method || c.options.method === "GET"),
+    ).toBe(true);
+});
+
+it("ignores a late compute report after an admin role change", async () => {
+    const h = show("admin", withCompute);
+    const open = button("Review compute holds");
+    await expect.element(open).toBeVisible();
+    const pending = deferred<Response>();
+    h.route = () => pending.wait();
+    await open.click();
+    await until(() => pending.requested);
+    const prior = h.studio.workspace;
+    if (!prior) throw new Error("Workspace missing");
+    h.route = async () => response(200, withCompute);
+    h.studio.workspace = { ...prior, workspace_role: "operator" };
+    await tick();
+    pending.resolve(response(200, computeReport("needs_evidence")));
+    await expect.element(open).not.toBeInTheDocument();
+    await expect.element(page.getByText(/aaaaaaaaaa/)).not.toBeInTheDocument();
+});

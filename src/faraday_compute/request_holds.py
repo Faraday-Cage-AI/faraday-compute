@@ -9,23 +9,17 @@ from pydantic import AwareDatetime, Field, model_validator
 
 from .inference_budget import BudgetLedger, InferenceBudget, dollars
 from .learning_models import Contract, Name
+from .ledger_pages import Amount, Amounts, Cursor, check_totals
 from .store import Conflict
 
 Outcome = Literal["pending", "completed", "failed", "unknown"]
-Amount = Annotated[str, Field(pattern=r"^(0|[1-9][0-9]{0,24})\.[0-9]{6}$")]
-Cursor = Annotated[int, Field(ge=0, le=2**53 - 1)]
 
 
 class Query(Contract):
     project: Name | None = None
     status: Outcome | None = None
     after: Cursor = 0
-    limit: int = Field(default=20, ge=1, le=50)
-
-
-class Amounts(Contract):
-    count: int = Field(strict=True, ge=0)
-    held_usd: Amount
+    limit: Annotated[int, Field(ge=1, le=50)] = 20
 
 
 class Item(Contract):
@@ -49,18 +43,7 @@ class Page(Contract):
 
     @model_validator(mode="after")
     def consistent(self):
-        if (
-            set(self.by_status) != set(get_args(Outcome))
-            or sum(v.count for v in self.by_status.values()) != self.total.count
-            or sum(int(v.held_usd.replace(".", "")) for v in self.by_status.values())
-            != int(self.total.held_usd.replace(".", ""))
-            or any(
-                (self.project and row.project != self.project)
-                or (self.status and row.status != self.status)
-                for row in self.items
-            )
-        ):
-            raise ValueError("Inconsistent request holds")
+        check_totals(self, Outcome)
         return self
 
 

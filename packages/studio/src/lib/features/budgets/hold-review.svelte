@@ -2,67 +2,56 @@
     import { SvelteURLSearchParams } from "svelte/reactivity";
     import { Button } from "#lib/components/ui/button/index.js";
     import { openInferenceRequest } from "#lib/features/inference/open.ts";
-    import { managedMicros } from "#lib/features/training/managed.ts";
-    import { budgetMoney, short, timestamp } from "#lib/format/index.ts";
+    import { openManagedRun } from "#lib/features/training/open.ts";
+    import { budgetMoney, timestamp } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
     import type { Summary } from "./budget.ts";
 
-    const statuses = ["completed", "pending", "failed", "unknown"] as const;
-    type Outcome = (typeof statuses)[number];
-    type Balance = { count: number; held_usd: string };
-    type Report = {
-        total: Balance;
-        by_status: Record<Outcome, Balance>;
-        project: string | null;
-        status: Outcome | null;
-        next_after: number | null;
-        items: {
-            project: string;
-            request_id: string;
-            endpoint: string;
-            budget: string;
-            started_at: string;
-            held_usd: string;
-            review_required: boolean;
-            status: Outcome;
-        }[];
-    };
+    import {
+        label,
+        receipt,
+        matchesBudget,
+        validateReport,
+        statuses,
+        type Ledger,
+        type Report,
+    } from "./hold-review.ts";
+
     let {
+        ledger,
         summary,
         refresh,
         disabled,
     }: {
+        ledger: Ledger;
         summary: Summary;
         refresh: () => Promise<void>;
         disabled: boolean;
     } = $props();
     const studio = useStudio();
     let open = $state(false);
-    let project = $state("");
-    let status = $state<Outcome | "">("");
+    const compute = $derived(ledger === "compute");
+    const title = $derived(compute ? "Compute holds" : "Request holds");
+    let scope = $state("");
+    const profile = $derived(scope.startsWith("@") ? scope.slice(1) : "");
+    const project = $derived(profile ? "" : scope);
+    let status = $state("");
     let cursors = $state<number[]>([0]);
     let report = $state.raw<Report>();
     let loading = $state(false);
     let failed = $state(false);
 
     const projects = $derived(
-        (summary.project_usage ?? []).filter(
-            (row) => Number(row.usage.inference?.held_usd) > 0,
+        (summary.project_usage ?? []).filter((row) =>
+            compute
+                ? Number(row.active_compute_held_usd) > 0 ||
+                  Number(row.finished_compute_held_usd) > 0
+                : Number(row.usage.inference?.held_usd) > 0,
         ),
     );
-    const selected = $derived(projects.find((p) => p.project === project));
-    const expected = $derived(
-        project
-            ? (selected?.usage.inference?.held_usd ?? "0")
-            : summary.usage.inference?.held_usd,
-    );
-    const changed = $derived(
-        report &&
-            expected !== undefined &&
-            managedMicros(report.total.held_usd) !== managedMicros(expected),
-    );
+    const changed = $derived(report && !matchesBudget(summary, report, ledger));
 
-    function filter(next: Outcome | "" = "") {
+    function filter(next = "") {
         status = next;
         cursors = [0];
     }
@@ -74,11 +63,14 @@
             return;
         }
         const name = project;
+        const selected = profile;
+        const source = ledger;
         const outcome = status;
         const after = cursors.at(-1) ?? 0;
         const params = new SvelteURLSearchParams({
             after: String(after),
             limit: "10",
+            ...(selected ? { profile: selected } : {}),
             ...(name ? { project: name } : {}),
             ...(outcome ? { status: outcome } : {}),
         });
@@ -87,40 +79,22 @@
         loading = true;
         failed = false;
         void studio
-            .api<Report>("/v1/workspace-budget/request-holds?" + params, {
-                signal,
-            })
+            .api<Report>(
+                "/v1/workspace-budget/" + source + "-holds?" + params,
+                {
+                    signal,
+                },
+            )
             .then((data) => {
                 if (signal.aborted) return;
-                if (
-                    data.project !== (name || null) ||
-                    data.status !== (outcome || null) ||
-                    !data.total ||
-                    !Number.isSafeInteger(data.total.count) ||
-                    !data.by_status ||
-                    statuses.reduce(
-                        (n, k) => n + managedMicros(data.by_status[k].held_usd),
-                        0n,
-                    ) !== managedMicros(data.total.held_usd) ||
-                    statuses.reduce(
-                        (n, k) => n + data.by_status[k].count,
-                        0,
-                    ) !== data.total.count ||
-                    !Array.isArray(data.items) ||
-                    data.items.length > 10 ||
-                    data.items.some(
-                        (row) =>
-                            !statuses.includes(row.status) ||
-                            (name && row.project !== name) ||
-                            (outcome && row.status !== outcome),
-                    ) ||
-                    (data.next_after !== null &&
-                        (!Number.isSafeInteger(data.next_after) ||
-                            data.next_after <= after))
-                ) {
-                    throw new Error();
-                }
-                report = data;
+                report = validateReport(
+                    data,
+                    source,
+                    name,
+                    selected,
+                    outcome,
+                    after,
+                );
             })
             .catch(() => {
                 if (!signal.aborted) failed = true;
@@ -133,7 +107,7 @@
 </script>
 
 <section
-    aria-label="Request holds"
+    aria-label={title}
     class="mt-4 grid min-w-0 gap-3 border-t pt-3 text-sm"
 >
     <div class="flex flex-wrap items-center justify-between gap-2">
@@ -144,24 +118,37 @@
             disabled={!open && disabled}
             onclick={() => {
                 open = !open;
-                project = "";
+                scope = "";
                 filter();
             }}
         >
-            {open ? "Hide request holds" : "Review request holds"}
+            {open ? "Hide" : "Review"}
+            {ledger} holds
         </Button>
         {#if open}
             <select
                 class="h-9 max-w-full min-w-0 truncate rounded-md border bg-background px-2 sm:max-w-sm"
-                aria-label="Filter request holds by project"
-                value={project}
+                aria-label={compute
+                    ? "Filter compute holds by project or profile"
+                    : "Filter request holds by project"}
+                value={scope}
                 onchange={(e) => {
-                    project = e.currentTarget.value;
+                    scope = e.currentTarget.value;
                     filter();
                 }}
             >
                 <option value="">All projects</option>
-                {#if project && !selected}<option value={project}>
+                {#if compute && summary.compute_profile}
+                    <option value={"@" + summary.compute_profile.name}>
+                        Current profile · {summary.compute_profile.name}
+                    </option>
+                {/if}
+                {#if profile && summary.compute_profile?.name !== profile}
+                    <option value={scope}>{profile}</option>
+                {/if}
+                {#if project && !projects.some((p) => p.project === project)}<option
+                        value={scope}
+                    >
                         {project}
                     </option>{/if}
                 {#each projects as row (row.project)}
@@ -172,19 +159,32 @@
     </div>
     {#if open}
         <p class="text-muted-foreground">
-            Funds stay reserved until an operator confirms the provider charge,
-            even for failed requests.
+            {#if compute}
+                Each row is a reserved stage. A run can hold funds for both
+                training and serving.
+                {#if status === "needs_cleanup"}
+                    Confirm shutdown before reviewing charges.
+                {:else if status === "needs_evidence"}
+                    Shutdown is confirmed. Check the final provider charge
+                    before releasing funds.
+                {:else}
+                    Finished jobs stay reserved until charges are confirmed.
+                {/if}
+            {:else}
+                Funds stay reserved until an operator confirms the provider
+                charge, even for failed requests.
+            {/if}
         </p>
-        {#if loading && (!report || report.project !== (project || null))}
-            <p role="status">Checking request holds…</p>
+        {#if loading && (!report || report.project !== (project || null) || (report.profile ?? null) !== (profile || null))}
+            <p role="status">Checking {ledger} holds…</p>
         {:else if failed || changed}
             <div
                 role="alert"
                 class="flex flex-wrap items-center justify-between gap-2"
             >
                 {failed
-                    ? "Couldn’t verify request holds."
-                    : "Request holds changed since this budget loaded."}
+                    ? "Couldn’t verify " + ledger + " holds."
+                    : title + " changed since this budget loaded."}
                 <Button
                     size="sm"
                     variant="outline"
@@ -200,22 +200,30 @@
         {:else if report}
             {@const amounts = report.by_status}
             <div
-                class="grid grid-cols-2 gap-2 sm:grid-cols-5"
+                class={[
+                    "grid grid-cols-2 gap-2",
+                    compute ? "sm:grid-cols-4" : "sm:grid-cols-5",
+                ]}
                 role="group"
-                aria-label="Filter by outcome"
+                aria-label={compute
+                    ? "Filter by review status"
+                    : "Filter by outcome"}
             >
-                {#each ["" as const, ...statuses] as kind (kind)}
+                {#each ["", ...statuses[ledger]] as kind (kind)}
                     {@const amount = kind ? amounts[kind] : report.total}
                     <button
                         type="button"
                         aria-pressed={status === kind}
-                        class="grid min-w-0 gap-1 rounded-md border px-2 py-2 text-left tabular-nums hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring aria-pressed:border-primary aria-pressed:bg-primary/5 max-sm:first:col-span-2"
+                        class={[
+                            "grid min-w-0 gap-1 rounded-md border px-2 py-2 text-left tabular-nums hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring aria-pressed:border-primary aria-pressed:bg-primary/5",
+                            !compute && "max-sm:first:col-span-2",
+                        ]}
                         onclick={() => filter(kind)}
                     >
                         <span
                             class="text-xs [overflow-wrap:anywhere] capitalize"
                         >
-                            {kind || "All"} · {amount.count.toLocaleString(
+                            {label(kind)} · {amount.count.toLocaleString(
                                 "en-US",
                             )}
                         </span>
@@ -226,31 +234,38 @@
                 {/each}
             </div>
             {#if loading}
-                <p role="status">Checking request holds…</p>
+                <p role="status">Checking {ledger} holds…</p>
             {:else}
-                <ul class="grid min-w-0 divide-y" aria-label="Held requests">
-                    {#each report.items as item (item.request_id)}
+                <ul
+                    class="grid min-w-0 divide-y"
+                    aria-label={compute ? "Held stages" : "Held requests"}
+                >
+                    {#each report.items as item ("run_id" in item ? item.run_id + item.kind : item.request_id)}
+                        {@const row = receipt(item)}
                         <li
                             class="flex flex-wrap items-center justify-between gap-2 py-2 [overflow-wrap:anywhere] tabular-nums"
                         >
                             <div class="min-w-0 flex-1 basis-44">
                                 <button
                                     class="text-left font-medium text-primary underline underline-offset-2"
-                                    aria-label={item.endpoint +
-                                        " · " +
-                                        short(item.request_id) +
-                                        " · Open request"}
+                                    aria-label={row.title + " · " + row.action}
                                     {disabled}
                                     onclick={() =>
-                                        openInferenceRequest(
-                                            studio,
-                                            item.request_id,
-                                        )}
+                                        "run_id" in item
+                                            ? openManagedRun(
+                                                  studio,
+                                                  { id: item.run_id },
+                                                  "charges",
+                                              )
+                                            : openInferenceRequest(
+                                                  studio,
+                                                  item.request_id,
+                                              )}
                                 >
-                                    {item.endpoint} · {short(item.request_id)}
+                                    {row.title}
                                 </button>
                                 <p class="text-xs text-muted-foreground">
-                                    {item.project} / {item.budget}
+                                    {item.project} / {row.group}
                                     <span
                                         aria-hidden="true"
                                         class="max-sm:hidden"
@@ -259,9 +274,9 @@
                                     </span>
                                     <time
                                         class="max-sm:block"
-                                        datetime={item.started_at}
+                                        datetime={row.time}
                                     >
-                                        {timestamp(item.started_at)}
+                                        {timestamp(row.time)}
                                     </time>
                                 </p>
                             </div>
@@ -270,9 +285,9 @@
                                 <p
                                     class="text-xs text-muted-foreground capitalize"
                                 >
-                                    {item.status}
+                                    {label(item.status)}
                                 </p>
-                                {#if item.review_required}<p
+                                {#if "review_required" in item && item.review_required}<p
                                         class="text-xs font-medium"
                                     >
                                         Over reserve
@@ -283,7 +298,7 @@
                         <li class="py-2 text-muted-foreground">
                             {cursors.length > 1
                                 ? "No more holds on this page."
-                                : "No holds for this outcome."}
+                                : "No holds for this selection."}
                         </li>
                     {/each}
                 </ul>

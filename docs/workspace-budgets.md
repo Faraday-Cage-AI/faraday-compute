@@ -13,6 +13,32 @@ limits and application permissions continue to apply. Setting the cap to zero
 blocks new paid reservations. Lowering the cap preserves charges, holds and
 active jobs. Stopping a job still requires the normal stop action.
 
+## Find the runs holding funds
+
+Select **Budgets → Review compute holds** as an admin. All projects includes
+earlier profiles and holds carried across monthly resets. Select the current
+profile to match the allowance in Training, or pick a project. The report
+counts stages. A run with both training and GPU serving holds has two rows.
+A saved model evaluation appears once under its own activity.
+
+- **Open** includes jobs still running or needing attention.
+- **Check shutdown** means the run ended without a cleanup confirmation.
+- **Check charge** means cleanup was confirmed. An operator still needs
+  [provider billing evidence](managed-runs.md#find-outstanding-compute-reservations).
+
+Choose a stage to open its run receipt at **Compute charges**. A reservation
+is the amount held toward a limit. Neither a finished run nor a meter reading
+establishes the final provider charge.
+
+Use `GET /v1/workspace-budget/compute-holds` or the local read-only command
+`faraday managed compute-holds --project orders --status needs_evidence`.
+Optional `project` and `profile` narrow the totals. The `status` filter
+(`active`, `needs_cleanup`, `needs_evidence`) only narrows the page.
+Request 1 to 50 rows with `limit` (default 20). Use `next_after` as
+`after` with the same filters until null. Each page reads a fresh snapshot.
+Refresh the budget if totals change during review. The report does not call
+a provider, include provider resource identifiers or change the ledger.
+
 ## Find the requests holding funds
 
 When inference or evaluation requests hold funds, an admin can open
