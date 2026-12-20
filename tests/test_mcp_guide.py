@@ -26,6 +26,50 @@ async def follow(client, plan):
     return replies
 
 
+def test_budget_handoff_links_only_to_the_connected_workspace(settings):
+    async def exercise():
+        async with stdio(api, settings, workspace) as client:
+            plan = await tool(client, "next_step", goal="budgets", expected_workspace=workspace)
+            link = f"/studio/budgets?workspace={workspace}"
+            assert plan["studio_path"] == link
+            assert [step["tool"] for step in plan["calls"]] == ["list_budgets"]
+            report = (await follow(client, plan))["list_budgets"]
+            assert report["studio_path"] == link
+            assert report["workspace"]["revision"] == 0
+            assert "limit_usd" not in report["workspace"]
+            assert report["workspace"]["usage"] == {}
+            await refused(client, "next_step", goal="budgets", expected_workspace="home")
+            await refused(client, "next_step", goal="budgets", run_id=str(uuid4()))
+            await refused(client, "next_step", goal="budgets", dataset_id="a" * 64)
+
+    with operator(settings) as api:
+        workspace = api.post("/v1/workspaces", json={"name": "Budget Lab"}).json()["id"]
+        path = f"/w/{workspace}/v1/workspace-budget?history=true"
+        before = api.get(path).json()
+        asyncio.run(exercise())
+        assert before == api.get(path).json()
+
+
+def test_inference_budget_guidance_keeps_other_limits_separate(monkeypatch):
+    item = {
+        "enabled": True,
+        "funded_requests": 0,
+        "requests_remaining": 1,
+        "budget": {"enabled": True},
+    }
+
+    async def endpoints(*_):
+        return {"next_offset": None, "items": [item]}
+
+    monkeypatch.setattr(guide.benchmarks, "list_endpoints", endpoints)
+    item["funding_limit"] = "unavailable"
+    assert asyncio.run(guide.predict(None))[2:] == ("budgets", [("list_endpoints", {})])
+    item["funding_limit"] = "shared"
+    assert asyncio.run(guide.predict(None))[2:] == ("inference", [("list_budgets", {})])
+    item.update(requests_remaining=0, funding_limit="endpoint")
+    assert asyncio.run(guide.predict(None))[2:] == ("inference", [("list_endpoints", {})])
+
+
 def test_first_step_is_reversible_and_scoped(settings):
     async def exercise():
         async with stdio(api, settings) as client:

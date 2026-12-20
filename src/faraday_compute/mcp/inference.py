@@ -84,15 +84,26 @@ def allowance(budget):
     }
 
 
+def _usage(record):
+    usage = record.get("usage", {})
+    return {
+        kind: fields(usage[kind], "held_usd recorded_usd")
+        for kind in ("training", "serving", "evaluation", "inference")
+        if kind in usage
+    }
+
+
 async def list_budgets(op, args):
     """Read shared inference budgets and the workspace monthly cap. No billing changes."""
     page = args.select([allowance(b) for b in await op.request("inference/budgets")])
     monthly = await op.request("workspace-budget")
     keys = "limit_usd available_usd held_usd recorded_usd over_limit_usd status"
+    page["studio_path"] = op.budget_path
     page["workspace"] = {
+        "usage": _usage(monthly),
         **fields(
             monthly,
-            keys + " revision period_start next_reset storage_reserve_usd "
+            keys + " revision reset_day period_start next_reset storage_reserve_usd "
             "archive_usd_per_gib_month archive_reserve_usd archive_bytes archive_pending_bytes "
             "verified_archives pending_archives archive_accounting_unavailable "
             "active_compute_held_usd finished_compute_held_usd",
@@ -116,11 +127,7 @@ async def list_budgets(op, args):
                     "project held_usd recorded_usd archive_bytes archive_reserve_usd "
                     "active_compute_held_usd finished_compute_held_usd",
                 ),
-                "usage": {
-                    kind: fields(item["usage"][kind], "held_usd recorded_usd")
-                    for kind in ("training", "serving", "evaluation", "inference")
-                    if kind in item["usage"]
-                },
+                "usage": _usage(item),
             }
         page["workspace"]["project_usage"] = projects
     return page

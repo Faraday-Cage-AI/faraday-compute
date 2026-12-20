@@ -96,6 +96,8 @@ def test_real_stdio_rechecks_after_budget_edit(settings, wire):
         async with stdio(api, settings) as client:
             plan = await tool(client, "next_step", goal="infer")
             assert [step["tool"] for step in plan["calls"]] == ["list_budgets"]
+            assert plan["studio_path"] == "/studio/budgets?workspace=home"
+            assert "monthly workspace budget" in plan["title"]
             balances = await tool(client, "list_budgets")
             assert balances["workspace"]["available_usd"] == "0.009999"
             item = (await tool(client, "list_endpoints"))["items"][0]
@@ -105,13 +107,24 @@ def test_real_stdio_rechecks_after_budget_edit(settings, wire):
             assert not ready["funded"] and not ready["ready_for_smoke_test"]
             quote = {"model": "test-model", "max_tokens": 8, "prompts": ["hello"]}
             await refused(client, "quote_inference", **quote)
-            change(service.store, "0.03", expected_revision=1)
+            change(
+                service.store,
+                "0.03",
+                expected_revision=1,
+                projects=[{"project": "fixture", "limit_usd": "0.009999"}],
+            )
+            limited = await tool(client, "next_step", goal="infer")
+            assert limited["studio_path"] == plan["studio_path"]
+            assert "monthly project budget" in limited["title"]
+            assert limited["model_requests"] == 0 and limited["reserved"] is False
+            change(service.store, "0.03", expected_revision=2)
             plan = await tool(client, "next_step", goal="infer")
             assert [step["tool"] for step in plan["calls"]] == [
                 "endpoint_readiness",
                 "quote_inference",
             ]
             ready = await tool(client, "endpoint_readiness", model="test-model")
+            assert plan["studio_path"] == "/studio/inference"
             assert ready["ready_for_smoke_test"] and ready["funded_requests"] == 2
             assert ready["funding_limit"] == "endpoint"
             await tool(client, "quote_inference", **quote)
