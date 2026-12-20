@@ -14,12 +14,16 @@ export function currentWorkspace(): string {
     return "home";
 }
 
-export function rememberWorkspace(id: string): void {
+/** Report persistence separately from currentWorkspace's fallback to Home. */
+export function rememberWorkspace(id: string): boolean {
     try {
         if (id === "home") sessionStorage.removeItem(workspaceKey);
         else sessionStorage.setItem(workspaceKey, id);
+        return (
+            sessionStorage.getItem(workspaceKey) === (id === "home" ? null : id)
+        );
     } catch {
-        /* keep the current tab usable without storage */
+        return false;
     }
 }
 

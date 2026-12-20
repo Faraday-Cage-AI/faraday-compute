@@ -89,9 +89,9 @@
                 >
                     {saving
                         ? "Saving…"
-                        : chosen
-                          ? "Save contact"
-                          : "Remove contact"}
+                        : record.member && !chosen
+                          ? "Remove contact"
+                          : "Save contact"}
                 </Button>
             </div>
             <p class="text-sm text-muted-foreground">

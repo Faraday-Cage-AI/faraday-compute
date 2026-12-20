@@ -244,7 +244,7 @@ export class Studio {
         // Ask for the linked workspace's session before loading any balances.
         // A link never grants access or accepts an invitation.
         if (
-            this.page === "budgets" &&
+            (this.page === "budgets" || this.page === "billing") &&
             !this.invitation &&
             params.has("workspace")
         ) {
@@ -252,7 +252,9 @@ export class Studio {
             if (ids.length !== 1 || !workspaceIdPattern.test(ids[0])) {
                 this.checkingSession = false;
                 this.connectionIssue =
-                    "Invalid budget link. Open Budgets from Studio.";
+                    this.page === "billing"
+                        ? "Invalid billing link. Open Billing from Studio."
+                        : "Invalid budget link. Open Budgets from Studio.";
                 return Promise.resolve();
             }
             this.workspaceId = ids[0];
