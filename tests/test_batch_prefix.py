@@ -565,22 +565,47 @@ def test_frozen_order_adapter_preserves_absolute_positions_and_cache(worker, mon
     vectors = []
 
     def record(_, args, kwargs, result):
-        shapes.append(kwargs["input_ids"].shape[-1])
         vectors.append(result.last_hidden_state[:, -1, :].clone())
 
-    with net.get_base_model().model.register_forward_hook(record, with_kwargs=True):
+    decoder = net.get_base_model().model
+    mlp = decoder.layers[0].mlp
+
+    def width(_, args):
+        shapes.append(args[0].shape[1])
+
+    with (
+        decoder.register_forward_hook(record, with_kwargs=True),
+        mlp.register_forward_pre_hook(width),
+    ):
         # A default zero-B adapter would make a lost adapter indistinguishable from success.
         with net.disable_adapter():
             reference(prompts)
         reference(prompts)
         assert not torch.allclose(vectors[-2], vectors[-1])
         for group, lengths in [
-            (prompts, [12, 4]),
+            (prompts, [12, 12, 4]),
             (prompts[::-1], [12, 4]),
             (["31 32"] * 16, [2, 2]),
-            ([common + "20 21"] * 16, [10, 2]),
+            ([common + "20 21"] * 16, [10, 10]),
+            (prompts[:4], [12, 12]),
+            ([row.replace("1 ", "2 ", 1) for row in prompts], [12, 12]),
             (prompts, [12, 4]),
         ]:
-            assert reference(group)[0] == candidate(group)[0]
-            assert shapes[-2:] == lengths
-            torch.testing.assert_close(vectors[-2], vectors[-1], atol=2e-5, rtol=2e-5)
+            shapes.clear()
+            expected = reference(group)[0]
+            original = vectors[-1]
+            assert expected == candidate(group)[0]
+            assert shapes == lengths
+            torch.testing.assert_close(original, vectors[-1], atol=2e-5, rtol=2e-5)
+
+        def interrupt(*args):
+            raise RuntimeError("interrupted")
+
+        with (
+            mlp.register_forward_pre_hook(interrupt),
+            pytest.raises(RuntimeError, match="interrupted"),
+        ):
+            candidate(prompts)
+        shapes.clear()
+        reference(prompts)
+        assert shapes == [12]

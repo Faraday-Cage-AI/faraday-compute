@@ -47,18 +47,20 @@ owns durable private storage, billing reconciliation and checking app terminatio
 
 ## Reduce the cost of repeated decisions
 
-The synthetic Qwen3-4B replica compares the original forward pass with a
-shared instruction prefix and a projection onto the two permitted labels.
-At startup, it times both paths on 48 development prompts in batches of 16.
-Every decision must match. The candidate must take less than 90% of the
-reference time without increasing the slowest batch. A different batch
-size, a different prefix or more padding than the cache covers uses the
-original forward pass. The worker reports its selection in `kernel`.
+For a sustained synthetic Qwen3-4B trial, the operator can set
+`FARADAY_REPLICA_MLP_REUSE=1` on the serial replica. Short runs default to
+the original forward pass to avoid extra calibration time. The replica
+times both paths on 48 development prompts in batches of 16. Every
+decision must match and the candidate must save over 5% of the time
+without increasing the slowest batch. The worker reports its choice
+as `mlp_prefix` or `full` in `kernel`.
 
-Only the common development prefix stays in this worker. It has a separate
-entry for each leading pad count so all remaining token positions stay
-unchanged. Each batch gets its own cache wrapper. The training drill always
-uses the full forward pass while the adapter is changing.
+The worker caches only the feed-forward outputs of the common development
+prefix using synthetic suffixes and the observed padded widths. Attention
+and the vocabulary projection keep their full shapes. Different batch sizes,
+unknown widths, unmatched prefixes and excessive left padding use the original
+path. Training always uses the original path. This optimization requires
+a serial, frozen replica. Keep it disabled for concurrent model access.
 
 Check the resulting decisions on the separate test set, count false releases
 and compare p95 before using a measurement. For warm GPU cost per 1,000

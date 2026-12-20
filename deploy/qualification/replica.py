@@ -8,6 +8,7 @@ import select
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -76,7 +77,7 @@ def choose_kernel(reference, candidate, calibration):
             return reference
         original.append(normal)
         trial.append(fast)
-    if max(trial) > max(original) or sum(trial) >= 0.90 * sum(original):
+    if max(trial) > max(original) or sum(trial) >= 0.95 * sum(original):
         return reference
 
     def predict(prompts):
@@ -86,9 +87,8 @@ def choose_kernel(reference, candidate, calibration):
 
 
 def inference_kernels(net, token, calibration):
-    """Full logits and a fixed two-token projection for one frozen synthetic adapter."""
+    """Reuse only position-wise MLP outputs on a serial, frozen synthetic replica."""
     import torch
-    from transformers import DynamicCache
 
     labels = ("ship", "hold")
     choices = [token.encode(x, add_special_tokens=False) for x in labels]
@@ -134,22 +134,31 @@ def inference_kernels(net, token, calibration):
         start = time.monotonic()
         return full(encode(prompts), start)
 
-    prefix = prefix_tokens(encode(calibration))
+    development = encode(calibration)
+    prefix = prefix_tokens(development)
     n = len(prefix)
-    if not n or pad in prefix or net.config.model_type != "qwen3":
+    if not n or pad in prefix or net.config.model_type != "qwen3" or net.training:
         return reference, reference
-    decoder = net.get_base_model().model
+    modules = [layer.mlp for layer in net.get_base_model().model.layers]
     bank = padded_prefixes(prefix, pad)
-    with torch.inference_mode():
-        head = net.get_output_embeddings().weight.index_select(0, index)
-        initial = torch.tensor(bank, device=device)
-        cache = decoder(
-            input_ids=initial,
-            attention_mask=initial.ne(pad).long(),
-            use_cache=True,
-            return_dict=True,
-        ).cache
-        state = tuple((layer.keys, layer.values) for layer in cache.layers)
+    # Bound memory independently of the incoming traffic. Build the cache with
+    # dummy suffixes only. Retain neither request data nor attention state.
+    widths = {max(map(len, development[i : i + 16])) for i in range(0, len(development), 16)}
+    if len(widths) > 3:
+        return reference, reference
+    states = {}
+
+    def capture(width):
+        saved = {}
+
+        def save(layer, args, out):
+            saved[layer] = out[:, :n].clone()
+
+        with ExitStack() as stack:
+            for layer in modules:
+                stack.enter_context(layer.register_forward_hook(save))
+            full([row + [prefix[-1]] * (width - n) for row in bank], time.monotonic())
+        return saved
 
     @torch.inference_mode()
     def candidate(prompts):
@@ -157,20 +166,32 @@ def inference_kernels(net, token, calibration):
         rows = encode(prompts)
         width = max(map(len, rows))
         gaps = [width - len(row) for row in rows]
-        if max(gaps) >= len(bank) or any(len(row) <= n or row[:n] != prefix for row in rows):
+        if (
+            len(rows) != 16
+            or net.training
+            or width not in widths
+            or max(gaps) >= len(bank)
+            or any(len(row) <= n or row[:n] != prefix for row in rows)
+        ):
             return full(rows, start)
-        # Fresh cache wrappers per request. Never retain a suffix or another request's data.
-        active = DynamicCache(ddp_cache_data=state)
-        active.batch_select_indices(torch.tensor(gaps, device=device))
-        x = padded(rows)
-        h = decoder(
-            input_ids=x[:, n:],
-            attention_mask=x.ne(pad).long(),
-            cache=active,
-            use_cache=True,
-            return_dict=True,
-        ).last_hidden_state[:, -1, :]
-        return classify(torch.nn.functional.linear(h, head), start)
+        if width not in states:
+            states[width] = capture(width)
+        saved = states[width]
+        positions = torch.tensor(gaps, device=device)
+
+        def suffix(layer, args):
+            return (args[0][:, n:].contiguous(),)
+
+        def restore(layer, args, out):
+            return torch.cat((saved[layer].index_select(0, positions), out), dim=1)
+
+        # Attention, absolute positions, adapter and vocabulary projection keep
+        # their full shapes. Remove both hooks even if a layer raises.
+        with ExitStack() as stack:
+            for layer in modules:
+                stack.enter_context(layer.register_forward_pre_hook(suffix, prepend=True))
+                stack.enter_context(layer.register_forward_hook(restore))
+            return full(rows, start)
 
     return reference, candidate
 
@@ -204,9 +225,14 @@ def cuda():
     ).to("cuda")
     net = PeftModel.from_pretrained(net, str(adapter), is_trainable=False, local_files_only=True)
     net = net.eval()
-    calibration = [row["prompt"] for row in dev]
+    # A short drill cannot recover the cost of timing two paths. Only a
+    # sustained synthetic run may request calibration, never the caller.
+    reuse = os.getenv("FARADAY_REPLICA_MLP_REUSE") == "1"
+    calibration = [row["prompt"] for row in dev] if reuse else []
     reference, candidate = inference_kernels(net, token, calibration)
     serving = choose_kernel(reference, candidate, calibration)
+    if serving is reference:
+        reference([row["prompt"] for row in dev[:16]])
 
     def predict(indices):
         # Optimizer drills can change the adapter mid-request. Never use the
@@ -215,7 +241,7 @@ def cuda():
 
     intro = dict(
         gpu=torch.cuda.get_device_name(0),
-        kernel="shared_prefix" if serving is not reference else "full",
+        kernel="mlp_prefix" if serving is not reference else "full",
         adapter=ADAPTER,
         fixture=FIXTURE,
         load_s=round(time.monotonic() - start, 3),
@@ -250,6 +276,7 @@ class Replica:
                 "LD_LIBRARY_PATH",
                 "LANG",
                 "PYTHONPATH",
+                "FARADAY_REPLICA_MLP_REUSE",
             }
         }
         env.update(

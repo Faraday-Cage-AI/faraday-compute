@@ -470,7 +470,7 @@ def test_kernel_selection_is_scoped_to_the_calibrated_batch_size():
     assert replica.choose_kernel(reference, reference, rows) is reference
 
 
-@pytest.mark.parametrize("time_ms", [0, -1, float("nan"), float("inf"), 18, 30])
+@pytest.mark.parametrize("time_ms", [0, -1, float("nan"), float("inf"), 19, 30])
 def test_skip_slow_or_invalid_inference_kernels(time_ms):
     def reference(block):
         return block, 20
