@@ -195,28 +195,6 @@
     }
     let requests = $state<number | undefined>();
     let stageSeconds = $state(0);
-    const shorterLimits = $derived(
-        [720, 600].filter(
-            (seconds) =>
-                seconds <
-                Math.min(
-                    catalog?.time_limits?.training_seconds ?? 900,
-                    catalog?.time_limits?.serving_seconds ?? 900,
-                ),
-        ),
-    );
-    const showStageLimits = $derived(
-        catalog?.execution === "aws-sagemaker" &&
-            catalog.save_after_evaluation &&
-            requests === 0 &&
-            method !== "reward" &&
-            shorterLimits.length > 0,
-    );
-    const stageLimit = $derived(
-        showStageLimits && shorterLimits.includes(stageSeconds)
-            ? stageSeconds
-            : 0,
-    );
     const allowPairs = $derived(
         !catalog?.customer_sft_only || origin === "synthetic",
     );
@@ -239,6 +217,28 @@
               : "dpo",
     );
     const method = $derived(choice || recommended);
+    const shorterLimits = $derived(
+        [720, 600].filter(
+            (seconds) =>
+                seconds <
+                Math.min(
+                    catalog?.time_limits?.training_seconds ?? 900,
+                    catalog?.time_limits?.serving_seconds ?? 900,
+                ),
+        ),
+    );
+    const showStageLimits = $derived(
+        catalog?.execution === "aws-sagemaker" &&
+            catalog.save_after_evaluation &&
+            requests === 0 &&
+            method !== "reward" &&
+            shorterLimits.length > 0,
+    );
+    const stageLimit = $derived(
+        showStageLimits && shorterLimits.includes(stageSeconds)
+            ? stageSeconds
+            : 0,
+    );
     const automatic = $derived(!choice && !!catalog?.auto_recipe);
     const reason = $derived(
         !paired
