@@ -83,6 +83,16 @@ and p95 bounds. Repeats use the most conservative observed figures. This is a de
 comparison. Passing a relative benchmark does not establish adequate absolute accuracy.
 Training uses total job cost within one exact recipe. Its evaluation gate is independent.
 
+The selected profile includes a `costs` breakdown. GPU time covers processing,
+overhead, idle time and any extra seconds from billing minimums or rounding.
+Use `transfer_usd` and `other_usd` for costs paid once per allocation. Set
+`per_window_usd` on an inference option for charges that recur with every measured
+window, such as a per-request service fee multiplied by the sample count. That fee
+enters both active and full-session costs. Do not include it in the hourly rate too.
+Set `require_window_cost: true` on the workload when every option must report
+it, using zero for a verified absence of incremental fees. Older studies without
+this requirement assume zero. These estimates do not include unreported costs.
+
 A study may pin `model` and integer `concurrency` on the workload and each
 option. New inference imports set both. The selector requires exact matches
 when pinned. Set `min_memory_gib` on the workload and `memory_gib` on each option

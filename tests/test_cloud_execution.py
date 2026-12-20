@@ -144,6 +144,21 @@ def ready(env, monkeypatch):
     monkeypatch.setattr(env.p, "preflight", lambda *args: {})
 
 
+def test_window_charge_is_covered_by_approval_and_hold(env, monkeypatch):
+    ready(env, monkeypatch)
+    row = env.work["options"][1]
+    assert env.call("preview_job", workload="mixed")["choice"]["provider"] == "shadeform"
+    row["per_window_usd"] = 0.001
+    assert env.call("preview_job", workload="mixed")["choice"]["provider"] == "modal"
+    env.sign()
+    assert env.call("preview_job", workload="mixed")["choice"]["provider"] == "shadeform"
+    row["per_window_usd"] = 0.39
+    env.sign()
+    quote = env.call("preview_job", workload="mixed")
+    assert quote["choice"]["provider"] == "modal"
+    assert any(item["profile"] == row["id"] for item in quote["excluded"])
+
+
 @pytest.mark.parametrize("operation", ["train", "inference"])
 def test_automatic_provider_ranking_and_fail_closed(env, monkeypatch, operation):
     ready(env, monkeypatch)
