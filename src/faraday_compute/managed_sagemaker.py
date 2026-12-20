@@ -392,9 +392,15 @@ class SageMakerBackend:
         self.owned(receipt, current, receipt["uid"])
         if role == "training":
             status = current["TrainingJobStatus"]
+            resource = current.get("ResourceConfig", {})
+            if (
+                resource.get("TrainingPlanArn")
+                or resource.get("KeepAlivePeriodInSeconds")
+                or current.get("WarmPoolStatus")
+            ):
+                raise PlacementMismatch("Expected on-demand training without a retained worker")
             if status == "Completed":
                 run = self.runs.journal.get(identifier)
-                resource = current.get("ResourceConfig", {})
                 instance = resource.get("SelectedInstanceType")
                 if selected := run["request"].get("instance_type"):
                     if instance != selected or resource.get("SelectedInstanceCount") != 1:
@@ -489,10 +495,22 @@ class SageMakerBackend:
         client, resource, arguments, _ = self.resource(receipt)
         if resource == "training_job":
             if current["TrainingJobStatus"] in {"Completed", "Failed", "Stopped"}:
-                return True
-            if current["TrainingJobStatus"] == "Stopping":
+                # A completed job may still have a separately billable warm pool.
+                # Never follow ReusedByJob or modify another job's worker.
+                warm = current.get("WarmPoolStatus")
+                keep = current["ResourceConfig"].get("KeepAlivePeriodInSeconds", 0)
+                if warm is None:
+                    return keep == 0
+                if warm.get("Status") == "Terminated":
+                    return True
+                if warm.get("Status") != "Available" or not keep or warm.get("ReusedByJob"):
+                    return False
+                action = "update_training_job"
+                arguments = {**arguments, "ResourceConfig": {"KeepAlivePeriodInSeconds": 0}}
+            elif current["TrainingJobStatus"] == "Stopping":
                 return False
-            action = "stop_training_job"
+            else:
+                action = "stop_training_job"
         else:
             if resource == "endpoint" and current["EndpointStatus"] == "Deleting":
                 return False
@@ -563,6 +581,11 @@ class SageMakerBackend:
             ):
                 return False
             self.owned(contract, current)
+            if any(
+                variant.get("CapacityReservationConfig")
+                for variant in current.get("ProductionVariants", [])
+            ):
+                raise PlacementMismatch("Expected on-demand endpoint capacity")
             if contract["kind"] == "Job":
                 created, ready = current.get("CreationTime"), current.get("LastModifiedTime")
                 pools = [

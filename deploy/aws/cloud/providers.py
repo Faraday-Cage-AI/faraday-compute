@@ -187,6 +187,7 @@ def start(job):
                 region=job["region"],
                 name=name(job),
                 shade_instance_type=job["sku"],
+                rental_type="on_demand",
                 auto_delete=dict(
                     date_threshold=stop, spend_threshold=f"{Decimal(job['hold_cents']) / 100:.2f}"
                 ),
@@ -239,6 +240,14 @@ def inspect(job, stop=False):
         if state == "running" and stop:
             client.stop_training_job(TrainingJobName=handle)
             return "stopping"
+        if not stop and (
+            row.get("EnableManagedSpotTraining")
+            or row["ResourceConfig"].get("KeepAlivePeriodInSeconds")
+            or row["ResourceConfig"].get("TrainingPlanArn")
+        ):
+            raise ValueError("Unexpected AWS capacity")
+        if state not in ("running", "stopping"):
+            lora.check_termination(row)
         return state
     if provider == "modal":
         headers = modal_headers(job["host"])
@@ -279,5 +288,7 @@ def inspect(job, stop=False):
     if stop:
         post(SHADE, path + "/delete", headers, {})
         return "stopping"
+    if data.get("rental_type") not in (None, "on_demand"):
+        raise ValueError("Unexpected rental terms")
     # An active rental does not prove that the model ran successfully.
     return {"pending": "submitted", "active": "running"}.get(state, "unconfirmed")

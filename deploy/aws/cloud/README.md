@@ -338,3 +338,54 @@ checks withdraw the replica. Recovery requires separate admission.
 Public drills explicitly select synthetic mode and cannot use dedicated rows.
 This library provides admission checks. It does not attest provider isolation
 or enable new customer routes.
+
+### On-demand GPU ownership
+
+One fleet uses one regional ownership table. Deploy [gpu-owners.yml](../gpu-owners.yml)
+once in the control-plane account in us-east-1. Do not create one table per customer,
+enable TTL, or use a replica for admission. Keep the table and its rental history across
+rollouts. Only trusted controllers should have GetItem, PutItem and UpdateItem for
+the table and DeleteItem for keys beginning with `device#`. Workers receive no table
+credentials. A deleted or restored table requires a complete inventory and controller
+drain before admitting work.
+
+1. Verify the provider rental and the full GPU independently. For each `Allocation`,
+   set `capacity_type="on_demand"`, use a canonical provider resource ID that is never
+   reused and set `device_sha256` to the same fleet-wide digest for that physical GPU.
+   Never derive it from the customer, model name, rental ID or a per-test salt. If a
+   provider cannot verify full-device identity and isolation, keep it synthetic-only.
+2. Pass `registry=ownership.Registry.production(control_plane_account)` when constructing
+   a dedicated pool. Claim all rentals and devices in one transaction before dispatch.
+   An unavailable registry or a competing owner blocks admission. Repricing and normal
+   requests leave ownership unchanged. The public test gateway cannot create grants.
+3. Use `Leases` for concurrent pools. For a serial pool call
+   `pool.release_provider(provider, stop_and_verify)`. The callback receives the original
+   grant. Return true only after verifying termination of that exact rental. A timeout,
+   an expired grant or an accepted stop leaves the device claimed. Retry cleanup.
+4. On controller loss, fence the old controller, check the provider directly and
+   confirm shutdown. Reconcile the exact original grant and claim token against the
+   rental record before calling `registry.finish(grant, token)`. Never delete a row by
+   device ID alone. A released rental cannot be readmitted.
+
+### Verify two synthetic workloads
+
+Run [the probe](../../qualification/gpu_isolation.py) in separate one-GPU jobs with
+isolated local storage. Use the same fresh group and distinct nonces from
+`secrets.token_hex(16)`. Set provider time and spend limits first. Use SageMaker
+network isolation, Modal network blocking, or a network namespace for the unprivileged
+Shadeform probe. Keep upload credentials in the controller. Collect the two reports in
+nonce order and call `verify_pair(group, nonces, reports)`. Verify shutdown separately.
+
+The probe repeatedly checks its own initialized buffer and file, clears its allocation
+and compares group-scoped device fingerprints. Overlap uses worker clocks. The result
+does not establish physical tenancy, provider memory sanitization, or a complete
+egress policy. No synthetic report authorizes a customer allocation.
+
+### Plan without purchasing
+
+Use `routing.reservation_plan` offline for one compatible GPU slot in one region.
+Provide on-demand USD per hour, observed billable hours, term hours, upfront USD and
+recurring committed USD per hour. A break-even fraction over one means this quote
+cannot beat on-demand even at full utilization. Do not pool unrelated tenants'
+hours or count a single short probe as recurring demand. Commitments never enter
+automatic placement. Older reviewed on-demand studies may omit the capacity field.

@@ -1,15 +1,17 @@
 """Dedicated pool tests use synthetic grants, clocks and transports only."""
 
+import hashlib
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 with pytest.MonkeyPatch.context() as paths:
     paths.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    from deploy.aws.cloud import leases, live
+    from deploy.aws.cloud import leases, live, ownership
 
 
 RED = live.Scope("red", "orders", "pilot", "a" * 64)
@@ -17,9 +19,25 @@ BLUE = replace(RED, workspace="blue")
 PROVIDERS = ("aws", "modal", "shadeform")
 
 
+def registry_backend():
+    client = Mock()
+    client.meta.region_name = "us-east-1"
+    return ownership.Registry(
+        client, "arn:aws:dynamodb:us-east-1:000000000000:table/faraday-gpu-owners"
+    )
+
+
 def pool_for(scope=RED, *, wall=lambda: 1000, mode=live.ConcurrentPool):
     grants = tuple(
-        live.Allocation(scope, provider, f"{scope.workspace}-{provider}", "b" * 64, 1050)
+        live.Allocation(
+            scope,
+            provider,
+            f"{scope.workspace}-{provider}",
+            "b" * 64,
+            1050,
+            device_sha256=hashlib.sha256((scope.workspace + provider).encode()).hexdigest(),
+            capacity_type="on_demand",
+        )
         for provider in PROVIDERS
     )
     rows = [
@@ -42,7 +60,7 @@ def pool_for(scope=RED, *, wall=lambda: 1000, mode=live.ConcurrentPool):
         for rate, g in enumerate(grants, 1)
     ]
     policy = live.Requirements("model", "orders", 1, 100, 98, 0, 100, allocations=grants)
-    return mode(policy, rows, wall=wall)
+    return mode(policy, rows, wall=wall, registry=registry_backend())
 
 
 def dispatch(pool, send, scope=RED, key="same-id", verify=lambda *args: True):
@@ -242,3 +260,215 @@ def test_withdrawal_and_refresh_while_transport_is_busy(mode, passes):
         assert not pool.failures and pool.rank() == [pool.rows["aws"]]
     else:
         assert pool.failures == {"aws": "Calibration"}
+
+
+@pytest.mark.parametrize("capacity", ["spot", "reserved", "", None, True])
+def test_only_verified_on_demand_grants(capacity):
+    pool = pool_for()
+    aws, modal, shade = pool.policy.allocations
+    with pytest.raises(ValueError):
+        replace(aws, capacity_type=capacity)
+    with pytest.raises(ValueError):
+        replace(aws, device_sha256="missing")
+    with pytest.raises(ValueError):
+        replace(
+            pool.policy, allocations=(aws, replace(modal, device_sha256=aws.device_sha256), shade)
+        )
+    with pytest.raises(live.NoCapacity):
+        live.ConcurrentPool(pool.policy, list(pool.rows.values()), wall=lambda: 1000)
+
+
+def test_shared_authority_is_required_before_transport_and_never_queried_per_request():
+    pool = pool_for()
+    db = pool.claim.registry.db
+    (transaction,) = db.transact_write_items.call_args_list
+    operations = transaction.kwargs["TransactItems"]
+    assert len(operations) == 6
+    assert all(op["Put"]["ConditionExpression"] == "attribute_not_exists(pk)" for op in operations)
+    keys = [op["Put"]["Item"]["pk"]["S"] for op in operations]
+    assert len(set(keys)) == 6
+    assert "red-" not in str(operations) and "orders" not in str(operations)
+    assert dispatch(pool, reply)[1] == "red"
+    pool.recalibrate(replace(pool.rows["modal"], measured_at=990, hourly_usd=0.2))
+    assert dispatch(pool, reply)[2] == ["modal"]
+    assert db.transact_write_items.call_count == 1
+    db.get_item.assert_not_called()
+
+    for error in [TimeoutError(), PermissionError()]:
+        registry = registry_backend()
+        registry.db.transact_write_items.side_effect = error
+        registry.db.get_item.side_effect = error
+        with pytest.raises(live.NoCapacity):
+            live.WarmPool(pool.policy, list(pool.rows.values()), registry=registry)
+
+
+def test_ambiguous_claim_needs_every_strongly_consistent_binding():
+    pool = pool_for()
+    reg = registry_backend()
+    rows = {}
+
+    def lost(**request):
+        for change in request["TransactItems"]:
+            item = change["Put"]["Item"]
+            rows[item["pk"]["S"]] = item
+        raise TimeoutError
+
+    def get(**request):
+        assert request["ConsistentRead"] is True
+        return {"Item": rows.get(request["Key"]["pk"]["S"])}
+
+    reg.db.transact_write_items.side_effect = lost
+    reg.db.get_item.side_effect = get
+    second = live.WarmPool(pool.policy, list(pool.rows.values()), registry=reg, wall=lambda: 1000)
+    assert dispatch(second, reply)[1] == "red"
+    reg.db.transact_write_items.side_effect = TimeoutError()
+    # The same tenant and rental are insufficient after another controller won.
+    with pytest.raises(live.NoCapacity):
+        live.WarmPool(pool.policy, list(pool.rows.values()), registry=reg)
+
+    def partial(**request):
+        try:
+            lost(**request)
+        finally:
+            rows.popitem()
+
+    reg.db.transact_write_items.side_effect = partial
+    with pytest.raises(live.NoCapacity):
+        live.WarmPool(pool.policy, list(pool.rows.values()), registry=reg)
+
+
+def test_only_confirmed_release_can_unlock_a_device():
+    pool = pool_for()
+    db = pool.claim.registry.db
+    grant = pool.rows["aws"].allocation
+    with pytest.raises(ownership.OwnershipError):
+        pool.claim.confirm_release(replace(grant, scope=BLUE))
+    assert pool.release_provider("aws", lambda g: 1) is False
+    assert pool.release_provider("aws", lambda g: False) is False
+    assert db.transact_write_items.call_count == 1
+    assert dispatch(pool, reply)[2] == ["modal"]
+    db.transact_write_items.side_effect = TimeoutError()
+    db.get_item.return_value = {"Item": {"state": {"S": "released"}}}
+    with pytest.raises(ownership.OwnershipError):
+        pool.release_provider("aws", lambda g: True)
+    mark, remove = db.transact_write_items.call_args.kwargs["TransactItems"]
+    assert mark["Update"]["Key"] == ownership.key(ownership.rental_key(grant))
+    assert remove["Delete"]["Key"] == ownership.key(ownership.device_key(grant))
+    for op in (mark["Update"], remove["Delete"]):
+        assert "#claim = :claim" in op["ConditionExpression"]
+        assert op["ExpressionAttributeValues"][":claim"] == {"S": pool.claim.token}
+    db.get_item.return_value["Item"].update(
+        claim={"S": pool.claim.token}, binding={"S": ownership.digest(ownership.asdict(grant))}
+    )
+    assert pool.release_provider("aws", lambda g: g == grant)
+
+
+def test_reject_an_unshared_or_wrong_region_store():
+    db = registry_backend().db
+    for arn in [
+        "other",
+        "arn:aws:dynamodb:us-west-1:000000000000:table/faraday-gpu-owners",
+        "arn:aws:dynamodb:us-east-1:000000000000:table/workspace-red",
+    ]:
+        with pytest.raises(ValueError):
+            ownership.Registry(db, arn)
+    db.meta.region_name = "us-west-1"
+    with pytest.raises(ValueError):
+        ownership.Registry(db, registry_backend().table)
+
+
+class SharedTable:
+    """Atomic conditional writes shared by independent controller clients."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.state = {}
+
+    def read(self, TableName, Key, ConsistentRead):
+        assert ConsistentRead
+        with self.lock:
+            return {"Item": self.state.get(Key["pk"]["S"])}
+
+    def transact(self, TransactItems, **kwargs):
+        with self.lock:
+            next_state = dict(self.state)
+            for change in TransactItems:
+                if "Put" in change:
+                    op = change["Put"]
+                    key = op["Item"]["pk"]["S"]
+                    assert op["ConditionExpression"] == "attribute_not_exists(pk)"
+                    if key in next_state:
+                        raise RuntimeError("Already claimed")
+                    next_state[key] = op["Item"]
+                else:
+                    op = change.get("Update") or change["Delete"]
+                    key = op["Key"]["pk"]["S"]
+                    values = op["ExpressionAttributeValues"]
+                    prior = next_state[key]
+                    assert (
+                        op["ConditionExpression"]
+                        == "#state = :active AND #claim = :claim AND binding = :binding"
+                    )
+                    if (
+                        prior["claim"] != values[":claim"]
+                        or prior["binding"] != values[":binding"]
+                        or prior["state"] != values[":active"]
+                    ):
+                        raise RuntimeError("Stale release")
+                    if "Update" in change:
+                        assert op["UpdateExpression"] == "SET #state = :released"
+                        next_state[key] = {**prior, "state": values[":released"]}
+                    else:
+                        del next_state[key]
+            self.state = next_state
+
+    def registry(self):
+        reg = registry_backend()
+        reg.db.get_item.side_effect = self.read
+        reg.db.transact_write_items.side_effect = self.transact
+        return reg
+
+
+def test_two_tenants_contend_for_one_device_and_cannot_evict_a_new_owner():
+    table = SharedTable()
+    red = pool_for().rows["aws"]
+    blue = pool_for(BLUE).rows["modal"]
+    alias = replace(
+        blue, allocation=replace(blue.allocation, device_sha256=red.allocation.device_sha256)
+    )
+    barrier = threading.Barrier(2)
+
+    def contend(row):
+        registry = table.registry()
+        policy = replace(pool_for().policy, allocations=(row.allocation,))
+        barrier.wait(timeout=5)
+        try:
+            return live.ConcurrentPool(policy, [row], registry=registry, wall=lambda: 1000)
+        except live.NoCapacity:
+            return None
+
+    with ThreadPoolExecutor(2) as workers:
+        winners = [p for p in workers.map(contend, [red, alias]) if p]
+    assert len(winners) == 1
+    win = winners[0]
+    (old,) = win.claim.grants
+    next_gpu = alias.allocation if old == red.allocation else red.allocation
+    remote = table.registry()
+    assert win.release_provider(old.provider, lambda g: False) is False
+    peer = replace(next_gpu, provider="shadeform", resource_id="spare", device_sha256="c" * 64)
+    with pytest.raises(ownership.OwnershipError):
+        remote.acquire([peer, next_gpu])
+    assert len(table.state) == 2
+    assert remote.read(ownership.rental_key(peer)) is None
+    with pytest.raises(ownership.OwnershipError):
+        remote.acquire([replace(old, scope=next_gpu.scope, device_sha256="f" * 64)])
+    assert win.release_provider(old.provider, lambda g: g == old)
+    new = remote.acquire([next_gpu])
+    win.claim.confirm_release(old)
+    assert remote.read(ownership.device_key(old))["claim"] == {"S": new.token}
+    with pytest.raises(ownership.OwnershipError):
+        remote.finish(next_gpu, win.claim.token)
+    new.confirm_release(next_gpu)
+    assert remote.read(ownership.device_key(old)) is None
+    with pytest.raises(ownership.OwnershipError):
+        remote.acquire([old])

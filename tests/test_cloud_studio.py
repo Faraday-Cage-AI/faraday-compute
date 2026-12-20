@@ -403,6 +403,11 @@ def test_measured_route_respects_cost_quality_and_expiry(cloud):
 
     assert choose()["profile"] == "fixed"
     assert choose(windows=10)["profile"] == "continuous"
+    for field in ("rental_type", "capacity_type"):
+        for rejected in ("spot", "reserved", None):
+            option[field] = rejected
+            assert choose(windows=10)["profile"] == "fixed"
+        del option[field]
     assert choose(idle=60)["profile"] == "continuous"
     assert select(work, {"aws"}, today=day, windows=10)["choice"]["profile"] == "fixed"
     assert select(work, {"aws", "modal"}, today=date(2026, 12, 25))["choice"] is None

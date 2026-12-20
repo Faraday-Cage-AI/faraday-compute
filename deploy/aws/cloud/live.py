@@ -9,8 +9,10 @@ import math
 import re
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
+
+from . import ownership
 
 
 class NoCapacity(Exception):
@@ -95,6 +97,8 @@ class Allocation:
     resource_id: str
     evidence_sha256: str
     expires_at: int
+    device_sha256: str = field(kw_only=True)
+    capacity_type: str = field(kw_only=True)
 
     def __post_init__(self):
         if (
@@ -102,6 +106,8 @@ class Allocation:
             or self.provider not in ("aws", "modal", "shadeform")
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,511}", self.resource_id)
             or not re.fullmatch("[a-f0-9]{64}", self.evidence_sha256)
+            or not re.fullmatch("[a-f0-9]{64}", self.device_sha256)
+            or self.capacity_type != "on_demand"
             or type(self.expires_at) is not int
             or self.expires_at <= 0
         ):
@@ -144,6 +150,7 @@ class Requirements:
             or not all(type(g) is Allocation for g in grants)
             or (grants and self.synthetic)
             or len({g.provider for g in grants}) != len(grants)
+            or len({g.device_sha256 for g in grants}) != len(grants)
             or len({g.scope for g in grants}) > 1
         ):
             raise ValueError("Use one workspace and one dedicated allocation per provider")
@@ -203,7 +210,9 @@ class Requirements:
 class WarmPool:
     """One serial dispatcher per microbatch stream. No automatic failback on a timer."""
 
-    def __init__(self, policy, measurements, *, wall=time.time, clock=time.monotonic):
+    def __init__(
+        self, policy, measurements, *, wall=time.time, clock=time.monotonic, registry=None
+    ):
         self.policy = policy
         self.wall = wall
         self.clock = clock
@@ -216,6 +225,33 @@ class WarmPool:
         if any(not policy.owns(r) for r in self.rows.values()):
             raise ValueError("Unapproved pool membership")
         self.failures = {}
+        self.claim = None
+        if not policy.synthetic:
+            if type(registry) is not ownership.Registry:
+                raise NoCapacity("A shared GPU ownership registry is required")
+            try:
+                self.claim = registry.acquire(tuple(r.allocation for r in self.rows.values()))
+            except ownership.OwnershipError:
+                raise NoCapacity("GPU ownership unavailable") from None
+            if type(self.claim) is not ownership.Claim or self.claim.grants != tuple(
+                r.allocation for r in self.rows.values()
+            ):
+                raise NoCapacity("GPU ownership unconfirmed")
+
+    def release_provider(self, provider, stop):
+        """Fence new sends first. Never unlock on elapsed time or a stop acknowledgment."""
+        with self.ready:
+            row = self.rows[provider]
+            self._withdraw(provider, "Released")
+        if self.policy.synthetic:
+            return stop() is True
+        grant = row.allocation
+        if not self.claim.includes(grant):
+            raise ownership.OwnershipError("Unknown GPU owner")
+        if stop(grant) is not True:
+            return False
+        self.claim.confirm_release(grant)
+        return True
 
     def recalibrate(self, row):
         """Accept a newer operator measurement for the same rental. Never grant a new lease."""
@@ -225,6 +261,7 @@ class WarmPool:
                 not prior
                 or row.provider in self.failures
                 or not self.policy.owns(row)
+                or (not self.policy.synthetic and not self.claim.includes(row.allocation))
                 or (row.device, row.model, row.fixture, row.samples, row.batch_size)
                 != (prior.device, prior.model, prior.fixture, prior.samples, prior.batch_size)
                 or type(row.measured_at) is not int
@@ -241,6 +278,8 @@ class WarmPool:
     def _exchange(self, row, send, request_id, indices, remaining):
         if self.policy.synthetic:
             return send(row.provider, request_id, indices, remaining)
+        if not self.claim.includes(row.allocation):
+            raise BadReply(row.provider)
         remaining = min(remaining, row.allocation.expires_at - self.wall())
         if remaining <= 0:
             raise Unavailable("Allocation expired")
@@ -481,9 +520,9 @@ class ConcurrentPool(WarmPool):
     """
 
     def __init__(self, policy, measurements, *, limit=16, **kwargs):
-        super().__init__(policy, measurements, **kwargs)
         if type(limit) is not int or not 1 <= limit <= 1024:
             raise ValueError("Invalid queue bound")
+        super().__init__(policy, measurements, **kwargs)
         self.limit = limit
         self.active = set()
         self.busy = set()

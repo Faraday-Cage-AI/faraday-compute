@@ -140,6 +140,15 @@ class Cloud:
                 if key not in self.objects or (self.hidden and resource == "training_job"):
                     raise error("ResourceNotFoundException")
                 return copy.deepcopy(self.objects[key])
+            if operation == "update_training_job":
+                model = self.session.get_service_model("sagemaker")
+                validate_parameters(request, model.operation_model("UpdateTrainingJob").input_shape)
+                assert request == {
+                    "TrainingJobName": name,
+                    "ResourceConfig": {"KeepAlivePeriodInSeconds": 0},
+                }
+                self.objects[key]["ResourceConfig"].update(request["ResourceConfig"])
+                return {}
             if operation == "stop_training_job":
                 self.objects[key]["TrainingJobStatus"] = "Stopped"
                 return {}
@@ -3235,6 +3244,13 @@ def test_pin_is_bound_to_the_run_and_both_aws_stages(aws_managed, monkeypatch):
         ),
     )
     assert backend.candidate_ready(runs.journal.get(run["id"]))
+    variant = endpoint["ProductionVariants"][0]
+    variant["CapacityReservationConfig"] = {
+        "CapacityReservationPreference": "capacity-reservations-only"
+    }
+    with pytest.raises(Conflict, match="on-demand"):
+        backend.candidate_ready(runs.journal.get(run["id"]))
+    del variant["CapacityReservationConfig"]
 
     # A confirmed mismatch must clean up the owned endpoint, including its run slot.
     endpoint["ProductionVariants"][0]["InstancePools"][0]["CurrentInstanceCount"] = 2
@@ -3249,6 +3265,51 @@ def test_pin_is_bound_to_the_run_and_both_aws_stages(aws_managed, monkeypatch):
         runs.controller.tick(run["id"])
     failed = runs.journal.get(run["id"])
     assert failed["phase"] == "failed" and failed["result"]["cleanup_complete"]
+
+
+@pytest.mark.parametrize(
+    "field,value", [("TrainingPlanArn", "unapproved"), ("KeepAlivePeriodInSeconds", 600)]
+)
+def test_unapproved_capacity_cannot_publish_training_artifacts(aws_managed, field, value):
+    runs, _, cloud, _ = aws_managed
+    run, job = exported(aws_managed)
+    job["ResourceConfig"][field] = value
+    if field == "KeepAlivePeriodInSeconds":
+        job["WarmPoolStatus"] = {"Status": "Available"}
+    runs.controller.tick(run["id"])
+    assert "artifact" not in runs.journal.get(run["id"])["result"]
+    assert runs.get(run["id"])["phase"] == "stopping"
+    if field == "KeepAlivePeriodInSeconds":
+        for _ in range(2):
+            runs.controller.tick(run["id"])
+            assert runs.get(run["id"])["phase"] == "stopping"
+        assert [
+            args["TrainingJobName"]
+            for action, args in cloud.calls
+            if action == "update_training_job"
+        ] == [job["TrainingJobName"]]
+        assert job["ResourceConfig"][field] == 0
+        job["WarmPoolStatus"] = {"Status": "Terminated"}
+    for _ in range(4):
+        runs.controller.tick(run["id"])
+    failed = runs.journal.get(run["id"])
+    assert failed["phase"] == "failed" and failed["result"]["cleanup_complete"]
+    assert not any(name == "create_endpoint" for name, _ in cloud.calls)
+
+
+@pytest.mark.parametrize("status", [None, "InUse", "Reused", "Unknown"])
+def test_uncertain_or_transferred_warm_pool_is_never_released(aws_managed, status):
+    runs, _, cloud, _ = aws_managed
+    run, job = exported(aws_managed)
+    job["ResourceConfig"]["KeepAlivePeriodInSeconds"] = 60
+    if status:
+        job["WarmPoolStatus"] = {"Status": status}
+    if status == "Reused":
+        job["WarmPoolStatus"]["ReusedByJob"] = "other-job"
+    for _ in range(3):
+        runs.controller.tick(run["id"])
+    assert runs.get(run["id"])["phase"] == "stopping"
+    assert not any(action == "update_training_job" for action, _ in cloud.calls)
 
 
 def test_wrong_gpu_cannot_publish_training_artifacts(aws_managed):
@@ -3467,6 +3528,18 @@ def test_aws_role_documents_scope_listing_and_resource_use(aws_managed):
                 if action.startswith(("sagemaker:Delete", "sagemaker:Invoke", "sagemaker:Stop")):
                     assert rule["Condition"]["StringEquals"] == {
                         "aws:ResourceTag/faraday.compute/tenant": runs.profile.tenant
+                    }
+                if action == "sagemaker:CreateTrainingJob":
+                    assert rule["Condition"]["NumericEqualsIfExists"] == {
+                        "sagemaker:KeepAlivePeriod": 0
+                    }
+                if action == "sagemaker:UpdateTrainingJob":
+                    assert rule["Condition"] == {
+                        "StringEquals": {
+                            "aws:ResourceTag/faraday.compute/tenant": runs.profile.tenant
+                        },
+                        "NumericEquals": {"sagemaker:KeepAlivePeriod": 0},
+                        "BoolIfExists": {"sagemaker:EnableRemoteDebug": "false"},
                     }
                 if action == "sagemaker:AddTags":
                     assert set(rule["Condition"]["StringEquals"]["sagemaker:TaggingAction"]) == {

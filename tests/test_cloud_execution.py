@@ -288,6 +288,7 @@ def test_shadeform_authenticated_rate_lifecycle(env, monkeypatch):
     job = submit()["job"]
     path, data = calls[0]
     assert path.endswith("/create") and data["auto_delete"]["spend_threshold"] == "0.40"
+    assert data["rental_type"] == "on_demand"
     assert data["auto_delete"]["date_threshold"].endswith("Z")
     assert data["launch_configuration"]["docker_configuration"]["port_mappings"] == []
     assert env.call("get_job", job_id=job["job_id"])["job"]["state"] == "running"
@@ -544,6 +545,8 @@ def test_cloud_lora_signed_capacity_and_receipt(batch, monkeypatch):
     row = batch.rows[0]
     assert row["EnableNetworkIsolation"] and row["ResourceConfig"]["InstanceCount"] == 1
     assert row["Environment"]["ORDER_PROTOCOL"] == "balance"
+    assert row["EnableManagedSpotTraining"] is False
+    assert "TrainingPlanArn" not in row["ResourceConfig"]
     assert row["AlgorithmSpecification"]["ContainerEntrypoint"][0] == "python"
     assert "RetryStrategy" not in row
     assert batch.submit(q)["replayed"] and len(batch.rows) == 1
@@ -1064,3 +1067,16 @@ def test_modal_probe_after_lost_stop(env, monkeypatch):
         env.p.inspect(job, stop=True)
     assert env.p.inspect(job, stop=True) == "stopped"
     assert calls == ["status", "stop", "status"]
+
+
+def test_training_completion_alone_cannot_release_retained_compute(env):
+    from deploy.aws.cloud import lora
+
+    row = {"TrainingJobStatus": "Completed", "ResourceConfig": {"KeepAlivePeriodInSeconds": 300}}
+    for status in [None, "Available", "Reused", "InUse", "unexpected"]:
+        if status:
+            row["WarmPoolStatus"] = {"Status": status}
+        with pytest.raises(ValueError, match="termination unconfirmed"):
+            lora.check_termination(row)
+    row["WarmPoolStatus"] = {"Status": "Terminated"}
+    lora.check_termination(row)

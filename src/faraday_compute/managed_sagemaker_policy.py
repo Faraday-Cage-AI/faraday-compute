@@ -92,10 +92,20 @@ def policies(profile):
                 {
                     **tags,
                     "Bool": {"sagemaker:NetworkIsolation": "true"},
+                    "NumericEqualsIfExists": {"sagemaker:KeepAlivePeriod": 0},
                     "NumericLessThanEquals": {
                         "sagemaker:MaxRuntimeInSeconds": aws.max_training_seconds
                     },
                     "ForAllValues:StringEquals": {"sagemaker:InstanceTypes": aws.instance_types},
+                },
+            ),
+            allow(
+                ["sagemaker:UpdateTrainingJob"],
+                resources["training-job"],
+                {
+                    **owned,
+                    "NumericEquals": {"sagemaker:KeepAlivePeriod": 0},
+                    "BoolIfExists": {"sagemaker:EnableRemoteDebug": "false"},
                 },
             ),
             allow(

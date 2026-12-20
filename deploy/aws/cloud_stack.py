@@ -299,7 +299,10 @@ def template(plan, identity, operators, tenant, operator_role, digest, study=Non
                         allow(["sagemaker:DescribeTrainingJob", "sagemaker:StopTrainingJob"], jobs),
                         dict(
                             allow("sagemaker:CreateTrainingJob", jobs),
-                            Condition={"Bool": {"sagemaker:NetworkIsolation": "true"}},
+                            Condition={
+                                "Bool": {"sagemaker:NetworkIsolation": "true"},
+                                "NumericEqualsIfExists": {"sagemaker:KeepAlivePeriod": 0},
+                            },
                         ),
                         dict(
                             allow("iam:PassRole", job_role),

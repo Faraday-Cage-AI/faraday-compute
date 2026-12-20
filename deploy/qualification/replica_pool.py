@@ -293,6 +293,7 @@ def shade(key, name, folder, bucket, base, summary, progress, cuts=None):
         shade_cloud=True,
         region=route["region"],
         shade_instance_type="L40S",
+        rental_type="on_demand",
         auto_delete=dict(
             spend_threshold="0.85",
             date_threshold=datetime.fromtimestamp(stop, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -341,6 +342,7 @@ def shade(key, name, folder, bucket, base, summary, progress, cuts=None):
                 or row["shade_instance_type"] != "L40S"
                 or row["region"] != route["region"]
                 or row["shade_cloud"] is not True
+                or row.get("rental_type") not in (None, "on_demand")
                 or row["hourly_price"] != 98
                 or Decimal(guard["spend_threshold"]) != Decimal("0.85")
                 or datetime.fromisoformat(

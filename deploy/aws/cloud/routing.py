@@ -47,6 +47,14 @@ def price(workload, option, windows, idle):
 def measurement_issue(workload, option):
     """Check the actual sample window before adding repeats, startup or idle time."""
     train = workload["operation"] == "train"
+    # Historical studies predate the explicit capacity field. Never mix a
+    # commitment or spot quote into the live on-demand ranking.
+    if any(
+        row.get(k, "on_demand") != "on_demand"
+        for row in (workload, option)
+        for k in ("capacity_type", "rental_type")
+    ):
+        return "On-demand capacity required"
     fields = ("id", "sku", "region") if train else ("id", "sku", "region", "batching")
     if any(not isinstance(option[k], str) or not option[k].strip() for k in fields):
         return "Incomplete evidence"
@@ -238,3 +246,23 @@ def routes(providers, windows=1, idle=0):
         else select(row, connected)
         for row in data
     ]
+
+
+def reservation_plan(*, on_demand_usd_h, paid_hours, term_hours, upfront_usd, committed_usd_h):
+    """Offline what-if for one eligible GPU slot. No provider access or routing side effects.
+
+    Supply observed billable hours for this particular workspace, region and SKU over
+    the quoted term. Unused time is still charged under a commitment.
+    """
+    rate = number(on_demand_usd_h)
+    used, hours = number(paid_hours), number(term_hours)
+    cost = number(upfront_usd) + number(committed_usd_h) * hours
+    if not rate or not hours or used > hours or not cost:
+        raise ValueError("Expected a priced term and one GPU's billable hours")
+    return {
+        "on_demand_usd": rate * used,
+        "commitment_usd": cost,
+        "savings_usd": rate * used - cost,
+        "break_even_hours": cost / rate,
+        "break_even_fraction": cost / (rate * hours),
+    }
