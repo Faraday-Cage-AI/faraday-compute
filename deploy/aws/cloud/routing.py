@@ -198,9 +198,15 @@ def select(workload, connected, *, windows=1, idle=0, today=None, public_fixture
     )
     if not accepted:
         return result
-    metric, total, _, selected = min(accepted, key=lambda x: x[:3])
-    parts = charges(selected, windows, idle)
     training = workload["operation"] == "train"
+    # A cheap failed trial is only a diagnostic when no passing trial exists.
+    # Execution independently rejects it, even when it is the sole measurement.
+    ranked = accepted
+    if training:
+        passing = [row for row in accepted if row[3]["best_correct"] >= workload["min_correct"]]
+        ranked = passing or accepted
+    metric, total, _, selected = min(ranked, key=lambda x: x[:3])
+    parts = charges(selected, windows, idle)
     choice = dict(
         profile=selected["id"],
         provider=selected["provider"],

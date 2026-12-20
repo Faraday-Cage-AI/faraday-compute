@@ -81,7 +81,9 @@ estimate and includes setup, warmup and teardown. Warm cost covers the timed win
 Pick the lowest cost per correct answer meeting the fixed baseline's accuracy, false-release
 and p95 bounds. Repeats use the most conservative observed figures. This is a development
 comparison. Passing a relative benchmark does not establish adequate absolute accuracy.
-Training uses total job cost within one exact recipe. Its evaluation gate is independent.
+Training prefers the cheapest run of the same recipe that reached the accuracy target.
+If all trials fell short, the cheapest one appears as below target for comparison only.
+Execution independently enforces the training floor.
 
 The selected profile includes a `costs` breakdown. GPU time covers processing,
 overhead, idle time and any extra seconds from billing minimums or rounding.
