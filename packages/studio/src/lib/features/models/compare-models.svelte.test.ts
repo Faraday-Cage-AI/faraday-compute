@@ -295,7 +295,7 @@ it("offers an evaluation-only quote without a base worker or opening an inferenc
     expect(h.calls.some((x) => x.path.includes("/recheck"))).toBe(false);
     await checkBaseline.click();
     await expect
-        .element(page.getByText("Baseline · owned-a · aaaaaaaa"))
+        .element(page.getByText("Baseline · owned-a · tiny"))
         .toBeVisible();
     await expect
         .element(page.getByText("$1.136250 maximum hold", { exact: false }))

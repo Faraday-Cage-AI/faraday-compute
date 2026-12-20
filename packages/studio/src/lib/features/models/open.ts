@@ -7,6 +7,7 @@ import {
     resetInferenceConversation,
 } from "#lib/features/inference/state.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
+import { modelName } from "./identity.ts";
 import { validateInventoryModel } from "./inventory.ts";
 import { trainedModelReady } from "./status.ts";
 
@@ -25,7 +26,7 @@ export function openTrainedModel(
 ): void {
     studio.openDetail({
         key: `trained-model:${model.id}`,
-        title: model.name || "Trained model",
+        title: modelName(model),
         label: model.base_model || "Trained model",
         view: "trained-model",
         params: { id: model.id },

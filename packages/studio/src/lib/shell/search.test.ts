@@ -161,6 +161,8 @@ describe("searchWorkspace", () => {
     it("names a heading for every action in result order", () => {
         expect(searchGroups.map((group) => group.heading)).toEqual([
             "Pages",
+            "Trained models",
+            "Training runs",
             "Plans",
             "Data",
             "Corrections",

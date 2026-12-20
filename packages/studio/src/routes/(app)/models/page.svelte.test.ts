@@ -78,6 +78,22 @@ async function show({ items = [], route, setup, details }: Options = {}) {
 const rowButtons = (name: RegExp) =>
     page.getByRole("button", { name }).elements().length;
 
+it("distinguishes same-name checkpoints and their actions by creation time", async () => {
+    const items = ["a", "b"].map((id, i) => ({
+        ...trainedModel(id),
+        name: "harbor-sft",
+        created_at: `2026-12-13T0${i}:00:00Z`,
+    }));
+    const h = await show({ items });
+    const names = page.getByRole("button", { name: /^harbor-sft/ });
+    await expect.element(names).toHaveLength(2);
+    const labels = names.elements().map((el) => el.textContent?.trim());
+    expect(labels[0]).not.toBe(labels[1]);
+    expect(labels.join(" ")).not.toContain("aaaaaa");
+    await names.nth(1).click();
+    expect(h.studio.detail?.key).toBe("trained-model:" + items[1].id);
+});
+
 it("shows the empty inventory with the search box and the way to training", async () => {
     await show();
 

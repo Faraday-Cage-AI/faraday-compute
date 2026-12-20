@@ -56,6 +56,24 @@ async function show(
     return view;
 }
 
+it("opens a run's export without starting compute and never treats a serving session as a new model", async () => {
+    const h = connectHarness(createHarness());
+    const run = servableRun();
+    const view = await show(h, runId, { [runId]: run });
+    await view.getByRole("button", { name: "View saved model" }).click();
+    expect(h.studio.detail?.key).toBe("trained-model:" + runId);
+    expect(writesOf(h.calls)).toHaveLength(0);
+    view.unmount();
+    const session = { ...run, id: sessionId, serving_from: runId };
+    const sessionView = await show(h, sessionId, { [sessionId]: session });
+    await expect
+        .element(sessionView.getByRole("button", { name: "Activity" }))
+        .toBeVisible();
+    await expect
+        .element(sessionView.getByRole("button", { name: "View saved model" }))
+        .not.toBeInTheDocument();
+});
+
 it("renders untrusted names as text, the compute details and a stop that cannot be repeated", async () => {
     const h = connectHarness(createHarness());
     const run: CheckedManagedRun = {
@@ -214,7 +232,7 @@ it("test_serving_performance_and_warm_session_shortcut_use_real_measurements", a
         .element(actions.getByRole("button", { name: "View session" }))
         .toBeVisible();
     await expect
-        .element(actions.getByRole("button", { name: "Serve again" }))
+        .element(actions.getByRole("button", { name: "Start inference" }))
         .not.toBeInTheDocument();
     await expect
         .element(view.getByRole("list", { name: "Stages" }))

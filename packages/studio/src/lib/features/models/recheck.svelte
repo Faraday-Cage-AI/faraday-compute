@@ -7,6 +7,7 @@
         sessionDuration,
     } from "#lib/features/training/managed.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
+    import { modelChoice } from "./identity.ts";
     import { canServeTrainedModel } from "./status.ts";
     import type { TrainedModel } from "./types.ts";
 
@@ -32,7 +33,11 @@
     }: {
         model: TrainedModel;
         scored: boolean;
-        pair?: { side: "Baseline" | "Candidate"; close: () => void };
+        pair?: {
+            qualifier?: string;
+            side: "Baseline" | "Candidate";
+            close: () => void;
+        };
     } = $props();
     const studio = useStudio();
     const epoch = studio.epoch;
@@ -159,8 +164,8 @@
     aria-label="Evaluation options"
 >
     {#if pair}
-        <strong class="break-all">
-            {pair.side} · {model.name} · {model.id.slice(0, 8)}
+        <strong class="[overflow-wrap:anywhere]">
+            {pair.side} · {modelChoice(model, pair.qualifier)}
         </strong>
     {:else if !scored}
         <div class="flex flex-wrap items-baseline justify-between gap-1">

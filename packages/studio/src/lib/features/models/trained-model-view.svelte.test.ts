@@ -141,14 +141,14 @@ it("shows the training facts, the lease only while serving and the model identit
         .toBeVisible();
 });
 
-it("offers Serve again for saved weights that passed evaluation on SageMaker", async () => {
+it("offers Start inference for saved weights that passed evaluation on SageMaker", async () => {
     const { h } = await show({
         setup: (h) => {
             h.studio.managed.catalog = sagemakerCatalog();
         },
     });
 
-    await page.getByRole("button", { name: "Serve again" }).click();
+    await page.getByRole("button", { name: "Start inference" }).click();
 
     await expect.poll(() => h.studio.form).not.toBeNull();
     await expect
@@ -161,7 +161,7 @@ it("offers Serve again for saved weights that passed evaluation on SageMaker", a
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 
-it("shows View session instead of Serve again while a session exists", async () => {
+it("shows View session instead of Start inference while a session exists", async () => {
     const { h } = await show({
         record: { ...trainedModel(), serving_session: "d".repeat(32) },
         setup: (h) => {
@@ -170,7 +170,7 @@ it("shows View session instead of Serve again while a session exists", async () 
     });
 
     await expect
-        .element(page.getByRole("button", { name: "Serve again" }))
+        .element(page.getByRole("button", { name: "Start inference" }))
         .not.toBeInTheDocument();
     await page.getByRole("button", { name: "View session" }).click();
     expect(h.studio.detail).toMatchObject({
@@ -183,7 +183,7 @@ it("opens the training run of the saved weights", async () => {
     const { h } = await show();
 
     await expect
-        .element(page.getByRole("button", { name: "Serve again" }))
+        .element(page.getByRole("button", { name: "Start inference" }))
         .not.toBeInTheDocument();
     await page.getByRole("button", { name: "View training run" }).click();
     expect(h.studio.detail).toMatchObject({

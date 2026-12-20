@@ -7,6 +7,7 @@
     changes. Expanded sections, file lists and activity stay as they are across updates.
 -->
 <script lang="ts">
+    import { hasExport } from "../models/identity.ts";
     import { onMount, untrack } from "svelte";
     import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
     import CheckCircleIcon from "@lucide/svelte/icons/circle-check";
@@ -345,7 +346,7 @@
                         <ActionButton
                             action={() => openSavedServing(studio, run)}
                         >
-                            Serve again
+                            Start inference
                         </ActionButton>
                     {/if}
                     {#if actions.tryModel}
@@ -354,6 +355,19 @@
                         >
                             Try model
                         </ActionButton>
+                    {/if}
+                    {#if hasExport(run)}
+                        <Button
+                            variant="outline"
+                            onclick={() =>
+                                openTrainedModel(studio, {
+                                    id: run.id,
+                                    name: run.request?.name,
+                                    base_model: run.request?.model,
+                                })}
+                        >
+                            View saved model
+                        </Button>
                     {/if}
                     {#if actions.files}
                         <ActionButton variant="outline" action={showFiles}>

@@ -1,8 +1,15 @@
+import { findWork, type WorkResult } from "./work-search.ts";
 import { pages, type PageRoute } from "#lib/navigation.ts";
 
 /** What a search result opens. */
 export type SearchAction =
-    "page" | "plan" | "artifact" | "correction" | "capability";
+    | "page"
+    | "model"
+    | "run"
+    | "plan"
+    | "artifact"
+    | "correction"
+    | "capability";
 
 export interface SearchResult {
     action: SearchAction;
@@ -12,6 +19,8 @@ export interface SearchResult {
     type: string;
     /** The artifact kind, for artifacts. */
     kind?: string;
+    base?: string;
+    subtitle?: string;
     /** The page path, for pages. */
     route?: PageRoute;
 }
@@ -29,6 +38,8 @@ export const searchLimit = 12;
 /** Group headings in result order. */
 export const searchGroups: { action: SearchAction; heading: string }[] = [
     { action: "page", heading: "Pages" },
+    { action: "model", heading: "Trained models" },
+    { action: "run", heading: "Training runs" },
     { action: "plan", heading: "Plans" },
     { action: "artifact", heading: "Data" },
     { action: "correction", heading: "Corrections" },
@@ -51,12 +62,13 @@ function text(value: unknown): string {
 
 /**
  * Pages and loaded records whose name or ID contains `query`, ignoring case, in the
- * order pages, plans, data, corrections, lesson sets, and at most `searchLimit` of them.
+ * order of the palette groups, and at most `searchLimit` of them.
  * Records without an ID are left out, since nothing could open them.
  */
 export function searchWorkspace(
     source: SearchSource,
     query: string,
+    work: readonly WorkResult[] = [],
 ): SearchResult[] {
     const results: SearchResult[] = pages.map((page) => ({
         action: "page",
@@ -65,6 +77,8 @@ export function searchWorkspace(
         type: "Page",
         route: page.route,
     }));
+    const needle = query.trim().toLowerCase();
+    results.push(...findWork(work, needle));
     for (const value of source.plans) {
         const plan = record(value);
         const id = text(plan.id);
@@ -112,12 +126,13 @@ export function searchWorkspace(
             type: "Lesson set",
         });
     }
-    const needle = query.trim().toLowerCase();
     return results
         .filter(
             (item) =>
-                item.id &&
-                `${item.name} ${item.id}`.toLowerCase().includes(needle),
+                item.action === "model" ||
+                item.action === "run" ||
+                (item.id &&
+                    `${item.name} ${item.id}`.toLowerCase().includes(needle)),
         )
         .slice(0, searchLimit)
         .map(displayResult);
@@ -134,7 +149,13 @@ const fallback = {
 };
 
 function displayResult(item: SearchResult): SearchResult {
-    if (item.action === "page" || item.id !== item.name) return item;
+    if (
+        item.action === "page" ||
+        item.action === "model" ||
+        item.action === "run" ||
+        item.id !== item.name
+    )
+        return item;
     const match = generatedName.exec(item.name.trim());
     if (!match) return item;
     return {

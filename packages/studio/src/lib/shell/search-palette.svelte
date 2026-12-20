@@ -1,4 +1,8 @@
 <script lang="ts">
+    import { workIndex } from "./work-search.ts";
+    import { openTrainedModel } from "#lib/features/models/open.ts";
+    import { searchModelInventory } from "#lib/features/models/inventory.ts";
+    import { managedRunDetail } from "#lib/features/training/managed.ts";
     import { tick } from "svelte";
     import ArrowRight from "@lucide/svelte/icons/arrow-right";
     import CornerDownLeft from "@lucide/svelte/icons/corner-down-left";
@@ -41,6 +45,8 @@
     function iconFor(item: SearchResult): PageId | undefined {
         const page = item.route && pageForRoute(item.route);
         if (page) return page.id;
+        if (item.action === "model") return "models";
+        if (item.action === "run") return "training";
         if (item.action === "artifact") return "data";
         if (item.action === "correction") return "reviews";
     }
@@ -64,7 +70,19 @@
     // Runs once the palette has closed, so focus does not return to the trigger afterwards.
     let pending: (() => void) | null = null;
 
-    const results = $derived(open ? searchWorkspace(studio, query) : []);
+    const work = $derived(
+        open
+            ? workIndex(studio.managed.items, studio.modelInventory.items)
+            : [],
+    );
+    const results = $derived(open ? searchWorkspace(studio, query, work) : []);
+    const canSearchOlder = $derived(
+        query.trim().length > 0 &&
+            query.trim().length <= 120 &&
+            (studio.managed.items.length >= 100 ||
+                !!studio.managed.error ||
+                !!studio.modelInventory.next_cursor),
+    );
     const groups = $derived(
         searchGroups
             .map((group) => ({
@@ -102,8 +120,36 @@
         if (!modalOpen()) show();
     }
 
-    function select(item: SearchResult) {
+    function searchAllModels() {
+        const epoch = studio.epoch;
+        const text = query.trim();
         pending = () => {
+            if (epoch !== studio.epoch || !studio.connected) return;
+            searchModelInventory(studio, text, {});
+            if (studio.page !== "models") void goto(resolve("/(app)/models"));
+        };
+        open = false;
+    }
+
+    function select(item: SearchResult) {
+        const epoch = studio.epoch;
+        pending = () => {
+            if (epoch !== studio.epoch || !studio.connected) return;
+            if (item.action === "model") {
+                openTrainedModel(studio, {
+                    id: item.id,
+                    name: item.name,
+                    base_model: item.base,
+                });
+                return;
+            }
+            if (item.action === "run") {
+                const run = studio.managed.items.find(
+                    (entry) => entry.id === item.id,
+                );
+                studio.openDetail(managedRunDetail(run ?? { id: item.id }));
+                return;
+            }
             if (item.action === "page") {
                 if (item.route) void goto(resolve(item.route));
                 return;
@@ -153,7 +199,7 @@
 {#snippet enterHint()}
     <Command.Shortcut
         aria-hidden="true"
-        class="invisible group-data-selected/command-item:visible"
+        class="invisible group-data-selected/command-item:visible max-sm:hidden"
     >
         <CornerDownLeft class="size-4" />
     </Command.Shortcut>
@@ -166,7 +212,7 @@
         <Dialog.Header class="sr-only">
             <Dialog.Title>Search workspace</Dialog.Title>
             <Dialog.Description>
-                Find pages and loaded records by name or ID.
+                Find pages, trained models, runs and data by name or ID.
             </Dialog.Description>
         </Dialog.Header>
         <Command.Root shouldFilter={false} class="h-auto min-h-0 p-0">
@@ -235,23 +281,52 @@
                                         class="size-4.5 text-muted-foreground"
                                     />
                                 {/if}
-                                <span class="min-w-0 flex-1 truncate">
-                                    {item.name}
-                                </span>
-                                {#if item.action !== "page"}
-                                    <span
-                                        class="max-w-[35%] truncate text-xs text-muted-foreground"
-                                    >
-                                        {item.type}
+                                <span class="min-w-0 flex-1">
+                                    <span class="flex items-baseline gap-2">
+                                        <span class="flex-1 truncate">
+                                            {item.name}
+                                        </span>
+                                        {#if item.action !== "page" && item.type}
+                                            <span
+                                                class="max-w-[60%] truncate text-xs text-muted-foreground tabular-nums"
+                                            >
+                                                {item.type}
+                                            </span>
+                                        {/if}
                                     </span>
-                                {/if}
+                                    {#if item.subtitle}
+                                        <span
+                                            class="block truncate text-xs text-muted-foreground"
+                                        >
+                                            {item.subtitle}
+                                        </span>
+                                    {/if}
+                                </span>
                                 {@render enterHint()}
                             </Command.Item>
                         {/each}
                     </Command.Group>
                 {/each}
+                {#if canSearchOlder}
+                    <Command.Item
+                        value="search-all-models"
+                        onSelect={searchAllModels}
+                    >
+                        <PageIcon
+                            name="models"
+                            class="size-4.5 text-muted-foreground"
+                        />
+                        <span class="min-w-0 flex-1 truncate">
+                            Search all models
+                        </span>
+                        <ArrowRight
+                            aria-hidden="true"
+                            class="size-4 text-muted-foreground"
+                        />
+                    </Command.Item>
+                {/if}
             </Command.List>
-            {#if results.length === 0 && !shortcuts.length}
+            {#if results.length === 0 && !shortcuts.length && !canSearchOlder}
                 <Command.Empty forceMount class="text-muted-foreground">
                     No matching records.
                 </Command.Empty>

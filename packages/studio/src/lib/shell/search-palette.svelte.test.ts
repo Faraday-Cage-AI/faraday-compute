@@ -10,6 +10,12 @@ import {
     resetShell,
     signedOut,
 } from "#lib/shell/testing/render-shell.ts";
+import { trainedModel } from "#lib/features/models/testing/fixtures.ts";
+import {
+    managedRun,
+    servableRun,
+    sagemakerCatalog,
+} from "#lib/features/training/testing/fixtures.ts";
 import { gotoCalls } from "#lib/test/app-navigation.ts";
 import { createHarness, type Harness } from "#lib/test/studio-harness.ts";
 
@@ -57,7 +63,11 @@ function withRecords(h: Harness) {
                             content: { name: "Support", version: 3 },
                         },
                     ])
-                  : h.normal(path);
+                  : path === "/v1/managed-runs"
+                    ? h.response(200, { items: [] })
+                    : path === "/v1/managed-runs/catalog"
+                      ? h.response(200, sagemakerCatalog())
+                      : h.normal(path);
 }
 
 async function connected() {
@@ -315,4 +325,77 @@ it("asks for a token when the shortcut is pressed while disconnected", async () 
         .element(page.getByRole("dialog", { name: "Connect to this instance" }))
         .toBeVisible();
     await expect.element(palette()).not.toBeInTheDocument();
+});
+
+it("opens the saved model from Overview with the keyboard and leaves the Models filters untouched", async () => {
+    const { h } = await connected();
+    const run = servableRun();
+    run.request.name = "harbor-rl";
+    run.request.recipe.method = "grpo_env";
+    const model = {
+        ...trainedModel(),
+        name: run.request.name,
+        method: "grpo_env",
+    };
+    h.studio.managed.items = [run];
+    h.studio.modelInventory.query = "another project";
+    h.studio.modelInventory.filters = { method: "sft" };
+    const before = h.calls.length;
+    h.route = async (path) =>
+        path === "/v1/trained-models/" + model.id
+            ? h.response(200, model)
+            : h.normal(path);
+    pressShortcut({ metaKey: true });
+    await userEvent.fill(palette().getByRole("combobox"), "Harbor RL");
+    await expect
+        .element(
+            palette().getByRole("option", { name: /harbor-rl.*Harbor RL/ }),
+        )
+        .toBeVisible();
+    expect(h.calls).toHaveLength(before);
+    await userEvent.keyboard("{Enter}");
+    await expect
+        .element(page.getByRole("button", { name: "View training run" }))
+        .toBeVisible();
+    expect(h.studio.detail?.key).toBe("trained-model:" + model.id);
+    expect(h.studio.modelInventory.query).toBe("another project");
+    expect(h.studio.modelInventory.filters).toEqual({ method: "sft" });
+    expect(
+        h.calls.slice(before).map((c) => [c.path, c.options.method ?? "GET"]),
+    ).toEqual([["/v1/trained-models/" + model.id, "GET"]]);
+    await expect.element(palette()).not.toBeInTheDocument();
+});
+
+it("shows an unfinished run's status and opens its progress instead of a missing export", async () => {
+    const { h } = await connected();
+    const run = managedRun();
+    h.studio.managed.items = [run];
+    h.route = async (path) =>
+        path === "/v1/managed-runs/" + run.id
+            ? h.response(200, run)
+            : h.normal(path);
+    pressShortcut({ ctrlKey: true });
+    await userEvent.fill(palette().getByRole("combobox"), "first-run");
+    await palette()
+        .getByRole("option", { name: /first-run.*Training/ })
+        .click();
+    await expect.poll(() => h.studio.detail?.key).toBe("managed-run:" + run.id);
+    expect(
+        h.calls.filter((c) => c.path.startsWith("/v1/trained-models")),
+    ).toHaveLength(0);
+});
+
+it("offers an explicit handoff for older models when recent runs are capped", async () => {
+    const { h } = await connected();
+    h.studio.managed.items = Array.from({ length: 100 }, (_, i) => ({
+        ...managedRun(),
+        id: String(i).padStart(32, "0"),
+    }));
+    h.studio.modelInventory.filters = { method: "dpo" };
+    pressShortcut({ ctrlKey: true });
+    await userEvent.fill(palette().getByRole("combobox"), "older name");
+    await palette().getByRole("option", { name: "Search all models" }).click();
+    await expect.poll(() => gotoCalls).toEqual(["/studio/models"]);
+    expect(h.studio.modelInventory.query).toBe("older name");
+    expect(h.studio.modelInventory.filters).toEqual({});
 });
