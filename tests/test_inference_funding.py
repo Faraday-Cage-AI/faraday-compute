@@ -94,6 +94,10 @@ def test_real_stdio_rechecks_after_budget_edit(settings, wire):
 
     async def exercise():
         async with stdio(api, settings) as client:
+            plan = await tool(client, "next_step", goal="infer")
+            assert [step["tool"] for step in plan["calls"]] == ["list_budgets"]
+            balances = await tool(client, "list_budgets")
+            assert balances["workspace"]["available_usd"] == "0.009999"
             item = (await tool(client, "list_endpoints"))["items"][0]
             assert item["funded_requests"] == 0 and item["requests_remaining"] == 2
             assert item["funding_limit"] == "workspace"
@@ -102,6 +106,11 @@ def test_real_stdio_rechecks_after_budget_edit(settings, wire):
             quote = {"model": "test-model", "max_tokens": 8, "prompts": ["hello"]}
             await refused(client, "quote_inference", **quote)
             change(service.store, "0.03", expected_revision=1)
+            plan = await tool(client, "next_step", goal="infer")
+            assert [step["tool"] for step in plan["calls"]] == [
+                "endpoint_readiness",
+                "quote_inference",
+            ]
             ready = await tool(client, "endpoint_readiness", model="test-model")
             assert ready["ready_for_smoke_test"] and ready["funded_requests"] == 2
             assert ready["funding_limit"] == "endpoint"

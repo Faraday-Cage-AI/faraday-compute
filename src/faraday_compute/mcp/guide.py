@@ -61,7 +61,29 @@ async def predict(op):
             "inference",
             [("list_endpoints", {})],
         )
-    model = enabled[0]["name"]
+    only = enabled[0]
+    if only.get("funding_limit") == "unavailable":
+        return (
+            "Check monthly usage",
+            "Ask a workspace admin to verify usage in Budgets before requesting a quote.",
+            "inference",
+            [("list_endpoints", {})],
+        )
+    if only.get("requests_remaining") == 0:
+        return (
+            "Review the endpoint limit",
+            "This endpoint has no request slots left. Review its limits in Studio.",
+            "inference",
+            [("list_endpoints", {})],
+        )
+    if only.get("funded_requests") == 0 or only["budget"].get("enabled") is False:
+        return (
+            "Review the inference budget",
+            "Check the shared allowance and monthly limits. A hold must fit before sending.",
+            "inference",
+            [("list_budgets", {})],
+        )
+    model = only["name"]
     return (
         "Check the enabled endpoint",
         "Check readiness first. The quote uses a synthetic prompt and sends no model request.",
