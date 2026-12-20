@@ -11,6 +11,7 @@ from pydantic import Field, StrictBool, TypeAdapter
 from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..evaluator import valid_failure_counts
 from ..learning_models import Contract, Digest
+from ..managed_meter import MeterRequest, TrainingMeter
 from ..managed_models import ManagedRunCreate, ManagedRunOptions
 from ..managed_recovery import CheckedStep, StepChoice, StepPage
 from ..source_data import encode, sha
@@ -43,6 +44,7 @@ class Run(Contract):
 
 class RunStatus(Run):
     compare_to: UUID | None = None
+    verify_aws_usage: StrictBool = False
     include_steps: StrictBool = False
     include_step_storage: StrictBool = False
     before_step: int | None = Field(default=None, strict=True, ge=1, le=10000)
@@ -255,6 +257,14 @@ async def prepare(op, options):
         {k: v for k, v in request.items() if k != "instance_type"}
     )
     selected = next((m for m in catalog["models"] if m["name"] == run.model), None)
+    limit = options.get("stage_limit_seconds")
+    if limit is not None and (
+        run.training_timeout_seconds != limit
+        or run.serving_seconds != limit
+        or run.serving_requests != 0
+        or run.recipe.method not in {"sft", "dpo", "grpo"}
+    ):
+        raise Problem("The operator did not confirm the stage limits. Request a new quote.")
     if options.get("full_test_split"):
         counts = preview.get("counts")
         total = counts.get("test") if isinstance(counts, dict) else None
@@ -272,6 +282,11 @@ async def prepare(op, options):
         or run.name != options["name"]
         or run.model != options.get("model", run.model)
         or options["method"] not in {"auto", run.recipe.method}
+        or (
+            not options.get("start_from")
+            and bool(run.recipe.order_balance) != bool(options.get("order_balance"))
+        )
+        or (options.get("order_balance") and run.recipe.order_balance != "v1")
         or request.get("instance_type") != pin
         or money(preview["compute_hold_usd"]) != run.max_training_usd + run.max_serving_usd
     ):
@@ -335,7 +350,10 @@ async def prepare(op, options):
 
 async def quote_training(op, args):
     """Preview a managed LoRA job and holds. Use dataset ID, or environment ID for *_env.
+    Set order_balance for SFT on release worksheets with reserved inventory.
     Set full_test_split for all held-out text cases on a new SFT, DPO or GRPO run.
+    With serving_requests=0, set stage_limit_seconds to cap each stage independently.
+    Shortening time can interrupt a run. It never reduces the cleanup reserve.
     For a new SFT optimizer on the same dataset, set start_from to the saved run ID.
     This uses its merged weights and held-out cases with zero serving requests.
     No reservation. Review the request, stages and limits. Use compare_to for changes
@@ -461,6 +479,8 @@ async def start_training(op, args):
 
 async def training_status(op, args):
     """Read progress, costs and release checks. Use include_steps to list private SFT saves.
+    Admins can set verify_aws_usage to recheck a finished, held SageMaker training job.
+    This checks billable seconds and cleanup only. It cannot release a hold or confirm an invoice.
     If present, synthetic_test_rows lists one-based test positions before batching.
     Keep incorrect answers separate from errors. Missing positions are not a passing score.
     Set include_step_storage for the total count and bytes from all private save receipts.
@@ -473,6 +493,16 @@ async def training_status(op, args):
     if UUID(run["id"]) != args.run_id:
         raise Problem("Unexpected training run. Check the workspace and run ID.")
     result = status(run, prior)
+    if args.verify_aws_usage:
+        check = MeterRequest(revision=run["revision"])
+        meter = TrainingMeter.model_validate(
+            await op.request(
+                f"managed-runs/{args.run_id}/training-meter/verify", check.model_dump()
+            )
+        )
+        if meter.run_id != args.run_id.hex or meter.revision != check.revision:
+            raise Problem("Training usage does not match the requested run and revision.")
+        result["training_meter"] = meter.model_dump(mode="json")
     if run.get("private_steps") is True:
         result["private_steps"] = True
     root = f"managed-runs/{args.run_id}/training-steps"

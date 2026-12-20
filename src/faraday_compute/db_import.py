@@ -28,6 +28,7 @@ CONTROL_TABLES = {
     "billing_contacts",
     "billing_accounts",
     "billing_event_receipts",
+    "budget_emails",
 }
 # Derived from the receipts and rebuilt after the copy, never copied.
 DERIVED_TABLES = {"inference_budget_days", "inference_previous_values"}

@@ -304,7 +304,7 @@ New workspaces start without managed compute or registered endpoints.
 Open the prompts menu in a client that supports MCP prompts. Choose
 `faraday-auto` to resume work or `faraday-sample` to try synthetic stock
 decisions. The other tasks are `faraday-train`, `faraday-runs`, `faraday-infer`,
-`faraday-compare`, `faraday-monitor` and `faraday-performance`. All eight open without arguments
+`faraday-compare`, `faraday-monitor`, `faraday-performance` and `faraday-budgets`. All open without arguments
 or network requests to the operator. Submitting one asks the client to follow
 the read-only steps for the configured workspace.
 
@@ -539,11 +539,26 @@ request. Use `training_catalog`, `list_budgets` and `list_endpoints` to find out
 what the workspace can actually run. The `workspace` field in `list_budgets`
 shows the [monthly balance and project limits](workspace-budgets.md) separately
 from the endpoint allowances. Revision zero means no monthly limit is configured.
+Use `faraday-budgets` or call `next_step` with `goal="budgets"` to review
+commitments. The returned `studio_path` opens Budgets in the connected
+workspace. Sign in there as an admin to edit a limit. The MCP task is read-only.
+The `workspace.usage` breakdown shows amounts held and recorded for each
+activity. These are already included in the workspace totals. `reset_day`
+is the configured day of the month. `next_reset` is the actual date in UTC.
+When one enabled endpoint is blocked by a monthly cap, the inference guide
+identifies the project or workspace constraint and opens the same budget view.
+
 For admins, `workspace.project_usage` lists per-project commitments, including
 uncapped projects. Its `items` and `next_offset` use the same `limit` and
 `offset` arguments as the top-level page. Follow the nested cursor to read
 more projects even when there are no more inference budgets. Finished compute
 holds are still reserved. Only an operator can settle them with billing evidence.
+
+Call `list_request_holds` for a read-only [request breakdown](workspace-budgets.md#find-the-requests-holding-funds).
+For example, pass `project="orders"`, `status="failed"` and `limit=10`.
+The outcome filter narrows the rows while totals still include every outcome.
+Pass `next_after` as `after` to continue. Check one returned `request_id` with
+`inference_status`. No request text or provider credentials are returned.
 
 The [example client](../examples/mcp_inventory.py) starts a real stdio server and
 uses the same environment variables as the configuration above. It checks 200
@@ -586,8 +601,20 @@ Keep the same compute target throughout. The check stops after grading.
 Call `compare_base` again with the original training ID. Report a change only
 when `comparison.difference` is present.
 
+For a completed SageMaker training job with a hold, an administrator can
+call `training_status` with `verify_aws_usage=true`. This requests a fresh
+provider check using Studio's workload role. `training_meter` reports the
+matched run and revision, GPU instance, billable seconds and check time
+after confirming cleanup. No charge is recorded or hold released. Omit
+the flag for ordinary polling without extra AWS reads.
+
 
 ## Prepare an export with an agent
+
+In Private Studio, `next_step` can suggest a synthetic preview in an empty
+workspace even when local training is disabled. With one saved dataset it
+suggests `check_dataset` to inspect the split. Neither action starts a GPU
+or transfers the dataset. Training still needs a connected compute profile.
 
 Try this request with a sanitized sample in a trusted client.
 

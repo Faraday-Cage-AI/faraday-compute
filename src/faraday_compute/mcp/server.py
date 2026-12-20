@@ -9,13 +9,14 @@ from mcp import stdio_server, types
 from mcp.server import Server
 from pydantic import ValidationError
 
-from .. import __version__
+from .. import __version__, request_holds
 from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..learning_models import Contract
 from ..open_models import Results as OpenModelResults
 from ..open_models import Search as OpenModelSearch
 from ..record_practice import RecordPractice
 from ..source_data import encode
+from ..synthetic_examples import SyntheticExamples
 from ..trace_models import TraceExport
 from ..trace_redaction import redact
 from . import (
@@ -43,7 +44,6 @@ from . import (
     workflows,
 )
 from .operator import Operator, Page, Problem, Start, Stop
-from .wording import SyntheticPreview
 
 
 async def find_open_models(op, args):
@@ -163,6 +163,7 @@ async def capabilities(op, args):
                 "find_open_models",
                 "list_endpoints",
                 "list_budgets",
+                "list_request_holds",
                 "quote_inference",
                 "start_inference",
                 "inference_status",
@@ -233,6 +234,7 @@ READS = {
     "training_metrics": (training.Run, serving.training_metrics),
     "quote_serving": (serving.Serving, serving.quote_serving),
     "list_budgets": (Page, inference.list_budgets),
+    "list_request_holds": (request_holds.Query, inference.list_request_holds),
     "quote_inference": (inference.Inference, inference.quote_inference),
     "inference_status": (inference.Receipt, inference.inference_status),
     "list_traces": (workflows.TracePage, workflows.list_traces),
@@ -242,7 +244,7 @@ READS = {
     "task_economics": (workflows.Economics, workflows.task_economics),
     "cost_plan": (training.Run, workflows.cost_plan),
     "workspace": (data.WorkspacePage, data.workspace),
-    "preview_synthetic": (SyntheticPreview, data.preview_synthetic),
+    "preview_synthetic": (SyntheticExamples, data.preview_synthetic),
     "preview_record_practice": (RecordPractice, data.preview_record_practice),
     "inspect_data": (intake.Export, intake.inspect_data),
     "preview_paste": (intake.Paste, data.preview_paste),

@@ -83,7 +83,6 @@ class Processor:
         elif route.startswith("/v1/customers/cus_"):
             result = self.customers[route.split("_")[-1]]
         elif route == "/v1/billing_portal/sessions":
-            assert args["return_url"] == ["https://studio.example.com/studio/billing"]
             assert args["configuration"] == [CONFIG]
             assert args["customer"][0].removeprefix("cus_") in self.customers
             result = {
@@ -159,9 +158,18 @@ def test_admin_scope_and_forbidden_overrides(access, processor):
 
         link = api.post(prefix + PORTAL, headers=owner, json=SETUP)
         assert link.json() == {"url": URL} and link.headers["cache-control"] == "no-store"
-        assert processor.calls[-1][1]["flow_data[type]"] == ["payment_method_update"]
+        args = processor.calls[-1][1]
+        assert args["return_url"] == [
+            "https://studio.example.com/studio/billing?workspace=" + space
+        ]
+        assert args["flow_data[type]"] == ["payment_method_update"]
+        assert args["flow_data[after_completion][type]"] == ["redirect"]
+        assert args["flow_data[after_completion][redirect][return_url]"] == args["return_url"]
         assert api.get(BILLING, headers=owner).json() == {"state": "unlinked"}
         assert api.post(PORTAL, headers=owner, json={"action": "manage"}).status_code == 200
+        args = processor.calls[-1][1]
+        assert args["return_url"] == ["https://studio.example.com/studio/billing?workspace=home"]
+        assert not any(key.startswith("flow_data") for key in args)
         assert len(processor.customers) == 2
         assert api.get(prefix + BILLING, headers=guest).status_code == 403
 
@@ -176,6 +184,73 @@ def test_admin_scope_and_forbidden_overrides(access, processor):
         processor.before_return = demote
         assert api.post(prefix + PORTAL, headers=guest, json=SETUP).status_code == 403
         assert api.get(prefix + BILLING, headers=guest).status_code == 403
+
+
+@pytest.mark.parametrize(
+    "revoke_after", ["/v1/billing_portal/configurations/" + CONFIG, "/v1/customers"]
+)
+def test_revocation_during_setup_stops_the_next_write(access, processor, monkeypatch, revoke_after):
+    owner, guest = login(access), login(access, "guest@example.com")
+    with TestClient(create_app(access[0])) as api:
+        space = api.post("/v1/workspaces", headers=owner, json={"name": "Lab"}).json()["id"]
+        people = "/v1/workspaces/" + space
+        invite = api.post(
+            people + "/invitations",
+            headers=owner,
+            json={"email": "guest@example.com", "role": "admin"},
+        ).json()["id"]
+        api.post(people + "/invitations/" + invite + "/accept", headers=guest).raise_for_status()
+
+        def revoke(*args, **kwargs):
+            response = processor.respond(*args, **kwargs)
+            if processor.calls[-1][0] == revoke_after:
+                api.patch(
+                    people + "/members/" + invite, headers=owner, json={"role": "viewer"}
+                ).raise_for_status()
+            return response
+
+        monkeypatch.setattr(stripe.RequestsClient, "request", staticmethod(revoke))
+        route = "/w/" + space + PORTAL
+        assert api.post(route, headers=guest, json=SETUP).status_code == 403
+        assert processor.calls[-1][0] == revoke_after
+        assert api.post(route, headers=owner, json=SETUP).json() == {"url": URL}
+        assert len(processor.customers) == 1
+
+
+def test_no_method_decline_and_recovery_use_only_current_processor_data(access, processor):
+    headers = login(access)
+    with TestClient(create_app(access[0])) as api:
+        api.post(PORTAL, headers=headers, json=SETUP).raise_for_status()
+        customer = next(iter(processor.customers.values()))
+        customer["invoice_settings"]["default_payment_method"] = None
+        assert api.get(BILLING, headers=headers).json()["has_payment_method"] is False
+        payment = {
+            "object": "payment_intent",
+            "id": "pi_private",
+            "customer": customer["id"],
+            "currency": "usd",
+            "livemode": False,
+            "created": 100,
+            "status": "requires_payment_method",
+            "amount_received": 0,
+            "amount_capturable": 0,
+            "latest_charge": None,
+        }
+        processor.payments = [payment]
+        assert "declined" not in api.get(BILLING, headers=headers).json()["payments"][0]
+        payment["last_payment_error"] = {"code": "card_declined", "message": "private details"}
+        failed = api.get(BILLING, headers=headers)
+        assert failed.json()["payments"][0]["declined"] is True
+        assert "private" not in failed.text and "card_declined" not in failed.text
+        api.post(PORTAL, headers=headers, json=SETUP).raise_for_status()
+        customer["invoice_settings"]["default_payment_method"] = "pm_replaced"
+        updated = api.get(BILLING, headers=headers).json()
+        assert updated["has_payment_method"] is True
+        assert updated["payments"][0]["declined"] is True
+        payment.update(status="succeeded", amount_received=650)
+        recovered = api.get(BILLING, headers=headers).json()["payments"][0]
+        assert "declined" not in recovered and recovered["amount_received"] == 650
+        assert len(processor.customers) == 1
 
 
 @pytest.mark.parametrize("expired", [True, False])

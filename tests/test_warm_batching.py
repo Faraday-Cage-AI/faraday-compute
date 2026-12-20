@@ -421,3 +421,63 @@ def test_never_mix_apps_or_bypass_per_app_concurrency(packed_model, monkeypatch,
     asyncio.run(execute())
     assert len(singles) == 2 and not calls and not service.requests()
     assert not queue.batches.collecting
+
+
+def test_one_bad_order_does_not_suppress_another_callers_reply(packed_model, monkeypatch):
+    from faraday_compute.local_lora.orders import HEADER
+    from faraday_compute.managed_orders import ShipmentReview
+
+    service, batch, calls = packed_model
+    app = application(service, batch.model, max_requests=4)
+    queue = InferenceQueue(threading.Event())
+    guard = service.managed_guard
+    original = AwsCompleter.evaluate_batch
+    exact = HEADER + "QA A | Order 10 | Stock 15 | Reserved 5"
+    short = HEADER + "QA B | Order 10 | Stock 15 | Reserved 6"
+    items = [
+        item.model_copy(update={"prompt": text})
+        for item, text in zip(batch.items, [exact, short, exact, short], strict=True)
+    ]
+
+    def review(*args, **kwargs):
+        guard(*args, **kwargs)
+        return ShipmentReview(orders_only=True)
+
+    def unsafe(self, endpoint, bodies, *, explicit):
+        assert not explicit
+        replies = original(self, endpoint, bodies, explicit=explicit)
+        for reply in replies:
+            reply["choices"][0]["message"]["content"] = "ship"
+        return replies
+
+    monkeypatch.setattr(service, "managed_guard", review)
+    monkeypatch.setattr(AwsCompleter, "evaluate_batch", unsafe)
+
+    async def execute():
+        ready = asyncio.Barrier(len(items))
+        width = queue.batches.width
+
+        async def together(*args):
+            size = await width(*args)
+            async with asyncio.timeout(2):
+                await ready.wait()
+            return size
+
+        monkeypatch.setattr(queue.batches, "width", together)
+        return await asyncio.gather(
+            *(offer(queue, service, batch, item, app) for item in items), return_exceptions=True
+        )
+
+    replies = asyncio.run(execute())
+    assert len(calls) == 1 and len(calls[0]) == 4
+    assert service.endpoint(batch.model)["pending"] == 0
+    for item, reply in zip(items, replies, strict=True):
+        identifier = str(item.id)
+        receipt = service.request(identifier)
+        if item.prompt == short:
+            assert isinstance(reply, InferenceError)
+            assert reply.request_id == identifier and reply.code == "order_review"
+            assert receipt["status"] == "failed" and receipt["usage"]["completion_tokens"] == 2
+        else:
+            assert reply["id"] == identifier and receipt["status"] == "completed"
+            assert reply["choices"][0]["message"]["content"] == "ship"

@@ -1,3 +1,4 @@
+import { budgetMoney } from "#lib/format/index.ts";
 import { gib, storageRate } from "#lib/features/models/storage.ts";
 import { managedMicros } from "#lib/features/training/managed.ts";
 
@@ -148,6 +149,23 @@ export function remaining(
         )
     );
 }
+/** The ledger compares remaining microdollars times five against the limit. */
+export function warningLabel(limit: string, left: bigint) {
+    const total = managedMicros(limit);
+    const lastFifth = total / 5n;
+    if (left <= 0n || !lastFifth) return "";
+    const at = budgetMoney(Number(total - lastFifth) / 1_000_000);
+    const gap = left - lastFifth;
+    if (gap <= 0n) return "Already at the 80% warning (" + at + ").";
+    return (
+        "80% warning at " +
+        at +
+        " · " +
+        budgetMoney(Number(gap) / 1_000_000) +
+        " to go"
+    );
+}
+
 export function projectBalance(
     period: Preview,
     project: Project,

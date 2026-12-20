@@ -1,5 +1,6 @@
 <script lang="ts">
     import { resolve } from "$app/paths";
+    import { rememberLinkedWorkspace } from "#lib/session/workspace-link.ts";
     import RefreshIcon from "@lucide/svelte/icons/refresh-cw";
     import Panel from "#lib/components/studio/panel.svelte";
     import PageHeading from "#lib/components/studio/page-heading.svelte";
@@ -7,10 +8,16 @@
     import { budgetMoney } from "#lib/format/index.ts";
     import { dateLabel, kinds } from "#lib/features/budgets/budget.ts";
     import ProjectSpending from "#lib/features/budgets/project-spending.svelte";
+    import RequestHolds from "#lib/features/budgets/request-holds.svelte";
     import { archiveSize } from "#lib/features/models/storage.ts";
     import { workspaceBudget } from "#lib/features/budgets/workspace.svelte.ts";
     import Editor from "#lib/features/budgets/editor.svelte";
 
+    import { useStudio } from "#lib/state/context.ts";
+    import BudgetEmails from "#lib/features/budgets/budget-emails.svelte";
+
+    const studio = useStudio();
+    rememberLinkedWorkspace(studio);
     const budget = workspaceBudget({ history: true });
     const record = $derived(budget.record);
     const admin = $derived(budget.admin);
@@ -77,7 +84,11 @@
 {/snippet}
 
 <div class="grid min-w-0 gap-5">
-    <PageHeading title="Budgets" {actions} />
+    <PageHeading
+        title="Budgets"
+        description={studio.workspace?.workspace_name}
+        {actions}
+    />
     {#if budget.error}
         <p role="alert">
             Couldn’t load the monthly budget. Refresh to try again.
@@ -201,7 +212,7 @@
                         </h3>
                         <a
                             class="text-primary underline"
-                            href={resolve("/(app)/training")}
+                            href={resolve("/(app)/training?review=holds")}
                         >
                             Review in Training
                         </a>
@@ -263,6 +274,17 @@
                     </span>
                 {/each}
             </div>
+            {#if admin && Number(b.usage.inference?.held_usd) > 0}
+                {#key [studio.epoch, studio.workspaceId].join("/")}
+                    <RequestHolds
+                        summary={b}
+                        refresh={budget.refresh}
+                        disabled={budget.loading ||
+                            budget.stale ||
+                            budget.editing}
+                    />
+                {/key}
+            {/if}
             {#if b.archive_accounting_unavailable}
                 <p class="mt-5 text-sm text-muted-foreground">
                     Archive sizes are unavailable. Only the fixed storage
@@ -299,6 +321,11 @@
                 </div>
             {/if}
         </Panel>
+        {#if admin && studio.connected && !studio.token && studio.session?.method === "cloudflare_access"}
+            {#key [studio.epoch, studio.workspaceId, studio.session.email].join("/")}
+                <BudgetEmails hasLimit={b.revision > 0} />
+            {/key}
+        {/if}
         {#if admin && b.project_usage?.length}
             <ProjectSpending
                 summary={b}
@@ -361,7 +388,7 @@
                     Billing
                 </a>.
             {/if}
-            For per-request holds and shared endpoint allowances, open
+            To manage shared endpoint allowances, open
             <a
                 class="text-primary underline"
                 href={resolve("/(app)/inference")}

@@ -70,6 +70,7 @@ it("saves the selected admin while payments are off, with no portal request", as
         .element(page.getByRole("link", { name: "View budgets" }))
         .toHaveAttribute("href", "/studio/budgets");
     const select = page.getByRole("combobox", { name: "Billing contact" });
+    await expect.element(button("Save contact")).toBeDisabled();
     await select.selectOptions("m");
     h.route = async () =>
         response(200, { ...contact, member: "m", revision: 2 });
@@ -83,6 +84,8 @@ it("saves the selected admin while payments are off, with no portal request", as
         expected_revision: 1,
     });
     expect(h.assigned).toEqual([]);
+    await select.selectOptions("");
+    await expect.element(button("Remove contact")).toBeEnabled();
 });
 
 it("shows amounts, credit, authorizations and refunds separately on a phone", async () => {
@@ -110,6 +113,8 @@ it("shows amounts, credit, authorizations and refunds separately on a phone", as
                 status: "succeeded",
             },
             { ...row, amount_capturable: 3900, status: "requires_capture" },
+            { ...row, status: "requires_payment_method", declined: true },
+            { ...row, status: "requires_payment_method" },
         ],
     });
     for (const text of [
@@ -118,6 +123,8 @@ it("shows amounts, credit, authorizations and refunds separately on a phone", as
         "$12.99 collected",
         "$1.99 refunded",
         "$39.00 on hold",
+        "Card declined",
+        "Payment method needed",
         "Stripe test mode",
     ]) {
         await expect

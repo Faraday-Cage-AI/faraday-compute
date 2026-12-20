@@ -4,6 +4,53 @@ In Studio, open **Data** or **Evaluations** and choose **Generate data**. Choose
 
 **Save and build evals** saves the approved rows and a separate task environment. Review the split and grader results. To train, use the home workspace with an approved project. Choose the [model and GPU](managed-runs.md#choose-a-gpu) and review the separate run cost. A configured local qualification profile also accepts synthetic examples for CPU checks. It rejects company examples. New workspaces can prepare data and evals without compute.
 
+## Test a comparison with unfamiliar wording
+
+In **Generate data**, select the comparison task. Set **Extra tests with new wording**
+to add questions with fresh numbers and four sentence patterns. The preview shows
+the train, development and test counts. The extra questions stay together in the
+final test. Studio locks this set during review. To make changes, regenerate it.
+
+For the same example in Studio, MCP `preview_synthetic` or
+`POST /v1/data/synthetic-examples`, use these settings.
+
+```json
+{
+  "task": "compare", "left": "Stock", "right": "Demand",
+  "yes": "yes", "no": "no", "pairs": true,
+  "count": 320, "seed": 2612197, "edge_percent": 50,
+  "wording_test": { "style": "stock_request", "count": 120 }
+}
+```
+
+The 320 originals retain their assignments. The 120 extra questions bring the
+total to 440 rows, with 201 for training, 57 for development and 182 for testing.
+Choose `fields` for other labels. The API accepts multiples of 24 up to 1,000
+total rows in one worksheet, with no offset. Previewing makes zero model calls.
+
+After review, pass the last row's `group` as `test_only_group` on the reviewed
+upload. The server rejects a missing group or one assigned to training or
+development. Studio does this automatically. For SFT or DPO, Studio also asks
+to evaluate the whole split. On the API or MCP, set `full_test_split` to
+`true` in the training quote and check `request.evaluation.max_samples`
+before approving compute. An evaluation on synthetic cases only measures
+the chosen rule and inputs.
+
+### Reserve less time for a short training run
+
+When preparing a reviewed upload on AWS, select **Save and stop the GPU**
+under **After evaluation**. If shorter windows are available, set **Time limit
+per stage** and review the new hold. The default remains unchanged. A shorter
+deadline can interrupt training or evaluation. It does not reduce the test set
+or remove the cleanup reserve.
+
+In the compact training API or MCP `quote_training`, set `serving_requests` to
+zero and `stage_limit_seconds` to 720 for up to 12 minutes of training and
+another 12 minutes of evaluation. Use a new text run with SFT, DPO or GRPO.
+The requested seconds must fall between 60 and 900 and fit both workspace
+limits. Check both deadlines in the quote before approval. This lowers the
+maximum reservation, with no guaranteed reduction in the measured bill.
+
 ## Check stock and quality together
 
 Choose **Release an order · stock and QA**. Each order has a quantity, stock,

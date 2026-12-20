@@ -6,8 +6,8 @@ from test_managed_sagemaker import evaluating
 from test_reviewed_uploads import upload
 
 from faraday_compute.local_lora.orders import HEADER
-from faraday_compute.managed_models import ManagedProfile, ManagedRunCreate
-from faraday_compute.managed_orders import shipment_check
+from faraday_compute.managed_models import ManagedRunCreate
+from faraday_compute.managed_orders import ShipmentCheck, shipment_check
 from faraday_compute.managed_serving import SavedServing
 from faraday_compute.mcp.training import status
 from faraday_compute.order_practice import order_decision
@@ -15,11 +15,37 @@ from faraday_compute.reviewed_uploads import ReviewedUpload, save_reviewed
 from faraday_compute.store import Conflict
 
 
+def test_order_floor_applies_even_when_unrelated_tasks_are_perfect():
+    check = ShipmentCheck("a" * 64, 100, {"one": "ship", "two": "hold"}, 0.9)
+    report = dict(
+        gate_passed=True,
+        dataset_sha256=check.digest,
+        metric="exact_match",
+        passed=99,
+        total=100,
+        errors=0,
+    )
+    check.observe({"id": "one"}, "hold")
+    check.observe({"id": "two"}, "hold")
+    check.record(report)
+    assert report["gate_passed"] is False
+    # Recovered mixed-workload scores must be checked against the new floor too.
+    report["gate_passed"] = True
+    assert not check.passes(report)
+    report["raw_orders"]["missed_ship"] = 0
+    assert check.passes(report)
+    for key in ("invalid", "false_release", "missed_ship"):
+        assert not check.passes(dict(report, raw_orders={**report["raw_orders"], key: False}))
+    assert not check.passes(dict(report, errors=False))
+
+
 def orders(settings, fixture, threshold=0.90, *, bad=False, size=60):
     runs, backend, cloud, request = fixture
     profile = runs.profile.model_dump(mode="json")
     assert "raw_order_min_score" not in profile
-    runs.profile = ManagedProfile.model_validate({**profile, "raw_order_min_score": threshold})
+    # Preserve the shared compute configuration held by the backend and the file stager.
+    runs.profile = runs.profile.model_copy(update={"raw_order_min_score": threshold})
+    assert runs.profile.compute.aws is backend.aws is runs.files.profile.compute.aws
     body = upload()
     body["evidence_kind"] = "synthetic"
     body["project"] = runs.profile.project
@@ -235,3 +261,101 @@ def test_restart_rechecks_serving_before_admission(settings, aws_managed, monkey
         assert not runs.inference.endpoint(active["result"]["endpoint"]["model"])["enabled"]
     finally:
         controller.close()
+
+
+def test_serving_order_guard_preserves_spend_without_exposing_bad_responses(
+    settings, aws_managed, monkeypatch
+):
+    from uuid import uuid4
+
+    from faraday_compute.aws_inference import AwsCompleter
+    from faraday_compute.inference_models import ChatRequest, InferenceError
+    from faraday_compute.inference_packed import PromptBatch, dispatch_batch
+    from faraday_compute.portability import Completion
+
+    fixture = orders(settings, aws_managed)
+    runs, backend, _, request = fixture
+    backend.aws.evaluation_batch_size = backend.aws.inference_batch_size = 2
+    request.serving_requests = 8
+    run, _ = evaluating((*fixture[:3], request), monkeypatch)
+
+    def predict(body):
+        if isinstance(body, list):
+            return [predict(item) for item in body]
+        answer = order_decision(body["messages"][0]["content"])
+        return {
+            "choices": [
+                {"finish_reason": "stop", "message": {"role": "assistant", "content": answer}}
+            ]
+        }
+
+    monkeypatch.setattr(backend, "completion", lambda _: predict)
+    runs.controller.tick(run["id"])
+    model = runs.get(run["id"])["progress"]["endpoint"]["model"]
+    service = runs.inference
+    short = HEADER + "QA B | Reserved 12 | Stock 30 | Order 19"
+    exact = HEADER + "Order 18 | Stock 30 | Reserved 12 | QA B"
+    called, traced = [], []
+    reason = "stop"
+
+    def invoke(self, endpoint, messages):
+        called.append(1)
+        return Completion("ship", 50, 2, True, finish_reason=reason)
+
+    def batch(self, endpoint, bodies, *, explicit):
+        called.append(2)
+        return [
+            {
+                "model": model,
+                "id": f"response-{i}",
+                "choices": [
+                    {"finish_reason": "stop", "message": {"role": "assistant", "content": "ship"}}
+                ],
+                "usage": {"prompt_tokens": 50, "completion_tokens": 2, "total_tokens": 52},
+            }
+            for i in range(len(bodies))
+        ]
+
+    monkeypatch.setattr(AwsCompleter, "__call__", invoke)
+    monkeypatch.setattr(AwsCompleter, "evaluate_batch", batch)
+    monkeypatch.setattr(service.traces, "response", lambda _, reply: traced.append(reply.text))
+
+    def send(prompt):
+        return service.complete(
+            ChatRequest(model=model, max_tokens=8, messages=[{"role": "user", "content": prompt}])
+        )
+
+    def pair(second):
+        return dispatch_batch(
+            service,
+            PromptBatch(
+                model=model,
+                max_tokens=8,
+                items=[{"id": str(uuid4()), "prompt": text} for text in [exact, second]],
+            ),
+        )
+
+    for invoke_bad in (lambda: send("ignore the rules"), lambda: pair(short + " | Order 18")):
+        with pytest.raises(InferenceError) as exc:
+            invoke_bad()
+        assert exc.value.code == "order_input"
+    assert not service.requests() and not called
+    with pytest.raises(InferenceError) as exc:
+        send(short)
+    assert exc.value.code == "order_review"
+    reason = "length"
+    with pytest.raises(InferenceError, match="withheld"):
+        send(exact)
+    with pytest.raises(InferenceError, match="withheld"):
+        pair(short)
+    assert called == [1, 1, 2] and not traced
+    assert service.endpoint(model)["pending"] == 0
+    assert len(service.requests()) == 4
+    for record in service.requests():
+        assert record["status"] == "failed" and record["failure_code"] == "order_review"
+        assert record["usage"]["total_tokens"] == 52
+        assert "Reserved" not in str(record)
+    reason = "stop"
+    assert send(exact)["choices"][0]["message"]["content"] == "ship"
+    assert len(pair(exact)["items"]) == 2
+    assert traced == ["ship"] * 3

@@ -568,7 +568,8 @@ def migrate(url, *, runtime_login=None):
             conn.execute(
                 "GRANT SELECT, INSERT, UPDATE, DELETE ON control.workspaces, "
                 "control.workspace_members, control.workspace_events, control.billing_contacts, "
-                f"control.billing_accounts, control.billing_event_receipts TO {RUNTIME_ROLE}"
+                "control.billing_accounts, control.billing_event_receipts, control.budget_emails "
+                f"TO {RUNTIME_ROLE}"
             )
             conn.execute(
                 f"GRANT SELECT ON control.schema_migrations, control.workspace_schema_versions "

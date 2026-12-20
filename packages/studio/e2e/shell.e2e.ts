@@ -236,6 +236,9 @@ test("workspace search switches to MCP and back with focus and selection intact"
     await expect(
         dialog.getByRole("option", { name: "Preview training" }),
     ).toBeVisible();
+    await expect(
+        dialog.getByRole("option", { name: "Review budgets" }),
+    ).toBeVisible();
     await dialog.getByRole("button", { name: "All results" }).click();
     await expect(input).toHaveValue("");
     await input.fill("no matching record");

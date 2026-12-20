@@ -243,6 +243,13 @@ CREATE TABLE billing_contacts (
                     realm TEXT NOT NULL, space TEXT NOT NULL, member TEXT,
                     revision INTEGER NOT NULL, PRIMARY KEY (realm,space)
                 );
+CREATE TABLE budget_emails (
+                    realm TEXT NOT NULL, space TEXT NOT NULL, member TEXT NOT NULL,
+                    enabled INTEGER NOT NULL, revision INTEGER NOT NULL, period TEXT,
+                    notified TEXT NOT NULL DEFAULT '{}', attempt TEXT, attempted_at TEXT,
+                    status TEXT, retry_at INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (realm, space, member)
+                );
 CREATE TABLE billing_event_receipts (
                     event_digest TEXT PRIMARY KEY, reference TEXT NOT NULL
                 );

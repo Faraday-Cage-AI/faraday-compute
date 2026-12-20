@@ -159,7 +159,9 @@
                                 size="sm"
                                 variant={current ? "outline" : "ghost"}
                                 disabled={busy}
-                                aria-label={"Manage access for " + space.name}
+                                aria-label={(current
+                                    ? "Manage access for "
+                                    : "People in ") + space.name}
                                 onclick={() => (manage = space)}
                             >
                                 <Users class="size-4" />

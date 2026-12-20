@@ -32,8 +32,12 @@ add `--extra billing` to the usual `uv sync --locked` command.
    reads. Keep the key out of source control, browser settings and compute jobs.
 4. Open Billing. Select **Add payment method** or **Set up invoice details**.
    These actions create or reuse the workspace test customer. Enter test data on
-   Stripe. Return to Studio and use **Refresh** to check the default method,
-   invoice email, outstanding amounts, credits, authorizations and refunds.
+   Stripe. After a [payment method update](https://docs.stripe.com/customer-management/portal-deep-links)
+   Stripe returns you to Billing automatically. Leaving the portal early also
+   opens the originating workspace. Check the name below **Billing**. Studio
+   checks your access and reads the current default method, invoice email,
+   outstanding amounts, credits, authorizations and refunds. Use **Refresh**
+   if Stripe is still processing a change.
    Select **Invoice PDF** or **Receipt** on a recent entry to open it on
    Stripe. These actions appear when Stripe provides a supported link for
    a finalized invoice or successful charge. For older entries or missing
@@ -60,6 +64,12 @@ return address. Responses are marked `no-store`.
 | `POST /v1/billing/document` | Pass `{"kind":"invoice","reference":"…"}` or use `receipt`. Take the reference from the row’s `document` field. Returns the requested Stripe link. |
 | `GET /v1/billing/revision` | Admin-only local change count for linked accounts with event updates enabled |
 | `POST /v1/billing/portal` | Pass `{"action":"manage"}` or `{"action":"payment_method"}` to request a hosted test session. |
+
+The return URL contains only the configured Studio address and workspace ID.
+It does not grant access or report success. **Card declined** appears only
+when a payment still needs a method and Stripe reports
+[`card_declined`](https://docs.stripe.com/error-codes#card-declined) for that
+attempt. Updating the default method does not retry the payment in Studio.
 
 The summary omits document links and Stripe IDs. A document request rechecks
 the account, retrieves the latest ten entries for the chosen category and

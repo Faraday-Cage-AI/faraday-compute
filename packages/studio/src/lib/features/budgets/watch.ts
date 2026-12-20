@@ -5,7 +5,7 @@ import type { Studio } from "#lib/state/studio.svelte.ts";
 // returning to the foreground gets a new balance without waiting for the timer.
 export function watchBudget(
     studio: Studio,
-    key: "budget.notice" | "budget.summary",
+    key: "budget.notice" | "budget.summary" | "budget.email",
     run: (tick: PollTick) => Promise<void>,
 ) {
     const interval = 30_000;

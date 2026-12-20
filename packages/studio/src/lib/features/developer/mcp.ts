@@ -21,6 +21,10 @@ export const tasks = {
         "Try inference",
         "Check endpoint readiness and quote one synthetic request. Show the cost before sending.",
     ],
+    budgets: [
+        "Review budgets",
+        "Show my monthly budget, recorded spend, holds, storage reserve, available balance and next reset. Keep shared limits separate. Link to Budgets in this workspace.",
+    ],
     monitor: [
         "Check recent replies",
         "Find recurring issues in reviewed traffic. Show coverage, missed errors and false alarms. Preview an answer check without saving.",

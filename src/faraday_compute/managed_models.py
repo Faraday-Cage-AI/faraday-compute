@@ -31,6 +31,7 @@ class ManagedEvaluation(StrictModel):
 
 class ManagedRecipe(StrictModel):
     method: TrainingMethod = "sft"
+    order_balance: Literal["v1"] | None = Field(default=None, exclude_if=lambda v: v is None)
     max_steps: int = Field(default=100, strict=True, ge=1, le=10000)
     max_length: int = Field(default=2048, strict=True, ge=16, le=32768)
     lora_rank: int = Field(default=16, strict=True, ge=1, le=128)
@@ -43,6 +44,8 @@ class ManagedRecipe(StrictModel):
 
     @model_validator(mode="after")
     def rl_limits(self):
+        if self.order_balance and self.method != "sft":
+            raise ValueError("Order balance requires supervised training")
         if self.method in {"grpo", "grpo_env"}:
             if self.batch_size * self.gradient_accumulation_steps % self.num_generations:
                 raise ValueError("RL batch size must be divisible by the number of generations")
@@ -105,6 +108,20 @@ class ManagedRunOptions(ManagedPlacement):
         description="Use zero to evaluate and stop without publishing an inference endpoint.",
     )
     short_answers: bool = Field(default=False, strict=True)
+    order_balance: bool = Field(
+        default=False,
+        strict=True,
+        exclude_if=lambda value: not value,
+        description="Include signed stock balance for supervised order worksheets.",
+    )
+    stage_limit_seconds: int | None = Field(
+        default=None,
+        strict=True,
+        ge=60,
+        le=900,
+        exclude_if=lambda value: value is None,
+        description="Time limit per stage for training and evaluation with zero serving requests.",
+    )
     full_test_split: bool = Field(
         default=False,
         strict=True,
@@ -114,6 +131,16 @@ class ManagedRunOptions(ManagedPlacement):
 
     @model_validator(mode="after")
     def provenance(self):
+        if self.order_balance and (
+            self.method not in ("auto", "sft") or self.metric != "exact_match"
+        ):
+            raise ValueError("Order balance requires supervised training and exact match")
+        if self.stage_limit_seconds is not None and (
+            self.serving_requests != 0
+            or self.start_from is not None
+            or self.method in {"reward", "sft_env", "grpo_env"}
+        ):
+            raise ValueError("Set zero serving requests and use a new text run for stage limits")
         if self.full_test_split and (
             self.start_from is not None or self.method in {"reward", "sft_env", "grpo_env"}
         ):

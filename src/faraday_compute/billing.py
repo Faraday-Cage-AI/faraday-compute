@@ -7,6 +7,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlencode
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request
@@ -147,16 +148,19 @@ def _check_configuration(client, configuration):
     )
 
 
-def _portal(client, configuration, directory, space, action):
-    _check_configuration(client, configuration)
-    customer = _enroll(client, directory, space)
+def _portal(client, configuration, customer, action, return_url):
     params = {
         "customer": customer,
         "configuration": configuration,
-        "return_url": directory.settings.studio_origin + "/studio/billing",
+        "return_url": return_url,
     }
     if action == "payment_method":
-        params["flow_data"] = {"type": "payment_method_update"}
+        # Completion and early exit both return to a fresh, authorized read.
+        # No outcome or customer identifier is accepted from the browser.
+        params["flow_data"] = {
+            "type": "payment_method_update",
+            "after_completion": {"type": "redirect", "redirect": {"return_url": return_url}},
+        }
     session = client.billing_portal.sessions.create(params)
     _check(
         session.livemode is False
@@ -189,6 +193,10 @@ def _activity(client, customer, kind):
             if obj.status in {"open", "paid", "void", "uncollectible"}:
                 link = obj.to_dict().get("invoice_pdf")
         else:
+            if obj.status == "requires_payment_method":
+                error = obj.to_dict().get("last_payment_error") or {}
+                if error.get("code") == "card_declined":
+                    row["declined"] = True
             charge = obj.latest_charge
             if charge:
                 _check(
@@ -321,7 +329,16 @@ def billing_router(directory: WorkspaceDirectory, space: str):
         if not enabled(request):
             raise HTTPException(503, "Billing is not enabled for this installation.")
         with _provider() as (client, configuration):
-            result = _portal(client, configuration, directory, space, body.action)
+            _check_configuration(client, configuration)
+            require_admin(request)
+            customer = _enroll(client, directory, space)
+            require_admin(request)
+            return_url = (
+                directory.settings.studio_origin
+                + "/studio/billing?"
+                + urlencode({"workspace": space})
+            )
+            result = _portal(client, configuration, customer, body.action, return_url)
         require_admin(request)
         return result
 

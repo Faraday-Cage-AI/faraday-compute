@@ -3,6 +3,7 @@ import { page } from "vitest/browser";
 import { tick } from "svelte";
 import { render } from "vitest-browser-svelte";
 import {
+    companySession,
     connectHarness,
     createHarness,
     deferred,
@@ -69,7 +70,7 @@ it("separates operator funds from the monthly budget and warns on a larger draft
         .toBeVisible();
     await expect
         .element(section.getByRole("link", { name: "Review in Training" }))
-        .toHaveAttribute("href", "/studio/training");
+        .toHaveAttribute("href", "/studio/training?review=holds");
     await expect
         .element(
             page.getByText(/evaluations and inference\.\s+Unsettled holds/),
@@ -146,6 +147,29 @@ it("starts an exact project limit from uncapped activity and previews the tighte
     await expect
         .element(box.getByText(/\$3.25 committed · \$1.75 available/))
         .toBeVisible();
+    await expect
+        .element(box.getByText("80% warning at $8.00 · $0.75 to go"))
+        .toBeVisible();
+    await expect
+        .element(box.getByText("80% warning at $4.00 · $0.75 to go"))
+        .toBeVisible();
+    // Keep the result and the action visible when editing the first field on a phone.
+    box.element().scrollTop = 0;
+    await tick();
+    for (const item of [
+        button("Save budget"),
+        box.getByText("80% warning at $8.00 · $0.75 to go"),
+    ]) {
+        const bounds = item.element().getBoundingClientRect();
+        expect(bounds.bottom).toBeLessThanOrEqual(
+            box.element().getBoundingClientRect().bottom,
+        );
+        expect(bounds.top).toBeGreaterThan(0);
+    }
+    await box.getByLabelText("Project limit in USD 1").fill("4");
+    await expect
+        .element(box.getByText("Already at the 80% warning ($3.20)."))
+        .toBeVisible();
     await box.getByLabelText("Project limit in USD 1").fill("9");
     await expect
         .element(
@@ -153,6 +177,10 @@ it("starts an exact project limit from uncapped activity and previews the tighte
                 /\$2.75 available to inventory-review.*workspace limit/,
             ),
         )
+        .toBeVisible();
+    // Use the project's own remaining funds, even when the workspace is tighter.
+    await expect
+        .element(box.getByText("80% warning at $7.20 · $3.95 to go"))
         .toBeVisible();
     await box.getByLabelText("Project limit in USD 1").fill("3.25");
     await expect
@@ -512,4 +540,220 @@ it("distinguishes an exhausted project from an available workspace on small scre
         .toBeVisible();
     await expect.element(page.getByText(/\$2.00 limit reached/)).toBeVisible();
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(360);
+});
+
+const emailPath = "/v1/workspace-budget/email";
+const preference = {
+    enabled: false,
+    available: true,
+    revision: 0,
+    last_attempt_at: null,
+    last_status: null,
+};
+
+function withEmail(available = true) {
+    const h = connectHarness(createHarness(), { workspace_role: "admin" });
+    h.studio.page = "budgets";
+    h.studio.token = "";
+    h.studio.session = companySession();
+    h.route = async (path) =>
+        response(
+            200,
+            path === emailPath ? { ...preference, available } : active,
+        );
+    render(Page, { context: studioContext(h.studio) });
+    return h;
+}
+
+it("keeps in-app warnings available when the operator has no email sender", async () => {
+    const h = withEmail(false);
+    await expect.element(page.getByText(/Email delivery is off/)).toBeVisible();
+    await expect
+        .element(button("Turn on budget emails"))
+        .not.toBeInTheDocument();
+    await expect.element(button("Edit budget")).toBeEnabled();
+    expect(h.calls.every((c) => c.options.method !== "POST")).toBe(true);
+});
+
+it("opts in the signed-in admin with no recipient override and stops polling after opt-out", async () => {
+    await page.viewport(360, 800);
+    const h = withEmail();
+    const on = button("Turn on budget emails");
+    const off = button("Turn off budget emails");
+    await expect.element(on).toBeVisible();
+    await expect
+        .element(page.getByText(/Get these alerts at operator@example.com/))
+        .toBeVisible();
+    let state = { ...preference };
+    h.route = async (path, opts) => {
+        if (path !== emailPath) return response(200, active);
+        if (opts.method === "POST") {
+            const body = JSON.parse(String(opts.body));
+            expect(body).toEqual({
+                enabled: !state.enabled,
+                expected_revision: state.revision,
+            });
+            state = {
+                ...state,
+                enabled: body.enabled,
+                revision: state.revision + 1,
+            };
+        }
+        return response(200, state);
+    };
+    await on.click();
+    await expect.element(off).toBeEnabled();
+    expect(h.studio.polls.has("budget.email")).toBe(true);
+    await off.click();
+    await expect.element(on).toBeEnabled();
+    expect(h.studio.polls.has("budget.email")).toBe(false);
+    expect(state.revision).toBe(2);
+    expect(
+        h.calls.filter((r) => r.options.method === "POST").map((r) => r.path),
+    ).toEqual([emailPath, emailPath]);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(360);
+});
+
+it("reloads a conflicting email setting and hides it immediately on admin revocation", async () => {
+    const h = withEmail();
+    const on = button("Turn on budget emails");
+    await expect.element(on).toBeVisible();
+    h.route = async (path, opts) =>
+        path !== emailPath
+            ? response(200, active)
+            : opts.method === "POST"
+              ? response(409, { detail: "stale" })
+              : response(200, {
+                    ...preference,
+                    enabled: true,
+                    revision: 1,
+                    last_status: "unconfirmed",
+                    last_attempt_at: "2026-11-10T08:00:00Z",
+                });
+    await on.click();
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("Couldn’t confirm");
+    await button("Reload setting").click();
+    await expect
+        .element(page.getByText(/Last email unconfirmed/))
+        .toBeVisible();
+    h.studio.workspace!.workspace_role = "operator";
+    await expect
+        .element(page.getByRole("region", { name: "Budget alerts" }))
+        .not.toBeInTheDocument();
+    expect(h.studio.polls.has("budget.email")).toBe(false);
+});
+
+it("ignores an email response from the previous workspace", async () => {
+    const h = withEmail();
+    const on = button("Turn on budget emails");
+    await expect.element(on).toBeVisible();
+    const pending = deferred<Response>();
+    h.route = () => pending.wait();
+    await on.click();
+    await until(() => pending.requested);
+    h.route = async (path) =>
+        response(
+            200,
+            path === emailPath ? { ...preference, available: false } : active,
+        );
+    h.studio.workspaceId = "ws-0123012301230123";
+    h.studio.epoch++;
+    await tick();
+    pending.resolve(
+        response(200, { ...preference, enabled: true, revision: 1 }),
+    );
+    await expect.element(page.getByText(/Email delivery is off/)).toBeVisible();
+    await expect
+        .element(button("Turn off budget emails"))
+        .not.toBeInTheDocument();
+    expect(h.studio.polls.has("budget.email")).toBe(false);
+});
+
+const requests: Summary = {
+    ...empty,
+    held_usd: "0.100001",
+    usage: { inference: { held_usd: "0.100001", recorded_usd: "0" } },
+};
+const receipt = {
+    request_id: "f72d3da5-eaa5-4981-891b-183fde1bb3c9",
+    project: "orders",
+    endpoint: "warehouse",
+    budget: "weekly",
+    started_at: "2026-11-30T10:00:00Z",
+    review_required: false,
+    status: "completed",
+    held_usd: "0.100001",
+};
+function report(held_usd = "0.100001") {
+    const zero = { count: 0, held_usd: "0.000000" };
+    const total = { count: 1, held_usd };
+    return {
+        total,
+        project: null,
+        status: null,
+        next_after: null,
+        items: [{ ...receipt, held_usd }],
+        by_status: {
+            pending: zero,
+            failed: zero,
+            unknown: zero,
+            completed: total,
+        },
+    };
+}
+
+it("withholds mismatched request balances until both reads agree", async () => {
+    const h = show("admin", requests);
+    const open = button("Review request holds");
+    await expect.element(open).toBeVisible();
+    const request = button("warehouse · f72d3da5-e · Open request");
+    const path = "/v1/workspace-budget/request-holds";
+    let current = report("0.100000");
+    h.route = async (p) =>
+        response(200, p.startsWith(path) ? current : requests);
+    await open.click();
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("Request holds changed");
+    await expect.element(request).not.toBeInTheDocument();
+    current = report();
+    await button("Refresh balances").click();
+    await expect.element(request).toBeVisible();
+    await request.click();
+    expect(h.studio.detail?.params?.id).toBe(receipt.request_id);
+    expect(
+        h.calls.every((c) => !c.options.method || c.options.method === "GET"),
+    ).toBe(true);
+});
+
+it("ignores late receipts after losing admin rights, even with a request in flight", async () => {
+    const h = show("admin", requests);
+    const open = button("Review request holds");
+    await expect.element(open).toBeVisible();
+    const pending = deferred<Response>();
+    h.route = () => pending.wait();
+    await open.click();
+    await until(() => pending.requested);
+    const prior = h.studio.workspace;
+    if (!prior) throw new Error("Workspace missing");
+    h.route = async () => response(200, requests);
+    h.studio.workspace = { ...prior, workspace_role: "operator" };
+    await tick();
+    pending.resolve(response(200, report()));
+    await expect.element(open).not.toBeInTheDocument();
+    await expect.element(page.getByText(/warehouse/)).not.toBeInTheDocument();
+});
+
+it("does not show receipts when the report omits an outcome", async () => {
+    const h = show("admin", requests);
+    const open = button("Review request holds");
+    await expect.element(open).toBeVisible();
+    h.route = async () => response(200, { ...report(), by_status: {} });
+    await open.click();
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("Couldn’t verify request holds");
+    await expect.element(page.getByText(/warehouse/)).not.toBeInTheDocument();
 });

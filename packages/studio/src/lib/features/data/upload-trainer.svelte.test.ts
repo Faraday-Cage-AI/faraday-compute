@@ -12,6 +12,7 @@ import {
 import type { ManagedWorkflow } from "#lib/features/training/types.ts";
 import UploadTrainer from "./upload-trainer.svelte";
 import { practiceOrders } from "./upload.ts";
+import { stockRecipe, type PracticeSet } from "./synthetic.ts";
 import { endpoint } from "../environments/comparisons/testing/fixtures.ts";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -23,6 +24,7 @@ function show(
     wrongRecipe = false,
     rawOrderMinimum?: number | null,
     plan?: ManagedWorkflow,
+    practiceSet?: PracticeSet,
 ) {
     const h = connectHarness(createHarness());
     const close = vi.fn();
@@ -56,7 +58,11 @@ function show(
         kind: "datasets",
         evidence_kind: synthetic ? "synthetic" : "customer",
         name: "company-examples",
-        counts: { train: 37, dev: 10, test: 12 },
+        counts: practiceSet?.data.wording_test?.counts ?? {
+            train: 37,
+            dev: 10,
+            test: 12,
+        },
     };
     let activeDataset = dataset;
     let first = true;
@@ -170,6 +176,9 @@ function show(
                 instance_type,
                 method,
                 short_answers,
+                order_balance,
+                full_test_split,
+                stage_limit_seconds = 900,
                 batch_size = 1,
                 max_steps,
                 lora_rank,
@@ -184,6 +193,7 @@ function show(
                           ? "dpo"
                           : "sft"
                     : method;
+            const firstQuote = first;
             const blocked = plan && first;
             first = false;
             return h.response(200, {
@@ -216,6 +226,7 @@ function show(
                     source: { kind: "datasets", id: activeDataset.id },
                     recipe: {
                         method: resolved,
+                        ...(order_balance ? { order_balance: "v1" } : {}),
                         max_steps: max_steps ?? (short_answers ? 64 : 210),
                         batch_size: wrongRecipe ? 1 : batch_size,
                         lora_rank,
@@ -226,9 +237,13 @@ function show(
                         min_score: short_answers ? 1 : 0.9,
                         max_tokens: short_answers ? 32 : 256,
                         metric: "exact_match",
-                        max_samples: 100,
+                        max_samples:
+                            full_test_split && !firstQuote
+                                ? activeDataset.counts.test
+                                : 100,
                     },
-                    serving_seconds: 900,
+                    training_timeout_seconds: stage_limit_seconds,
+                    serving_seconds: stage_limit_seconds,
                     serving_requests,
                 },
                 reserved: false,
@@ -246,7 +261,7 @@ function show(
         return h.normal(url);
     };
     render(UploadTrainer, {
-        props: { close },
+        props: { close, practiceSet },
         context: studioContext(h.studio),
     });
     return { h, detail, close };
@@ -257,6 +272,33 @@ const pick = () =>
     page
         .getByLabelText(/CSV, TSV/)
         .upload(new File([practiceOrders()], "private-account.csv"));
+
+it("reviews stock balance separately before submitting the selected order recipe", async () => {
+    const { h, detail } = show(false, true, false, false, 0.95);
+    await pick();
+    await page.getByLabelText("Reviewer").fill("Reviewer");
+    await page.getByLabelText("Approval reference").fill("Approved policy");
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    await button("Include stock balance").click();
+    await expect.element(button("Use original inputs")).toBeVisible();
+    await page
+        .getByRole("combobox", { name: "GPU", exact: true })
+        .selectOptions("ml.g5.xlarge");
+    await button("Review run").click();
+    await expect.element(button("Use original inputs")).toBeVisible();
+    const calls = writesOf(h.calls);
+    expect(JSON.parse(String(calls.at(-1)?.options.body)).order_balance).toBe(
+        true,
+    );
+    expect(calls.some((c) => c.path === "/v1/managed-runs")).toBe(false);
+    await button("Start training on AWS").click();
+    await vi.waitFor(() => expect(detail).toHaveBeenCalledOnce());
+    expect(
+        JSON.parse(String(writesOf(h.calls).at(-1)?.options.body)).recipe
+            .order_balance,
+    ).toBe("v1");
+});
 
 it("projects only approved examples and asks separately before paying for AWS", async () => {
     const { h, detail, close } = show();
@@ -493,15 +535,80 @@ it("re-quotes each GPU stop choice and submits exactly the reviewed limit", asyn
     await choice.selectOptions("4");
     await expect.element(page.getByText(/for 4 requests/)).toBeVisible();
     await expect.element(choice).toHaveValue("4");
+    await expect
+        .element(page.getByLabelText("Time limit per stage"))
+        .not.toBeInTheDocument();
     await choice.selectOptions("0");
     await expect.element(page.getByText(/No inference hold/)).toBeVisible();
     await expect.element(choice).toHaveValue("0");
+    await page.getByLabelText("Time limit per stage").selectOptions("720");
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    expect(
+        JSON.parse(String(writesOf(h.calls).at(-1)?.options.body)),
+    ).toMatchObject({
+        stage_limit_seconds: 720,
+        serving_requests: 0,
+    });
     await button("Start training on AWS").click();
     const posts = writesOf(h.calls);
     expect(posts.at(-1)?.path).toBe("/v1/managed-runs");
-    expect(
-        JSON.parse(String(posts.at(-1)?.options.body)).serving_requests,
-    ).toBe(0);
+    expect(JSON.parse(String(posts.at(-1)?.options.body))).toMatchObject({
+        serving_requests: 0,
+        training_timeout_seconds: 720,
+        serving_seconds: 720,
+    });
+});
+
+it("requires a full test quote before starting DPO with new wording", async () => {
+    const reserved = "f".repeat(64);
+    const { h } = show(true, false, false, false, undefined, undefined, {
+        recipe: {
+            ...stockRecipe,
+            pairs: true,
+            wording_test: { style: "fields", count: 120 },
+        },
+        data: {
+            count: 180,
+            metric: "exact_match",
+            evidence_kind: "synthetic",
+            labels: null,
+            edge_cases: 95,
+            model_requests: 0,
+            wording_test: {
+                count: 120,
+                seed: 43,
+                shares_test_group: false,
+                first_test_row: 13,
+                last_test_row: 132,
+                counts: { train: 38, dev: 10, test: 132 },
+            },
+            rows: Array.from({ length: 180 }, (_, i) => ({
+                row: i + 1,
+                prompt: "Request " + i,
+                answer: i % 2 ? "ship" : "hold",
+                rejected: i % 2 ? "hold" : "ship",
+                group: i < 60 ? i.toString(16).padStart(64, "0") : reserved,
+            })),
+        },
+    });
+    await page
+        .getByRole("checkbox", { name: /I reviewed the retained rows/ })
+        .click();
+    await button("Save and build evals").click();
+    await expect.element(page.getByText(/Settings changed/)).toBeVisible();
+    expect(writesOf(h.calls).some((c) => c.path === "/v1/managed-runs")).toBe(
+        false,
+    );
+    await button("Review run").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const posts = writesOf(h.calls).map((c) =>
+        JSON.parse(String(c.options.body)),
+    );
+    expect(posts[0].test_only_group).toBe(reserved);
+    expect(posts.at(-1)).toMatchObject({
+        method: "dpo",
+        full_test_split: true,
+    });
 });
 
 it("uses pairs for DPO and prices the reward step separately before RLHF", async () => {

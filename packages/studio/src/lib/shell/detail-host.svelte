@@ -28,7 +28,9 @@
         }
     }
 >
+    <!-- The title disappears before the closing animation finishes. -->
     <Dialog.Content
+        inert={!studio.detail}
         onOpenAutoFocus={() => (openedOn = studio.page)}
         onCloseAutoFocus={closed}
         data-covered={studio.form ? "true" : undefined}

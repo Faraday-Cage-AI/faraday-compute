@@ -9,6 +9,7 @@ import psycopg
 import pytest
 
 from faraday_compute.config import Settings
+from faraday_compute.db import CONTROL
 from faraday_compute.db_import import CONTROL_TABLES, import_sqlite
 from faraday_compute.source_data import encode, sha
 from faraday_compute.store import Store
@@ -164,3 +165,33 @@ def test_import_indexes_reports_that_predate_dataset_history(installation, datab
                 f"SELECT run_id, dataset_id, environment_id FROM {schema}.environment_dataset_runs"
             ).fetchall()
             assert rows == [("run-1", "d" * 64, env)]
+
+
+def test_import_keeps_budget_email_enrollment_marks_and_handoffs(
+    installation, database_url, tmp_path
+):
+    rows = [
+        (
+            "local",
+            "home",
+            "m1",
+            1,
+            3,
+            "2025-12-01",
+            '{"workspace": 1}',
+            "a" * 32,
+            "t",
+            "unconfirmed",
+            9,
+        ),
+        ("local", "home", "m2", 0, 2, None, "{}", None, None, "accepted", 0),
+    ]
+    with closing(sqlite3.connect(installation / "state.sqlite3")) as db:
+        db.execute("DELETE FROM budget_emails")
+        db.executemany(f"INSERT INTO budget_emails VALUES ({','.join('?' * 11)})", rows)
+        db.commit()
+    import_sqlite(migrated(database_url), installation)
+    settings = Settings(data_dir=tmp_path / "check", token="t" * 40)
+    with Store(settings, schema=CONTROL).connection() as db:
+        copied = db.execute("SELECT * FROM budget_emails ORDER BY member").fetchall()
+    assert [tuple(r) for r in copied] == rows

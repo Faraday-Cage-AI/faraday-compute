@@ -74,6 +74,7 @@ def expand_weights(runs, options, db):
     previous = ManagedRunCreate.model_validate(parent["request"])
     if (
         previous.source.id != options.dataset
+        or (options.order_balance and previous.recipe.order_balance != "v1")
         or (options.model and options.model != previous.model)
         or ("metric" in options.model_fields_set and options.metric != previous.evaluation.metric)
     ):
@@ -110,6 +111,7 @@ def training_snapshot(runs, db, request, source, model, *, serving):
     approved_export(runs, parent, db)
     if (
         start != _identity(parent)
+        or parent["request"]["recipe"].get("order_balance") != request.recipe.order_balance
         or parent["source"] != source
         or parent["request"]["evaluation"] != request.evaluation.model_dump(mode="json")
         or registered_model(parent) != model.model_dump(mode="json")

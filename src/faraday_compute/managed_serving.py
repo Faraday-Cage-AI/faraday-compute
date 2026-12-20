@@ -143,6 +143,10 @@ class SavedServing:
             if target not in {"base", "checkpoint"} or requests or idle or ready_at or l4_only:
                 raise Conflict("Evaluation leases cannot serve traffic")
             if target == "base":
+                if request["recipe"].get("order_balance"):
+                    raise Conflict(
+                        "A raw base worker cannot reproduce this model's order balance inputs"
+                    )
                 require_base_worker(aws, runs.serving_digest)
             if not result["evaluation"].get("dataset_sha256"):
                 raise Conflict("No pinned test set is available for this model")

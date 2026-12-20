@@ -34,6 +34,9 @@ mcp = [
     "httpx>=0.28,<1",
     "mcp>=2.3,<3",
 ]
+speech = [
+    "faster-whisper==1.2.1",
+]
 aws = [
     "isal==1.9.1",
 ]

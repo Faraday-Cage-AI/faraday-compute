@@ -342,6 +342,8 @@ def test_workspace_scope_roles_history_and_conflict(access):
         assert "finished_compute_held_usd" not in api.get(path, headers=member).json()
         assert "compute_profile" not in api.get(path, headers=member).json()
         assert api.get(path, headers=owner).json()["project_usage"] == []
+        assert api.get(path + "/request-holds", headers=member).status_code == 403
+        assert api.get(path + "/request-holds", headers=owner).json()["items"] == []
         assert (
             api.get(path + "/preview?reset_day=1&include_projects=true", headers=member).status_code
             == 403
@@ -375,6 +377,7 @@ def test_workspace_scope_roles_history_and_conflict(access):
             == 200
         )
         assert api.post(path, headers=member, json=policy(expected_revision=1)).status_code == 200
+        assert api.get(path + "/request-holds", headers=member).status_code == 200
         assert api.post("/v1/operator/drain", headers=member).status_code == 403
 
 
@@ -429,6 +432,11 @@ def test_mcp_project_usage_is_independently_paged_and_private(setup, settings):
         async with stdio(api, settings, max_hold="1.00") as client:
             first = await tool(client, "list_budgets", limit=1)
             assert first["next_offset"] is None
+            assert first["workspace"]["reset_day"] == 1
+            assert first["workspace"]["usage"]["inference"] == {
+                "held_usd": "0.100000",
+                "recorded_usd": "0.000000",
+            }
             projects = first["workspace"]["project_usage"]
             assert projects["next_offset"] == 1
             assert projects["items"][0]["project"] == "pilot"

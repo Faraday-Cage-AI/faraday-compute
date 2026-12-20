@@ -70,11 +70,26 @@ the block and MCP issues no approval. A profile change requires a new quote.
 
 Use exact match and set `evaluation.max_samples` to cover the full test
 split. Check the printed rule against each worksheet's expected answer.
-The higher of the workspace and run minimum applies to the overall score.
+The higher of the workspace and run minimum applies separately to the
+overall score and the order subset. Correct answers on other tasks cannot
+offset missed orders.
 A single unsafe shipment or a response outside `ship` and `hold` also
 blocks inference. Read `progress.evaluation.raw_orders` in the API or
 `evaluation.raw_orders` in MCP for the counts. Restarts require a passing
 safety receipt for the same test data under the current minimum.
+
+For a model evaluated exclusively on these worksheets, send one user
+message with the printed rule and all four fields. Invalid requests return
+HTTP 422 before reservation. On mixed models the check applies to messages
+with the printed rule. Other tasks keep their own input format.
+
+The managed inference gateway checks each model reply against the worksheet.
+Disagreement, extra text or truncation returns HTTP 409 (`order_review`).
+Review the order manually. The gateway withholds the answer, records failed
+usage and makes no replacement prediction or automatic retry. An explicit
+batch returns no answers if one fails. Independent requests grouped by the
+scheduler keep separate outcomes. Evaluation still measures unmodified model
+outputs, including unsafe decisions.
 
 This check covers the managed text route for those specific worksheets.
 It cannot certify a free-form request or a Harbor task. Use the separate
@@ -422,6 +437,24 @@ those stages only. A missing receipt, missing estimate or mismatched total
 hides the estimate. It excludes storage, shared overhead and credits.
 The estimate never changes the available balance.
 
+### Verify a finished SageMaker training job
+
+In Training, open the held run, expand **Compute and request details** and
+select **Verify AWS training usage**. This is available to workspace admins
+for finished training with recorded GPU usage and an outstanding hold. The
+server uses its existing workload role. No personal AWS login is needed.
+
+An admin or operator token can also POST the run's current integer `revision`
+to `/v1/managed-runs/{id}/training-meter/verify` as JSON. The server checks
+the saved job identity, tags, contract, single on-demand instance, billable
+seconds and absence of the run's scheduled stops and serving resources.
+If the profile, run, hold or provider evidence has changed, refresh and
+investigate. No resources are created or deleted.
+
+The result confirms metered training time as of the check. It does not
+confirm a price, serving cost, invoice or credits. It makes no ledger
+changes. Use the billing review below to record a final charge.
+
 ### Find outstanding compute reservations
 
 On the operator host, select the workspace's existing `FARADAY_DATA_DIR` and
@@ -685,3 +718,25 @@ an independently authorized restore. Keep the returned checkpoint handle
 inside the trusted worker integration. The worker must still verify its runtime,
 staged bytes and training binding. Verification alone reserves no funds and
 leaves the job unchanged.
+
+### Include stock balance for supervised order models
+
+On the upload review in Studio, choose **Include stock balance** to get
+a new quote. Review the revised settings before starting. Use
+`order_balance: true` with the MCP training quote or the compact
+`POST /v1/managed-runs/prepare` request. Verify that the expanded
+`request.recipe.order_balance` is `"v1"`. Submit the reviewed request
+unchanged. Omit this option for ordinary text or mixed datasets.
+
+The operator requires SageMaker with thinking disabled and an exact-match
+test of release worksheets. Before reserving compute, it checks training
+labels against the printed policy, rejects duplicate orders even when the
+fields move, and checks that every test grade occurs in training. Only the
+training file goes to the trainer. The signed balance (stock minus reserved
+units minus order quantity) is computed from each input. The receipt binds
+that format to the checkpoint. The model predicts the label.
+
+This mode requires training and serving images that understand the v1
+recipe. A checkpoint can be evaluated again with its original recipe.
+Raw base-model rechecks are disabled for these checkpoints because they
+would use different inputs.

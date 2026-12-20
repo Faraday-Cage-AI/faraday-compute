@@ -143,6 +143,7 @@
     /** Opens the palette once Studio is connected; otherwise starts connecting. */
     export function show() {
         if (!studio.requireConnection()) return;
+        if (studio.accountOnly) void studio.connectCompanySession();
         pending = null;
         query = "";
         expanded = { query: "", limit: searchLimit };
@@ -424,7 +425,16 @@
                     </Command.Item>
                 {/if}
             </Command.List>
-            {#if active && query.trim() && history.skipped}
+            {#if active && studio.accountOnly}
+                <p
+                    role="status"
+                    class="px-4 py-2 text-xs text-muted-foreground"
+                >
+                    {studio.checkingSession
+                        ? "Loading saved records…"
+                        : "Couldn’t load saved records. Reopen search to retry."}
+                </p>
+            {:else if active && query.trim() && history.skipped}
                 <p
                     role="status"
                     class="px-4 py-2 text-xs text-muted-foreground"

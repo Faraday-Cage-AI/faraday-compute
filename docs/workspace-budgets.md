@@ -13,11 +13,35 @@ limits and application permissions continue to apply. Setting the cap to zero
 blocks new paid reservations. Lowering the cap preserves charges, holds and
 active jobs. Stopping a job still requires the normal stop action.
 
+## Find the requests holding funds
+
+When inference or evaluation requests hold funds, an admin can open
+**Budgets → Review request holds**. Filter by project, then choose an outcome.
+Select a request to see its receipt. A completed, failed or unknown outcome can
+still hold funds. A pending request may still be running. Check the provider
+record before reconciling a charge. Opening the report never retries a request
+or moves money.
+
+Use `GET /v1/workspace-budget/request-holds` or the local read-only command
+`faraday managed request-holds --project orders --status failed --limit 10`.
+Each read includes all outstanding requests in scope, even across monthly resets.
+`total` and `by_status` cover all outcomes in the selected project or workspace.
+The optional `status` filter narrows only the rows. Choose `completed`, `pending`,
+`failed` or `unknown`. Pass `next_after` as `after` with the same filters for
+another page of up to 50 requests. Each page reflects current holds. A charge
+confirmed between reads drops out of subsequent pages. Never add page totals
+together or add them to the monthly balance a second time.
+
 ## Why a larger budget can still block a run
 
 When a managed profile is configured, admins can see its **Compute allowance**
-on **Budgets**. Choose **Review in Training** to inspect reserved runs. The
-operator sets this allowance across the life of the profile. It does not
+on **Budgets**. Choose **Review in Training** to open the compute breakdown on the
+Runs tab. Choose a receipt by name, date and the stage still on hold. Its charges appear first. If a receipt falls
+outside recent history, use the numbered link to open it. Under **Run reference**
+you can find the full ID for [provider reconciliation](managed-runs.md#find-outstanding-compute-reservations).
+Opening a receipt never starts a job or settles a charge.
+
+The operator sets this allowance across the life of the profile. It does not
 reset each month. If the workspace has $40 left but the profile has $3,
 a $5 compute reservation still fails. A lower project limit or a separate
 request allowance can also block a launch.
@@ -61,6 +85,65 @@ and holds. Never add the totals together.
 
 Provider invoices may include usage outside Faraday or charges above the
 original holds. Use provider controls for account-wide spend.
+
+## Get a budget warning with Studio closed
+
+Open **Budgets → Budget alerts** as a company admin and choose **Turn on
+budget emails**. This applies to your own company sign-in in the current
+workspace. Each admin can choose independently. The billing contact
+and payment settings are unchanged. **Turn off budget emails** cancels
+future notifications. Removing admin access also turns them off.
+
+While editing a limit, check the 80% warning amount and how much more you
+can commit before the warning. With a $10 cap, $4 of holds and a $2 storage
+reserve, the warning starts at $8 and another $2 would trigger it.
+A draft never sends a message. The estimate works even with email disabled.
+
+When configured, the operator checks saved budgets approximately once a
+minute. It groups new warnings for the workspace and projects into one
+message per admin. An exhausted limit takes precedence over its 80%
+warning. Releasing a hold and crossing the same threshold again in the
+same period does not trigger another message. Removing and restoring a
+project cap also preserves these warnings until the next monthly reset.
+Very short spikes between checks can be missed. Admission still enforces
+limits synchronously.
+
+Messages include the warning level, the number of affected projects and the
+Studio link. The link includes an opaque workspace ID. Studio checks access
+to that workspace before displaying its budget. Workspace and project names,
+balances and training data stay out of the email. Sign in to review the amounts.
+An alert already handed to the email service cannot be recalled.
+
+### Operator setup
+
+Email is off by default. Configure the **operator** with a verified sender
+and a region, then restart it. Leave both variables unset to disable delivery.
+Company sign-in must be enabled. No Stripe configuration is required.
+
+```sh
+FARADAY_BUDGET_EMAIL_FROM=alerts@example.org
+FARADAY_BUDGET_EMAIL_REGION=us-east-1
+```
+
+Use a sender identity verified in the selected region and grant the
+operator role [SES sending permission](https://docs.aws.amazon.com/ses/latest/dg/control-user-access.html)
+for that identity only. Allow HTTPS to the regional SES API. In the
+[SES sandbox](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html),
+use verified recipients. Check the sender and delivery events in a test
+workspace before rollout. Keep credentials out of training jobs and Studio.
+
+- `GET /v1/workspace-budget/email` returns availability, the signed-in
+  admin's preference, revision and last attempt. Availability means that
+  the sender is configured. It does not test sending permission.
+- `POST /v1/workspace-budget/email` accepts only `enabled` and
+  `expected_revision`. Refresh after a conflict. Both routes require
+  company admin access. Machine tokens cannot subscribe a recipient.
+- An `accepted` result means [SES accepted the request](https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_SendEmail.html).
+  Check provider events for delivery. For a known rejection or a failure
+  before submission, the worker checks again after five minutes and only
+  retries if the warning still applies. An uncertain handoff stays
+  `unconfirmed` and is never automatically replayed. Check the current
+  balance in Studio if an email is missing.
 
 ## See where the money is committed
 

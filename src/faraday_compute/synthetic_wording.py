@@ -4,42 +4,17 @@ from collections import Counter
 from random import Random
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field
 
-from ..learning_models import Contract
-from ..reviewed_uploads import Example, partition_rows
-from ..source_data import SourceStore, encode, sha
-from ..synthetic_examples import SyntheticExamples
-from .operator import Problem
+from .learning_models import Contract
+from .reviewed_uploads import Example, partition_rows
+from .source_data import SourceStore, encode, sha
+from .store import Conflict
 
 
 class WordingTest(Contract):
     count: int = Field(strict=True, ge=24, le=984, multiple_of=24)
     style: Literal["fields", "stock_request"] = "fields"
-
-
-class SyntheticPreview(SyntheticExamples):
-    wording_test: WordingTest | None = Field(
-        default=None,
-        description="Extra comparison tests. Use a multiple of 24, up to 1,000 total rows.",
-    )
-
-    @model_validator(mode="after")
-    def check_wording(self):
-        if not self.wording_test:
-            return self
-        if self.task != "compare" or self.input_format != "worksheet" or self.offset:
-            raise ValueError("Use a single worksheet comparison for a wording test")
-        if self.count + self.wording_test.count > 1000:
-            raise ValueError("At most 1,000 rows including the wording test")
-        if self.wording_test.style == "stock_request" and (
-            self.left,
-            self.right,
-            self.yes,
-            self.no,
-        ) != ("Stock", "Demand", "yes", "no"):
-            raise ValueError("Stock requests require Stock, Demand, yes and no")
-        return self
 
 
 def _sentences(spec):
@@ -102,7 +77,7 @@ def add_wording_test(spec, rows, preview):
                 used.add(key)
                 break
         else:
-            raise Problem("Unable to find unique comparison inputs. Choose another seed.")
+            raise Conflict("Unable to find unique comparison inputs. Choose another seed.")
         samples.append((prompts[i % 4].format(a=a, b=b), a - b))
     rng.shuffle(samples)
     for prompt, delta in samples:
@@ -119,7 +94,7 @@ def add_wording_test(spec, rows, preview):
 
     combined = partition_rows("preview", rows)
     if combined.split_seed != split.split_seed:
-        raise Problem("The extra cases would change the split. Increase the original count.")
+        raise Conflict("The extra cases would change the split. Increase the original count.")
     preview.update(
         version="numeric-wording-v1",
         recipe=spec.model_dump(),
