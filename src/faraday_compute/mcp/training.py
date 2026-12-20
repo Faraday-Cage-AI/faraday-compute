@@ -363,6 +363,7 @@ async def quote_training(op, args):
     inspect_only returns a read-only plan even when compute or budget is busy.
     launch_blockers lists overlapping limits. Never add shortfalls. Ask admins about
     workspace/project caps, operators about compute/requests, or wait for a run slot.
+    Open studio_path for funding blocks. This cannot approve or change the plan.
     Check host_limit before seeking approval. A blocked plan has no approval digest.
     """
     options = args.model_dump(mode="json", exclude_unset=True, exclude_none=True)
@@ -390,7 +391,12 @@ async def quote_training(op, args):
                 "The workspace needs an approved raw order minimum score. No GPU reserved."
             )
         op.remember("training", {**quote, "options": options}, run_id)
+    # Use only the client's validated workspace. A slot or client-only cap has
+    # no remedy on the Budgets page. Never pass through a server-provided URL.
+    blocks = quote.get("launch_blockers") or [quote.get("launch_blocked")]
+    funding = any(block and block["reason"] != "active_runs" for block in blocks)
     return {
+        **({"studio_path": op.budget_path} if funding else {}),
         **fields(
             quote,
             "profile project execution compute_rate compute base_model adapter recommendation "

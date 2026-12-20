@@ -800,7 +800,9 @@ additions persist in the new version. Use its ID with `check_dataset` and
    For a read-only plan, add `inspect_only: true`. This works even if all
    slots are busy or a budget is short. It returns no approval digest.
    Review each entry in `launch_blockers` or use `launch_blocked` for older
-   operators. A money check's `shortfall_usd` includes existing commitments
+   operators. If a run hits a funding limit, open the returned `studio_path`
+   in Studio to review that workspace’s budget. A slot shortage or a limit
+   on the MCP host alone does not produce a budget link. A money check's `shortfall_usd` includes existing commitments
    over the cap. Never sum overlapping limits. Check the separate `host_limit`
    and `next_action`, then request a fresh quote before approving.
    Supply an earlier managed run ID in `compare_to` on `quote_training` or

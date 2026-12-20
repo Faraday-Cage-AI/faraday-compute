@@ -161,6 +161,7 @@ def test_workflow_through_api_and_stdio(settings, aws_managed, monkeypatch, tmp_
             await refused(client, "quote_training", **{**opts, "compare_to": "../other"})
             inspected = await tool(client, "quote_training", inspect_only=True, **opts)
             assert inspected["launch_blocked"] == {"reason": "active_runs"}
+            assert "studio_path" not in inspected
             assert inspected["next_action"] == "recheck_capacity"
             assert "approval_digest" not in inspected
             await refused(client, "quote_training", **opts)
@@ -310,6 +311,7 @@ def test_overlapping_limits_share_one_read_only_preview(
         async with stdio(api, settings, max_hold="20") as client:
             plan = await tool(client, "quote_training", inspect_only=True, **opts)
             assert plan["launch_blocked"] == legacy
+            assert plan["studio_path"] == "/studio/budgets?workspace=home"
             assert [issue["reason"] for issue in plan["launch_blockers"]] == [
                 issue["reason"] for issue in expected
             ]

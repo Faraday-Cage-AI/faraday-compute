@@ -511,6 +511,7 @@ def test_instance_pin_is_catalog_only_and_rechecked_before_single_submission(set
                 blocked = (await call(op, "quote_training", opts)).structured_content
                 assert blocked["host_limit"]["status"] == "exceeds_limit"
                 assert blocked["host_limit"]["shortfall_usd"] == shortfall
+                assert "studio_path" not in blocked
                 assert blocked["inspect_only"] and not blocked["reserved"]
                 assert "approval_digest" not in blocked and not op.pending and not submitted
             op.max_hold = Decimal("2.25")
@@ -522,6 +523,7 @@ def test_instance_pin_is_catalog_only_and_rechecked_before_single_submission(set
                 }
                 plan = await call(op, "quote_training", {**opts, "inspect_only": True})
                 assert plan.structured_content["launch_blocked"] == blocked_plan["launch_blocked"]
+                assert plan.structured_content["studio_path"] == op.budget_path
                 assert "approval_digest" not in plan.structured_content
                 assert (await call(op, "quote_training", opts)).is_error
                 assert not op.pending and not submitted
