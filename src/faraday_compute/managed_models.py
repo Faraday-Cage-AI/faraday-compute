@@ -105,9 +105,19 @@ class ManagedRunOptions(ManagedPlacement):
         description="Use zero to evaluate and stop without publishing an inference endpoint.",
     )
     short_answers: bool = Field(default=False, strict=True)
+    full_test_split: bool = Field(
+        default=False,
+        strict=True,
+        exclude_if=lambda value: not value,
+        description="Evaluate every held-out text case, up to 1,000. Reject larger splits.",
+    )
 
     @model_validator(mode="after")
     def provenance(self):
+        if self.full_test_split and (
+            self.start_from is not None or self.method in {"reward", "sft_env", "grpo_env"}
+        ):
+            raise ValueError("Full test evaluation requires a new SFT, DPO or GRPO text run")
         if self.start_from is not None and (
             self.method != "sft"
             or self.short_answers
