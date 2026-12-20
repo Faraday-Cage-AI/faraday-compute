@@ -60,6 +60,12 @@ def test_retries_reset_repricing_and_cancel_before_any_upload(aws_managed):
     summary = monthly.read(runs.store)
     assert summary["held_usd"] == "4.000000"
     assert summary["archive_bytes"] == summary["archive_pending_bytes"] == SIZE
+    scoped = monthly.read(runs.store, include_projects=True)
+    usage = scoped["project_usage"][0]
+    assert usage["archive_reserve_usd"] == "0.001000"
+    assert usage["archive_bytes"] == SIZE
+    assert usage["held_usd"] == "4.000000"
+    assert usage["project"] == runs.profile.project
     assert summary["pending_archives"] == 1 and not summary["verified_archives"]
     assert summary["archive_reserve_usd"] == "0.001000"
     assert summary["storage_reserve_usd"] == "0.500000"

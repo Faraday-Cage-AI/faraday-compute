@@ -539,6 +539,11 @@ request. Use `training_catalog`, `list_budgets` and `list_endpoints` to find out
 what the workspace can actually run. The `workspace` field in `list_budgets`
 shows the [monthly balance and project limits](workspace-budgets.md) separately
 from the endpoint allowances. Revision zero means no monthly limit is configured.
+For admins, `workspace.project_usage` lists per-project commitments, including
+uncapped projects. Its `items` and `next_offset` use the same `limit` and
+`offset` arguments as the top-level page. Follow the nested cursor to read
+more projects even when there are no more inference budgets. Finished compute
+holds are still reserved. Only an operator can settle them with billing evidence.
 
 The [example client](../examples/mcp_inventory.py) starts a real stdio server and
 uses the same environment variables as the configuration above. It checks 200

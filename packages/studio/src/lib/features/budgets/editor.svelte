@@ -12,6 +12,7 @@
         checkDraft,
         decimal,
         dateLabel,
+        projectBalance,
         type Preview,
         remaining,
         type Summary,
@@ -21,15 +22,19 @@
 
     let {
         initial,
+        addProject,
         done,
         cancel,
     }: {
         initial: Summary;
+        addProject?: string;
         done: (summary: Summary) => void;
         cancel: () => void;
     } = $props();
     const studio = useStudio();
     const original = untrack(() => initial);
+    const requested = untrack(() => addProject);
+    const listId = $props.id();
     let draft = $state<Policy>({
         limit_usd:
             original.limit_usd === undefined ? "" : decimal(original.limit_usd),
@@ -42,6 +47,15 @@
             limit_usd: decimal(limit_usd),
         })),
     });
+    if (
+        requested &&
+        original.projects.length < 32 &&
+        !original.projects.some((p) => p.project === requested)
+    )
+        draft.projects.push({ project: requested, limit_usd: "" });
+    const choices = $derived(
+        (original.project_usage ?? []).map((p) => p.project).sort(),
+    );
     // A missing rate preserves compatibility with older workspaces. Clearing a
     // previously saved rate is an explicit opt-out.
     const suggestion = original.suggested_archive_usd_per_gib_month;
@@ -86,16 +100,29 @@
         untrack(async () => {
             try {
                 const next = await studio.api<Preview>(
-                    "/v1/workspace-budget/preview?reset_day=" + day,
+                    "/v1/workspace-budget/preview?reset_day=" +
+                        day +
+                        (original.project_usage
+                            ? "&include_projects=true"
+                            : ""),
                     { signal },
                 );
                 if (signal.aborted || workspace !== studio.epoch) return;
                 if (
                     next.revision !== original.revision ||
-                    next.reset_day !== day
+                    next.reset_day !== day ||
+                    (original.project_usage && !next.project_usage)
                 ) {
                     error =
                         "This budget changed. Close and refresh Budgets before saving.";
+                    return;
+                }
+                if (
+                    next.archive_accounting_unavailable &&
+                    !original.archive_accounting_unavailable
+                ) {
+                    previewError =
+                        "Archive sizes changed. Reopen Budgets to check this period.";
                     return;
                 }
                 preview = next;
@@ -280,6 +307,13 @@
                         budget. Projects without a limit share the workspace
                         balance.
                     </p>
+                    {#if choices.length}
+                        <datalist id={listId}>
+                            {#each choices as choice (choice)}<option
+                                    value={choice}
+                                ></option>{/each}
+                        </datalist>
+                    {/if}
                     {#each draft.projects as project, i (project)}
                         <div
                             class="grid grid-cols-[minmax(0,1fr)_minmax(0,.8fr)_auto] items-center gap-1"
@@ -288,6 +322,7 @@
                                 required
                                 maxlength={63}
                                 placeholder="Project"
+                                list={choices.length ? listId : undefined}
                                 aria-label={"Project name " + (i + 1)}
                                 bind:value={project.project}
                             />
@@ -310,6 +345,36 @@
                                 Remove
                             </Button>
                         </div>
+                        {#if period && left !== null}
+                            {@const estimate = projectBalance(
+                                period,
+                                project,
+                                rate,
+                                left,
+                            )}
+                            {#if estimate}
+                                <div
+                                    class="text-xs [overflow-wrap:anywhere] text-muted-foreground"
+                                    aria-live="polite"
+                                >
+                                    {budgetMoney(
+                                        Number(estimate.committed) / 1000000,
+                                    )} committed ·
+                                    {#if estimate.available === 0n}
+                                        <strong class="text-foreground">
+                                            Paid work blocked for {project.project}.
+                                        </strong>
+                                    {:else}
+                                        {budgetMoney(
+                                            Number(estimate.available) /
+                                                1000000,
+                                        )} available to {project.project}
+                                    {/if}
+                                    {#if estimate.shared}
+                                        (workspace limit){/if}
+                                </div>
+                            {/if}
+                        {/if}
                     {/each}
                 </div>
                 <div class="rounded-lg bg-muted p-3" aria-live="polite">

@@ -5,7 +5,8 @@
     import PageHeading from "#lib/components/studio/page-heading.svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { budgetMoney } from "#lib/format/index.ts";
-    import { dateLabel } from "#lib/features/budgets/budget.ts";
+    import { dateLabel, kinds } from "#lib/features/budgets/budget.ts";
+    import ProjectSpending from "#lib/features/budgets/project-spending.svelte";
     import { archiveSize } from "#lib/features/models/storage.ts";
     import { workspaceBudget } from "#lib/features/budgets/workspace.svelte.ts";
     import Editor from "#lib/features/budgets/editor.svelte";
@@ -13,12 +14,11 @@
     const budget = workspaceBudget({ history: true });
     const record = $derived(budget.record);
     const admin = $derived(budget.admin);
-    const kinds = {
-        training: "Training",
-        serving: "GPU serving",
-        evaluation: "Saved model evaluations",
-        inference: "Inference and evaluation requests",
-    } as const;
+    let addProject = $state<string>();
+    function edit(project?: string) {
+        addProject = project;
+        budget.edit();
+    }
     const usage = Object.keys(kinds) as (keyof typeof kinds)[];
     const segments = $derived(
         record
@@ -70,7 +70,7 @@
     </Button>
     {#if admin && record}<Button
             disabled={budget.loading || budget.stale || budget.editing}
-            onclick={budget.edit}
+            onclick={() => edit()}
         >
             {record.revision ? "Edit budget" : "Set monthly budget"}
         </Button>{/if}
@@ -256,7 +256,14 @@
                 </div>
             {/if}
         </Panel>
-        {#if b.projects.length}
+        {#if admin && b.project_usage?.length}
+            <ProjectSpending
+                summary={b}
+                rows={b.project_usage}
+                {edit}
+                disabled={budget.loading || budget.stale || budget.editing}
+            />
+        {:else if b.projects.length}
             <Panel title="Project limits" count={b.projects.length}>
                 <ul class="grid divide-y">
                     {#each b.projects as p (p.project)}
@@ -357,7 +364,12 @@
             </details>
         {/if}
         {#if budget.editing && admin}
-            <Editor initial={b} done={budget.saved} cancel={budget.cancel} />
+            <Editor
+                initial={b}
+                {addProject}
+                done={budget.saved}
+                cancel={budget.cancel}
+            />
         {/if}
     {:else}
         <p role="status" class="text-sm text-muted-foreground">

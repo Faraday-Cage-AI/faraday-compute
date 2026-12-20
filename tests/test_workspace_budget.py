@@ -79,6 +79,50 @@ def test_aggregate_cap_preflight_no_spend_and_atomic_race_across_ledgers(managed
         inference.close()
 
 
+def test_project_usage_before_caps_and_after_charge_corrections(managed, setup, settings):
+    service, _, _ = setup
+    runs, request = managed
+    service.complete(chat())
+    first = service.requests()[0]["id"]
+    run = runs.submit(request, "test")
+    report = monthly.read(runs.store, include_projects=True)
+    assert report["projects"] == [] and report["revision"] == 0
+    assert report["active_compute_held_usd"] == "2.000000"
+    assert report["finished_compute_held_usd"] == "0.000000"
+    training, inference = report["project_usage"]
+    assert training["project"] == runs.profile.project == "inventory-review"
+    assert training["usage"]["training"]["held_usd"] == "1.000000"
+    assert training["usage"]["serving"]["held_usd"] == "1.000000"
+    assert inference["project"] == "pilot"
+    assert inference["usage"]["inference"]["held_usd"] == "0.100000"
+    assert inference["active_compute_held_usd"] == "0.000000"
+    assert report["held_usd"] == "2.100000"
+    assert "project_usage" not in monthly.read(runs.store)
+    runs.stop(run["id"], "operator")
+    runs.controller.tick(run["id"])
+    service.budgets.reconcile(first, charge(".06"))
+    service.budgets.reconcile(first, charge(".02", 1))
+    runs.journal.reconcile(run["id"], "training", Decimal(".23"), "evidence", 0, "operator")
+    with TestClient(
+        create_app(settings), headers={"Authorization": "Bearer " + settings.token}
+    ) as api:
+        view = api.get(ROUTE).json()
+        assert view["active_compute_held_usd"] == "0.000000"
+        assert view["finished_compute_held_usd"] == view["held_usd"] == "1.000000"
+        finished, pilot = view["project_usage"]
+        assert finished["recorded_usd"] == "0.230000"
+        assert finished["finished_compute_held_usd"] == "1.000000"
+        assert pilot["recorded_usd"] == "0.020000"
+        assert view["recorded_usd"] == "0.250000"
+        assert all(token not in str(view) for token in [first, run["id"], "canary", "evidence"])
+        projects = [{"project": "pilot", "limit_usd": "0.02"}]
+        updated = api.post(ROUTE, json=policy("2", projects=projects)).json()
+        assert updated["project_usage"] == view["project_usage"]
+        assert updated["projects"][0]["status"] == "exhausted"
+        assert updated["available_usd"] == "0.750000"
+        assert api.get(ROUTE).json()["project_usage"] == updated["project_usage"]
+
+
 def test_lower_limit_preserves_holds_and_idempotent_retry(managed):
     runs, req = managed
     record = runs.submit(req, "initial")
@@ -153,6 +197,10 @@ def test_first_period_preview_includes_prior_month_and_retains_open_charges(
             "recorded_usd": "0.060000",
             "held_usd": "0.100000",
         }
+        scoped = api.get(route, params={"reset_day": 31, "include_projects": True}).json()
+        assert scoped["project_usage"][0]["held_usd"] == "0.100000"
+        assert scoped["project_usage"][0]["recorded_usd"] == "0.060000"
+        assert api.get(ROUTE).json()["project_usage"][0]["recorded_usd"] == "0.000000"
         assert monthly.read(service.store, history=True) == original
         saved = api.post(ROUTE, json=policy(".20", reset_day=31)).json()
         assert all(saved[k] == v for k, v in shown.items() if k != "revision")
@@ -239,6 +287,13 @@ def test_workspace_scope_roles_history_and_conflict(access):
             api.post(people + "/invitations/" + invitation + "/accept", headers=member).status_code
             == 200
         )
+        assert "project_usage" not in api.get(path + "?history=true", headers=member).json()
+        assert "finished_compute_held_usd" not in api.get(path, headers=member).json()
+        assert api.get(path, headers=owner).json()["project_usage"] == []
+        assert (
+            api.get(path + "/preview?reset_day=1&include_projects=true", headers=member).status_code
+            == 403
+        )
         assert api.get(path + "/notice", headers=member).status_code == 403
         assert api.get(path + "/notice", headers=owner).json() == {"alert": None}
         assert api.get(path + "/preview?reset_day=15", headers=member).status_code == 403
@@ -308,6 +363,33 @@ def test_mcp_reads_current_scope_and_refuses_over_budget_quote(setup, settings):
     with operator(settings) as api:
         asyncio.run(exercise(api))
     assert not calls and not service.requests()
+
+
+def test_mcp_project_usage_is_independently_paged_and_private(setup, settings):
+    import asyncio
+
+    from test_workspace_mcp import operator, stdio, tool
+
+    service, _, _ = setup
+    service.complete(chat())
+    change(service.store, "1", projects=[{"project": "unused", "limit_usd": ".8"}])
+
+    async def exercise(api):
+        async with stdio(api, settings, max_hold="1.00") as client:
+            first = await tool(client, "list_budgets", limit=1)
+            assert first["next_offset"] is None
+            projects = first["workspace"]["project_usage"]
+            assert projects["next_offset"] == 1
+            assert projects["items"][0]["project"] == "pilot"
+            assert projects["items"][0]["usage"]["inference"]["held_usd"] == "0.100000"
+            assert all(word not in str(projects) for word in ("canary", "reviewer", "history"))
+            second = await tool(client, "list_budgets", limit=1, offset=1)
+            next_projects = second["workspace"]["project_usage"]
+            assert next_projects["items"][0]["project"] == "unused"
+            assert next_projects["next_offset"] is None
+
+    with operator(settings) as api:
+        asyncio.run(exercise(api))
 
 
 def test_current_holds_survive_budget_enable_and_concurrent_config_updates(setup):

@@ -94,13 +94,30 @@ async def list_budgets(op, args):
             monthly,
             keys + " revision period_start next_reset storage_reserve_usd "
             "archive_usd_per_gib_month archive_reserve_usd archive_bytes archive_pending_bytes "
-            "verified_archives pending_archives archive_accounting_unavailable",
+            "verified_archives pending_archives archive_accounting_unavailable "
+            "active_compute_held_usd finished_compute_held_usd",
         ),
         "projects": [
             fields(p, "project archive_bytes archive_reserve_usd " + keys)
             for p in monthly["projects"][:32]
         ],
     }
+    if "project_usage" in monthly:
+        projects = args.select(monthly["project_usage"])
+        for i, item in enumerate(projects["items"]):
+            projects["items"][i] = {
+                **fields(
+                    item,
+                    "project held_usd recorded_usd archive_bytes archive_reserve_usd "
+                    "active_compute_held_usd finished_compute_held_usd",
+                ),
+                "usage": {
+                    kind: fields(item["usage"][kind], "held_usd recorded_usd")
+                    for kind in ("training", "serving", "evaluation", "inference")
+                    if kind in item["usage"]
+                },
+            }
+        page["workspace"]["project_usage"] = projects
     return page
 
 

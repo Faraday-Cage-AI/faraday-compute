@@ -242,7 +242,10 @@ def create_app(
 
     @api.get("/v1/workspace-budget", tags=["Workspaces"])
     def monthly_budget(request: Request, history: bool = False):
-        summary = workspace_budget.read(inference.store, history=history and budget_admin(request))
+        admin = budget_admin(request)
+        summary = workspace_budget.read(
+            inference.store, history=history and admin, include_projects=admin
+        )
         if settings.archive_usd_per_gib_month and budget_admin(request):
             summary["suggested_archive_usd_per_gib_month"] = settings.archive_usd_per_gib_month
         return summary
@@ -254,10 +257,16 @@ def create_app(
         return {"alert": workspace_budget.notice(inference.store).get("budget_alert")}
 
     @api.get("/v1/workspace-budget/preview", tags=["Workspaces"])
-    def preview_monthly_budget(request: Request, reset_day: Annotated[int, Query(ge=1, le=31)]):
+    def preview_monthly_budget(
+        request: Request,
+        reset_day: Annotated[int, Query(ge=1, le=31)],
+        include_projects: bool = False,
+    ):
         if not budget_admin(request):
             raise HTTPException(403, "Ask a workspace admin to preview budget changes.")
-        return workspace_budget.preview(inference.store, reset_day)
+        return workspace_budget.preview(
+            inference.store, reset_day, include_projects=include_projects
+        )
 
     @api.post("/v1/workspace-budget", tags=["Workspaces"])
     def change_monthly_budget(request: Request, body: workspace_budget.Change):
