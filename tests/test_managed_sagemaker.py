@@ -2104,7 +2104,28 @@ def test_serving_quote_pins_cost_model_and_budget(stopped_model):
     assert not cloud.calls
 
 
-def test_continuous_worker_is_operator_selected_and_bounded(aws_managed, monkeypatch):
+def test_paged_admission_is_limited_to_new_continuous_profiles(aws_managed):
+    _, backend, _, _ = aws_managed
+    aws = backend.aws
+    assert "continuous_page_admission" not in aws.model_dump()
+    with pytest.raises(ValueError, match="Page admission"):
+        type(aws).model_validate({**aws.model_dump(), "continuous_page_admission": True})
+    aws.inference_batch_size = aws.evaluation_batch_size = 32
+    aws.serving_attention = "sdpa"
+    aws.continuous_batching = True
+    req = {"serving_requests": 48, "recipe": {"max_length": 512}, "evaluation": {"max_tokens": 32}}
+    run = {"request": req}
+    assert aws.inference_width(run) == 15
+    aws.continuous_page_admission = True
+    assert aws.inference_width(run) == 32 and aws.evaluation_width(run) == 15
+    req["serving_requests"] = 7
+    assert aws.inference_width(run) == 7
+    req["recipe"]["max_length"] = 4096
+    assert aws.inference_width(run) == 1
+
+
+@pytest.mark.parametrize("paged", [False, True])
+def test_continuous_worker_is_operator_selected_and_bounded(aws_managed, monkeypatch, paged):
     runs, backend, cloud, request = aws_managed
     aws = backend.aws
     assert "continuous_batching" not in aws.model_dump()
@@ -2113,6 +2134,7 @@ def test_continuous_worker_is_operator_selected_and_bounded(aws_managed, monkeyp
     aws.inference_batch_size = 8
     aws.serving_attention = "sdpa"
     aws.continuous_batching = True
+    aws.continuous_page_admission = paged
     bounded = request.model_copy(update={"serving_requests": 3})
     run, _ = evaluating((runs, backend, cloud, bounded), monkeypatch)
     runs.controller.tick(run["id"])
@@ -2120,6 +2142,7 @@ def test_continuous_worker_is_operator_selected_and_bounded(aws_managed, monkeyp
     env = contract["PrimaryContainer"]["Environment"]
     limits = json.loads(env["FARADAY_SERVING_LIMITS"])
     assert limits["inference_batch_size"] == 3 and limits["continuous_batching"] is True
+    assert ("continuous_page_admission" in limits) is paged
     assert limits["serving_attention"] == "sdpa"
 
 

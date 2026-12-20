@@ -646,6 +646,7 @@ class ManagedController:
                         "evaluation_batch_size",
                         "inference_batch_size",
                         "continuous_batching",
+                        "continuous_page_admission",
                         "reuse_batch_prefix",
                         "reuse_mixed_prefixes",
                         "serving_attention",

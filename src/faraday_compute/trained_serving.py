@@ -44,6 +44,7 @@ class ServingLimits(StrictModel):
     evaluation_batch_size: int = Field(default=1, strict=True, ge=1, le=MAX_BATCH_SIZE)
     inference_batch_size: int = Field(default=1, strict=True, ge=1, le=MAX_BATCH_SIZE)
     continuous_batching: bool = Field(default=False, strict=True)
+    continuous_page_admission: bool = Field(default=False, strict=True)
     reuse_batch_prefix: bool = Field(default=False, strict=True)
     reuse_mixed_prefixes: StrictBool | Literal["aligned", "short"] = False
     serving_attention: Literal["eager", "sdpa"] = "eager"
@@ -51,6 +52,8 @@ class ServingLimits(StrictModel):
 
     @model_validator(mode="after")
     def prefix_policy(self):
+        if self.continuous_page_admission and not self.continuous_batching:
+            raise ValueError("Page admission requires continuous batching")
         if self.continuous_batching and (
             self.inference_batch_size < 2
             or self.serving_attention != "sdpa"
@@ -109,9 +112,12 @@ class TrainedModel:
         self.lock = threading.Lock()
         self.tokenizer_lock = threading.Lock()
         width = batch_width(
-            limits.inference_batch_size, limits.max_input_tokens, limits.max_output_tokens
+            min(limits.inference_batch_size, limits.max_requests),
+            limits.max_input_tokens,
+            limits.max_output_tokens,
+            page_admission=limits.continuous_page_admission,
         )
-        self.batcher = InferenceBatcher(width) if width > 1 else None
+        self.batcher = None
         self.used = 0
         self.lease_deadline = time.monotonic() + max(0, limits.expires_at - time.time())
         self._available()
@@ -175,11 +181,13 @@ class TrainedModel:
         if limits.continuous_batching and width > 1:
             if not self._can_repad([]):
                 raise ValueError("Unsupported continuous attention or generation configuration")
-            self.batcher = ContinuousBatcher(width)
+            self.batcher = ContinuousBatcher(width, owner=self)
+        elif width > 1:
+            self.batcher = InferenceBatcher(width, owner=self)
 
     def close(self):
         if isinstance(self.batcher, ContinuousBatcher):
-            self.batcher.close()
+            self.batcher.close(self)
 
     def _available(self):
         if time.time() >= self.limits.expires_at or time.monotonic() >= self.lease_deadline:
@@ -365,7 +373,7 @@ class TrainedModel:
             if self.used + len(requests) > self.limits.max_requests:
                 raise HTTPException(429, "Candidate request allowance exhausted")
             if isinstance(getattr(self, "batcher", None), ContinuousBatcher):
-                self.batcher.suspend()
+                self.batcher.suspend(self)
             packed = prepared is None and len(requests) > 1
             if prepared is None:
                 with self.tokenizer_lock:

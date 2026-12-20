@@ -41,7 +41,7 @@ def runtime():
     w.limits = settings()
     w.lease_deadline = time.monotonic() + 120
     w.context_limit = 128
-    w.batcher = cb.ContinuousBatcher(2)
+    w.batcher = None
     w.tokenizer = SimpleNamespace(pad_token_id=0, decode=lambda ids, **_: " ".join(map(str, ids)))
     return w
 
@@ -52,6 +52,8 @@ def test_invalid_profiles():
         {"inference_batch_size": 1},
         {"serving_precision": "int4"},
         {"continuous_batching": "true"},
+        {"continuous_batching": False, "continuous_page_admission": True},
+        {"continuous_page_admission": "true"},
     ]:
         with pytest.raises(ValueError):
             settings(**params)
@@ -102,6 +104,7 @@ def controlled(monkeypatch):
     w.limits.generation_timeout_seconds = 3
     w._can_repad = lambda rows: True
     w.model = SimpleNamespace(generation_config=SimpleNamespace(eos_token_id=[8, 9]))
+    w.batcher = cb.ContinuousBatcher(2, owner=w)
 
     class IDs:
         def __init__(self, values):
@@ -118,6 +121,75 @@ def controlled(monkeypatch):
     yield w, engine
     w.close()
     assert not w.lock.locked()
+
+
+def test_foreign_worker_cannot_use_or_stop_a_warm_queue(controlled):
+    from copy import copy
+
+    w, engine = controlled
+    # Even a shallow copy with the same artifacts, locks and model ID is a
+    # different worker. It must never tokenize against the first worker.
+    foreign = copy(w)
+    foreign._inputs = lambda req: pytest.fail("foreign prompt reached tokenization")
+    with ThreadPoolExecutor(1) as pool:
+        own = pool.submit(w.complete, request())
+        original = engine.sent.get(timeout=2)
+        for action in (lambda: foreign.complete(request()), foreign.close):
+            with pytest.raises(HTTPException) as denied:
+                action()
+            assert denied.value.status_code == 503
+        assert engine.sent.empty() and not engine.stopped and w.used == 1
+        engine.finish(original, [7])
+        assert own.result(2)["choices"][0]["message"]["content"] == "7"
+    with pytest.raises(HTTPException) as denied:
+        foreign.complete(request())
+    assert denied.value.status_code == 503 and engine.sent.empty() and w.used == 1
+
+
+@pytest.mark.parametrize("field", ["model", "tokenizer", "limits", "lease_deadline"])
+def test_worker_replacement_requires_a_new_queue(controlled, field):
+    w, engine = controlled
+    replacement = {
+        "limits": w.limits.model_copy(),
+        "lease_deadline": w.lease_deadline + 5,
+    }.get(field, object())
+    setattr(w, field, replacement)
+    with pytest.raises(HTTPException) as denied:
+        w.complete(request())
+    assert denied.value.status_code == 503 and not w.used and engine.sent.empty()
+
+
+def test_page_admission_uses_prompt_and_reserved_output(controlled, monkeypatch):
+    w, engine = controlled
+    monkeypatch.setattr(cb, "MAX_PADDED_TOKENS", 256)
+    with pytest.raises(ValueError, match="cache"):
+        cb.ContinuousBatcher(4, owner=w)
+    w.limits = settings(inference_batch_size=4, continuous_page_admission=True)
+    w.batcher = cb.ContinuousBatcher(4, owner=w)
+    assert w.batcher._capacity == 8
+    with ThreadPoolExecutor(4) as pool:
+        # 4 + 3 + 1 pages. Every caller retains its whole output reserve.
+        running = []
+        for length, limit in [(96, 32), (64, 1), (31, 1)]:
+            result = pool.submit(w.complete, request("4 " * length, limit))
+            running.append((result, engine.sent.get(timeout=2)))
+        w.limits.generation_timeout_seconds = 0.1
+        with pytest.raises(HTTPException) as timed_out:
+            w.complete(request("2", 1))
+        assert timed_out.value.status_code == 504 and not engine.cancelled
+        assert w.used == 3 and engine.sent.empty() and not w.batcher._waiting
+        w.limits.generation_timeout_seconds = 3
+        next_row = pool.submit(w.complete, request("1 " * 32, 1))
+        with pytest.raises(queue.Empty):
+            engine.sent.get(timeout=0.05)
+        result, second = running.pop(1)
+        engine.finish(second, [6])
+        assert result.result(2)["usage"]["prompt_tokens"] == 64
+        running.append((next_row, engine.sent.get(timeout=2)))
+        for result, submitted in running:
+            engine.finish(submitted, [7])
+            assert result.result(2)["usage"]["completion_tokens"] == 1
+    assert w.used == 4 and not w.batcher._pending and not w.lock.locked()
 
 
 def test_reuse_short_slot_during_long_request(controlled):
@@ -237,6 +309,7 @@ def test_real_paged_generation_matches_greedy(offline_model_kernels, family):
         return {"input_ids": ids, "attention_mask": torch.ones_like(ids)}
 
     w._inputs = inputs
+    w.batcher = cb.ContinuousBatcher(2, owner=w)
     cases = [request("3 4 5", 8), request("3 6 7 8 9", 4)]
     try:
 
@@ -262,6 +335,7 @@ def test_sustained_window_counts_errors_and_truncated_answers():
     from faraday_compute.efficiency.continuous import run_window, summarize
 
     w = runtime()
+    w.batcher = SimpleNamespace(width=2)
 
     def answer(req):
         value = req.messages[0].content

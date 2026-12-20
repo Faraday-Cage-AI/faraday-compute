@@ -4,12 +4,22 @@ import copy
 import math
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from uuid import uuid4
 
 from fastapi import HTTPException
 
+from .inference_batch import BatchOwner
 from .inference_capacity import MAX_BATCH_SIZE, MAX_PADDED_TOKENS
+
+_PAGE = 32
+
+
+def _capacity(size, width):
+    # Individual prompts cannot share a partial tail page. Round each row up,
+    # but never allocate more than the worker's full token envelope.
+    return min(width * math.ceil(size / _PAGE), MAX_PADDED_TOKENS // _PAGE)
 
 
 def _start(runtime, width):
@@ -18,17 +28,14 @@ def _start(runtime, width):
     from transformers import ContinuousBatchingConfig
 
     size = runtime.context_limit
-    if size * width > MAX_PADDED_TOKENS:
-        raise ValueError("Continuous cache exceeds the worker limit")
     generation = copy.deepcopy(runtime.model.generation_config)
     generation.do_sample = False
     generation.use_cache = True
     # Explicitly size the cache. Never let a small candidate allocate the
     # remainder of the GPU or reuse prompt blocks across independent callers.
-    page = 32
     config = ContinuousBatchingConfig(
-        page_size=page,
-        num_blocks=width * math.ceil(size / page),
+        page_size=_PAGE,
+        num_blocks=_capacity(size, width),
         max_batch_tokens=min(512, max(width, width * size)),
         max_requests_per_batch=width,
         max_queue_size=width,
@@ -47,12 +54,16 @@ def _start(runtime, width):
     return manager
 
 
-@dataclass
+@dataclass(eq=False)
 class _Pending:
     prompt: list[int]
     limit: int
     deadline: float
     output: object | None = None
+
+    @property
+    def pages(self):
+        return math.ceil((len(self.prompt) + self.limit) / _PAGE)
 
 
 class ContinuousBatcher:
@@ -62,9 +73,17 @@ class ContinuousBatcher:
     No global FIFO response order, background request backlog or retries.
     """
 
-    def __init__(self, width):
+    def __init__(self, width, *, owner):
         if not 2 <= width <= MAX_BATCH_SIZE:
             raise ValueError("Invalid continuous batch width")
+        if owner.context_limit * 2 > MAX_PADDED_TOKENS or (
+            owner.context_limit * width > MAX_PADDED_TOKENS
+            and not owner.limits.continuous_page_admission
+        ):
+            raise ValueError("Continuous cache exceeds the worker limit")
+        self._owner = BatchOwner(owner)
+        self._capacity = _capacity(owner.context_limit, width)
+        self._waiting: deque[_Pending] = deque()
         self.width = width
         self._slots = threading.BoundedSemaphore(width)
         self._ready = threading.Condition()
@@ -75,6 +94,7 @@ class ContinuousBatcher:
         self._closed = False
 
     def complete(self, runtime, request, limit):
+        self._owner.check(runtime)
         if not self._slots.acquire(blocking=False):
             raise HTTPException(429, "Candidate is busy", headers={"Retry-After": "1"})
         try:
@@ -89,6 +109,7 @@ class ContinuousBatcher:
                 raise HTTPException(422, "Unsupported continuous input or model configuration")
             row = _Pending(inputs["input_ids"][0].tolist(), limit, deadline)
             result = self._submit(runtime, row)
+            self._owner.check(runtime)
             runtime._check_deadline(deadline)
             response = runtime._response(result, len(row.prompt))
             runtime._check_deadline(deadline)
@@ -96,17 +117,35 @@ class ContinuousBatcher:
         finally:
             self._slots.release()
 
-    def _submit(self, runtime, row):
-        key = uuid4().hex
-        with self._ready:
-            if self._closed or self._draining:
-                raise HTTPException(503, "Continuous decoder unavailable")
-            if not self._pending and not runtime.lock.acquire(blocking=False):
-                raise HTTPException(429, "Candidate is busy", headers={"Retry-After": "1"})
-            try:
+    def _admit(self, runtime, row):
+        # The caller holds _ready and one of at most width slots. Waiting for
+        # pages consumes the original deadline, never a generation allowance.
+        self._waiting.append(row)
+        try:
+            while True:
+                self._owner.check(runtime)
+                if self._closed or self._draining:
+                    raise HTTPException(503, "Continuous decoder unavailable")
                 runtime._check_deadline(row.deadline)
                 if runtime.used >= runtime.limits.max_requests:
                     raise HTTPException(429, "Candidate request allowance exhausted")
+                if self._waiting[0] is row:
+                    live = sum(other.pages for other in self._pending.values())
+                    if live + row.pages <= self._capacity:
+                        return
+                self._ready.wait(row.deadline - time.monotonic())
+        finally:
+            self._waiting.remove(row)
+            if self._waiting:
+                self._ready.notify_all()
+
+    def _submit(self, runtime, row):
+        key = uuid4().hex
+        with self._ready:
+            self._admit(runtime, row)
+            if not self._pending and not runtime.lock.acquire(blocking=False):
+                raise HTTPException(429, "Candidate is busy", headers={"Retry-After": "1"})
+            try:
                 if self._manager is None:
                     self._manager = _start(runtime, self.width)
                 runtime._check_deadline(row.deadline)
@@ -180,12 +219,14 @@ class ContinuousBatcher:
             self._manager.stop(hard_stop=True)
             self._manager = None
 
-    def suspend(self):
+    def suspend(self, runtime):
         # Only called with the worker's exclusive generation lock held.
+        self._owner.check(runtime)
         with self._ready:
             self._stop()
 
-    def close(self):
+    def close(self, runtime):
+        self._owner.check(runtime, closing=True)
         with self._ready:
             self._closed = True
             self._draining = True
