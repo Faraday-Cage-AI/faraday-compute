@@ -11,7 +11,10 @@
     import Editor from "#lib/features/budgets/editor.svelte";
 
     const studio = useStudio();
-    const admin = $derived(studio.workspace?.workspace_role === "admin");
+    // Renewal replaces the workspace object. Only a change in access should
+    // discard an editor for this connection.
+    const workspaceRole = $derived(studio.workspace?.workspace_role);
+    const admin = $derived(workspaceRole === "admin");
     let record = $state.raw<Summary>();
     let editing = $state(false);
     let error = $state(false);
@@ -93,7 +96,7 @@
     $effect(() => {
         const connected = studio.connected;
         const epoch = studio.epoch;
-        const role = studio.workspace?.workspace_role;
+        const role = workspaceRole;
         untrack(() => {
             editing = false;
             record = undefined;

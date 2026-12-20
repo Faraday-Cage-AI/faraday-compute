@@ -6,6 +6,7 @@ copy of the money to synchronise or release when a provider call fails.
 
 import calendar
 import json
+import sqlite3
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -94,7 +95,7 @@ def _entries(db, start):
             """
             SELECT json_extract(p.body, '$.project') AS project,
                    CASE WHEN h.stage='serving' AND
-                       json_extract(r.body, '$.serving_from.evaluation_only')
+                       json_extract(r.body, '$.serving_from.evaluation_only') IS NOT NULL
                        THEN 'evaluation' ELSE h.stage END AS kind,
                    h.held_micro, h.charge_micro
             FROM managed_compute_holds h
@@ -108,19 +109,53 @@ def _entries(db, start):
             (start.isoformat(),),
         )
     if "inference_budget_reservations" in tables:
-        yield from db.execute(
-            """
-            SELECT json_extract(b.body,'$.config.project') AS project,
-                   'inference' AS kind, h.held_micro, h.charge_micro
-            FROM inference_budget_reservations h
-            LEFT JOIN inference_budgets b ON b.name=h.budget
-            WHERE h.held_micro>0 OR h.request_id IN (
-                SELECT request_id FROM inference_budget_events
-                WHERE action='charge_reconciled' AND at>=?
-            )
-        """,
-            (start.isoformat(),),
+        yield from _inference_entries(db, start)
+
+
+def _inference_entries(db, start):
+    # A corrected request can have several events. Select its current row once.
+    source = """
+        FROM inference_budget_reservations
+        WHERE held_micro>0 OR request_id IN (
+            SELECT request_id FROM inference_budget_events
+            WHERE action='charge_reconciled' AND at>=?
         )
+    """
+    params = (start.isoformat(),)
+    # Group before decoding the budget configuration. Keep holds and charges
+    # separate so one request with both values still fails validation.
+    try:
+        rows = db.execute(
+            f"""
+            WITH totals AS (
+                SELECT budget, SUM(held_micro) AS held, SUM(charge_micro) AS charged,
+                       MIN(held_micro)<0 OR MIN(charge_micro)<0 AS invalid
+                {source}
+                GROUP BY budget, charge_micro IS NULL
+            )
+            SELECT json_extract(b.body,'$.config.project'), t.held, t.charged, t.invalid
+            FROM totals t LEFT JOIN inference_budgets b ON b.name=t.budget
+            """,
+            params,
+        ).fetchall()
+    except sqlite3.OperationalError as exc:
+        if str(exc) != "integer overflow":
+            raise
+        # SQLite can overflow partway through a result. No rows have been
+        # emitted yet, so we can sum the original amounts exactly in Python.
+        yield from db.execute(
+            f"""
+            WITH entries AS (SELECT budget, held_micro, charge_micro {source})
+            SELECT json_extract(b.body,'$.config.project'), 'inference',h.held_micro,h.charge_micro
+            FROM entries h LEFT JOIN inference_budgets b ON b.name=h.budget
+            """,
+            params,
+        )
+        return
+    for project, held, charged, invalid in rows:
+        if invalid:
+            raise Conflict("Incomplete workspace budget accounting. Ask the operator to review.")
+        yield project, "inference", held, charged
 
 
 def _amounts(held, charged, limit=None, reserve=0):
@@ -144,7 +179,7 @@ def snapshot(db, *, history=False, at=None):
     by_project = defaultdict(lambda: [0, 0])
     by_kind = defaultdict(lambda: [0, 0])
     held = charged = 0
-    # Sum microdollars as Python ints. SQLite SUM can overflow and TOTAL rounds.
+    # Combine budget and compute subtotals in integer microdollars.
     for project, kind, hold, charge in _entries(db, start):
         if not project or hold < 0 or (charge is not None and (charge < 0 or hold)):
             raise Conflict("Incomplete workspace budget accounting. Ask the operator to review.")

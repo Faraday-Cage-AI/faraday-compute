@@ -1,5 +1,6 @@
 """Check the full managed lifecycle without provider calls or customer data."""
 
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
@@ -7,6 +8,7 @@ from test_checkpoint_comparison import second, update_record
 from test_managed_sagemaker import aws_managed as aws_managed
 from test_managed_sagemaker import stopped_model as stopped_model
 
+from faraday_compute import workspace_budget
 from faraday_compute.checkpoint_comparison import compare_base, compare_models
 from faraday_compute.managed_models import EvaluateSavedModel
 from faraday_compute.managed_serving import SavedServing
@@ -96,6 +98,22 @@ def finish(runs, cloud, child, *, passes=True):
     assert "endpoint" not in result["progress"]
     assert "training" not in result["progress"]
     assert not any(name == "create_training_job" for name, _ in cloud.calls)
+
+
+@pytest.mark.parametrize("target", ["base", "checkpoint"])
+def test_monthly_budget_distinguishes_evaluation_holds_and_charges_from_serving(approved, target):
+    runs, cloud, parent = approved
+    before = workspace_budget.read(runs.store)
+    child = start(runs, parent, target)
+    pending = workspace_budget.read(runs.store)
+    assert pending["usage"]["serving"] == before["usage"]["serving"]
+    held = Decimal(pending["usage"]["evaluation"]["held_usd"])
+    assert held == Decimal(pending["held_usd"]) - Decimal(before["held_usd"]) > 0
+    finish(runs, cloud, child)
+    runs.journal.reconcile(child, "serving", Decimal("0.05"), "synthetic", 0, "admin")
+    settled = workspace_budget.read(runs.store)
+    assert settled["usage"]["evaluation"] == {"held_usd": "0.000000", "recorded_usd": "0.050000"}
+    assert settled["usage"]["serving"] == before["usage"]["serving"]
 
 
 def test_separate_base_and_checkpoint_receipts(approved):

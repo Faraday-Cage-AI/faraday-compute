@@ -56,7 +56,11 @@
                 ...draft,
                 expected_revision: original.revision,
             });
-            if (workspace !== studio.epoch) return;
+            if (
+                workspace !== studio.epoch ||
+                studio.workspace?.workspace_role !== "admin"
+            )
+                return;
             if (updated.revision !== original.revision + 1) throw new Error();
             done(updated);
         } catch {

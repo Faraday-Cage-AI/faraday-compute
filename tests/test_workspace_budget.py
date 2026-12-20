@@ -280,3 +280,49 @@ def test_current_holds_survive_budget_enable_and_concurrent_config_updates(setup
     with pytest.raises(InferenceError, match="Monthly workspace"):
         service.complete(chat())
     assert len(service.requests()) == 1
+
+
+def test_many_reservations_grouped_by_budget_with_exact_overflow_recovery(setup):
+    service, _, _ = setup
+    change(service.store, "100", projects=[{"project": "pilot", "limit_usd": "10"}])
+    service.complete(chat())
+    # Enough large reconciliations to exceed the signed SQLite SUM range.
+    n = 9_225
+    with service.store.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.executemany(
+            "INSERT INTO inference_budget_reservations "
+            "(request_id,budget,reserved_micro,held_micro,charge_micro) "
+            "VALUES(?, 'pilot-budget',1000,0,999999999999999)",
+            [(str(i),) for i in range(n)],
+        )
+        db.executemany(
+            "INSERT INTO inference_budget_events (request_id,budget,at,action,detail) "
+            "VALUES(?,'pilot-budget',?,'charge_reconciled','{}')",
+            [(str(i), monthly.utc_now().isoformat()) for i in range(n)],
+        )
+        report = monthly.snapshot(db)
+        assert report["recorded_usd"] == str(Decimal("999999999.999999") * n)
+        assert report["held_usd"] == "0.100000"
+        assert report["status"] == "exhausted"
+        assert report["projects"][0]["recorded_usd"] == report["recorded_usd"]
+
+
+@pytest.mark.parametrize("bad_hold,bad_charge", [(123, 1), (0, -5), (-5, 0)])
+def test_invalid_rows_cannot_disappear_in_a_subtotal(setup, bad_hold, bad_charge):
+    service, _, _ = setup
+    with service.store.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.executemany(
+            "INSERT INTO inference_budget_reservations "
+            "(request_id,budget,reserved_micro,held_micro,charge_micro) "
+            "VALUES(?, 'pilot-budget',1000,?,?)",
+            [("first", 0, 100), ("second", bad_hold, bad_charge)],
+        )
+        db.executemany(
+            "INSERT INTO inference_budget_events (request_id,budget,at,action,detail) "
+            "VALUES(?,'pilot-budget',?,'charge_reconciled','{}')",
+            [(rid, monthly.utc_now().isoformat()) for rid in ("first", "second")],
+        )
+        with pytest.raises(Conflict, match="Incomplete"):
+            monthly.snapshot(db)
