@@ -80,17 +80,21 @@ def structured(text):
 
 
 def partition(body):
+    return partition_rows(body.name, body.rows)
+
+
+def partition_rows(name: str, rows: list[Example]):
     """Choose the first nonempty group split using only group IDs, never labels or scores."""
     spec = DatasetSpec(
-        name=body.name,
+        name=name,
         snapshot_ids=["0" * 64],
         input_field="prompt",
         target_field="answer",
-        rejected_field="rejected" if body.rows[0].rejected is not None else None,
-        metric="json_match" if all(structured(r.answer) for r in body.rows) else "exact_match",
+        rejected_field="rejected" if rows[0].rejected is not None else None,
+        metric="json_match" if all(structured(r.answer) for r in rows) else "exact_match",
         group_field="group",
     )
-    groups = {item.group for item in body.rows}
+    groups = {item.group for item in rows}
     if len(groups) < 3:
         raise ValueError("Use at least three independent groups")
     for i in range(64):

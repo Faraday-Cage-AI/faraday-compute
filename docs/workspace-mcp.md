@@ -645,6 +645,37 @@ This calls the [numeric generator](synthetic-data.md) without invoking a model.
 Choose `pairs: true` to add rejected answers. Each generator `offset` starts a
 separate preview. For pasted input, call `preview_paste` with a table or JSON.
 
+To check whether a model can answer the same question in different words,
+add a `wording_test` to the MCP preview. The following recipe keeps 201 training
+pairs and 57 development cases unchanged. It appends 120 new questions after
+the 62 original tests.
+
+```json
+{
+  "task": "compare", "left": "Stock", "right": "Demand",
+  "yes": "yes", "no": "no", "count": 320, "seed": 2612197,
+  "edge_percent": 50, "pairs": true,
+  "wording_test": { "style": "stock_request", "count": 120 }
+}
+```
+
+Use `style: "fields"` for other comparisons. Each block of 24 gives every
+sentence pattern three positive and three negative answers. New values use
+the next seed and exclude all original pairs. The MCP server reserves the
+questions as one test group and rejects a changed split. For tiny sets,
+`shares_test_group: true` means the new questions share an existing test
+group to keep the original split stable. Use a worksheet,
+zero offset and at most 1,000 rows including the additional tests.
+
+Review the pages with `review_data`. Save the original preview ID with
+`save_data` after approval. Reimporting rows through a different file
+format can change the group IDs. Compare the saved counts with
+`wording_test.counts` and request `full_test_split: true` in `quote_training`.
+For this recipe, confirm 182 evaluation cases before starting.
+`first_test_row` and `last_test_row` refer to one-based positions in the
+test file. Use them with `training_status.evaluation.synthetic_test_rows`
+to separate failures on the new questions from the original set.
+
 ```json
 {
   "format": "csv", "evidence_kind": "synthetic",
