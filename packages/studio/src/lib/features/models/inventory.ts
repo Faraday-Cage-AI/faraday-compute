@@ -275,3 +275,22 @@ export function watchModelSessions(studio: Studio): void {
         },
     });
 }
+
+/** A palette read must not change the list, its filters, or session polling. */
+export async function readSearchPage(studio: Studio, before?: number) {
+    const page = validInventoryPage(
+        await studio.api(
+            "/v1/trained-models?limit=100&query=" +
+                (before ? "&before=" + before : ""),
+        ),
+        "",
+        {},
+    );
+    if (before && page.next_cursor && page.next_cursor >= before)
+        throw new Error("The model history did not advance.");
+    return {
+        items: page.items.map(validateInventoryModel),
+        next: page.next_cursor,
+        skipped: page.errors.length,
+    };
+}

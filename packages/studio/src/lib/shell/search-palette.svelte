@@ -1,4 +1,9 @@
 <script lang="ts">
+    import { workIndex } from "./work-search.ts";
+    import { openTrainedModel } from "#lib/features/models/open.ts";
+    import type { TrainedModel } from "#lib/features/models/types.ts";
+    import { readSearchPage } from "#lib/features/models/inventory.ts";
+    import { managedRunDetail } from "#lib/features/training/managed.ts";
     import { tick } from "svelte";
     import ArrowRight from "@lucide/svelte/icons/arrow-right";
     import CornerDownLeft from "@lucide/svelte/icons/corner-down-left";
@@ -21,6 +26,7 @@
     import { useStudio } from "#lib/state/context.ts";
     import {
         searchGroups,
+        searchLimit,
         searchWorkspace,
         type SearchResult,
     } from "./search.ts";
@@ -41,6 +47,8 @@
     function iconFor(item: SearchResult): PageId | undefined {
         const page = item.route && pageForRoute(item.route);
         if (page) return page.id;
+        if (item.action === "model") return "models";
+        if (item.action === "run") return "training";
         if (item.action === "artifact") return "data";
         if (item.action === "correction") return "reviews";
     }
@@ -64,7 +72,55 @@
     // Runs once the palette has closed, so focus does not return to the trigger afterwards.
     let pending: (() => void) | null = null;
 
-    const results = $derived(open ? searchWorkspace(studio, query) : []);
+    function newHistory() {
+        const inventory = studio.modelInventory;
+        const completeQuery =
+            inventory.loaded &&
+            !inventory.loading &&
+            !inventory.errors.length &&
+            !inventory.error &&
+            !inventory.query &&
+            !Object.keys(inventory.filters).length;
+        return {
+            epoch: studio.epoch,
+            models: [] as TrainedModel[],
+            next: completeQuery ? inventory.next_cursor : undefined,
+            loading: false,
+            failed: false,
+            skipped: 0,
+        };
+    }
+    let history = $state(newHistory());
+    const active = $derived(
+        open && studio.connected && history.epoch === studio.epoch,
+    );
+    const work = $derived(
+        active
+            ? workIndex(studio.managed.items, [
+                  ...history.models,
+                  ...studio.modelInventory.items,
+              ])
+            : [],
+    );
+    // Reset the visible window as soon as the query changes.
+    let expanded = $state({ query: "", limit: searchLimit });
+    const limit = $derived(
+        expanded.query === query ? expanded.limit : searchLimit,
+    );
+    const matches = $derived(
+        active ? searchWorkspace(studio, query, work, limit + 1) : [],
+    );
+    const results = $derived(matches.slice(0, limit));
+    const more = $derived(query.trim().length > 0 && matches.length > limit);
+    const canSearchOlder = $derived(
+        active &&
+            query.trim().length > 0 &&
+            history.next !== null &&
+            (studio.managed.items.length >= 100 ||
+                !!studio.managed.error ||
+                !!studio.modelInventory.next_cursor ||
+                !!history.next),
+    );
     const groups = $derived(
         searchGroups
             .map((group) => ({
@@ -78,6 +134,8 @@
     export function show() {
         if (!studio.requireConnection()) return;
         query = "";
+        expanded = { query: "", limit: searchLimit };
+        history = newHistory();
         open = true;
     }
 
@@ -102,8 +160,63 @@
         if (!modalOpen()) show();
     }
 
+    async function loadOlder() {
+        if (!canSearchOlder || history.loading) return;
+        const request = history;
+        const known = new Set(
+            work
+                .filter((item) => item.action === "model")
+                .map((item) => item.id),
+        );
+        request.loading = true;
+        request.failed = false;
+        try {
+            // The first page can overlap the 100 recent runs completely.
+            // Skip that page once, then leave further reads to the user.
+            for (let i = 0; i < 2; ++i) {
+                const page = await readSearchPage(
+                    studio,
+                    request.next ?? undefined,
+                );
+                if (!active || request !== history) return;
+                // A matching run may lack source names available in inventory.
+                // workIndex merges both by ID.
+                request.models.push(...page.items);
+                request.next = page.next;
+                request.skipped += page.skipped;
+                if (
+                    !page.next ||
+                    page.items.some((model) => !known.has(model.id))
+                )
+                    break;
+            }
+        } catch {
+            request.failed = true;
+        } finally {
+            request.loading = false;
+            if (active && request === history) input?.focus();
+        }
+    }
+
     function select(item: SearchResult) {
+        const epoch = studio.epoch;
         pending = () => {
+            if (epoch !== studio.epoch || !studio.connected) return;
+            if (item.action === "model") {
+                openTrainedModel(studio, {
+                    id: item.id,
+                    name: item.name,
+                    base_model: item.base,
+                });
+                return;
+            }
+            if (item.action === "run") {
+                const run = studio.managed.items.find(
+                    (entry) => entry.id === item.id,
+                );
+                studio.openDetail(managedRunDetail(run ?? { id: item.id }));
+                return;
+            }
             if (item.action === "page") {
                 if (item.route) void goto(resolve(item.route));
                 return;
@@ -139,7 +252,9 @@
     }
 
     function closed(isOpen: boolean) {
-        if (isOpen || !pending) return;
+        if (isOpen || open) return;
+        history = newHistory();
+        if (!pending) return;
         const run = pending;
         pending = null;
         run();
@@ -153,7 +268,7 @@
 {#snippet enterHint()}
     <Command.Shortcut
         aria-hidden="true"
-        class="invisible group-data-selected/command-item:visible"
+        class="invisible group-data-selected/command-item:visible max-sm:hidden"
     >
         <CornerDownLeft class="size-4" />
     </Command.Shortcut>
@@ -166,7 +281,7 @@
         <Dialog.Header class="sr-only">
             <Dialog.Title>Search workspace</Dialog.Title>
             <Dialog.Description>
-                Find pages and loaded records by name or ID.
+                Find pages, trained models, runs and data by name or ID.
             </Dialog.Description>
         </Dialog.Header>
         <Command.Root shouldFilter={false} class="h-auto min-h-0 p-0">
@@ -235,23 +350,73 @@
                                         class="size-4.5 text-muted-foreground"
                                     />
                                 {/if}
-                                <span class="min-w-0 flex-1 truncate">
-                                    {item.name}
-                                </span>
-                                {#if item.action !== "page"}
-                                    <span
-                                        class="max-w-[35%] truncate text-xs text-muted-foreground"
-                                    >
-                                        {item.type}
+                                <span class="min-w-0 flex-1">
+                                    <span class="flex items-baseline gap-2">
+                                        <span class="flex-1 truncate">
+                                            {item.name}
+                                        </span>
+                                        {#if item.action !== "page" && item.type}
+                                            <span
+                                                class="max-w-[60%] truncate text-xs text-muted-foreground tabular-nums"
+                                            >
+                                                {item.type}
+                                            </span>
+                                        {/if}
                                     </span>
-                                {/if}
+                                    {#if item.subtitle}
+                                        <span
+                                            class="block truncate text-xs text-muted-foreground"
+                                        >
+                                            {item.subtitle}
+                                        </span>
+                                    {/if}
+                                </span>
                                 {@render enterHint()}
                             </Command.Item>
                         {/each}
                     </Command.Group>
                 {/each}
+                {#if more}
+                    <Command.Item
+                        value="more-results"
+                        onSelect={() => {
+                            expanded = { query, limit: limit + searchLimit };
+                            input?.focus();
+                        }}
+                    >
+                        Show more results
+                    </Command.Item>
+                {:else if canSearchOlder}
+                    <Command.Item
+                        value="older-models"
+                        onSelect={loadOlder}
+                        disabled={history.loading}
+                    >
+                        <PageIcon
+                            name="models"
+                            class="size-4.5 text-muted-foreground"
+                        />
+                        <span class="min-w-0 flex-1 truncate">
+                            {history.loading
+                                ? "Looking for older models…"
+                                : history.failed
+                                  ? "Retry loading older models"
+                                  : history.next
+                                    ? "Load more models"
+                                    : "Search older models"}
+                        </span>
+                        {@render enterHint()}
+                    </Command.Item>
+                {/if}
             </Command.List>
-            {#if results.length === 0 && !shortcuts.length}
+            {#if active && query.trim() && history.skipped}
+                <p
+                    role="status"
+                    class="px-4 py-2 text-xs text-muted-foreground"
+                >
+                    Some saved models could not be checked.
+                </p>
+            {:else if results.length === 0 && !shortcuts.length && !canSearchOlder}
                 <Command.Empty forceMount class="text-muted-foreground">
                     No matching records.
                 </Command.Empty>

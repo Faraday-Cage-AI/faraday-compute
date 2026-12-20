@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onDestroy, untrack } from "svelte";
     import SlidersHorizontalIcon from "@lucide/svelte/icons/sliders-horizontal";
+    import { modelName, distinguish } from "#lib/features/models/identity.ts";
     import { openModelComparison } from "#lib/features/models/comparison.ts";
     import ArchiveStorage from "#lib/features/models/archive-storage.svelte";
     import CheckpointFilters from "#lib/features/models/checkpoint-filters.svelte";
@@ -63,6 +64,7 @@
     let expanded = $state(false);
     const catalog = $derived(studio.managed.catalog);
     const models = $derived(sortModelsBySession(inventory.items));
+    const qualifiers = $derived(distinguish(models, modelName));
     const servingPlans = $derived(
         studio.plans.filter((plan) => plan.spec.kind === "model"),
     );
@@ -307,9 +309,13 @@
                     </Table.Header>
                     <Table.Body>
                         {#each models as model (model.id)}
+                            {@const name = modelName(model)}
+                            {@const qualifier = qualifiers.get(model.id)}
+                            {@const label = qualifier
+                                ? name + " · " + qualifier
+                                : name}
                             {@const subtitle = [
-                                model.base_model !== model.name &&
-                                    model.base_model,
+                                model.base_model !== name && model.base_model,
                                 model.source.evidence_kind === "synthetic" &&
                                     "Synthetic data",
                             ]
@@ -329,13 +335,20 @@
                                     >
                                         <Button
                                             variant="link"
-                                            class="h-auto justify-start px-0 text-left whitespace-normal text-foreground hover:text-primary"
+                                            class="h-auto max-w-full flex-wrap justify-start gap-x-2 gap-y-0 px-0 text-left whitespace-normal text-foreground hover:text-primary"
                                             data-id={model.id}
                                             data-action="open"
                                             onclick={() =>
                                                 openTrainedModel(studio, model)}
                                         >
-                                            {model.name}
+                                            {name}
+                                            {#if qualifier}
+                                                <span
+                                                    class="text-xs font-normal text-muted-foreground tabular-nums"
+                                                >
+                                                    {qualifier}
+                                                </span>
+                                            {/if}
                                         </Button>
                                         {#if subtitle}
                                             <small
@@ -397,7 +410,7 @@
                                                 class="mr-2"
                                                 data-id={model.id}
                                                 data-action="batch"
-                                                aria-label="Run batch {model.name}"
+                                                aria-label="Run batch {label}"
                                                 action={() =>
                                                     openModelBatch(
                                                         studio,
@@ -411,7 +424,7 @@
                                             size="sm"
                                             data-id={model.id}
                                             data-action="quick"
-                                            aria-label="Try model {model.name}"
+                                            aria-label="Try model {label}"
                                             action={() =>
                                                 tryOwnedModel(studio, model.id)}
                                         >
@@ -423,7 +436,7 @@
                                             size="sm"
                                             data-id={model.id}
                                             data-action="quick"
-                                            aria-label="View session {model.name}"
+                                            aria-label="View session {label}"
                                             onclick={() =>
                                                 openManagedRun(studio, {
                                                     id: quick.session,
@@ -437,7 +450,7 @@
                                             size="sm"
                                             data-id={model.id}
                                             data-action="quick"
-                                            aria-label="Start inference {model.name}"
+                                            aria-label="Start inference {label}"
                                             action={() =>
                                                 openSavedServing(studio, {
                                                     id: model.id,
@@ -451,7 +464,7 @@
                                             size="icon-sm"
                                             data-id={model.id}
                                             data-action="quick"
-                                            aria-label="View model {model.name}"
+                                            aria-label="View model {label}"
                                             title="View model"
                                             class="text-muted-foreground"
                                             onclick={() =>

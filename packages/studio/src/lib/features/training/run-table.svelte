@@ -1,16 +1,21 @@
 <!--
     @component
-    The latest managed runs on the Overview, without Training's filters. Each row opens
-    its run.
+    The same run list on Overview and Training. Filtering doesn't change a run's label.
 -->
 <script lang="ts">
     import { Button } from "#lib/components/ui/button/index.js";
     import * as Table from "#lib/components/ui/table/index.js";
-    import { managedMethodLabel } from "#lib/features/training/managed.ts";
+    import {
+        managedMethodLabel,
+        managedRunTitle,
+    } from "#lib/features/training/managed.ts";
     import ManagedStatusBadge from "#lib/features/training/managed-status-badge.svelte";
     import { openManagedRun } from "#lib/features/training/open.ts";
     import type { ManagedRun } from "#lib/features/training/types.ts";
-    import { date } from "#lib/format/index.ts";
+    import {
+        creationTime,
+        distinguish,
+    } from "#lib/features/models/identity.ts";
     import { useStudio } from "#lib/state/context.ts";
 
     interface Props {
@@ -20,6 +25,9 @@
     let { runs }: Props = $props();
 
     const studio = useStudio();
+    const qualifiers = $derived(
+        distinguish(studio.managed.items, managedRunTitle),
+    );
 </script>
 
 <Table.Root data-stacked>
@@ -40,10 +48,15 @@
                     <div class="flex flex-col items-start">
                         <Button
                             variant="link"
-                            class="h-auto p-0 whitespace-normal"
+                            class="h-auto max-w-full p-0 text-left [overflow-wrap:anywhere] whitespace-normal"
                             onclick={() => openManagedRun(studio, run)}
                         >
-                            {run.request?.name || "Training run"}
+                            {managedRunTitle(run)}
+                            {#if qualifiers.has(run.id)}
+                                <span class="sr-only">
+                                    {qualifiers.get(run.id)}
+                                </span>
+                            {/if}
                         </Button>
                     </div>
                 </Table.Cell>
@@ -52,7 +65,7 @@
                 </Table.Cell>
                 <Table.Cell data-label="Base model" data-wide>
                     <div class="flex flex-col">
-                        <span class="break-all">
+                        <span class="[overflow-wrap:anywhere]">
                             {run.request?.model ?? ""}
                         </span>
                         <small class="text-xs text-muted-foreground">
@@ -66,7 +79,9 @@
                         : "—"}
                 </Table.Cell>
                 <Table.Cell data-label="Created">
-                    {date(run.created_at)}
+                    {qualifiers.get(run.id) ||
+                        creationTime(run.created_at) ||
+                        "—"}
                 </Table.Cell>
             </Table.Row>
         {/each}

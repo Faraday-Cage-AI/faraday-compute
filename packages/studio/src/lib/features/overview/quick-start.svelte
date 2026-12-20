@@ -14,6 +14,7 @@
     } from "#lib/features/training/open.ts";
     import {
         managedActive,
+        managedRunTitle,
         managedMethodLabel,
     } from "#lib/features/training/managed.ts";
     import ManagedStatusBadge from "#lib/features/training/managed-status-badge.svelte";
@@ -86,7 +87,7 @@
             <h2
                 class="studio-title max-w-full text-[clamp(2.3rem,5cqw,3.65rem)] wrap-anywhere"
             >
-                {run.request?.name || run.request?.model || "Training run"}
+                {managedRunTitle(run)}
             </h2>
             <p class="max-w-full text-sm wrap-anywhere text-muted-foreground">
                 Base model · {run.request?.model ?? "Unknown"}

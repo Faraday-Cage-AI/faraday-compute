@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { distinguish } from "#lib/features/models/identity.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { Button } from "#lib/components/ui/button/index.js";
     import {
@@ -36,6 +37,7 @@
             (run) => run.workflow && run.id !== runId,
         ),
     );
+    const qualifiers = $derived(distinguish(options, managedRunTitle));
     let selected = $state("");
     const priorRun = $derived(options.find((run) => run.id === selected));
     const previous = $derived(priorRun?.workflow);
@@ -196,7 +198,13 @@
                     <option value="">Choose another run</option>
                     {#each options as run (run.id)}
                         <option value={run.id}>
-                            {managedRunTitle(run)} · {run.id.slice(0, 8)}
+                            {[
+                                managedRunTitle(run),
+                                qualifiers.get(run.id),
+                                run.request?.model,
+                            ]
+                                .filter(Boolean)
+                                .join(" · ")}
                         </option>
                     {/each}
                 </select>

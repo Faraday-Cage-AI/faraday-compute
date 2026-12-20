@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { distinguish, modelChoice, modelName } from "./identity.ts";
     import { onMount, onDestroy } from "svelte";
     import ArrowLeftRight from "@lucide/svelte/icons/arrow-left-right";
     import ActionButton from "#lib/components/studio/action-button.svelte";
@@ -30,6 +31,7 @@
     const epoch = studio.epoch;
     const key = $props.id();
     let choices = $state<TrainedModel[]>([]);
+    const qualifiers = $derived(distinguish(choices, modelName));
     let before = $state<number | null>(null);
     let baseline = $state("");
     let candidate = $state("");
@@ -156,7 +158,7 @@
                     disabled={model.id === (first ? candidate : baseline) ||
                         (againstBase && !model.base_sha256)}
                 >
-                    {model.name} · {model.base_model} · {model.id.slice(0, 8)}
+                    {modelChoice(model, qualifiers.get(model.id))}
                 </NativeSelect.Option>
             {/each}
         </NativeSelect.Root>
@@ -177,17 +179,17 @@
     {/if}
 {/snippet}
 
-{#snippet record(side: Observation)}
+{#snippet record(side: Observation, label: string)}
     <Button
         size="sm"
         variant="link"
-        class="h-auto max-w-full p-0 font-mono text-xs whitespace-normal"
-        title={side.evaluation_run_id}
+        class="h-auto max-w-full p-0 text-xs whitespace-normal"
+        aria-label={label}
         onclick={() => openManagedRun(studio, { id: side.evaluation_run_id })}
     >
-        <span class="sr-only">Open evaluation run </span><span>
-            {side.evaluation_run_id.slice(0, 8)}
-        </span><span aria-hidden="true" class="max-sm:hidden">↗</span>
+        <span>View run</span><span aria-hidden="true" class="max-sm:hidden">
+            ↗
+        </span>
     </Button>
     {#if side.run_id !== side.evaluation_run_id}<small class="block">
             Recheck
@@ -421,8 +423,10 @@
                     {#if diff}<td>—</td>{/if}
                 </tr>
                 <tr>
-                    <th scope="row">Run</th><td>{@render record(a)}</td><td>
-                        {@render record(b)}
+                    <th scope="row">Run</th><td>
+                        {@render record(a, "View baseline run")}
+                    </td><td>
+                        {@render record(b, "View candidate run")}
                     </td>{#if diff}<td>—</td>{/if}
                 </tr>
             </tbody>
@@ -496,6 +500,7 @@
                     model={checking}
                     scored
                     pair={{
+                        qualifier: qualifiers.get(checking.id),
                         side:
                             checking.id === baseline ? "Baseline" : "Candidate",
                         close: () => (checking = null),

@@ -2,7 +2,7 @@
     @component
     A trained model's detail: its evaluation and inference status, what can be done with
     the saved weights, its training facts and identity. "Try model" rereads the model
-    before opening Inference and sends no prompt; "Serve again" asks for a cost estimate
+    before opening Inference and sends no prompt; "Start inference" asks for a cost estimate
     first. The serving lease shows only while the model serves.
 -->
 <script lang="ts">
@@ -32,6 +32,7 @@
     import { useStudio } from "#lib/state/context.ts";
     import { cn } from "#lib/utils.js";
     import { canReuseExport } from "./status.ts";
+    import { modelName, creationTime } from "./identity.ts";
     import { validateInventoryModel } from "./inventory.ts";
     import { openModelComparison } from "./comparison.ts";
     import FromWeights from "./from-weights.svelte";
@@ -78,7 +79,7 @@
             model = record;
             studio.retitleDetail(
                 detail.key,
-                record.name || "Trained model",
+                modelName(record),
                 record.base_model || "Trained model",
             );
         } catch (error) {
@@ -109,6 +110,7 @@
     {@const evaluation = modelEvaluationLabel(m)}
     {@const status = modelSessionStatus(m, catalog)}
     {@const session = m.serving_session || m.serving.session_id}
+    {@const ready = trainedModelReady(m)}
     {@const canServe = canServeTrainedModel(m, catalog)}
     {@const canTrain =
         canReuseExport(m, catalog) &&
@@ -136,9 +138,14 @@
             {/if}
         </div>
         <div class="flex flex-wrap gap-2">
+            {#if ready}
+                <ActionButton action={() => tryOwnedModel(studio, m.id)}>
+                    Try model
+                </ActionButton>
+            {/if}
             {#if session}
                 <Button
-                    variant="outline"
+                    variant={ready ? "outline" : "default"}
                     onclick={() => openManagedRun(studio, { id: session })}
                 >
                     View session
@@ -147,24 +154,18 @@
                 <ActionButton
                     action={() => openSavedServing(studio, { id: m.id })}
                 >
-                    Serve again
+                    Start inference
                 </ActionButton>
             {/if}
             <ActionButton
-                variant={canServe ? "outline" : "default"}
+                variant={canServe || ready || session || !m.access.allowed
+                    ? "outline"
+                    : "default"}
                 disabled={!m.access.allowed}
                 action={() => showFiles(m.id)}
             >
                 Model files
             </ActionButton>
-            {#if trainedModelReady(m)}
-                <ActionButton
-                    variant="outline"
-                    action={() => tryOwnedModel(studio, m.id)}
-                >
-                    Try model
-                </ActionButton>
-            {/if}
             {#if m.kind === "causal-lm" && m.access.allowed && !m.serving_from}
                 <Button
                     variant="outline"
@@ -213,6 +214,9 @@
             </Alert.Root>
         {/if}
         <KeyValues>
+            {#if creationTime(m.created_at)}
+                <KeyValue label="Created" value={creationTime(m.created_at)} />
+            {/if}
             <KeyValue label="Method" value={recipeLabel(m.method)} />
             <KeyValue
                 label="Data"
@@ -226,7 +230,9 @@
                     ? `${m.training.steps} steps`
                     : "Unrecorded"}
             />
-            <KeyValue label="Serving lease" value={trainedModelLease(m)} />
+            {#if ready && m.serving.expires_at}
+                <KeyValue label="Serving lease" value={trainedModelLease(m)} />
+            {/if}
         </KeyValues>
         {#if files}
             <ModelFiles {files} />

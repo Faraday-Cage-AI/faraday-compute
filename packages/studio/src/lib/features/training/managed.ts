@@ -5,6 +5,7 @@ import {
     timestamp,
     type StatusTone,
 } from "#lib/format/index.ts";
+import { recordName } from "#lib/features/models/identity.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
 import type { Detail } from "#lib/state/types.ts";
 import type {
@@ -530,11 +531,11 @@ export function managedServingSession(
 
 /** The actions a run's detail offers. */
 export interface ManagedRunActions {
-    /** "View session": the active session serving these weights, which replaces "Serve again". */
+    /** "View session": the active session serving these weights, which replaces "Start inference". */
     session: ManagedRun | null;
     /** "Try model" on the training run: its session serves now and its lease has not ended. */
     warm: ManagedRun | null;
-    /** "Serve again". */
+    /** "Start inference". */
     serve: boolean;
     /** "Try model", while the run is serving. */
     tryModel: boolean;
@@ -843,9 +844,9 @@ export function managedLeaseNotice(run: Partial<ManagedRun>): string {
 
 /** The detail title: the run name, or a fallback until the run loads. */
 export function managedRunTitle(run: Partial<ManagedRun>): string {
-    return (
-        run.request?.name ||
-        (run.serving_from ? "Inference session" : "Training run")
+    return recordName(
+        run.request?.name,
+        run.serving_from ? "Inference session" : "Training run",
     );
 }
 

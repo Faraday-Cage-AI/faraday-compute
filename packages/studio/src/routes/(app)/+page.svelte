@@ -37,7 +37,7 @@
         trainingReadiness,
     } from "#lib/features/overview/overview.ts";
     import RecentRecords from "#lib/features/overview/recent-records.svelte";
-    import RecentRuns from "#lib/features/overview/recent-runs.svelte";
+    import RunTable from "#lib/features/training/run-table.svelte";
     import DraftsPanel from "#lib/features/training/drafts-panel.svelte";
     import { trainingRecordItems } from "#lib/features/training/records.ts";
     import PageIcon from "#lib/shell/page-icon.svelte";
@@ -332,7 +332,7 @@
             {#if runs.length || studio.trainingDrafts.items.length}
                 <Panel title={trainingPanelTitle(studio)} action={viewTraining}>
                     {#if runs.length}
-                        <RecentRuns {runs} />
+                        <RunTable {runs} />
                     {:else}
                         <DraftsPanel />
                     {/if}
