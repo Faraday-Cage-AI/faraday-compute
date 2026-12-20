@@ -9,6 +9,7 @@ import {
     failure,
     response,
     type Harness,
+    until,
 } from "#lib/test/studio-harness.ts";
 import { Studio } from "./studio.svelte.ts";
 
@@ -78,9 +79,10 @@ describe("Studio", () => {
             await h.studio.start();
             expect(h.calls[0].path).toBe(prefix + "/v1/session");
             expect(h.studio.workspace?.tenant).toBe(space);
-            expect(h.calls.some((call) => call.path.startsWith("/v1/"))).toBe(
-                false,
-            );
+            expect(h.calls.map(({ path }) => path)).toEqual([
+                prefix + "/v1/session",
+                prefix + "/v1/data/workspace",
+            ]);
         },
     );
 
@@ -134,6 +136,98 @@ describe("Studio", () => {
             expect(h.studio.workspace?.tenant).toBe("synthetic");
         },
     );
+
+    it("keeps both account pages usable without reports and waits for records before showing training", async () => {
+        const h = createHarness();
+        const { studio } = h;
+        const reports = deferred<Response>();
+        h.route = (path) =>
+            path === "/v1/learning/reports" ? reports.wait() : h.normal(path);
+        studio.pageChanged("billing");
+        await studio.start();
+        studio.pageChanged("budgets");
+        expect(studio.canShowRecords("budgets")).toBe(true);
+        expect(studio.canShowRecords("billing")).toBe(true);
+        expect(studio.canShowRecords("training")).toBe(false);
+        expect(reports.requested).toBe(false);
+        studio.pageChanged("training");
+        await until(() => reports.requested);
+        expect(studio.checkingSession).toBe(true);
+        expect(studio.canShowRecords("training")).toBe(false);
+        reports.resolve(response(200, []));
+        await until(() => !studio.checkingSession);
+        expect(studio.connectionIssue).toBe("");
+        expect(studio.canShowRecords("training")).toBe(true);
+        expect(studio.updated).not.toBeNull();
+    });
+
+    it("keeps failed workspace reads behind the gate until a retry succeeds", async () => {
+        const h = createHarness();
+        const { studio } = h;
+        studio.pageChanged("budgets");
+        await studio.start();
+        h.route = (path) =>
+            path === "/v1/learning/reports"
+                ? response(400, {})
+                : h.normal(path);
+        studio.pageChanged("overview");
+        await until(() => !studio.checkingSession);
+        expect(studio.connectionIssue).toContain("Could not open");
+        expect(studio.canShowRecords("overview")).toBe(false);
+        expect(studio.canShowRecords("billing")).toBe(true);
+        h.route = h.normal;
+        await studio.gateAction("connection-retry");
+        expect(studio.canShowRecords("overview")).toBe(true);
+        expect(studio.connectionIssue).toBe("");
+    });
+
+    it("does not let a late budget link publish a partial workspace on another page", async () => {
+        const h = createHarness();
+        const workspace = deferred<Response>();
+        h.route = (path) =>
+            path === "/v1/data/workspace" ? workspace.wait() : h.normal(path);
+        h.studio.pageChanged("budgets");
+        const opening = h.studio.start();
+        await until(() => workspace.requested);
+        h.studio.pageChanged("overview");
+        workspace.resolve(h.normal("/v1/data/workspace"));
+        await opening;
+        expect(h.studio.accountOnly).toBe(false);
+        expect(h.studio.updated).not.toBeNull();
+        expect(h.calls.some((c) => c.path === "/v1/training-drafts")).toBe(
+            true,
+        );
+    });
+
+    it("rejects a different workspace on a direct billing visit and drops limited access on sign-out", async () => {
+        const h = createHarness();
+        const { studio } = h;
+        h.route = (path) =>
+            path === "/v1/data/workspace"
+                ? response(200, {
+                      tenant: "unexpected",
+                      workspace_role: "admin",
+                  })
+                : h.normal(path);
+        studio.pageChanged("billing");
+        await studio.start();
+        expect(studio.workspace).toBeNull();
+        expect(studio.connectionIssue).toContain("Could not open");
+        h.route = h.normal;
+        await studio.gateAction("connection-retry");
+        expect(studio.accountOnly).toBe(true);
+        h.route = (path) =>
+            path === "/v1/data/workspace"
+                ? response(200, { tenant: "unexpected" })
+                : h.normal(path);
+        await studio.connectCompanySession();
+        expect(studio.canShowRecords("overview")).toBe(false);
+        expect(studio.workspace?.tenant).toBe(h.session.tenant);
+        expect(studio.connectionIssue).toContain("Could not open");
+        studio.disconnect(false);
+        expect(studio.workspace).toBeNull();
+        expect(studio.accountOnly).toBe(false);
+    });
 
     it("downloads files and announces each export", async () => {
         const h = createHarness();

@@ -84,6 +84,8 @@ function browserEnvironment(): StudioEnvironment {
     };
 }
 
+const accountPage = (page: PageId) => page === "billing" || page === "budgets";
+
 const errorMessage = (error: unknown) =>
     error instanceof Error ? error.message : String(error);
 
@@ -118,6 +120,8 @@ export class Studio {
     epoch = $state(0);
     page = $state<PageId>("overview");
     workspace = $state(this.#initial.workspace);
+    // A signed-in account link needs only the workspace identity and permission.
+    accountOnly = $state(false);
     plans = $state(this.#initial.plans);
     trainingDrafts = $state(this.#initial.trainingDrafts);
     managed = $state(this.#initial.managed);
@@ -169,6 +173,10 @@ export class Studio {
         this.env = { ...browserEnvironment(), ...env };
         this.polls = new PollRegistry({ timers: this.env.timers });
         this.#company = new CompanySessionMachine(this, this.env);
+    }
+
+    canShowRecords(page: PageId): boolean {
+        return !this.accountOnly || accountPage(page);
     }
 
     get connected(): boolean {
@@ -244,7 +252,7 @@ export class Studio {
         // Ask for the linked workspace's session before loading any balances.
         // A link never grants access or accepts an invitation.
         if (
-            (this.page === "budgets" || this.page === "billing") &&
+            accountPage(this.page) &&
             !this.invitation &&
             params.has("workspace")
         ) {
@@ -313,6 +321,7 @@ export class Studio {
         this.reopeningSession = false;
         this.sessionIssue = "";
         this.connectionIssue = "";
+        this.accountOnly = false;
         Object.assign(this, freshRecords());
         this.#connectionState.clear();
         this.detail = null;
@@ -395,6 +404,10 @@ export class Studio {
         this.page = page;
         this.selected = null;
         this.filter = "";
+        if (!this.canShowRecords(page)) {
+            if (!this.checkingSession) void this.connectCompanySession();
+            return;
+        }
         if (page === "developer" && this.connected)
             refreshTraceData(this).catch(() =>
                 this.notify(
@@ -464,11 +477,38 @@ export class Studio {
         };
     }
 
-    /** Reads every workspace record. Rejects if any required read fails. */
+    #checkWorkspace(workspace: Workspace, account = this.accountOnly) {
+        if (
+            this.workspaceId !== "home" &&
+            workspace.tenant !== this.workspaceId
+        )
+            throw new Error("The server returned a different workspace.");
+        if (account && workspace.tenant !== this.session?.tenant)
+            throw new Error("The session and workspace do not match.");
+    }
+
+    /** Defer unrelated reads on a direct company billing or budget visit. */
     async refresh(): Promise<void> {
+        const epoch = this.epoch;
+        if (
+            !this.workspace &&
+            !this.invitation &&
+            accountPage(this.page) &&
+            this.session?.method === "cloudflare_access"
+        ) {
+            const workspace = await this.api<Workspace>("/v1/data/workspace");
+            if (epoch !== this.epoch) return;
+            this.#checkWorkspace(workspace, true);
+            // Navigation can finish before the access check returns.
+            if (accountPage(this.page) && !this.workspace) {
+                this.accountOnly = true;
+                this.workspace = workspace;
+                return;
+            }
+        }
+
         if (this.session?.method === "cognito" && this.workspaceId === "home")
             startSnapshot(this);
-        const epoch = this.epoch;
         const inference = this.inference;
         const inferenceVersion = (inference.readVersion =
             (inference.readVersion || 0) + 1);
@@ -546,11 +586,8 @@ export class Studio {
             throw error;
         });
         if (epoch !== this.epoch) return;
-        if (
-            this.workspaceId !== "home" &&
-            workspace.tenant !== this.workspaceId
-        )
-            throw new Error("The server returned a different workspace.");
+        this.#checkWorkspace(workspace);
+        this.accountOnly = false;
         Object.assign(this.managed, managed);
         applyTraceRead(this, traceRead, {
             traces,

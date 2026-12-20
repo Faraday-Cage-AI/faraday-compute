@@ -61,7 +61,7 @@
             bind:this={main}
             class="mx-auto w-full max-w-[98rem] min-w-0 flex-1 px-4 py-5 outline-none md:px-7 md:py-6 xl:px-10 xl:py-7"
         >
-            {#if studio.workspace}
+            {#if studio.workspace && studio.canShowRecords(routePage())}
                 {#if studio.workspace.workspace_role === "viewer"}<p
                         class="mb-3 rounded-lg border bg-muted p-3 text-sm"
                     >

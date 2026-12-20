@@ -32,7 +32,7 @@
     );
     const counts = $derived.by((): Partial<Record<PageId, number>> => {
         const workspace = studio.workspace;
-        if (!workspace) return {};
+        if (!workspace || studio.accountOnly) return {};
         return {
             data: (workspace.artifacts ?? []).filter(
                 (artifact) => artifact.kind === "snapshots",
