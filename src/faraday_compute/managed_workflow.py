@@ -4,6 +4,8 @@ from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 
+from . import archive_budget, workspace_budget
+from .inference_budget import dollars
 from .managed_orders import shipment_check
 from .managed_store import TERMINAL
 from .source_data import encode, sha
@@ -47,7 +49,7 @@ def review_split(runs, source, config, *, expand=False):
 
 
 def workflow(
-    runs, request, model, source, budget, reward, check, test_sha, *, parent=None, link=None
+    runs, request, model, source, budget, reward, check, test_sha, *, db, parent=None, link=None
 ):
     """Pin the expanded request before admission. Exclude run labels and live balances."""
     if request.weights_from and test_sha != request.weights_from.test_sha256:
@@ -118,6 +120,13 @@ def workflow(
         "requests": format(inference, ".6f"),
         "combined": format(training + candidate + inference, ".6f"),
     }
+    if not link:
+        size = archive_budget.ceiling(runs.profile, method)
+        if amount := workspace_budget.archive_allowance(db, size):
+            limits["archive"] = dollars(amount)
+            limits["combined"] = format(
+                training + candidate + inference + Decimal(limits["archive"]), ".6f"
+            )
     stages["budget"] = budget_version(
         budget, limits, request.training_timeout_seconds, request.serving_seconds
     )

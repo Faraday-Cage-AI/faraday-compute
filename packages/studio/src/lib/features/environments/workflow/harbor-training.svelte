@@ -262,6 +262,9 @@
                 Budget hold · {managedMoney(quote.compute_hold_usd)} compute + {managedMoney(
                     quote.inference_hold_usd,
                 )} inference
+                {#if quote.workflow?.limits_usd.archive}
+                    + {managedMoney(quote.workflow.limits_usd.archive)} for archives
+                {/if}
             </div>
             {#if quote.workflow}
                 <RunPlan

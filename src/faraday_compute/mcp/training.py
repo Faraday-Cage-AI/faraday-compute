@@ -57,6 +57,7 @@ class Limits(Contract):
     evaluation_and_serving: Amount
     requests: Amount
     combined: Amount
+    archive: Amount | None = None
 
 
 class Workflow(Contract):
@@ -121,7 +122,7 @@ def workflow_fields(record, compare_to=None):
     action = record["next_action"]
     if not re.fullmatch("[a-z_]{1,40}", action):
         raise Problem("Unexpected workflow action.")
-    result = {"workflow": plan.model_dump(), "next_action": action}
+    result = {"workflow": plan.model_dump(exclude_unset=True), "next_action": action}
     if compare_to:
         changes = Changes.model_validate(record.get("workflow_changes"))
         if changes.run_id != UUID(str(compare_to)):
@@ -233,6 +234,8 @@ async def prepare(op, options):
         raise Problem("Operator returned a different run or allowance. Request a new quote.")
     total = money(preview["compute_hold_usd"]) + money(preview["inference_hold_usd"])
     reviewed = workflow_fields(preview, compare_to)
+    if reviewed and "archive" in reviewed["workflow"]["limits_usd"]:
+        total += money(reviewed["workflow"]["limits_usd"]["archive"])
     snapshot = selected["sha256"]
     start = run.weights_from
     if options.get("start_from"):

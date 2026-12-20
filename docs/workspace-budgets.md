@@ -14,8 +14,8 @@ active jobs. Stopping a job still requires the normal stop action.
 
 - Faraday subtracts recorded charges, outstanding holds and the storage reserve
   from the monthly limit. A $20 limit with $4 recorded, $3 held and $2 reserved
-  for storage leaves $11. The storage reserve is a manual allowance for expected
-  costs. Studio does not meter storage bytes or collect payments.
+  for storage leaves $11. The fixed reserve covers storage you estimate yourself.
+  You can also reserve a full month of SageMaker serving archives automatically.
 - Training, GPU serving, saved-model evaluation sessions and metered inference
   requests share this balance. Evaluation requests use the inference ledger.
   Each launch checks the full plan. Compute is held at launch and individual
@@ -40,6 +40,36 @@ active jobs. Stopping a job still requires the normal stop action.
 Provider invoices may include usage outside Faraday or charges above the
 original holds. Use provider controls for account-wide spend.
 
+## Reserve space for model archives
+
+In **Budgets → Edit budget**, enter the **Archive rate** in USD per GiB-month.
+This setting is optional. If the operator supplied a positive estimate in
+**Models**, you can copy it into the budget. Review the rate before saving.
+The budget remembers the saved value independently. Leave the rate blank for
+a fixed allowance alone. Avoid including the same archives in both figures.
+
+For example, with $11 left and a rate of $0.25 per GiB-month, 2 GiB of
+published archives leave $10.50. A new job with a 4 GiB archive ceiling
+needs another $1 of headroom alongside compute and requests. If the job
+publishes a 1 GiB model, the reserve drops by $0.75. The same archive counts
+against its project's cap and the overall cap. The fixed allowance is only
+subtracted at workspace level.
+
+- Training admission holds the largest serving file the profile permits.
+  A verified publication replaces the ceiling with its byte count. Stopping
+  before an upload can start releases its reserve. An uncertain upload keeps
+  its ceiling. Serving or evaluating the same model adds no second archive.
+- Existing runs count when you enable the rate. Reservations carry across
+  resets. The budget rounds the aggregate for each limit up to a microdollar.
+  Per-run previews round up separately and include that maximum in the
+  reviewed workflow and MCP approval amount.
+- These are monthly estimates from the managed journal. Faraday does not
+  poll S3, infer deletion, prorate retention or charge a payment method.
+  Withdrawing source access does not prove deletion. Private optimizer
+  state, raw uploads, additional copies, transfers and other providers need
+  a separate allowance. [Models](model-inventory.md) lists only accessible
+  archives, while Budgets counts all commitments in the workspace.
+
 ## API, CLI and MCP
 
 Read `GET /v1/workspace-budget` in the intended workspace. Admins can preview
@@ -61,7 +91,16 @@ A first policy might look like this.
 }
 ```
 
-Use up to six decimal places. A stale edit returns HTTP 409. Reload the current
+Use up to six decimal places for USD amounts. For automatic archive reserves,
+add `"archive_usd_per_gib_month": "0.25"` to the policy. Supply a positive
+decimal string below 10000 with up to eight decimal places. When editing
+an existing rate, include it or send explicit `null` to turn it off. Read
+`archive_bytes` for total published and pending bytes, `archive_pending_bytes`
+for the portion held at its ceiling and `archive_reserve_usd` for the additional
+reserve. If the service cannot reconstruct an old hold, it blocks automatic
+pricing until the operator checks the managed journal.
+
+A stale edit returns HTTP 409. Reload the current
 revision and review the intervening changes before trying again. Application
 keys cannot read or change workspace budgets. A monthly refusal during inference
 returns HTTP 429 with code `monthly_budget` before the request is sent.

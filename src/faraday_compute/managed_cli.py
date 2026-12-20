@@ -16,6 +16,7 @@ from .managed_models import ManagedProfile
 from .managed_readiness import check_managed_aws
 from .managed_runs import ManagedRuns
 from .managed_setup import ManagedAWSSetup, prepare_managed_aws
+from .managed_store import ManagedStore
 from .model_inventory import ModelFilters, ModelInventory
 from .store import Store
 
@@ -30,7 +31,9 @@ def monthly_budget(
     ] = None,
 ):
     """Inspect the local workspace cap, usage and history. Pass --set-from to change it."""
-    store = Store(Settings.from_env().data_dir)
+    settings = Settings.from_env()
+    store = Store(settings.data_dir)
+    ManagedStore(store, settings.tenant)
     if set_from is None:
         output(workspace_budget.read(store, history=True))
     else:

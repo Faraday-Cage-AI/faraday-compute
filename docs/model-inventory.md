@@ -52,6 +52,10 @@ the catalog weights, trains on the test split or loads private optimizer files.
 
 ## Estimate archive storage
 
+To reserve funds for model archives automatically, set a rate in
+[Budgets](workspace-budgets.md#reserve-space-for-model-archives). Changing the
+estimate in Models leaves the saved budget unchanged.
+
 In **Models → Archive storage**, enter your rate in USD per GiB-month. Studio
 shows the monthly estimate for each recorded serving archive and groups the
 loaded results by project. Clear filters and load all pages to include all

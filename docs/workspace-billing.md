@@ -6,7 +6,7 @@ references the existing membership, sends no email and shares nothing with a
 payment provider. Removing or demoting the person clears the assignment.
 
 **[Budgets](workspace-budgets.md)** controls compute limits. An infrastructure cost,
-an inference hold and a manual storage reserve can affect availability. None creates
+an inference hold and storage reserves can affect availability. None creates
 an invoice or requests a payment.
 
 ## Hosted payments in test mode

@@ -1,3 +1,4 @@
+import { gib, storageRate } from "#lib/features/models/storage.ts";
 import { managedMicros } from "#lib/features/training/managed.ts";
 
 export type Project = { project: string; limit_usd: string };
@@ -5,6 +6,7 @@ export type Policy = {
     limit_usd: string;
     reset_day: number;
     storage_reserve_usd: string;
+    archive_usd_per_gib_month?: string | null;
     projects: Project[];
 };
 type Amounts = { held_usd: string; recorded_usd: string };
@@ -20,6 +22,14 @@ export type Summary = Amounts & {
     next_reset: string;
     reset_day: number;
     storage_reserve_usd: string;
+    archive_usd_per_gib_month?: string | null;
+    suggested_archive_usd_per_gib_month?: string;
+    archive_accounting_unavailable?: boolean;
+    archive_reserve_usd?: string;
+    archive_bytes?: number;
+    archive_pending_bytes?: number;
+    verified_archives?: number;
+    pending_archives?: number;
     limit_usd?: string;
     available_usd?: string;
     over_limit_usd?: string;
@@ -27,7 +37,7 @@ export type Summary = Amounts & {
     usage: Partial<
         Record<"training" | "serving" | "inference" | "evaluation", Amounts>
     >;
-    projects: (Project & Limit)[];
+    projects: (Project & Limit & { archive_reserve_usd?: string })[];
     history?: {
         revision: number;
         changed_at: string;
@@ -38,6 +48,11 @@ export type Summary = Amounts & {
 export const amountPattern = "[0-9]{1,10}([.][0-9]{1,6})?";
 const amount = new RegExp("^" + amountPattern + "$");
 export function checkDraft(draft: Policy) {
+    if (
+        draft.archive_usd_per_gib_month != null &&
+        !storageRate(draft.archive_usd_per_gib_month)
+    )
+        return "Enter a positive rate below 10,000 with up to eight decimal places, or leave it blank.";
     const values = [
         draft.limit_usd,
         draft.storage_reserve_usd,
@@ -78,13 +93,30 @@ export type Preview = Pick<
     | "next_reset"
     | "held_usd"
     | "recorded_usd"
+    | "archive_bytes"
 >;
-export function remaining(summary: Amounts, draft: Policy) {
+
+// Match the ledger. Round up once across all billed bytes, down to $0.000001.
+export function archiveMicros(bytes: number, rate?: string | null) {
+    if (!rate || !storageRate(rate)) return 0n;
+    const [whole, fraction = ""] = rate.split(".");
+    const units = BigInt(whole + fraction.padEnd(8, "0"));
+    const divisor = BigInt(gib) * 100n;
+    return (BigInt(bytes) * units + divisor - 1n) / divisor;
+}
+export function remaining(
+    summary: Amounts & { archive_bytes?: number },
+    draft: Policy,
+) {
     return (
         managedMicros(draft.limit_usd) -
         managedMicros(summary.recorded_usd) -
         managedMicros(summary.held_usd) -
-        managedMicros(draft.storage_reserve_usd)
+        managedMicros(draft.storage_reserve_usd) -
+        archiveMicros(
+            summary.archive_bytes ?? 0,
+            draft.archive_usd_per_gib_month,
+        )
     );
 }
 export function decimal(value: string) {

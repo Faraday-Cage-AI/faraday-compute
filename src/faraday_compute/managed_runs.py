@@ -5,6 +5,7 @@ import time
 from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
 
+from . import archive_budget
 from .compute_policy import CLOUD_REQUIRED, cloud_only
 from .evaluator import load_cases
 from .inference import InferenceService
@@ -537,7 +538,7 @@ class ManagedRuns:
         resolved = ManagedRunOptions.model_validate(fields)
         return resolved, {"method": method, "reason": reason, "adapter": "lora"}
 
-    def _check_requests(self, db, request, budget):
+    def _check_requests(self, db, request, budget, *, reuse=False):
         amount = request.max_training_usd + request.max_serving_usd
         if self.profile.compute.aws and request.recipe.method != "reward":
             unit = Decimal(budget["config"]["reserve_per_request_usd"])
@@ -551,7 +552,8 @@ class ManagedRuns:
                 )
             # Check the complete plan but hold the request portion only on dispatch.
             amount += required
-        self.journal.check_monthly(db, self.profile, amount)
+        size = 0 if reuse else archive_budget.ceiling(self.profile, request.recipe.method)
+        self.journal.check_monthly(db, self.profile, amount, archive_bytes=size)
 
     def prepare(self, options, compare_to=None, include_blocked=False):
         if self.placement_blocked():
@@ -607,7 +609,7 @@ class ManagedRuns:
                     raise
                 blocked = {"launch_blocked": exc.detail, "next_action": "recheck_capacity"}
             count = 0 if request.recipe.method == "reward" else request.serving_requests
-            plan = workflow(self, request, model, source, budget, reward, check, test_sha)
+            plan = workflow(self, request, model, source, budget, reward, check, test_sha, db=db)
             aws = self.profile.compute.aws
             idle = aws.session_idle(request.serving_seconds) if aws and count else 0
             return {
@@ -784,7 +786,7 @@ class ManagedRuns:
         if request.weights_from and not serving_from and not reviewed_workflow:
             raise Conflict("Review the workflow and starting weights before training")
         model, source, budget, reward = self._validate(db, request, serving_from)
-        self._check_requests(db, request, budget)
+        self._check_requests(db, request, budget, reuse=serving_from is not None)
         test_sha, check = review_split(self, source, request.model_dump(mode="json"))
         if check:
             check.require_policy()
@@ -797,6 +799,7 @@ class ManagedRuns:
             reward,
             check,
             test_sha,
+            db=db,
             parent=self.journal.get(serving_from["run_id"], db) if serving_from else None,
             link=serving_from,
         )
@@ -971,19 +974,7 @@ class ManagedRuns:
             with self.store.connection() as connection:
                 connection.execute("BEGIN")
                 return self.saved_profile(run, connection)
-        row = db.execute(
-            "SELECT * FROM managed_profiles WHERE name=? AND tenant=?",
-            (run["profile"], self.settings.tenant),
-        ).fetchone()
-        if row is None:
-            raise Conflict("The saved model's storage configuration is unavailable")
-        body = json.loads(row["body"])
-        if row["digest"] != run["profile_digest"] or sha(encode(body)) != row["digest"]:
-            raise Conflict("Stored compute profile integrity check failed")
-        profile = ManagedProfile.model_validate(body)
-        if profile.tenant != self.settings.tenant or profile.name != run["profile"]:
-            raise Conflict("Saved model storage belongs to another workspace")
-        return profile
+        return self.journal.saved_profile(db, run)
 
     def artifact_access(self, run, *, verify_files=False, db=None):
         """Recheck source consent even when this model's compute profile is no longer active."""

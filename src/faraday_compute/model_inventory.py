@@ -157,7 +157,7 @@ class ModelInventory:
         if not aws or "serving_from" in run:
             return None
         try:
-            archive = serving_archive_receipt(self.runs, db, run, aws, aws)
+            archive = serving_archive_receipt(self.runs.journal, db, run, aws, aws)
             size = archive["bytes"]
         except (KeyError, ValueError, TypeError):
             # A missing or untrusted receipt is never a zero-byte archive.

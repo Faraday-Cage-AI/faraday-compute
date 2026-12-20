@@ -8,7 +8,9 @@ import json
 import time
 from decimal import Decimal
 
+from . import archive_budget
 from .inference_budget import dollars, micro
+from .managed_models import ManagedProfile
 from .source_data import encode, sha
 from .store import Conflict, now
 from .workspace_budget import BudgetExceeded, require_funds
@@ -66,6 +68,12 @@ class ManagedStore:
                 );
                 CREATE INDEX IF NOT EXISTS managed_draft_runs_by_draft
                     ON managed_draft_runs(draft_id);
+                CREATE TABLE IF NOT EXISTS managed_archive_holds (
+                    run_id TEXT PRIMARY KEY, project TEXT NOT NULL,
+                    bytes INTEGER NOT NULL
+                        CHECK(typeof(bytes)='integer' AND bytes BETWEEN 0 AND 68719476736),
+                    verified INTEGER NOT NULL CHECK(verified IN (0,1))
+                );
                 CREATE TABLE IF NOT EXISTS managed_compute_holds (
                     run_id TEXT NOT NULL, stage TEXT NOT NULL,
                     reserved_micro INTEGER NOT NULL, held_micro INTEGER NOT NULL,
@@ -82,6 +90,7 @@ class ManagedStore:
                 CREATE INDEX IF NOT EXISTS unsettled_compute_holds
                     ON managed_compute_holds(held_micro) WHERE held_micro>0;
             """)
+            archive_budget.backfill(db, self, TERMINAL)
 
     @staticmethod
     def event(db, identifier, action, actor, detail):
@@ -109,6 +118,21 @@ class ManagedStore:
                 (config.name, self.tenant, digest, json.dumps(body)),
             )
         return digest
+
+    def saved_profile(self, db, run):
+        row = db.execute(
+            "SELECT * FROM managed_profiles WHERE name=? AND tenant=?",
+            (run["profile"], self.tenant),
+        ).fetchone()
+        if row is None:
+            raise Conflict("The saved model's storage configuration is unavailable")
+        body = json.loads(row["body"])
+        if row["digest"] != run["profile_digest"] or sha(encode(body)) != row["digest"]:
+            raise Conflict("Stored compute profile integrity check failed")
+        profile = ManagedProfile.model_validate(body)
+        if profile.tenant != self.tenant or profile.name != run["profile"]:
+            raise Conflict("Saved model storage belongs to another workspace")
+        return profile
 
     def _row(self, db, identifier):
         row = db.execute(
@@ -238,15 +262,17 @@ class ManagedStore:
         }
 
     @staticmethod
-    def check_monthly(db, profile, amount):
+    def check_monthly(db, profile, amount, *, archive_bytes=0):
         try:
-            require_funds(db, {profile.project: micro(amount)})
+            require_funds(db, {profile.project: micro(amount)}, archive_bytes=archive_bytes)
         except BudgetExceeded as exc:
-            raise CapacityBlocked(str(exc), exc.scope, exc.available, amount) from None
+            raise CapacityBlocked(
+                str(exc), exc.scope, exc.available, Decimal(exc.required)
+            ) from None
 
-    def check_capacity(self, db, profile, amount):
+    def check_capacity(self, db, profile, amount, *, archive_bytes=0):
         self.check_allowance(self.capacity(db, profile), profile, amount)
-        self.check_monthly(db, profile, amount)
+        self.check_monthly(db, profile, amount, archive_bytes=archive_bytes)
 
     @staticmethod
     def check_allowance(capacity, profile, amount):
@@ -289,7 +315,10 @@ class ManagedStore:
             return existing
         profile_digest = self.profile(db, profile)
         amount = request.max_training_usd + request.max_serving_usd
-        self.check_capacity(db, profile, amount)
+        size = 0 if serving_from else archive_budget.ceiling(profile, request.recipe.method)
+        self.check_capacity(db, profile, amount, archive_bytes=size)
+        if not serving_from:
+            archive_budget.record(db, identifier, profile.project, size)
         reserve = micro(amount)
         at = now()
         body = {
@@ -433,6 +462,8 @@ class ManagedStore:
             "UPDATE managed_runs SET phase=?,revision=?,body=? WHERE id=?",
             (target, body["revision"], json.dumps(body), identifier),
         )
+        if target in TERMINAL and "serving_from" not in body:
+            archive_budget.refresh(db, self, body, terminal=True)
         self.event(
             db,
             identifier,
@@ -545,6 +576,9 @@ class ManagedStore:
             "UPDATE managed_operations SET body=? WHERE run_id=? AND name=?",
             (json.dumps(operation), identifier, name),
         )
+        if name == "candidate/Archive":
+            run, _ = self._row(db, identifier)
+            archive_budget.refresh(db, self, run, terminal=run["phase"] in TERMINAL)
         self.event(db, identifier, "operation_observed", "managed-controller", operation)
         return operation
 

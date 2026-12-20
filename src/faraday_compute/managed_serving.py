@@ -63,10 +63,10 @@ def base_identity(parent):
     return {"kind": "base-model", "sha256": digest, "model_sha256": digest}
 
 
-def serving_archive_receipt(runs, db, parent, previous, aws):
+def serving_archive_receipt(journal, db, parent, previous, aws):
     """Validate the recorded publication, without reading S3 or starting a lease."""
     identifier, result = parent["id"], parent["result"]
-    op = runs.journal.operation(db, identifier, "candidate/Archive")
+    op = journal.operation(db, identifier, "candidate/Archive")
     if not op or not op.get("receipt"):
         raise Conflict("This model has no verified serving archive")
     archive = op["contract"]
@@ -163,7 +163,7 @@ class SavedServing:
             raise Conflict(
                 "This model already has a serving session. Open its run to check progress"
             )
-        archive = serving_archive_receipt(runs, db, parent, previous, aws)
+        archive = serving_archive_receipt(runs.journal, db, parent, previous, aws)
         budget = runs.inference.budgets.summary(db, profile.inference_budget)
         per_request = Decimal(budget["config"]["reserve_per_request_usd"])
         if (

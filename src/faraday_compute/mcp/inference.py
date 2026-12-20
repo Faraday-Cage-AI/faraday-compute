@@ -90,8 +90,16 @@ async def list_budgets(op, args):
     monthly = await op.request("workspace-budget")
     keys = "limit_usd available_usd held_usd recorded_usd over_limit_usd status"
     page["workspace"] = {
-        **fields(monthly, keys + " revision period_start next_reset storage_reserve_usd"),
-        "projects": [fields(p, "project " + keys) for p in monthly["projects"][:32]],
+        **fields(
+            monthly,
+            keys + " revision period_start next_reset storage_reserve_usd "
+            "archive_usd_per_gib_month archive_reserve_usd archive_bytes archive_pending_bytes "
+            "verified_archives pending_archives archive_accounting_unavailable",
+        ),
+        "projects": [
+            fields(p, "project archive_bytes archive_reserve_usd " + keys)
+            for p in monthly["projects"][:32]
+        ],
     }
     return page
 
