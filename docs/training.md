@@ -90,7 +90,11 @@ with LoRA; no universal model-size-to-GPU guarantee is made.
 
 Each run writes to `/outputs/PLAN_ID/`:
 
-- `adapter/`: PEFT adapter artifacts.
+- `adapter/`: PEFT adapter artifacts. New exports omit the worker's local base path
+  from the adapter config and model card. For a managed run, verify the local base
+  snapshot against `binding.base_model_sha256` in the manifest, then load the adapter
+  on that explicit base with `PeftModel.from_pretrained`. Existing exports keep their
+  original bytes and may include a worker path. Check them before sharing.
 - `merged/`: merged model and tokenizer files for serving.
 - `training-report.json`: method, dataset hash, row count, steps, training loss and explicit status.
   Exported models have `completed_pending_evaluation`, not a quality or deployment approval.

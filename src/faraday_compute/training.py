@@ -61,6 +61,26 @@ def verify_training_inputs(config: dict, *, recovery=None):
     return binding, model_snapshot
 
 
+def _save_adapter(model, directory: Path) -> None:
+    """Keep the base digest in the manifest and worker paths out of the export."""
+    from huggingface_hub import ModelCard
+
+    # PEFT may consult the original base when deciding which embeddings to save.
+    # Clean only the final export, before hashing it. Keep recovery state intact.
+    model.save_pretrained(directory, safe_serialization=True)
+    config = directory / "adapter_config.json"
+    metadata = json.loads(config.read_text(encoding="utf-8"))
+    metadata["base_model_name_or_path"] = None
+    config.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    card_path = directory / "README.md"
+    if card_path.exists():
+        card = ModelCard.load(card_path)
+        card.data.pop("base_model", None)
+        # PEFT also embeds the path in a base_model:adapter:... tag.
+        card.data.tags = [t for t in card.data.tags or [] if not t.startswith("base_model:")]
+        card.save(card_path)
+
+
 def train(config: dict, *, recovery=None) -> dict:
     require_local_compute()
     binding, model_snapshot = verify_training_inputs(config, recovery=recovery)
@@ -455,7 +475,7 @@ def train(config: dict, *, recovery=None) -> dict:
                 "Workflow RL produced no within-task reward contrast; no model exported. "
                 "Read training-report.json, check the baseline and try workflow SFT first."
             )
-    trainer.model.save_pretrained(output / "adapter", safe_serialization=True)
+    _save_adapter(trainer.model, output / "adapter")
     merged = trainer.model.merge_and_unload()
     merged.save_pretrained(output / "merged", safe_serialization=True)
     tokenizer.save_pretrained(output / "merged")
