@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse
 from pydantic import Field, StrictBool, field_validator
 from starlette.concurrency import run_in_threadpool
 
-from . import cpu_revisions, cpu_trial
+from . import cpu_revisions, cpu_trial, workspace_budget
 from .api_examples import SOURCE_EXAMPLES
 from .api_schema import json_request
 from .column_plan import PlanRequest, suggest_columns
@@ -389,6 +389,7 @@ def data_router(
                 link["private_mcp_desktop"] = True
         return {
             **link,
+            **workspace_budget.notice(environments.store),
             "tenant": settings.tenant,
             "synthetic_only": request.app.state.synthetic_only,
             "eval_suites": request.app.state.managed_runs.profile is None,

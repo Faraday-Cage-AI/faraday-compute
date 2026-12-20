@@ -2810,6 +2810,33 @@ def test_packed_receipt_failure_cannot_publish_half_a_batch(packed_model, monkey
     assert all(r["status"] == "pending" for r in service.requests())
 
 
+def test_packed_session_needs_monthly_room_for_the_entire_batch(packed_model):
+    from decimal import Decimal
+
+    from faraday_compute import workspace_budget as monthly
+    from faraday_compute.inference_packed import dispatch_batch
+
+    service, batch, calls = packed_model
+    # Leave space for all but one item above existing compute and inference holds.
+    current = monthly.read(service.store)
+    config = service.endpoint(batch.model)["budget"]["config"]
+    per_item = Decimal(config["reserve_per_request_usd"])
+    spent = Decimal(current["recorded_usd"]) + Decimal(current["held_usd"])
+    policy = monthly.Change(
+        limit_usd=spent + per_item * (len(batch.items) - 1),
+        storage_reserve_usd=Decimal("0"),
+        reset_day=1,
+        expected_revision=0,
+        projects=[],
+    )
+    monthly.save(service.store, policy, "admin")
+    before = service.endpoint(batch.model)
+    with pytest.raises(InferenceError, match="Monthly workspace") as error:
+        dispatch_batch(service, batch)
+    assert error.value.status == 429
+    assert service.endpoint(batch.model) == before and not service.requests() and not calls
+
+
 def test_packed_session_reservation_failure_rolls_back_every_item(packed_model, monkeypatch):
     from faraday_compute.inference_packed import dispatch_batch
 

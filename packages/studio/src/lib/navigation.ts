@@ -67,6 +67,13 @@ export const pages = [
         section: "workspace",
     },
     {
+        id: "budgets",
+        label: "Budgets",
+        path: "/budgets",
+        route: "/(app)/budgets",
+        section: "workspace",
+    },
+    {
         id: "deployment",
         label: "Deployment",
         path: "/deployment",

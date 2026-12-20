@@ -438,6 +438,7 @@ def test_instance_pin_is_catalog_only_and_rechecked_before_single_submission(set
     changed = False
     error = False
     drop_pin = True
+    blocked_plan = {}
 
     def handle(request):
         if request.url.path == "/v1/session":
@@ -466,6 +467,7 @@ def test_instance_pin_is_catalog_only_and_rechecked_before_single_submission(set
                     "reserved": False,
                     "compute_hold_usd": "2",
                     "inference_hold_usd": "0.50" if changed else "0.25",
+                    **blocked_plan,
                 },
             )
         assert request.url.path == "/v1/managed-runs"
@@ -512,6 +514,18 @@ def test_instance_pin_is_catalog_only_and_rechecked_before_single_submission(set
                 assert blocked["inspect_only"] and not blocked["reserved"]
                 assert "approval_digest" not in blocked and not op.pending and not submitted
             op.max_hold = Decimal("2.25")
+            for scope in ("project", "workspace"):
+                blocked_plan["launch_blocked"] = {
+                    "reason": scope,
+                    "available_usd": "0.050000",
+                    "required_usd": "2.250000",
+                }
+                plan = await call(op, "quote_training", {**opts, "inspect_only": True})
+                assert plan.structured_content["launch_blocked"] == blocked_plan["launch_blocked"]
+                assert "approval_digest" not in plan.structured_content
+                assert (await call(op, "quote_training", opts)).is_error
+                assert not op.pending and not submitted
+            blocked_plan.clear()
             quote = (await call(op, "quote_training", opts)).structured_content
             assert quote["host_limit"]["status"] == "within_limit"
             args = approval(quote)

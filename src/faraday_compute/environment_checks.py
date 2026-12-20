@@ -78,6 +78,10 @@ MESSAGES = {
         "Choose an endpoint that can accept this workflow's full recorded context.",
     ),
     "budget_paused": ("This budget is paused.", "Review the budget in Inference."),
+    "monthly_budget": (
+        "The monthly budget cannot cover these requests.",
+        "Reduce the workload or ask a workspace admin to review Budgets.",
+    ),
     "budget_allowance": (
         "Available funds do not cover the full comparison allowance.",
         "Review existing holds, reduce tasks or approve a suitable budget. "

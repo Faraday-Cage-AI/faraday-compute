@@ -1,0 +1,255 @@
+"""Monthly limits across one workspace's existing compute and inference ledgers.
+
+Use the same SQLite snapshot for policy, usage and admission. There is no third
+copy of the money to synchronise or release when a provider call fails.
+"""
+
+import calendar
+import json
+from collections import defaultdict
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from typing import Annotated
+
+from pydantic import Field, model_validator
+
+from .inference_budget import USD, dollars, micro
+from .learning_models import Contract, Name
+from .store import Conflict
+
+
+class ProjectLimit(Contract):
+    project: Name
+    limit_usd: USD
+
+
+class Policy(Contract):
+    limit_usd: USD
+    reset_day: Annotated[int, Field(strict=True, ge=1, le=31)]
+    storage_reserve_usd: USD
+    projects: list[ProjectLimit] = Field(max_length=32)
+
+    @model_validator(mode="after")
+    def validate_limits(self):
+        if self.storage_reserve_usd > self.limit_usd:
+            raise ValueError("Storage reserve exceeds the workspace limit")
+        if any(p.limit_usd > self.limit_usd for p in self.projects):
+            raise ValueError("Project limits cannot exceed the workspace limit")
+        if len({p.project for p in self.projects}) != len(self.projects):
+            raise ValueError("Each project can have only one monthly limit")
+        return self
+
+
+class Change(Policy):
+    expected_revision: Annotated[int, Field(strict=True, ge=0, le=2**53 - 1)]
+
+
+class BudgetExceeded(Conflict):
+    def __init__(self, scope, available, required):
+        self.scope, self.available, self.required = scope, dollars(available), dollars(required)
+        super().__init__(
+            f"Monthly {scope} budget has ${self.available} available. "
+            f"This needs ${self.required}. Ask a workspace admin to review Budgets."
+        )
+
+
+def utc_now():
+    return datetime.now(UTC)
+
+
+def boundaries(day: int, at: date):
+    """UTC midnight. The 31st falls on the last day of shorter months."""
+
+    def anchor(month):
+        return month.replace(day=min(day, calendar.monthrange(month.year, month.month)[1]))
+
+    first = at.replace(day=1)
+    current = anchor(first)
+    if at < current:
+        return anchor(first - timedelta(days=1)), current
+    return current, anchor(first + timedelta(days=32))
+
+
+def _latest(db):
+    return db.execute(
+        "SELECT * FROM workspace_budget_versions ORDER BY revision DESC LIMIT 1"
+    ).fetchone()
+
+
+def _period(row, at):
+    start, end = boundaries(row["reset_day"], at)
+    # A reset-day edit must not discard charges already in the open period.
+    if start <= date.fromisoformat(row["changed_at"][:10]):
+        start = date.fromisoformat(row["period_start"])
+    return start, end
+
+
+def _entries(db, start):
+    """Count outstanding holds of any age and the final amount of each charge
+    posted or corrected since the reset. A correction replaces a charge.
+    """
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "managed_compute_holds" in tables:
+        yield from db.execute(
+            """
+            SELECT json_extract(p.body, '$.project') AS project,
+                   CASE WHEN h.stage='serving' AND
+                       json_extract(r.body, '$.serving_from.evaluation_only')
+                       THEN 'evaluation' ELSE h.stage END AS kind,
+                   h.held_micro, h.charge_micro
+            FROM managed_compute_holds h
+            LEFT JOIN managed_runs r ON r.id=h.run_id
+            LEFT JOIN managed_profiles p ON p.name=r.profile AND p.tenant=r.tenant
+            WHERE h.held_micro>0 OR (h.run_id,h.stage) IN (
+                SELECT run_id, json_extract(detail, '$.stage')
+                FROM managed_events WHERE action='charge_reconciled' AND at>=?
+            )
+        """,
+            (start.isoformat(),),
+        )
+    if "inference_budget_reservations" in tables:
+        yield from db.execute(
+            """
+            SELECT json_extract(b.body,'$.config.project') AS project,
+                   'inference' AS kind, h.held_micro, h.charge_micro
+            FROM inference_budget_reservations h
+            LEFT JOIN inference_budgets b ON b.name=h.budget
+            WHERE h.held_micro>0 OR h.request_id IN (
+                SELECT request_id FROM inference_budget_events
+                WHERE action='charge_reconciled' AND at>=?
+            )
+        """,
+            (start.isoformat(),),
+        )
+
+
+def _amounts(held, charged, limit=None, reserve=0):
+    result = {"held_usd": dollars(held), "recorded_usd": dollars(charged)}
+    if limit is not None:
+        available = limit - held - charged - reserve
+        result.update(
+            limit_usd=dollars(limit),
+            available_usd=dollars(max(0, available)),
+            over_limit_usd=dollars(max(0, -available)),
+            status="exhausted" if available <= 0 else "near" if available * 5 <= limit else "ok",
+        )
+    return result
+
+
+def snapshot(db, *, history=False, at=None):
+    at = at or utc_now().date()
+    row = _latest(db)
+    policy = Policy.model_validate_json(row["policy"]) if row else None
+    start, end = _period(row, at) if row else boundaries(1, at)
+    by_project = defaultdict(lambda: [0, 0])
+    by_kind = defaultdict(lambda: [0, 0])
+    held = charged = 0
+    # Sum microdollars as Python ints. SQLite SUM can overflow and TOTAL rounds.
+    for project, kind, hold, charge in _entries(db, start):
+        if not project or hold < 0 or (charge is not None and (charge < 0 or hold)):
+            raise Conflict("Incomplete workspace budget accounting. Ask the operator to review.")
+        for pair in (by_project[project], by_kind[kind]):
+            pair[0] += hold
+            pair[1] += charge or 0
+        held += hold
+        charged += charge or 0
+    storage = micro(policy.storage_reserve_usd) if policy else 0
+    summary = _amounts(held, charged, micro(policy.limit_usd) if policy else None, storage)
+    result = {
+        **summary,
+        "revision": row["revision"] if row else 0,
+        "reset_day": policy.reset_day if policy else 1,
+        "period_start": start.isoformat(),
+        "next_reset": end.isoformat(),
+        "storage_reserve_usd": dollars(storage),
+        "usage": {k: _amounts(*v) for k, v in by_kind.items()},
+        "projects": [
+            {"project": p.project, **_amounts(*by_project[p.project], micro(p.limit_usd))}
+            for p in (policy.projects if policy else ())
+        ],
+    }
+    if history:
+        result["history"] = [
+            {
+                "revision": r["revision"],
+                "changed_at": r["changed_at"],
+                "actor": r["actor"],
+                "policy": json.loads(r["policy"]),
+            }
+            for r in db.execute(
+                "SELECT * FROM workspace_budget_versions ORDER BY revision DESC LIMIT 10"
+            )
+        ]
+    return result
+
+
+def _available(item):
+    return micro(Decimal(item["available_usd"]))
+
+
+def available(db, project):
+    if not _latest(db):
+        return None
+    summary = snapshot(db)
+    limits = [_available(summary)]
+    limits.extend(_available(p) for p in summary["projects"] if p["project"] == project)
+    return dollars(min(limits))
+
+
+def notice(store):
+    with store.connection() as db:
+        db.execute("BEGIN")
+        if not _latest(db):
+            return {}
+        info = snapshot(db)
+        warnings = [row for row in [info, *info["projects"]] if row["status"] != "ok"]
+        if not warnings:
+            return {}
+        top = min(warnings, key=_available)
+        return {
+            "budget_alert": {
+                "status": top["status"],
+                "available_usd": top["available_usd"],
+                "project": top.get("project"),
+                "next_reset": info["next_reset"],
+            }
+        }
+
+
+def require_funds(db, required: dict[str, int]):
+    """Call under the caller's write lock before dispatch. Also safe in previews."""
+    if not _latest(db):
+        return
+    summary = snapshot(db)
+    total = sum(required.values())
+    if total > _available(summary):
+        raise BudgetExceeded("workspace", _available(summary), total)
+    for project in summary["projects"]:
+        amount = required.get(project["project"], 0)
+        if amount > _available(project):
+            raise BudgetExceeded("project", _available(project), amount)
+
+
+def read(store, *, history=False):
+    with store.connection() as db:
+        db.execute("BEGIN")
+        return snapshot(db, history=history)
+
+
+def save(store, change: Change, actor: str):
+    policy = change.model_dump(mode="json", exclude={"expected_revision"})
+    with store.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = _latest(db)
+        current = row["revision"] if row else 0
+        if change.expected_revision != current:
+            raise Conflict("This budget changed. Reload Budgets before saving again.")
+        stamp = utc_now()
+        at = stamp.date()
+        start = _period(row, at)[0] if row else boundaries(change.reset_day, at)[0]
+        db.execute(
+            "INSERT INTO workspace_budget_versions(changed_at,actor,period_start,reset_day,policy) "
+            "VALUES(?,?,?,?,?)",
+            (stamp.isoformat(), actor, start.isoformat(), change.reset_day, json.dumps(policy)),
+        )
+        return snapshot(db, history=True, at=at)

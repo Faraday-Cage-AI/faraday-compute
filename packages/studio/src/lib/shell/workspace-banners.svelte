@@ -1,4 +1,6 @@
 <script lang="ts">
+    import { resolve } from "$app/paths";
+    import { budgetMoney } from "#lib/format/index.ts";
     import InfoIcon from "@lucide/svelte/icons/info";
     import TriangleAlertIcon from "@lucide/svelte/icons/triangle-exclamation-point";
     import * as Alert from "#lib/components/ui/alert/index.js";
@@ -69,6 +71,23 @@
         }
     }
 </script>
+
+{#if workspace?.budget_alert && workspace.workspace_role === "admin" && studio.page !== "budgets"}
+    {@const alert = workspace.budget_alert}
+    <Alert.Root class="mb-4">
+        <TriangleAlertIcon />
+        <Alert.Title class="flex flex-wrap items-center justify-between gap-2">
+            <span>
+                {alert.project ?? "Workspace"} · {alert.status === "exhausted"
+                    ? "Monthly limit reached"
+                    : budgetMoney(alert.available_usd) + " left this month"}
+            </span>
+            <a class="text-primary underline" href={resolve("/(app)/budgets")}>
+                Review budget
+            </a>
+        </Alert.Title>
+    </Alert.Root>
+{/if}
 
 {#if failed || workspace?.truncated}
     <div class="mb-4 flex flex-col gap-2">

@@ -33,6 +33,12 @@ class Store:
         with self.connection() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS workspace_budget_versions (
+                    revision INTEGER PRIMARY KEY AUTOINCREMENT,
+                    changed_at TEXT NOT NULL, actor TEXT NOT NULL,
+                    period_start TEXT NOT NULL, reset_day INTEGER NOT NULL,
+                    policy TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS download_authorizations (
                     tenant TEXT NOT NULL, kind TEXT NOT NULL, artifact_id TEXT NOT NULL,
                     filename TEXT NOT NULL, actor TEXT NOT NULL, authorized_at TEXT NOT NULL

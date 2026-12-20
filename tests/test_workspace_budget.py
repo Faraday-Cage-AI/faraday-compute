@@ -1,0 +1,282 @@
+"""Monthly budget checks through the API, MCP and actual admission transactions."""
+
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from test_access import access as access
+from test_environments import benchmark as benchmark
+from test_environments import environment as environment
+from test_inference_budget import charge, chat, endpoint
+from test_inference_budget import setup as setup
+from test_managed_runs import managed as managed
+from test_workspaces import login
+from typer.testing import CliRunner
+
+from faraday_compute import workspace_budget as monthly
+from faraday_compute.api import create_app
+from faraday_compute.cli import app
+from faraday_compute.environment_models import EnvironmentBenchmark
+from faraday_compute.inference import InferenceService
+from faraday_compute.inference_models import InferenceError
+from faraday_compute.store import Conflict, Store
+
+ROUTE = "/v1/workspace-budget"
+
+
+def policy(limit="2", **changes):
+    return {
+        "limit_usd": limit,
+        "reset_day": 1,
+        "storage_reserve_usd": "0",
+        "projects": [],
+        "expected_revision": 0,
+        **changes,
+    }
+
+
+def change(store, limit, **options):
+    return monthly.save(store, monthly.Change(**policy(limit, **options)), "reviewer")
+
+
+def test_aggregate_cap_preflight_no_spend_and_atomic_race_across_ledgers(managed, settings):
+    runs, req = managed
+    inference = InferenceService(settings)
+    inference.register(endpoint("fixture", "managed-inference"))
+    try:
+        change(runs.store, "2.30", storage_reserve_usd=".30")
+        assert monthly.read(runs.store)["available_usd"] == "2.000000"
+        barrier = threading.Barrier(2)
+
+        def race(kind):
+            barrier.wait(timeout=10)
+            try:
+                if kind == "training":
+                    runs.submit(req, "training")
+                else:
+                    cfg = endpoint("fixture", "managed-inference")
+                    inference._reserve(cfg, str(uuid4()), 1)
+                return kind
+            except (Conflict, InferenceError) as exc:
+                assert "Monthly workspace" in str(exc)
+                return "denied"
+
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(race, ["training", "inference"]))
+        assert results.count("denied") == 1
+        view = monthly.read(runs.store)
+        if "training" in results:
+            assert view["held_usd"] == "2.000000" and view["status"] == "exhausted"
+            assert not inference.requests()
+        else:
+            assert len(inference.requests()) == 1 and not runs.list()["items"]
+            assert view["held_usd"] == "0.010000"
+    finally:
+        inference.close()
+
+
+def test_lower_limit_preserves_holds_and_idempotent_retry(managed):
+    runs, req = managed
+    record = runs.submit(req, "initial")
+    assert monthly.read(runs.store)["revision"] == 0
+    info = change(runs.store, "1.50")
+    assert info["over_limit_usd"] == "0.500000" and info["available_usd"] == "0.000000"
+    assert runs.submit(req, "retry") == record
+    next_req = req.model_copy(update={"id": uuid4()})
+    before = monthly.read(runs.store)
+    quote = runs.prepare(next_req, include_blocked=True)
+    assert quote["launch_blocked"] == {
+        "reason": "workspace",
+        "available_usd": "0.000000",
+        "required_usd": "2.000000",
+    }
+    with pytest.raises(Conflict, match="Monthly workspace"):
+        runs.submit(next_req, "another")
+    assert monthly.read(runs.store) == before
+    runs.stop(record["id"], "operator")
+    runs.controller.tick(record["id"])
+    assert monthly.read(runs.store)["held_usd"] == "2.000000"
+    runs.journal.reconcile(record["id"], "training", Decimal(".10"), "receipt", 0, "operator")
+    after = monthly.read(runs.store)
+    assert after["recorded_usd"] == "0.100000" and after["held_usd"] == "1.000000"
+    assert after["available_usd"] == "0.400000"
+
+
+def test_projects_hold_precision_and_lifetime_still_applies(setup):
+    service, calls, _ = setup
+    change(service.store, "5", projects=[{"project": "pilot", "limit_usd": ".199999"}])
+    service.complete(chat())
+    assert service.endpoint("one")["monthly_available_usd"] == "0.099999"
+    with pytest.raises(InferenceError, match="Monthly project") as e:
+        service.complete(chat("two"))
+    assert e.value.status == 429 and len(calls) == 1
+    assert len(service.requests()) == 1
+    change(service.store, "5", expected_revision=1)
+    service.complete(chat())
+    service.complete(chat())
+    with pytest.raises(InferenceError, match="insufficient"):
+        service.complete(chat())
+    assert len(calls) == 3
+
+
+def test_month_rollover_keeps_holds_and_corrects_charges_once(setup, monkeypatch):
+    service, _, _ = setup
+    day = datetime(2028, 2, 28, 23, 59, tzinfo=UTC)
+    monkeypatch.setattr(monthly, "utc_now", lambda: day)
+    monkeypatch.setattr("faraday_compute.inference_budget.now", lambda: day.isoformat())
+    result = change(service.store, ".25", reset_day=31)
+    assert result["period_start"] == "2028-01-31" and result["next_reset"] == "2028-02-29"
+    service.complete(chat())
+    service.complete(chat())
+    first, second = [x["id"] for x in service.requests()]
+    service.budgets.reconcile(first, charge(".06"))
+    assert monthly.read(service.store)["available_usd"] == "0.090000"
+    # Re-anchoring to a day earlier this month cannot clear either entry.
+    info = change(service.store, ".25", expected_revision=1, reset_day=22)
+    assert info["available_usd"] == "0.090000" and info["period_start"] == "2028-01-31"
+    day = datetime(2028, 3, 22, tzinfo=UTC)
+    assert monthly.read(service.store)["available_usd"] == "0.150000"
+    service.budgets.reconcile(second, charge(".08"))
+    service.budgets.reconcile(second, charge(".07", 1))
+    after = monthly.read(service.store)
+    assert after["recorded_usd"] == "0.070000" and after["held_usd"] == "0.000000"
+    assert monthly.boundaries(31, date(2026, 12, 31)) == (date(2026, 12, 31), date(2027, 1, 31))
+
+
+def test_workflow_preview_checks_all_models_before_first_call(benchmark):
+    service, manifest, calls, _ = benchmark
+    spec = EnvironmentBenchmark(
+        protocol="json_actions", models=["baseline", "candidate"], max_cases=2
+    )
+    change(service.store, ".79")
+    plan = service.plan(manifest["id"], spec)
+    assert [x["code"] for x in plan["issues"]] == ["monthly_budget"]
+    assert not calls and not service.inference.requests()
+    change(service.store, ".80", expected_revision=1)
+    assert not service.plan(manifest["id"], spec)["issues"]
+    service.run(manifest["id"], spec, str(uuid4()))
+    assert monthly.read(service.store)["held_usd"] == "0.800000" and len(calls) == 8
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"reset_day": 0},
+        {"reset_day": 32},
+        {"limit_usd": "-1"},
+        {"limit_usd": "0.0000001"},
+        {"limit_usd": "1", "storage_reserve_usd": "1.1"},
+        {"projects": [{"project": "a", "limit_usd": "3"}]},
+        {"projects": [{"project": "a", "limit_usd": "1"}] * 2},
+        {"actor": "other"},
+        {"expected_revision": False},
+    ],
+)
+def test_reject_invalid_limits(invalid):
+    with pytest.raises(ValueError):
+        monthly.Change.model_validate(policy(**invalid))
+
+
+def test_workspace_scope_roles_history_and_conflict(access):
+    owner, member = login(access), login(access, "guest@example.com")
+    with TestClient(create_app(access[0])) as api:
+        assert api.get(ROUTE).status_code == 401
+        space = api.post("/v1/workspaces", json={"name": "Sub"}, headers=owner).json()["id"]
+        path = f"/w/{space}" + ROUTE
+        people = f"/v1/workspaces/{space}"
+        invitation = api.post(
+            people + "/invitations",
+            headers=owner,
+            json={"email": "guest@example.com", "role": "operator"},
+        ).json()["id"]
+        assert (
+            api.post(people + "/invitations/" + invitation + "/accept", headers=member).status_code
+            == 200
+        )
+        assert api.post(path, headers=member, json=policy()).status_code == 403
+        assert api.post(path, headers=owner, json=policy("0")).json()["revision"] == 1
+        assert api.post(path, headers=owner, json=policy()).status_code == 409
+        assert "history" not in api.get(path + "?history=true", headers=member).json()
+        body = api.get(path + "?history=true", headers=owner).json()
+        assert (
+            body["status"] == "exhausted" and body["history"][0]["actor"] == "operator@example.com"
+        )
+        assert api.get(ROUTE, headers=owner).json()["revision"] == 0
+        assert (
+            api.get(f"/w/{space}/v1/data/workspace", headers=owner).json()["budget_alert"]["status"]
+            == "exhausted"
+        )
+        assert (
+            api.patch(
+                people + "/members/" + invitation, headers=owner, json={"role": "admin"}
+            ).status_code
+            == 200
+        )
+        assert api.post(path, headers=member, json=policy(expected_revision=1)).status_code == 200
+        assert api.post("/v1/operator/drain", headers=member).status_code == 403
+
+
+def test_cli_preview_and_readback(settings, monkeypatch, tmp_path):
+    monkeypatch.setenv("FARADAY_DATA_DIR", str(settings.data_dir))
+    path = tmp_path / "monthly.json"
+    path.write_text(monthly.Change(**policy("1.5")).model_dump_json())
+    runner = CliRunner()
+    args = ["managed", "workspace-budget"]
+    assert (
+        runner.invoke(app, args).exit_code == 0
+        and monthly.read(Store(settings.data_dir))["revision"] == 0
+    )
+    result = runner.invoke(app, [*args, "--set-from", str(path)])
+    assert result.exit_code == 0, result.output
+    assert "1.500000" in runner.invoke(app, args).output
+    assert runner.invoke(app, [*args, "--set-from", str(path)]).exit_code != 0
+
+
+def test_mcp_reads_current_scope_and_refuses_over_budget_quote(setup, settings):
+    import asyncio
+
+    from test_workspace_mcp import operator, stdio, tool
+
+    service, calls, _ = setup
+    change(service.store, "0.09")
+
+    async def exercise(api):
+        async with stdio(api, settings, max_hold="1.00") as client:
+            result = await tool(client, "list_budgets")
+            assert result["workspace"]["available_usd"] == "0.090000"
+            assert "reviewer" not in str(result) and "history" not in str(result)
+            response = await client.call_tool(
+                "quote_inference", {"model": "one", "prompts": ["fixture"], "max_tokens": 8}
+            )
+            assert response.is_error and "monthly budget" in response.content[0].text
+
+    with operator(settings) as api:
+        asyncio.run(exercise(api))
+    assert not calls and not service.requests()
+
+
+def test_current_holds_survive_budget_enable_and_concurrent_config_updates(setup):
+    service, _, _ = setup
+    service.complete(chat())
+    barrier = threading.Barrier(2)
+
+    def set_cap(cap):
+        barrier.wait(timeout=10)
+        try:
+            return change(service.store, cap)["limit_usd"]
+        except Conflict:
+            return "denied"
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(set_cap, [".11", ".12"]))
+    assert results.count("denied") == 1
+    actual = monthly.read(service.store, history=True)
+    assert len(actual["history"]) == 1 and actual["held_usd"] == "0.100000"
+    assert monthly.notice(service.store)["budget_alert"]["status"] == "near"
+    with pytest.raises(InferenceError, match="Monthly workspace"):
+        service.complete(chat())
+    assert len(service.requests()) == 1

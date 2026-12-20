@@ -8,6 +8,7 @@ from uuid import UUID
 import typer
 import yaml
 
+from . import workspace_budget
 from .checkpoint_comparison import compare_base, compare_models
 from .cli_support import handled, output
 from .config import Settings
@@ -16,8 +17,25 @@ from .managed_readiness import check_managed_aws
 from .managed_runs import ManagedRuns
 from .managed_setup import ManagedAWSSetup, prepare_managed_aws
 from .model_inventory import ModelFilters, ModelInventory
+from .store import Store
 
 managed = typer.Typer(help="Prepare managed compute, inspect runs and reconcile verified charges.")
+
+
+@managed.command("workspace-budget")
+@handled
+def monthly_budget(
+    set_from: Annotated[
+        Path | None, typer.Option(help="Apply a reviewed JSON policy with expected_revision.")
+    ] = None,
+):
+    """Inspect the local workspace cap, usage and history. Pass --set-from to change it."""
+    store = Store(Settings.from_env().data_dir)
+    if set_from is None:
+        output(workspace_budget.read(store, history=True))
+    else:
+        change = workspace_budget.Change.model_validate_json(set_from.read_bytes())
+        output(workspace_budget.save(store, change, "local-operator"))
 
 
 def configuration(profile: Path, setup: Path):

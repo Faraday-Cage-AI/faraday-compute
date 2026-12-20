@@ -383,6 +383,10 @@ budget ledger below. Automatic AWS usage/invoice reconciliation remains separate
 
 ## Shared inference budgets
 
+For a monthly limit across inference, training, serving and evaluations,
+open **Studio → Budgets**. See [monthly workspace budgets](workspace-budgets.md)
+for project caps, resets and the API.
+
 Per Datta, product chat, 7 December 2026: cost and data governance are paramount. FC-31 adds
 local budget admission and manual charge reconciliation. It does **not** cap the AWS account bill.
 

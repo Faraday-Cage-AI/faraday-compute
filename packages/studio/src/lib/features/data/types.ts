@@ -2,6 +2,12 @@ import type { SourceEligibility } from "#lib/features/plans/types.ts";
 
 export interface Workspace {
     workspace_name?: string;
+    budget_alert?: {
+        status: "near" | "exhausted";
+        available_usd: string;
+        project: string | null;
+        next_reset: string;
+    };
     private_mcp_directory?: string;
     private_mcp_desktop?: boolean;
     synthetic_only?: boolean;
