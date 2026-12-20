@@ -355,6 +355,22 @@ The operator still bounds concurrency by the request allowance and context
 size. A profile that fits only one row uses ordinary generation. Packed
 evaluation retains exclusive access and drops the idle decoder before it runs.
 
+For short prompts with a large input limit, set `continuous_page_admission: true`
+on a new continuous profile and raise `inference_batch_size` to the desired
+caller limit (up to 32). For example, a 512-token input and 32-token output
+limit normally allow 15 simultaneous requests. With page admission, 32
+prompts of 224 tokens or fewer can fit at once. Each request reserves its
+tokenized input plus the requested output rounded up to private 32-token
+pages. All active rows together use at most 256 pages. A caller waiting
+for pages keeps its place and original deadline. It spends no generation
+allowance until admitted. When all caller slots are occupied, new calls
+receive HTTP 429. Keep the single-row fallback for long contexts.
+
+Run one worker per customer and loaded artifact. A queue belongs to that
+worker for its lifetime, including idle periods. A second worker cannot
+submit to it or stop its decoder, even with the same model name. This
+guard supplements the deployment's customer and GPU placement checks.
+
 Use this mode for full-attention Qwen3 and Llama causal models with standard
 rotary positions, plain text, greedy generation and an unmodified cache. The
 worker rejects unsupported generation settings. The model and bounded KV
@@ -362,7 +378,7 @@ cache must fit together on a single device. A timed-out request is cancelled
 and the decoder drains existing work before accepting a new cohort. A caller
 can receive a busy response during that time. There is no automatic replay.
 
-Compare with the same profile omitting `continuous_batching`. Check the mix of
+Compare with the same profile omitting both continuous settings. Check the mix of
 short and long outputs at sustained concurrency. Compare exact answers, errors,
 throughput and tail latency as well as GPU time per correct answer. Count setup
 and idle time separately when estimating the full bill.

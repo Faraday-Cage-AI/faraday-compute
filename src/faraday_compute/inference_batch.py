@@ -3,10 +3,34 @@
 import threading
 import time
 from dataclasses import dataclass
+from weakref import ref
 
 from fastapi import HTTPException
 
 from .inference_capacity import MAX_BATCH_SIZE, prompt_groups
+
+
+class BatchOwner:
+    """Bind a queue to its loaded worker, even when two leases use the same model name."""
+
+    def __init__(self, owner):
+        self.worker = ref(owner)
+        self.model = owner.model
+        self.tokenizer = owner.tokenizer
+        self.limits = owner.limits
+        self.deadline = owner.lease_deadline
+
+    def check(self, runtime, *, closing=False):
+        if runtime is not self.worker() or (
+            not closing
+            and (
+                runtime.model is not self.model
+                or runtime.tokenizer is not self.tokenizer
+                or runtime.limits is not self.limits
+                or runtime.lease_deadline > self.deadline
+            )
+        ):
+            raise HTTPException(503, "Batch worker unavailable")
 
 
 @dataclass(eq=False)
@@ -27,9 +51,10 @@ class InferenceBatcher:
     # Start as soon as the batch fills. Single-request profiles bypass this.
     window_seconds = 0.050
 
-    def __init__(self, width):
+    def __init__(self, width, *, owner):
         if not 2 <= width <= MAX_BATCH_SIZE:
             raise ValueError(f"Inference batches require 2 to {MAX_BATCH_SIZE} slots")
+        self._owner = BatchOwner(owner)
         self.width = width
         self.slots = threading.BoundedSemaphore(width)
         self.ready = threading.Condition()
@@ -37,6 +62,7 @@ class InferenceBatcher:
         self.running = False
 
     def complete(self, runtime, request, limit):
+        self._owner.check(runtime)
         if not self.slots.acquire(blocking=False):
             raise HTTPException(429, "Candidate is busy", headers={"Retry-After": "1"})
         try:
@@ -97,6 +123,7 @@ class InferenceBatcher:
         responses = None
         error = 503
         try:
+            self._owner.check(runtime)
             result = runtime._generate(
                 [r.request for r in group],
                 prepared=[r.inputs for r in group],

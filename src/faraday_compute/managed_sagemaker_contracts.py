@@ -201,6 +201,8 @@ def serving_contracts(backend, run, deadline):
         limits["inference_batch_size"] = width
         if aws.continuous_batching:
             limits["continuous_batching"] = True
+            if aws.continuous_page_admission:
+                limits["continuous_page_admission"] = True
     # Freeze the operator selection at admission, including for a resumed run.
     image = aws.serving_image
     if "serving_digest" in run:

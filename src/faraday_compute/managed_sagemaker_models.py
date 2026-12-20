@@ -53,6 +53,7 @@ class SageMakerCompute(StrictModel):
     evaluation_batch_size: int = Field(default=1, ge=1, le=MAX_BATCH_SIZE, strict=True)
     inference_batch_size: int = Field(default=1, ge=1, le=MAX_BATCH_SIZE, strict=True)
     continuous_batching: bool = Field(default=False, strict=True)
+    continuous_page_admission: bool = Field(default=False, strict=True)
     reuse_batch_prefix: bool = Field(default=False, strict=True)
     reuse_mixed_prefixes: StrictBool | Literal["aligned", "short"] = False
     serving_attention: Literal["eager", "sdpa"] = "eager"
@@ -80,6 +81,8 @@ class SageMakerCompute(StrictModel):
             data.pop("inference_batch_size", None)
         if not self.continuous_batching:
             data.pop("continuous_batching", None)
+        if not self.continuous_page_admission:
+            data.pop("continuous_page_admission", None)
         if not self.reuse_batch_prefix:
             data.pop("reuse_batch_prefix", None)
         if not self.reuse_mixed_prefixes:
@@ -98,7 +101,11 @@ class SageMakerCompute(StrictModel):
         return self._width(run, self.evaluation_batch_size)
 
     def inference_width(self, run):
-        return self._width(run, min(self.inference_batch_size, run["request"]["serving_requests"]))
+        return self._width(
+            run,
+            min(self.inference_batch_size, run["request"]["serving_requests"]),
+            page_admission=self.continuous_page_admission,
+        )
 
     @property
     def idle_ceiling(self) -> int:
@@ -110,14 +117,19 @@ class SageMakerCompute(StrictModel):
         return min(self.idle_ceiling, seconds - 1) if seconds > 10 else 0
 
     @staticmethod
-    def _width(run, desired):
+    def _width(run, desired, *, page_admission=False):
         request = run["request"]
         return batch_width(
-            desired, request["recipe"]["max_length"], request["evaluation"]["max_tokens"]
+            desired,
+            request["recipe"]["max_length"],
+            request["evaluation"]["max_tokens"],
+            page_admission=page_admission,
         )
 
     @model_validator(mode="after")
     def scoped_roles(self):
+        if self.continuous_page_admission and not self.continuous_batching:
+            raise ValueError("Page admission requires continuous batching")
         if self.continuous_batching and (
             self.inference_batch_size < 2
             or self.serving_attention != "sdpa"

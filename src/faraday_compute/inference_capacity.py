@@ -4,11 +4,16 @@ MAX_BATCH_SIZE = 32
 MAX_PADDED_TOKENS = 8192
 
 
-def batch_width(requested: int, prompt_tokens: int, output_tokens: int) -> int:
-    """Allow a single long request. Reserve each batched row at its padded maximum."""
-    return max(
+def batch_width(
+    requested: int, prompt_tokens: int, output_tokens: int, *, page_admission: bool = False
+) -> int:
+    """Bound callers separately from live KV pages on opted-in continuous workers."""
+    padded = max(
         1, min(requested, MAX_BATCH_SIZE, MAX_PADDED_TOKENS // (prompt_tokens + output_tokens))
     )
+    if page_admission and padded > 1:
+        return min(requested, MAX_BATCH_SIZE)
+    return padded
 
 
 def prompt_groups(lengths: list[int], maximum: int) -> tuple[tuple[int, ...], ...]:
