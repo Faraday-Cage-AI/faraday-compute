@@ -82,6 +82,61 @@ def test_mixed_lengths_keep_selection_answers_and_guard_per_batch(tmp_path):
     assert result["tokens"] == {"prompt": 15, "completion": 5}
 
 
+@pytest.mark.parametrize("diagnostics", [False, True])
+def test_synthetic_positions_follow_file_and_separate_errors(tmp_path, diagnostics):
+    prompts = ["x" * 200, "ab", "z" * 80, "cd", "d" * 120, "e"]
+    path = tmp_path / "mixed.jsonl"
+    path.write_text(
+        "\n\n".join(
+            json.dumps({"id": f"private-id-{i}", "input": prompt, "expected": "correct"})
+            for i, prompt in enumerate(prompts)
+        )
+    )
+    calls = []
+
+    def complete(body):
+        batch = body if isinstance(body, list) else [body]
+        indexes = [prompts.index(b["messages"][0]["content"]) for b in batch]
+        calls.append(indexes)
+        if indexes == [2, 4]:
+            raise TimeoutError("private error")
+        answers = [
+            {
+                "choices": [
+                    {
+                        "finish_reason": "length" if i == 3 else "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": "correct" if i == 1 else "private answer",
+                        },
+                    }
+                ]
+            }
+            for i in indexes
+        ]
+        return answers if isinstance(body, list) else answers[0]
+
+    result = evaluate(
+        path,
+        hashlib.sha256(path.read_bytes()).hexdigest(),
+        "https://test",
+        "model",
+        "",
+        max_samples=5,
+        batch_size=2,
+        completion=complete,
+        synthetic_diagnostics=diagnostics,
+    )
+    assert calls == [[1, 3], [2, 4], [0]]
+    assert result["passed"] == 1 and result["errors"] == 3 and not result["gate_passed"]
+    assert result["failure_counts"] == {"timeout": 2, "length_limit": 1}
+    assert "private" not in json.dumps(result)
+    if diagnostics:
+        assert result["synthetic_test_rows"] == {"incorrect": [1], "errors": [3, 4, 5]}
+    else:
+        assert "synthetic_test_rows" not in result
+
+
 def test_preserve_order_for_single_calls_no_gain_or_oversized_json():
     mixed = [{"input": text} for text in ("xxxx", "a", "yy", "b")]
     assert _batch_order(mixed, 1) == mixed

@@ -1190,6 +1190,15 @@ def test_training_export_eval_gate_iam_publication_and_endpoint_cleanup(
     runs.controller.tick(run["id"])
     current = runs.journal.get(run["id"])
     assert current["result"]["evaluation"]["gate_passed"] is pass_gate
+    report = runs.get(run["id"])["progress"]["evaluation"]
+    assert current["source"]["evidence_kind"] == "synthetic"
+    if pass_gate:
+        assert "synthetic_test_rows" not in report
+    else:
+        assert report["synthetic_test_rows"] == {
+            "incorrect": list(range(1, report["total"] + 1)),
+            "errors": [],
+        }
     if pass_gate:
         assert current["phase"] == "serving"
         with runs.store.connection() as db:
@@ -1212,6 +1221,18 @@ def test_training_export_eval_gate_iam_publication_and_endpoint_cleanup(
         < names.index("delete_model")
     )
     assert sum(Decimal(x["held_usd"]) for x in runs.get(run["id"])["compute"]) == 4
+
+
+def test_customer_evaluation_stays_aggregate_only(aws_managed, monkeypatch):
+    runs, *_ = aws_managed
+    run, _ = evaluating(aws_managed, monkeypatch, pass_gate=False)
+    candidate = runs.journal.get(run["id"])
+    # Use the same test fixture and exercise the private reporting branch only.
+    candidate["source"]["evidence_kind"] = "customer"
+    runs.controller.evaluate_and_publish(candidate)
+    report = runs.get(run["id"])["progress"]["evaluation"]
+    assert report["passed"] == 0 < report["total"]
+    assert "synthetic_test_rows" not in report
 
 
 def test_last_request_stops_worker_only_after_settlement(aws_managed, monkeypatch):

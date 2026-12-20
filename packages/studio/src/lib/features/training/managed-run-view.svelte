@@ -52,6 +52,7 @@
         sessionTiming,
         startManagedRunPolling,
         stopManagedRun,
+        syntheticTestRows,
         type ManagedActivity,
     } from "./managed.ts";
     import OrderCheck from "./order-check.svelte";
@@ -393,9 +394,42 @@
         </section>
 
         {#if evaluation}
+            {@const testRows = syntheticTestRows(evaluation)}
             <section aria-label="Evaluation" class="flex flex-col gap-2">
                 <h3 class="text-sm font-medium">Evaluation</h3>
                 <KeyValues entries={managedEvaluationRows(evaluation)} />
+                {#if testRows}
+                    <details class="rounded-md border p-3 text-sm">
+                        <summary class="cursor-pointer font-medium">
+                            Review failed synthetic cases ({evaluation.total -
+                                evaluation.passed})
+                        </summary>
+                        <p class="mt-2 text-muted-foreground">
+                            Rows in the test split, starting at 1.
+                        </p>
+                        {#if testRows.incorrect.length}
+                            <p class="mt-2 font-medium">
+                                Wrong answers ({testRows.incorrect.length})
+                            </p>
+                            <p
+                                class="max-h-32 overflow-auto font-mono text-xs leading-relaxed"
+                            >
+                                {testRows.incorrect.join(", ")}
+                            </p>
+                        {/if}
+                        {#if testRows.errors.length}
+                            <p class="mt-2 font-medium">
+                                Request or response errors ({testRows.errors
+                                    .length})
+                            </p>
+                            <p
+                                class="max-h-32 overflow-auto font-mono text-xs leading-relaxed"
+                            >
+                                {testRows.errors.join(", ")}
+                            </p>
+                        {/if}
+                    </details>
+                {/if}
                 {#if run.request?.source?.kind === "datasets"}
                     <DatasetComparison
                         dataset={run.request.source.id}

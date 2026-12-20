@@ -755,6 +755,7 @@ class ManagedController:
                 "" if getattr(self.backend, "uses_iam", False) else self.token(identifier),
                 **run["request"]["evaluation"],
                 before_request=authorized,
+                synthetic_diagnostics=run["source"].get("evidence_kind") == "synthetic",
                 **({"on_answer": orders.observe} if orders else {}),
                 **(
                     {

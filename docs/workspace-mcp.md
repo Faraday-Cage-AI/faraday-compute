@@ -748,6 +748,13 @@ additions persist in the new version. Use its ID with `check_dataset` and
 1. Choose a compatible method and model from `training_catalog`. Call
    `quote_training` with a short lowercase job `name`, `dataset` ID, `method`
    and optionally the model, LoRA settings, metric and `serving_requests`.
+   Set `full_test_split: true` on new SFT, DPO or GRPO text runs to check the
+   whole test split in one evaluation. The usual short form checks up to 100
+   cases, with separate full coverage rules for raw orders. The full option
+   checks that `request.evaluation.max_samples` matches `counts.test` and
+   refuses more than 1,000 cases. Verify that count and the time and spend
+   limits before approval. For evaluation without hosting, set
+   `serving_requests: 0`.
    For `sft_env` or `grpo_env` pass the environment ID as `dataset`.
    Method `auto` delegates selection to the operator. Choose an `instance_type`
    only from `instance_choices`. Without `compute_rate.instance_types` the

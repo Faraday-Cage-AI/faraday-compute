@@ -942,6 +942,22 @@ Storage and shared infrastructure need their own allowance. A stop schedule is a
 cleanup control, not an AWS billing cap. Holds remain until measured charges are
 explicitly reconciled with billing evidence; a completed job never means zero cost.
 
+### Find missed synthetic cases
+
+Open a run in Studio and expand **Review failed synthetic cases** under
+**Evaluation**. The managed run API returns `progress.evaluation.synthetic_test_rows`.
+The MCP training status includes the same field under `evaluation`.
+`incorrect` lists finished answers that failed the grader. `errors` lists
+requests or replies that could not be scored. Both use one-based positions in
+the original `test.eval.jsonl` file, skipping blank lines, before batch sorting.
+For example, `{"incorrect":[1,5],"errors":[4]}` means the first and fifth
+answers were wrong and the fourth case had no usable answer.
+
+Only managed text evaluations of synthetic data with at least one failure
+include positions. Historical reports, customer evaluations and Harbor trials
+remain unchanged. The lists contain no IDs, prompts, answers or provider
+messages. Opening them makes no model calls.
+
 ### Smaller serving image for eager inference
 
 For merged models using the eager PyTorch runtime on Linux amd64 with the

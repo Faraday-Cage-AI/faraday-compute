@@ -56,6 +56,32 @@ async function show(
     return view;
 }
 
+it("lets operators inspect synthetic misses separately from broken replies without rerunning", async () => {
+    const h = connectHarness(createHarness());
+    const run = managedRun("evaluation_failed");
+    run.progress.evaluation = {
+        passed: 3,
+        total: 6,
+        score: 0.5,
+        errors: 1,
+        min_score: 0.9,
+        metric: "exact_match",
+        gate_passed: false,
+        synthetic_test_rows: { incorrect: [1, 5], errors: [4] },
+    };
+    const view = await show(h, runId, { [runId]: run });
+    await view.getByText("Review failed synthetic cases (3)").click();
+    const panel = view.getByRole("region", { name: "Evaluation" });
+    await expect.element(panel.getByText("Wrong answers (2)")).toBeVisible();
+    await expect
+        .element(panel.getByText("1, 5", { exact: true }))
+        .toBeVisible();
+    await expect
+        .element(panel.getByText("Request or response errors (1)"))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
 it("opens a run's export without starting compute and never treats a serving session as a new model", async () => {
     const h = connectHarness(createHarness());
     const run = servableRun();

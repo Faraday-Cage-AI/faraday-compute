@@ -760,6 +760,36 @@ export function managedActivity(events: unknown): ManagedActivity[] {
         }));
 }
 
+/** Positions refer to the original held-out file, before GPU batch ordering. */
+export function syntheticTestRows(ev: ManagedEvaluationResult) {
+    const rows = ev.synthetic_test_rows;
+    const { total, passed, errors } = ev;
+    if (
+        !rows ||
+        !Number.isInteger(total) ||
+        total > 1000 ||
+        !Number.isInteger(passed) ||
+        passed < 0 ||
+        passed >= total ||
+        !Array.isArray(rows.errors) ||
+        !Array.isArray(rows.incorrect) ||
+        rows.errors.length !== errors ||
+        rows.incorrect.length !== total - passed - errors
+    )
+        return;
+    const seen = new Set<number>();
+    for (const group of [rows.incorrect, rows.errors]) {
+        let prev = 0;
+        for (const n of group) {
+            if (!Number.isInteger(n) || n <= prev || n > total || seen.has(n))
+                return;
+            seen.add(n);
+            prev = n;
+        }
+    }
+    return rows;
+}
+
 /** Score, threshold, metric, cases, and evaluation batches and time when recorded. */
 export function managedEvaluationRows(
     ev: ManagedEvaluationResult,
