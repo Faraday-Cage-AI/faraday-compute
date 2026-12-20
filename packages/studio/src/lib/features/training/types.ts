@@ -235,6 +235,8 @@ export type CapacityBlock =
     | { reason: "active_runs" }
     | {
           reason: "compute" | "requests" | "workspace" | "project";
+          shortfall_usd?: string;
+          over_limit_usd?: string;
           available_usd: string;
           required_usd: string;
       };

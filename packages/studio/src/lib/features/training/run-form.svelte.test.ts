@@ -275,6 +275,33 @@ it("explains a hold above the budget before a run is submitted", async () => {
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 
+it("includes prior commitments above the compute limit before preview", async () => {
+    const h = await host();
+    h.studio.managed.catalog = {
+        ...catalog,
+        compute_allowance: {
+            available_usd: "0.000000",
+            limit_usd: "4.000000",
+            held_usd: "4.500000",
+            recorded_charges_usd: "0.500000",
+            active_runs: 0,
+            max_active_runs: 1,
+        },
+    };
+    expect(openManagedRunForm(h.studio)).toBe(true);
+    await expect
+        .element(
+            form().getByText(
+                /\$3.3725 over budget.*operator to review the compute limit/,
+            ),
+        )
+        .toBeVisible();
+    await expect
+        .element(form().getByRole("button", { name: "Start run" }))
+        .toBeDisabled();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
 it("reduces only the holds a person explicitly chooses to lower", async () => {
     const h = await host();
     h.studio.managed.catalog = {
@@ -395,6 +422,23 @@ it("refreshes a released hold in the same form without changing the reviewed req
                           available_usd: "0.41",
                           required_usd: "2.3725",
                       },
+                      launch_blockers: [
+                          {
+                              reason: "compute",
+                              available_usd: "0.410000",
+                              required_usd: "2.372500",
+                              shortfall_usd: "1.962500",
+                              over_limit_usd: "0.000000",
+                          },
+                          {
+                              reason: "project",
+                              available_usd: "0.000000",
+                              required_usd: "2.422500",
+                              shortfall_usd: "2.922500",
+                              over_limit_usd: "0.500000",
+                          },
+                          { reason: "active_runs" },
+                      ],
                   }
                 : {}),
         });
@@ -410,10 +454,28 @@ it("refreshes a released hold in the same form without changing the reviewed req
     const start = form().getByRole("button", { name: "Start run" });
     await check.click();
     await expect.element(form().getByText("$0.41 available")).toBeVisible();
+    for (const term of [
+        "$1.9625 short",
+        "$2.9225 short",
+        "Monthly project budget",
+        "$0.5 already over the limit",
+        "These limits overlap",
+        "Ask a workspace admin",
+        "review compute holds",
+        "All run slots are in use",
+    ]) {
+        await expect.element(form().getByText(term)).toBeVisible();
+    }
+    await expect
+        .element(form().getByRole("button", { name: "Copy JSON" }))
+        .not.toBeInTheDocument();
     await expect.element(start).toBeDisabled();
     low = false;
     await check.click();
     await expect.element(form().getByText("$4 available")).toBeVisible();
+    await expect
+        .element(form().getByText("These limits overlap"))
+        .not.toBeInTheDocument();
     await expect
         .element(form().getByText(/over budget/))
         .not.toBeInTheDocument();

@@ -2,9 +2,9 @@
     import { onDestroy } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { Input } from "#lib/components/ui/input/index.js";
+    import LaunchBlockers from "#lib/features/training/launch-blockers.svelte";
     import { useStudio } from "#lib/state/context.ts";
     import {
-        capacityNotice,
         managedMoney,
         sessionDuration,
         submitManagedRun,
@@ -28,6 +28,7 @@
         inference_hold_usd: string;
         next_action: string;
         launch_blocked?: CapacityBlock;
+        launch_blockers?: CapacityBlock[];
     };
     let { model, close }: { model: TrainedModel; close: () => void } = $props();
     const studio = useStudio();
@@ -227,7 +228,10 @@
             </div>
         </div>
         {#if q.launch_blocked}
-            <p role="status">{capacityNotice(q.launch_blocked)}</p>
+            <LaunchBlockers
+                first={q.launch_blocked}
+                checks={q.launch_blockers}
+            />
         {:else if q.next_action !== "approve_training"}
             <p role="status">Review the evaluation policy before training.</p>
         {/if}
