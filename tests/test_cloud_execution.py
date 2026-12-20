@@ -1067,3 +1067,16 @@ def test_modal_probe_after_lost_stop(env, monkeypatch):
         env.p.inspect(job, stop=True)
     assert env.p.inspect(job, stop=True) == "stopped"
     assert calls == ["status", "stop", "status"]
+
+
+def test_training_completion_alone_cannot_release_retained_compute(env):
+    from deploy.aws.cloud import lora
+
+    row = {"TrainingJobStatus": "Completed", "ResourceConfig": {"KeepAlivePeriodInSeconds": 300}}
+    for status in [None, "Available", "Reused", "InUse", "unexpected"]:
+        if status:
+            row["WarmPoolStatus"] = {"Status": status}
+        with pytest.raises(ValueError, match="termination unconfirmed"):
+            lora.check_termination(row)
+    row["WarmPoolStatus"] = {"Status": "Terminated"}
+    lora.check_termination(row)

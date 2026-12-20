@@ -375,3 +375,100 @@ def test_reject_an_unshared_or_wrong_region_store():
     db.meta.region_name = "us-west-1"
     with pytest.raises(ValueError):
         ownership.Registry(db, registry_backend().table)
+
+
+class SharedTable:
+    """Atomic conditional writes shared by independent controller clients."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.state = {}
+
+    def read(self, TableName, Key, ConsistentRead):
+        assert ConsistentRead
+        with self.lock:
+            return {"Item": self.state.get(Key["pk"]["S"])}
+
+    def transact(self, TransactItems, **kwargs):
+        with self.lock:
+            next_state = dict(self.state)
+            for change in TransactItems:
+                if "Put" in change:
+                    op = change["Put"]
+                    key = op["Item"]["pk"]["S"]
+                    assert op["ConditionExpression"] == "attribute_not_exists(pk)"
+                    if key in next_state:
+                        raise RuntimeError("Already claimed")
+                    next_state[key] = op["Item"]
+                else:
+                    op = change.get("Update") or change["Delete"]
+                    key = op["Key"]["pk"]["S"]
+                    values = op["ExpressionAttributeValues"]
+                    prior = next_state[key]
+                    assert (
+                        op["ConditionExpression"]
+                        == "#state = :active AND #claim = :claim AND binding = :binding"
+                    )
+                    if (
+                        prior["claim"] != values[":claim"]
+                        or prior["binding"] != values[":binding"]
+                        or prior["state"] != values[":active"]
+                    ):
+                        raise RuntimeError("Stale release")
+                    if "Update" in change:
+                        assert op["UpdateExpression"] == "SET #state = :released"
+                        next_state[key] = {**prior, "state": values[":released"]}
+                    else:
+                        del next_state[key]
+            self.state = next_state
+
+    def registry(self):
+        reg = registry_backend()
+        reg.db.get_item.side_effect = self.read
+        reg.db.transact_write_items.side_effect = self.transact
+        return reg
+
+
+def test_two_tenants_contend_for_one_device_and_cannot_evict_a_new_owner():
+    table = SharedTable()
+    red = pool_for().rows["aws"]
+    blue = pool_for(BLUE).rows["modal"]
+    alias = replace(
+        blue, allocation=replace(blue.allocation, device_sha256=red.allocation.device_sha256)
+    )
+    barrier = threading.Barrier(2)
+
+    def contend(row):
+        registry = table.registry()
+        policy = replace(pool_for().policy, allocations=(row.allocation,))
+        barrier.wait(timeout=5)
+        try:
+            return live.ConcurrentPool(policy, [row], registry=registry, wall=lambda: 1000)
+        except live.NoCapacity:
+            return None
+
+    with ThreadPoolExecutor(2) as workers:
+        winners = [p for p in workers.map(contend, [red, alias]) if p]
+    assert len(winners) == 1
+    win = winners[0]
+    (old,) = win.claim.grants
+    next_gpu = alias.allocation if old == red.allocation else red.allocation
+    remote = table.registry()
+    assert win.release_provider(old.provider, lambda g: False) is False
+    peer = replace(next_gpu, provider="shadeform", resource_id="spare", device_sha256="c" * 64)
+    with pytest.raises(ownership.OwnershipError):
+        remote.acquire([peer, next_gpu])
+    assert len(table.state) == 2
+    assert remote.read(ownership.rental_key(peer)) is None
+    with pytest.raises(ownership.OwnershipError):
+        remote.acquire([replace(old, scope=next_gpu.scope, device_sha256="f" * 64)])
+    assert win.release_provider(old.provider, lambda g: g == old)
+    new = remote.acquire([next_gpu])
+    win.claim.confirm_release(old)
+    assert remote.read(ownership.device_key(old))["claim"] == {"S": new.token}
+    with pytest.raises(ownership.OwnershipError):
+        remote.finish(next_gpu, win.claim.token)
+    new.confirm_release(next_gpu)
+    assert remote.read(ownership.device_key(old)) is None
+    with pytest.raises(ownership.OwnershipError):
+        remote.acquire([old])

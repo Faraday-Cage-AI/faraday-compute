@@ -246,6 +246,8 @@ def inspect(job, stop=False):
             or row["ResourceConfig"].get("TrainingPlanArn")
         ):
             raise ValueError("Unexpected AWS capacity")
+        if state not in ("running", "stopping"):
+            lora.check_termination(row)
         return state
     if provider == "modal":
         headers = modal_headers(job["host"])

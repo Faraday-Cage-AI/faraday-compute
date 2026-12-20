@@ -170,6 +170,15 @@ def verified_result(job, raw, expected_gpu):
     )
 
 
+def check_termination(row):
+    """Never count a terminal job as released while retention is unresolved."""
+    warm = row.get("WarmPoolStatus")
+    if warm is None and not row["ResourceConfig"].get("KeepAlivePeriodInSeconds"):
+        return
+    if not warm or warm.get("Status") != "Terminated":
+        raise ValueError("SageMaker worker termination unconfirmed")
+
+
 def inspect(job, stop):
     """A terminated rental alone cannot attest to an evaluated checkpoint."""
     expected = spec(job)
@@ -222,6 +231,7 @@ def inspect(job, stop):
         return "stopping", dict(updates, stage="Stop requested")
     if status in ("InProgress", "Stopping"):
         return ("running" if status == "InProgress" else "stopping"), updates
+    check_termination(row)
     billed = row.get("BillableTimeInSeconds")
     if sku and type(billed) is int and billed >= 0:
         updates.update(
