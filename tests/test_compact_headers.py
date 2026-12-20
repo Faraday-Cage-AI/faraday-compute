@@ -8,6 +8,8 @@ from faraday_compute.header_scorer import DecoderHeaderScorer
 from faraday_compute.mlx_header_scorer import MLXHeaderScorer
 from faraday_compute.quantity_scoring import HeaderQuery
 
+pytestmark = pytest.mark.benchmark
+
 
 class Tokenizer:
     pad_token_id = 0

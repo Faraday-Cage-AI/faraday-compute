@@ -1,7 +1,6 @@
 """Only observed resources can supply an ARN for the operator's charge review."""
 
 import json
-import sqlite3
 from dataclasses import replace
 from decimal import Decimal
 from uuid import uuid4
@@ -17,6 +16,7 @@ from typer.testing import CliRunner
 from faraday_compute import compute_holds
 from faraday_compute.cli import app
 from faraday_compute.compute_policy import CLOUD_REQUIRED, cloud_only
+from faraday_compute.db import DatabaseError
 from faraday_compute.managed_charge_review import review_holds
 from faraday_compute.source_data import encode, sha
 from faraday_compute.store import Conflict, Store
@@ -162,12 +162,16 @@ def check_unconfirmed(runs, request, amount):
 
 
 def test_read_only_store_cannot_write_or_bootstrap_a_mistyped_directory(settings):
+    with pytest.raises(Conflict, match="FARADAY_DATABASE_URL"):
+        review_holds(replace(settings, database_url=""))
     missing = settings.data_dir / "missing"
-    with pytest.raises(Conflict, match="FARADAY_DATA_DIR"):
-        review_holds(replace(settings, data_dir=missing))
+    assert review_holds(replace(settings, data_dir=missing))["items"] == []
     assert not missing.exists()
-    directory = settings.data_dir / "space # ?"
-    Store(directory)
-    with Store(directory, read_only=True).connection() as db:
-        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+    with Store(settings, read_only=True).connection() as db:
+        with pytest.raises(DatabaseError, match="read-only"):
             db.execute("CREATE TABLE accidental_write (id TEXT)")
+        # Postgres itself refuses writes that bypass the connection's own check.
+        with pytest.raises(DatabaseError, match="read-only"):
+            db.raw.execute("TRUNCATE plans")
+    with Store(settings).connection() as db:
+        db.execute("INSERT INTO plans VALUES ('writable','draft','{}')")

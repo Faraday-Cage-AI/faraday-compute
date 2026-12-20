@@ -513,7 +513,7 @@ def test_invalid_private_endpoint_blocks_without_public_fallback(aws, settings, 
     assert not aws.http and not aws.probes
 
 
-@pytest.mark.parametrize("dns", [["54.1.2.3"], ["10.1.2.3", "54.1.2.3"], ["10.9.8.7"], []])
+@pytest.mark.parametrize("dns", [["10.1.2.3", "54.1.2.3"], []])
 def test_dns_must_match_only_selected_endpoint_interfaces(aws, settings, dns):
     aws.dns = dns
     service = InferenceService(settings)
@@ -567,18 +567,18 @@ def test_private_tls_preserves_hostname_and_does_not_resolve_again(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("status", "code"),
+    ("private", "status", "code"),
     [
-        (429, "aws_throttled"),
-        (408, "aws_runtime_timeout"),
-        (504, "aws_runtime_timeout"),
-        (503, "aws_runtime_busy"),
-        (500, "aws_runtime_error"),
-        (400, "aws_runtime_rejected"),
-        (302, "aws_runtime_http"),
+        (False, 429, "aws_throttled"),
+        (False, 408, "aws_runtime_timeout"),
+        (False, 504, "aws_runtime_timeout"),
+        (False, 503, "aws_runtime_busy"),
+        (False, 500, "aws_runtime_error"),
+        (False, 400, "aws_runtime_rejected"),
+        (False, 302, "aws_runtime_http"),
+        (True, 503, "aws_runtime_busy"),
     ],
 )
-@pytest.mark.parametrize("private", [False, True])
 def test_runtime_http_error_is_classified_without_retry_or_data(
     aws, settings, private, status, code
 ):

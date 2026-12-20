@@ -90,3 +90,17 @@ def test_shutdown_budgets_allow_requests_then_controller_cleanup():
     assert template["terminationGracePeriodSeconds"] == TERMINATION_GRACE_SECONDS
     assert REQUEST_GRACE_SECONDS >= 120 + 65
     assert TERMINATION_GRACE_SECONDS > REQUEST_GRACE_SECONDS + 130 + 5 + 5 + 4
+
+
+def test_porter_egress_allows_only_dns_and_postgres():
+    template = json.loads(Path("deploy/porter/helm-overrides.json").read_text())[
+        "faraday-compute-web"
+    ]
+    isolation = template["networkPolicy"]["isolation"]
+    assert isolation["enabled"] and isolation["ingress"] == []
+    ports = [
+        (port["protocol"], port["port"]) for rule in isolation["egress"] for port in rule["ports"]
+    ]
+    assert sorted(ports) == [("TCP", 53), ("TCP", 5432), ("UDP", 53)]
+    database = isolation["egress"][1]["to"][0]["ipBlock"]
+    assert "169.254.169.254/32" in database["except"]

@@ -16,35 +16,17 @@ from .store import Conflict, Store, now
 class LearningService:
     def __init__(self, settings: Settings):
         self.settings = settings
-        self.store = Store(settings.data_dir)
+        self.store = Store(settings)
         with self.store.connection() as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS learning_owner (tenant TEXT PRIMARY KEY);
-                CREATE TABLE IF NOT EXISTS corrections (
-                    id TEXT PRIMARY KEY, status TEXT NOT NULL, body TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS capabilities (
-                    id TEXT PRIMARY KEY, name TEXT NOT NULL, version INTEGER NOT NULL,
-                    status TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(name, version)
-                );
-                CREATE TABLE IF NOT EXISTS active_capabilities (
-                    name TEXT PRIMARY KEY, capability_id TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS learning_reports (
-                    id TEXT PRIMARY KEY, capability_id TEXT NOT NULL, body TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS learning_events (
-                    seq INTEGER PRIMARY KEY AUTOINCREMENT, resource_id TEXT NOT NULL,
-                    at TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL
-                );
-            """)
             db.execute("BEGIN IMMEDIATE")
             owner = db.execute("SELECT tenant FROM learning_owner").fetchone()
             if owner is not None and owner["tenant"] != settings.tenant:
                 raise Conflict(
                     "Learning state belongs to another tenant; use a separate data directory"
                 )
-            db.execute("INSERT OR IGNORE INTO learning_owner VALUES (?)", (settings.tenant,))
+            db.execute(
+                "INSERT INTO learning_owner VALUES (?) ON CONFLICT DO NOTHING", (settings.tenant,)
+            )
 
     @staticmethod
     def _event(db, resource_id: str, action: str, detail: dict):

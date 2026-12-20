@@ -1,4 +1,4 @@
-"""Exercise admission with actual operator auth, HTTP dispatch and SQLite holds."""
+"""Exercise admission with actual operator auth, HTTP dispatch and database holds."""
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor

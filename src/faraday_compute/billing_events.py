@@ -7,14 +7,14 @@ accounting status from a delivery is ever written to the workspace.
 import hashlib
 import os
 import re
-import sqlite3
 import time
-from contextlib import closing
 from pathlib import Path
 
 from fastapi import FastAPI, Request, Response
 from starlette.concurrency import run_in_threadpool
 
+from .db import CONTROL, DatabaseError
+from .store import Store
 from .workspaces import workspace_realm
 
 MAX_BYTES = 512 * 1024
@@ -74,10 +74,10 @@ def _target(stripe, raw, signature, secret):
     return customer, hashlib.sha256(event["id"].encode()).hexdigest()
 
 
-def _record(uri, realm, customer, digest):
+def _record(store, realm, customer, digest):
     # Resolve the customer and deduplicate in a single write. Unknown
     # customers receive the same response. Never create a billing account.
-    with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db, db:
+    with store.connection(timeout=2) as db:
         db.execute(
             """INSERT INTO billing_event_receipts(event_digest,reference)
                SELECT ?,reference FROM billing_accounts
@@ -105,13 +105,13 @@ def receiver(settings):
         ) from None
 
     realm = workspace_realm(settings)
-    uri = (settings.data_dir / "state.sqlite3").resolve().as_uri() + "?mode=rw"
     try:
         # Do not initialize a workspace or change memberships in a helper process.
-        with closing(sqlite3.connect(uri, uri=True)) as db:
+        store = Store(settings, schema=CONTROL)
+        with store.connection() as db:
             db.execute("SELECT 1 FROM billing_event_receipts LIMIT 1")
-    except sqlite3.Error:
-        raise ValueError("Start Studio first and use its data directory.") from None
+    except (DatabaseError, RuntimeError):
+        raise ValueError("Start Studio first and use its database.") from None
 
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
 
@@ -138,9 +138,9 @@ def receiver(settings):
             return Response(status_code=400)
         if target is not None:
             try:
-                await run_in_threadpool(_record, uri, realm, *target)
-            except sqlite3.Error:
-                # Allow the provider to retry a busy or unavailable directory.
+                await run_in_threadpool(_record, store, realm, *target)
+            except DatabaseError:
+                # Allow the provider to retry a busy or unavailable database.
                 return Response(status_code=503)
         return Response(status_code=204)
 

@@ -42,7 +42,7 @@ the next request authorization, keeping prior responses and budget accounting.
 Job approval and apply return a conflict and do not claim a new submission.
 An exact retry of an already-submitted plan returns its saved state.
 
-Authorization and withdrawal serialize through SQLite for artifact downloads,
+Authorization and withdrawal serialize through the database for artifact downloads,
 training-package exports, job approval/apply claims and each benchmark dispatch.
 The lock is released before external work. An operation authorized first may
 finish after withdrawal. Download audit means permission was granted, not that a

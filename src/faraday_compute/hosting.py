@@ -1,7 +1,7 @@
 """Single-host operator process and local health probe.
 
-The process lock is deliberately held for the server's full lifetime. This is
-not a distributed lease: use one local block volume and one replica.
+Records live in Postgres. The process lock guards the artifact volume for the
+server's full lifetime. It is not a distributed lease: one replica per volume.
 """
 
 from __future__ import annotations
@@ -96,14 +96,17 @@ def check(port: int = 8080):
 @hosting.command("backup")
 @handled
 def backup(output: Path):
-    """Back up a stopped operator. Stop all API and CLI writers first."""
+    """Back up a stopped operator's artifact files. Stop all API and CLI writers first."""
     from .host_backup import create_backup
 
     directory = Settings.from_env().data_dir
     with operator_lock(directory):
         check_storage(directory)
         create_backup(directory, output)
-    typer.echo("Backup verified. Keep it in encrypted storage outside the operator host.")
+    typer.echo(
+        "File backup verified. Keep it in encrypted storage outside the operator host, "
+        "with a database backup or restore point taken during the same stop."
+    )
 
 
 @hosting.command("restore")
@@ -115,4 +118,7 @@ def restore(source: Path):
     directory = Settings.from_env().data_dir
     with operator_lock(directory):
         restore_backup(source, directory)
-    typer.echo("Restore complete. Start the operator and verify the retained records.")
+    typer.echo(
+        "Files restored. Restore the database from the same stop, then start the operator "
+        "and verify the retained records."
+    )

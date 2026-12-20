@@ -32,7 +32,7 @@ def monthly_budget(
 ):
     """Inspect the local workspace cap, usage and history. Pass --set-from to change it."""
     settings = Settings.from_env()
-    store = Store(settings.data_dir)
+    store = Store(settings)
     ManagedStore(store, settings.tenant)
     if set_from is None:
         output(workspace_budget.read(store, history=True, include_projects=True))
@@ -73,7 +73,7 @@ def held_requests(
 ):
     """Inspect outstanding inference and evaluation request holds without changing the ledger."""
     filters = request_holds.Query(project=project, status=status, after=after, limit=limit)
-    store = Store(Settings.from_env().data_dir, read_only=True)
+    store = Store(Settings.from_env(), read_only=True)
     output(request_holds.read(store, filters).model_dump(mode="json"))
 
 

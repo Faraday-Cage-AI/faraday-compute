@@ -6,7 +6,7 @@ and scores saved responses. It never contacts a provider, launches compute or ch
 
 ## Reproduce the sample
 
-Use Python 3.11 or later. The commands below fetch the public test data into an ignored directory.
+Use Python 3.12 or later. The commands below fetch the public test data into an ignored directory.
 The [Schema-Guided Dialogue dataset](https://github.com/google-research-datasets/dstc8-schema-guided-dialogue)
 is distributed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 Keep the source attribution and applicable license with any exported data you share.

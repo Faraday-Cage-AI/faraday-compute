@@ -30,7 +30,7 @@ establish generalization. The example proves the data flow and scope checks only
 | `suite.yaml` | Independent-case schema and common reference context |
 | `targets.yaml` | Endpoint schema; demo URLs/model names are placeholders |
 | `owned-capability/` | Exported knowledge, training data and dependency-free runtime |
-| `state/` | SQLite ledger, reports and audit history |
+| `state/` | Report and artifact files (the ledger and audit history are in Postgres) |
 
 To inspect the saved demo using the CLI, use the `capability_id` returned above:
 
@@ -160,7 +160,7 @@ python3 /customer-data/owned-capability/runtime.py \
 `bundle.json` includes lessons, review metadata, source references and examples. `runtime.py` verifies
 the bundle digest, selects matching lessons and builds messages using only the Python standard
 library. It neither calls a model nor needs the Faraday package/server. The runtime needs Python 3.10+
-for its type syntax; the Faraday CLI/service requires Python 3.11+. External model APIs and licenses
+for its type syntax; the Faraday CLI/service requires Python 3.12+. External model APIs and licenses
 remain independent of the export.
 
 `sft.jsonl` and `dpo.jsonl` use the existing training runner's formats; the prompt includes workflow and
@@ -186,7 +186,7 @@ but is not a signature or an attestation of approval. [Training instructions](tr
 | `GET /v1/learning/reports/{id}` | Read a saved comparison |
 | `GET /v1/learning/events/{id}` | Read audit history |
 
-Run one installation per customer. SQLite and exports contain private source material. Reviewer
+Run one installation per customer. The database and exports contain private source material. Reviewer
 names are audit metadata, not independently authenticated identities; separate approval roles and
 SSO are not implemented. The current service is not multi-tenant SaaS, a durable job queue or an
 autonomous post-training system. No additional runtime dependencies are required for this layer.

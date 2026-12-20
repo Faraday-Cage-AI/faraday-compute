@@ -181,7 +181,7 @@ class TraceEnvironments:
             raise ValueError("Acknowledge the environment's separate retention before building")
         spec = TraceExport(name=request.name, trace_ids=request.trace_ids)
         # Commit an export receipt before publication. A crash between filesystem and
-        # SQLite commits can leave a complete artifact; its durable source receipt remains.
+        # database commits can leave a complete artifact; its durable source receipt remains.
         with self.traces.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             plan, content, metadata, files = self._prepare(db, spec)

@@ -9,6 +9,7 @@ from typing import Literal
 from fastapi import HTTPException
 from pydantic import Field, field_validator
 
+from .db import CONTROL, workspace_schema
 from .learning_models import Contract
 from .store import Conflict, Store, now
 
@@ -59,56 +60,20 @@ def workspace_realm(settings):
 
 class WorkspaceDirectory:
     def __init__(self, settings):
-        self.store = Store(settings.data_dir)
+        self.store = Store(settings, schema=CONTROL)
         self.settings = settings
         self.configured = tuple(dict.fromkeys(e.lower() for e in settings.access_emails))
         # Never carry invitations or privileges into another identity provider.
         self.realm = workspace_realm(settings)
         with self.store.connection() as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS workspaces (
-                    id TEXT PRIMARY KEY, name TEXT NOT NULL, normalized TEXT NOT NULL UNIQUE
-                );
-                CREATE TABLE IF NOT EXISTS billing_contacts (
-                    realm TEXT NOT NULL, space TEXT NOT NULL, member TEXT,
-                    revision INTEGER NOT NULL, PRIMARY KEY (realm,space)
-                );
-                CREATE TABLE IF NOT EXISTS budget_emails (
-                    realm TEXT NOT NULL, space TEXT NOT NULL, member TEXT NOT NULL,
-                    enabled INTEGER NOT NULL, revision INTEGER NOT NULL,
-                    period TEXT, notified TEXT NOT NULL DEFAULT '{}',
-                    attempt TEXT, attempted_at TEXT, status TEXT,
-                    retry_at INTEGER NOT NULL DEFAULT 0,
-                    PRIMARY KEY (realm, space, member)
-                );
-                CREATE TABLE IF NOT EXISTS billing_accounts (
-                    space TEXT PRIMARY KEY, realm TEXT NOT NULL, reference TEXT UNIQUE NOT NULL,
-                    started INTEGER NOT NULL, customer TEXT UNIQUE
-                );
-                CREATE TABLE IF NOT EXISTS billing_event_receipts (
-                    event_digest TEXT PRIMARY KEY, reference TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS billing_receipts_by_reference
-                    ON billing_event_receipts(reference);
-                CREATE TABLE IF NOT EXISTS workspace_members (
-                    realm TEXT NOT NULL, space TEXT NOT NULL, email TEXT NOT NULL,
-                    id TEXT NOT NULL UNIQUE, role TEXT NOT NULL, status TEXT NOT NULL,
-                    expires INTEGER, configured INTEGER NOT NULL,
-                    PRIMARY KEY (realm, space, email)
-                );
-                CREATE TABLE IF NOT EXISTS workspace_events (
-                    seq INTEGER PRIMARY KEY, at TEXT, space TEXT, actor TEXT,
-                    action TEXT, subject TEXT, role TEXT
-                );
-            """)
             db.execute(
-                "INSERT OR IGNORE INTO workspaces VALUES (?,?,?)",
+                "INSERT INTO workspaces VALUES (?,?,?) ON CONFLICT DO NOTHING",
                 (HOME, settings.tenant, settings.tenant.casefold()),
             )
             for email in self.configured:
                 db.execute(
-                    "INSERT OR IGNORE INTO workspace_members "
-                    "VALUES (?,?,?,?, 'admin','active',NULL,1)",
+                    "INSERT INTO workspace_members "
+                    "VALUES (?,?,?,?, 'admin','active',NULL,1) ON CONFLICT DO NOTHING",
                     (self.realm, HOME, email, secrets.token_hex(16)),
                 )
 
@@ -225,6 +190,7 @@ class WorkspaceDirectory:
                 raise Conflict("This installation has reached its workspace limit")
             space = "ws-" + secrets.token_hex(8)
             db.execute("INSERT INTO workspaces VALUES (?,?,?)", (space, name, name.casefold()))
+            db.execute("SELECT control.provision_workspace(?)", (workspace_schema(space),))
             if actor is not None:
                 db.execute(
                     "INSERT INTO workspace_members VALUES (?,?,?,?,'admin','active',NULL,0)",
@@ -278,7 +244,11 @@ class WorkspaceDirectory:
                 raise Conflict("This person is already a member or has a pending invite")
             invitation = secrets.token_hex(16)
             db.execute(
-                "INSERT OR REPLACE INTO workspace_members VALUES (?,?,?,?,?,'pending',?,?)",
+                "DELETE FROM workspace_members WHERE realm=? AND space=? AND email=?",
+                (self.realm, space, email),
+            )
+            db.execute(
+                "INSERT INTO workspace_members VALUES (?,?,?,?,?,'pending',?,?)",
                 (
                     self.realm,
                     space,
@@ -334,7 +304,8 @@ class WorkspaceDirectory:
                     raise Conflict("Select an active workspace admin.")
                 revision += 1
                 db.execute(
-                    "INSERT OR REPLACE INTO billing_contacts VALUES(?,?,?,?)",
+                    "INSERT INTO billing_contacts VALUES(?,?,?,?) ON CONFLICT(realm,space) "
+                    "DO UPDATE SET member=excluded.member, revision=excluded.revision",
                     (*key, member, revision),
                 )
                 self._audit(db, space, actor, "billing_contact", admins.get(member))

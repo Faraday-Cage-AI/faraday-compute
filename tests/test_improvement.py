@@ -233,7 +233,7 @@ def test_timeout_and_interruption_prune_checkpoints(workspace, monkeypatch):
     assert service.status(plan.run_id).stop == "worker_error"
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "never-forward")
     monkeypatch.setenv("FARADAY_API_TOKEN", "never-forward")
-    assert "never-forward" not in environment().values()
+    assert "never-forward" not in environment(service.settings).values()
 
 
 def test_same_approval_cannot_launch_twice(workspace, monkeypatch):

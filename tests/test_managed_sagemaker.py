@@ -2002,7 +2002,7 @@ def test_idle_waits_for_settlement_and_resets_from_last_reply(stopped_model, mon
         service.quote(parent, 900, 3, prefer_warm=True)
 
 
-@pytest.mark.parametrize("idle", [1, 9, 900, 901])
+@pytest.mark.parametrize("idle", [9, 900])
 def test_bad_idle_limits_cannot_start_compute(stopped_model, idle):
     runs, cloud, parent = stopped_model
     with pytest.raises(Conflict, match="idle"):

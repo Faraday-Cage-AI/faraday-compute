@@ -1,9 +1,6 @@
-"""Explicit recovery of unresolved requests on one local operator filesystem."""
+"""Explicit recovery of unresolved requests whose runner may still be live."""
 
-import fcntl
 import json
-import os
-import stat
 import uuid
 from contextlib import contextmanager
 from typing import Annotated
@@ -11,6 +8,7 @@ from typing import Annotated
 from pydantic import Field, StrictBool, field_validator
 
 from . import inference_daily
+from .db import DatabaseError, LockBusy
 from .learning_models import Contract, Digest
 from .portable_runtime import content_digest
 from .store import Conflict, now
@@ -37,6 +35,10 @@ class UnknownOutcomeReview(Contract):
         return value
 
 
+# Requests saved before the move to Postgres were guarded by a per-request file lock.
+TRACKED = ("file-lock-v1", "advisory-lock-v1")
+
+
 class RunnerActive(Conflict):
     def __init__(self):
         super().__init__("This request still has an active local runner. Wait and refresh.")
@@ -50,41 +52,21 @@ class InferenceRecovery:
     @contextmanager
     def guard(self, request_id, *, create=True):
         identifier = str(uuid.UUID(request_id))
-        path = self.store.path.parent / f".inference-{identifier}.lock"
-        flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
-        fd = os.open(path, flags | (os.O_CREAT if create else 0), 0o600)
         try:
-            info = os.fstat(fd)
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_nlink != 1
-                or info.st_uid != os.geteuid()
-                or stat.S_IMODE(info.st_mode) != 0o600
-            ):
-                raise Conflict("Request runner tracking needs a private regular lock file")
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise RunnerActive() from None
-            yield
-        finally:
-            # Closing, rather than explicitly unlocking, preserves another process's
-            # inherited lock after a fork. Never unlink a lock that a runner may use.
-            os.close(fd)
+            with self.store.lock(f"inference:{identifier}"):
+                yield
+        except LockBusy:
+            raise RunnerActive() from None
 
     def runner_state(self, request):
         if request["status"] != "pending":
             return "not_pending"
         try:
             with self.guard(request["id"], create=False):
-                return (
-                    "inactive" if request.get("runner_tracking") == "file-lock-v1" else "untracked"
-                )
+                return "inactive" if request.get("runner_tracking") in TRACKED else "untracked"
         except RunnerActive:
             return "active"
-        except FileNotFoundError:
-            return "untracked"
-        except (OSError, Conflict):
+        except (DatabaseError, Conflict):
             return "unavailable"
 
     def preview(self, request_id):
@@ -126,12 +108,12 @@ class InferenceRecovery:
                     or content_digest(current) != review.expected_digest
                 ):
                     raise Conflict("Request evidence changed. Refresh and review it again.")
-                tracked = current.get("runner_tracking") == "file-lock-v1"
+                tracking = current.get("runner_tracking")
                 recorded = {
                     **review.model_dump(),
                     "actor": actor,
                     "at": now(),
-                    "runner_tracking": "file-lock-v1" if tracked else "legacy_untracked",
+                    "runner_tracking": tracking if tracking in TRACKED else "legacy_untracked",
                     "provider_outcome_verified": False,
                 }
                 body = {

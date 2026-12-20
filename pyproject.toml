@@ -7,11 +7,13 @@ name = "faraday-compute"
 version = "0.1.0"
 description = "Customer-owned learning, portable expertise, model evaluations and private deployment."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 license = "Apache-2.0"
 dependencies = [
   "botocore>=1.44.20,<2",
   "fastapi>=0.115,<1",
+  "psycopg-pool>=3.2,<4",
+  "psycopg[binary]>=3.2,<4",
   "pydantic>=2.10,<3",
   "pyjwt[crypto]>=2.15.1,<3",
   "pyyaml>=6,<7",
@@ -39,7 +41,7 @@ aws = [
     "isal==1.9.1",
 ]
 harbor = [
-    "harbor==0.28.0; python_version >= '3.12'",
+    "harbor==0.28.0",
 ]
 training = [
     "peft>=0.22,<0.23",
@@ -56,6 +58,7 @@ dev = [
     "mcp>=2.3,<3",
     "httpx>=0.28,<1",
     "pytest>=8,<10",
+    "pytest-xdist>=3.6,<4",
     "ruff>=0.11,<1",
     "kubernetes-validate>=1.31,<2",
     "opentelemetry-sdk==1.46.1",
@@ -64,10 +67,13 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "benchmark: competitive benchmark study code that no product entry point imports",
+]
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

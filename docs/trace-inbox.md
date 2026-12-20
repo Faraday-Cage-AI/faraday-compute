@@ -199,7 +199,7 @@ From the result, check recorded paths, compare models, or draft native workflow
 SFT/RL training. Building neither calls a model nor provisions compute.
 
 The export receipt is committed before file publication. Publication is serialized
-against trace withdrawal, and the completion audit follows it. Files and SQLite
+against trace withdrawal, and the completion audit follows it. Files and the database
 are separate stores: a failure can leave a receipt or a complete package without
 the final audit event. Check the previewed environment ID after an interrupted
 response. Retrying the same eligible selection reuses the package and records the
@@ -211,7 +211,7 @@ exports, job approval/submission and each new benchmark request. Saved files,
 drafts and plans remain readable for audit. Independent imports retain their
 explicit operator-declared policies and have no live inbox consent link.
 
-Checks and operation authorization commit in the same short SQLite transaction
+Checks and operation authorization commit in the same short database transaction
 for downloads, training packages, job approval/claim and benchmark request
 journaling. Network calls happen afterward. Withdrawal cannot cancel a call or
 job that was already authorized, remove downloaded/staged copies, erase files or
@@ -259,7 +259,7 @@ Origin/CSRF protection as other writes.
 
 Cleanup is part of the API application's lifespan, not a separate cron service.
 It cannot run while the operator is stopped and resumes when it starts. A custom
-ASGI server must enable lifespan events. SQLite lock waits are limited to one
+ASGI server must enable lifespan events. Database lock waits are limited to one
 second for cleanup, and failure details in responses/logs omit exception text.
 Backlog and storage availability affect completion time; this is not a hard
 deletion deadline. Existing access-time expiry checks remain in place, so overdue
@@ -280,8 +280,8 @@ exports at 1,000; reaching either limit requires operator maintenance. Automatic
 archiving/rotation is not implemented.
 
 These are **logical inbox controls**, not complete erasure. Previously downloaded
-copies, imported datasets, already-trained artifacts, browser memory, SQLite/WAL
-remnants and offline backups need separate removal or review. Restoring an older
+copies, imported datasets, already-trained artifacts, browser memory, database
+history retained for point-in-time recovery and offline backups need separate removal or review. Restoring an older
 backup can restore old consent state; apply current revocations before reopening
 it. There is no cross-artifact revocation journal or downstream model unlearning.
 These gaps keep FC-12 and governance ticket 03A open before customer rollout.

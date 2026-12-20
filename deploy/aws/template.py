@@ -28,6 +28,11 @@ def template():
             "SourceCommit": {"Type": "String", "AllowedPattern": "[a-f0-9]{40}"},
             "SourceSha256": {"Type": "String", "AllowedPattern": "[a-f0-9]{64}"},
             "Tenant": {"Type": "String", "AllowedPattern": "[a-z][a-z0-9-]{0,47}"},
+            # An existing secret holding the runtime role's Postgres connection string.
+            "DatabaseUrlSecret": {
+                "Type": "String",
+                "AllowedPattern": "arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+",
+            },
         },
         "Resources": {
             "Artifacts": {
@@ -116,7 +121,10 @@ def template():
                                     {
                                         "Effect": "Allow",
                                         "Action": "secretsmanager:GetSecretValue",
-                                        "Resource": ref("OperatorToken"),
+                                        "Resource": [
+                                            ref("OperatorToken"),
+                                            ref("DatabaseUrlSecret"),
+                                        ],
                                     },
                                     {
                                         "Effect": "Allow",
@@ -149,7 +157,19 @@ def template():
                     "VpcId": ref("VpcId"),
                     "SecurityGroupIngress": [],
                     "SecurityGroupEgress": [
-                        {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "CidrIp": "0.0.0.0/0"}
+                        {
+                            "IpProtocol": "tcp",
+                            "FromPort": 443,
+                            "ToPort": 443,
+                            "CidrIp": "0.0.0.0/0",
+                        },
+                        # Postgres over TLS; Neon endpoints have no fixed addresses.
+                        {
+                            "IpProtocol": "tcp",
+                            "FromPort": 5432,
+                            "ToPort": 5432,
+                            "CidrIp": "0.0.0.0/0",
+                        },
                     ],
                 },
             },

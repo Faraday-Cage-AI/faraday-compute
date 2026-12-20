@@ -13,7 +13,7 @@ provider credentials. Synthetic integration checks do not qualify a production G
 ## Company learning
 
 `learning.py` stores immutable correction proposals, single-use reviews, versioned capabilities,
-comparison reports and audit events in the local SQLite database. Each learning directory is bound
+comparison reports and audit events in the workspace's Postgres schema. Each learning directory is bound
 to one tenant. Scopes use explicit conjunctions of string matches; missing attributes never match.
 The standalone `portable_runtime.py` compiles only applicable approved lessons into model context.
 
@@ -59,7 +59,7 @@ stateDiagram-v2
 ```
 
 The digest covers the spec, rendered manifests, and explicit kubeconfig context name. Each plan
-creates a unique namespace. Compare-and-set SQLite transitions prevent simultaneous apply requests
+creates a unique namespace. Compare-and-set database transitions prevent simultaneous apply requests
 from submitting the same Job twice. A submitted Job is never replayed by an apply retry, even after
 Kubernetes TTL cleanup. A new execution requires a new plan.
 
@@ -91,5 +91,6 @@ it does not approve a release, switch production traffic, or implement canary ro
   the bundled runner. Operators still control container images and are trusted administrators.
 - Kubernetes NetworkPolicy enforcement depends on the CNI. The configuration flag records an
   operator attestation; it is not proof of effective isolation.
-- SQLite is a single-host starting point. It is not a distributed queue, immutable audit store,
-  or high-availability database. Back it up and run one API instance per state directory.
+- Postgres holds records, but artifacts stay on the data volume. It is not a distributed queue or
+  immutable audit store. Back up both together (see [the operator database](database.md)) and run
+  one API instance per data directory.

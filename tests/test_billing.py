@@ -11,6 +11,7 @@ from test_access import access as access
 from test_workspaces import login
 
 from faraday_compute.api import create_app
+from faraday_compute.db import CONTROL
 from faraday_compute.store import Store
 
 BILLING = "/v1/billing"
@@ -260,7 +261,7 @@ def test_lost_response_recovers_after_restart_without_charging(access, processor
         failure = api.post(PORTAL, headers=headers, json=SETUP)
         assert failure.status_code == 502 and "PRIVATE" not in failure.text
     if expired:
-        with Store(access[0].data_dir).connection() as db:
+        with Store(access[0], schema=CONTROL).connection() as db:
             db.execute("UPDATE billing_accounts SET started=0")
     processor.lose_response = False
     with TestClient(create_app(access[0])) as api:

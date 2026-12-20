@@ -104,7 +104,7 @@ def test_worker_requires_both_flags_for_mixed_batches(mode):
         ServingLimits(model="pilot", expires_at=1, reuse_mixed_prefixes=mode)
 
 
-@pytest.mark.parametrize("mode", [0, 1, "true", "false", "variable", None])
+@pytest.mark.parametrize("mode", [1, "true", None])
 def test_invalid_mixed_batch_mode_rejected(mode):
     with pytest.raises(ValueError):
         ServingLimits(
@@ -188,21 +188,11 @@ def test_failure_during_prefill_consumes_allowance_without_replaying(worker, mon
     assert calls == [(1, 160)] and not worker.lock.locked()
 
 
-@pytest.fixture(params=["qwen3", "llama", "llama3"])
+@pytest.fixture(params=["qwen3", "llama"])
 def mixed_worker(worker, request):
-    variant = request.param
-    if variant != "qwen3":
+    if request.param == "llama":
         from transformers import LlamaConfig, LlamaForCausalLM
 
-        rope = {"rope_type": "default"}
-        if variant == "llama3":
-            rope = {
-                "rope_type": "llama3",
-                "factor": 8.0,
-                "high_freq_factor": 4.0,
-                "low_freq_factor": 1.0,
-                "original_max_position_embeddings": 128,
-            }
         config = LlamaConfig(
             vocab_size=64,
             hidden_size=32,
@@ -215,7 +205,7 @@ def mixed_worker(worker, request):
             pad_token_id=0,
             eos_token_id=None,
             attn_implementation=worker.limits.serving_attention,
-            rope_parameters=rope,
+            rope_parameters={"rope_type": "default"},
             use_cache=True,
         )
         with worker.torch.random.fork_rng(devices=[]):

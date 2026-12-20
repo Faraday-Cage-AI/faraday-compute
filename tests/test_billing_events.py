@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 from faraday_compute.api import create_app
 from faraday_compute.billing_events import MAX_BYTES, receiver
 from faraday_compute.cli import app
+from faraday_compute.db import CONTROL
 from faraday_compute.store import Store
 
 SECRET = "whsec_" + "z" * 30
@@ -95,7 +96,7 @@ def test_late_duplicate_and_concurrent_events_only_prompt_current_state(sandbox,
     assert result.json()["event_revision"] == 2
     assert result.json()["invoices"][0]["amount_remaining"] == 0
     assert "PRIVATE" not in result.text and "evt_" not in result.text
-    with Store(access[0].data_dir).connection() as db:
+    with Store(access[0], schema=CONTROL).connection() as db:
         rows = db.execute("SELECT * FROM billing_event_receipts").fetchall()
         assert len(rows) == 2
         assert set(rows[0].keys()) == {"event_digest", "reference"}
@@ -200,7 +201,7 @@ def test_listener_requires_initialized_directory_and_separate_secret(access, mon
         receiver(settings)
     path.write_text(SECRET)
     with pytest.raises(ValueError, match="Start Studio"):
-        receiver(replace(settings, data_dir=tmp_path / "missing"))
+        receiver(replace(settings, database_url=""))
     with pytest.raises(ValueError, match="company sign-in"):
         receiver(replace(settings, access_team=""))
     with TestClient(create_app(settings)):

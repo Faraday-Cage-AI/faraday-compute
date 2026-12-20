@@ -15,17 +15,6 @@ MAX_OUTCOME_BYTES = 16_384
 class TraceOutcomes:
     def __init__(self, traces):
         self.traces = traces
-        with traces.store.connection() as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS trace_outcomes (
-                    id TEXT PRIMARY KEY, trace_record_id TEXT NOT NULL,
-                    trace_digest TEXT NOT NULL, digest TEXT NOT NULL,
-                    created_at TEXT NOT NULL, actor TEXT NOT NULL,
-                    body TEXT, redactions INTEGER NOT NULL,
-                    supersedes TEXT UNIQUE
-                );
-                CREATE INDEX IF NOT EXISTS trace_outcome_parent ON trace_outcomes(trace_record_id);
-            """)
 
     @staticmethod
     def _record(row):

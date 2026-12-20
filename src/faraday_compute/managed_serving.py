@@ -276,7 +276,7 @@ class SavedServing:
                         THEN json_extract(body, '$.workflow.stages.evaluation') END=?
                AND json_valid(body)
                AND json_type(body,'$.serving_from') IS NULL
-               AND json_extract(body,'$.result.evaluation.gate_passed')=1
+               AND json_type(body,'$.result.evaluation.gate_passed')='true'
                ORDER BY (phase='serving' OR id IN (
                     SELECT CASE WHEN json_valid(body)
                               THEN json_extract(body,'$.serving_from.run_id') END

@@ -1,10 +1,10 @@
 """Display affordable requests from one read transaction. Never authorizes dispatch."""
 
-import sqlite3
 from decimal import Decimal
 from functools import cached_property
 
 from . import workspace_budget
+from .db import DatabaseError
 from .inference_budget import dollars, micro
 
 
@@ -18,7 +18,7 @@ class FundingPreview:
     def _limits(self):
         try:
             return workspace_budget.current_limits(self.db)
-        except (sqlite3.Error, ValueError, KeyError, TypeError, ArithmeticError):
+        except (DatabaseError, ValueError, KeyError, TypeError, ArithmeticError):
             # Keep the rest of Studio usable for recovery. Never fall back to a
             # larger allowance when monthly accounting is incomplete.
             return None

@@ -34,6 +34,7 @@ class Install(StrictModel):
     operator_image: str
     serving_digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
     https_cidrs: list[IPv4Network] = Field(min_length=1, max_length=4096)
+    database_cidrs: list[IPv4Network] = Field(min_length=1, max_length=64)
 
 
 def fingerprint(value):
@@ -60,7 +61,7 @@ def validate(plan, profile, rates):
             r"[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}", image[len(registry) :]
         ):
             raise ValueError("Use digests in the workload account and regional ECR registry")
-    for network in plan.https_cidrs:
+    for network in plan.https_cidrs + plan.database_cidrs:
         if (
             network.prefixlen < 8
             or network.is_multicast
@@ -69,7 +70,7 @@ def validate(plan, profile, rates):
                 for block in ("0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16")
             )
         ):
-            raise ValueError("Use specific approved HTTPS ranges without link-local addresses")
+            raise ValueError("Use specific approved network ranges without link-local addresses")
 
 
 def pod_spec(plan, profile, config):
@@ -82,7 +83,14 @@ def pod_spec(plan, profile, config):
         "AWS_EC2_METADATA_DISABLED": "true",
         "AWS_DEFAULT_REGION": profile.compute.aws.region,
     }
-    keys = ("API_TOKEN", "ACCESS_TEAM", "ACCESS_AUDIENCE", "ACCESS_EMAILS", "STUDIO_ORIGIN")
+    keys = (
+        "API_TOKEN",
+        "DATABASE_URL",
+        "ACCESS_TEAM",
+        "ACCESS_AUDIENCE",
+        "ACCESS_EMAILS",
+        "STUDIO_ORIGIN",
+    )
     probe = ["python", "-m", "faraday_compute.health_probe"]
     container = {
         "name": NAME,
@@ -176,6 +184,10 @@ def manifests(plan, profile, rates):
             {
                 "to": [{"ipBlock": {"cidr": str(c)}} for c in plan.https_cidrs],
                 "ports": [{"protocol": "TCP", "port": 443}],
+            },
+            {
+                "to": [{"ipBlock": {"cidr": str(c)}} for c in plan.database_cidrs],
+                "ports": [{"protocol": "TCP", "port": 5432}],
             },
         ],
     }

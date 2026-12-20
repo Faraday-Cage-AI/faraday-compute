@@ -45,7 +45,11 @@ def _linked_files(eligibility, snapshot, errors):
 
 
 def upload_impact(eligibility, journal, identifier):
-    if eligibility.tenant != journal.tenant or journal.store.path != eligibility.store.path:
+    if (
+        eligibility.tenant != journal.tenant
+        or eligibility.store.database is not journal.store.database
+        or eligibility.store.schema != journal.store.schema
+    ):
         raise Conflict("Managed runs belong to another workspace")
     source = eligibility.reviewed_source(identifier)
     snapshot = source["spec"]["snapshot_ids"][0]

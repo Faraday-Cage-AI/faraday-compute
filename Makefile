@@ -1,4 +1,4 @@
-.PHONY: setup check test demo serve studio studio-dev
+.PHONY: setup check test demo serve studio studio-dev db
 
 setup:
 	uv sync --locked --dev
@@ -14,15 +14,18 @@ check:
 	npm run lint --prefix packages/studio
 	npm run test:unit --prefix packages/studio
 	npm run build --prefix packages/studio
-	uv run pytest -q
+	uv run pytest -q -n auto
 
 test: studio
-	uv run pytest -q
+	uv run pytest -q -n auto
 
-demo:
+db:
+	uv run faraday db migrate
+
+demo: db
 	uv run faraday learn demo .faraday/learning-demo
 
-serve: studio
+serve: studio db
 	uv run faraday serve
 
 studio:

@@ -22,6 +22,7 @@ class Release(StrictModel):
     prefix: str = Field(pattern=r"^([a-zA-Z0-9_-]+/)+$")
     release: str = Field(pattern=r"^[0-9a-f]{40}$")
     tenant: Slug
+    database_schema: str = Field(default="home", pattern=r"^(home|ws_[0-9a-f]{16})$")
     profiles: list[Profile] = Field(min_length=1, max_length=16)
 
 
@@ -74,6 +75,7 @@ def package(config, source, dependencies, assets):
             ".txt",
             ".j2",
             ".toml",
+            ".sql",
         }:
             yield "faraday_compute/" + name, file.read_bytes()
     yield "runtime.py", Path(__file__).with_name("runtime.py").read_bytes()
@@ -136,6 +138,8 @@ def manifest(config, code, assets):
                     WORKSPACE=key,
                     RELEASE=config.release,
                     TENANT=config.tenant,
+                    FARADAY_DATABASE_URL={"Ref": "DatabaseUrl"},
+                    FARADAY_DATABASE_SCHEMA=config.database_schema,
                     AWS_EC2_METADATA_DISABLED="true",
                 )
             },
@@ -149,6 +153,8 @@ def manifest(config, code, assets):
         ),
     }
     template = dict(
+        # The runtime role's connection string is supplied at stack creation, never built in.
+        Parameters=dict(DatabaseUrl=dict(Type="String", NoEcho=True, MinLength=1)),
         Resources=dict(Execution=role, Server=server, Version=version),
         Outputs=dict(VersionArn={"Value": {"Ref": "Version"}}),
     )

@@ -150,8 +150,7 @@ def check_managed_aws(settings, profile, setup, *, driver=None, verify_models=Fa
         record(
             "artifact_mount",
             "blocked",
-            "Run inside the operator with the shared artifact mount writable and SQLite "
-            "on separate block storage.",
+            "Run inside the operator with the shared artifact mount writable.",
         )
 
     denied = []

@@ -268,7 +268,7 @@ def regrade(service, run_id, grader, *, save=None):
             if not sources or save.approval_digest != digest or save.grader != grader:
                 raise Conflict("Answers or permissions changed. Review a fresh preview.")
             db.execute(
-                "INSERT OR IGNORE INTO environment_regrades VALUES (?,?,?,?,?)",
+                "INSERT INTO environment_regrades VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING",
                 (run_id, digest, now(), json.dumps(result), json.dumps(sources)),
             )
         available = {tuple(source) for source in sources}

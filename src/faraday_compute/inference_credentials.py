@@ -69,30 +69,6 @@ class InferenceCredentialError(ValueError):
 class InferenceCredentials:
     def __init__(self, inference, tenant):
         self.inference, self.store, self.tenant = inference, inference.store, tenant
-        with self.store.connection() as db:
-            db.executescript("""
-                BEGIN IMMEDIATE;
-                CREATE TABLE IF NOT EXISTS inference_credentials (
-                    id TEXT PRIMARY KEY, name TEXT NOT NULL, body TEXT NOT NULL,
-                    digest TEXT NOT NULL, token_hash TEXT NOT NULL,
-                    created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
-                    created_by TEXT NOT NULL, revoked_at TEXT, revoked_by TEXT,
-                    last_used_at TEXT, window TEXT NOT NULL DEFAULT '',
-                    window_used INTEGER NOT NULL DEFAULT 0
-                );
-                CREATE TABLE IF NOT EXISTS inference_credential_requests (
-                    request_id TEXT PRIMARY KEY, credential_id TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS inference_credential_usage
-                    ON inference_credential_requests(credential_id);
-                CREATE INDEX IF NOT EXISTS inference_identity
-                    ON inference_credentials(token_hash);
-                CREATE TABLE IF NOT EXISTS inference_credential_events (
-                    seq INTEGER PRIMARY KEY AUTOINCREMENT, credential_id TEXT NOT NULL,
-                    at TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL
-                );
-                COMMIT;
-            """)
 
     @staticmethod
     def _row(db, identifier):
@@ -478,7 +454,7 @@ class InferenceCredentials:
             [(rid, str(identifier)) for rid, _ in entries],
         )
         db.execute(
-            "UPDATE inference_credentials SET last_used_at=?,window=?,window_used=? WHERE id=?",
+            'UPDATE inference_credentials SET last_used_at=?,"window"=?,window_used=? WHERE id=?',
             (at, window, count + size, str(identifier)),
         )
 

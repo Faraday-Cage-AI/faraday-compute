@@ -142,7 +142,7 @@ separately approved evaluation copy. The original file is unchanged.
 
 ## Connect to an existing operator by URL
 
-Use Python 3.11+ and a trusted computer. From a checkout, install the optional
+Use Python 3.12+ and a trusted computer. From a checkout, install the optional
 dependencies and start the process through your MCP client.
 
 ```sh

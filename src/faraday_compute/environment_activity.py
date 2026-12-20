@@ -1,7 +1,6 @@
 """Read-only links from an exact environment version to its saved work."""
 
-import sqlite3
-
+from .db import DatabaseError
 from .service import digest_for
 from .store import now
 
@@ -21,7 +20,7 @@ class EnvironmentActivity:
         with self.store.connection() as db:
             rows = db.execute(
                 f"SELECT id FROM {table} WHERE CASE WHEN json_valid(body) "
-                f"THEN ({predicate}) ELSE 0 END ORDER BY rowid DESC LIMIT ?",
+                f"THEN ({predicate}) ELSE false END ORDER BY rowid DESC LIMIT ?",
                 (*parameters, LIMIT + 1),
             ).fetchall()
             damaged = db.execute(
@@ -33,13 +32,13 @@ class EnvironmentActivity:
         result = {"items": [], "errors": [], "truncated": False, "unreadable_records": False}
         try:
             rows, damaged = self._selection(table, predicate, parameters)
-        except sqlite3.Error:
+        except DatabaseError:
             return {**result, "unavailable": True}
         result.update(truncated=len(rows) > LIMIT, unreadable_records=damaged)
         for row in rows[:LIMIT]:
             try:
                 result["items"].append(load(row["id"]))
-            except (ValueError, KeyError, TypeError, OSError, sqlite3.Error):
+            except (ValueError, KeyError, TypeError, OSError, DatabaseError):
                 result["errors"].append({"id": row["id"], "error": "Record unavailable or changed"})
         return result
 

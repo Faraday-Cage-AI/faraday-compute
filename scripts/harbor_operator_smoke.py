@@ -1,8 +1,9 @@
 """Qualify packaged Harbor jobs under the operator's production resource limits.
 
-Run inside the built image with --network none, a read-only root and a 64 MiB
-temporary filesystem. Only synthetic data and loopback HTTP are used. This is
-runtime/integration evidence, never a trained-model or paid-provider benchmark.
+Run inside the built image on an internal network that reaches only its database,
+with a read-only root and a 64 MiB temporary filesystem. Only synthetic data and
+loopback HTTP are used. This is runtime/integration evidence, never a trained-model
+or paid-provider benchmark.
 """
 
 import asyncio

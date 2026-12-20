@@ -52,21 +52,6 @@ class SetupReceipt(Contract):
 class InferenceSetups:
     def __init__(self, service, settings):
         self.service, self.store, self.tenant = service, service.store, settings.tenant
-        with self.store.connection() as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS inference_setups (
-                    id TEXT PRIMARY KEY, tenant TEXT NOT NULL,
-                    create_digest TEXT NOT NULL, body TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS inference_setup_receipts (
-                    setup_id TEXT PRIMARY KEY, body TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS inference_setup_events (
-                    seq INTEGER PRIMARY KEY AUTOINCREMENT, setup_id TEXT NOT NULL,
-                    at TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL,
-                    detail TEXT NOT NULL
-                );
-            """)
 
     def _config(self, endpoint):
         self.service.traces.validate(endpoint)

@@ -63,7 +63,9 @@ def _export_history(db, identifier, result, limit):
 
 def trace_impact(eligibility, identifier, limit=200, *, journal=None):
     if journal is not None and (
-        eligibility.tenant != journal.tenant or eligibility.store.path != journal.store.path
+        eligibility.tenant != journal.tenant
+        or eligibility.store.database is not journal.store.database
+        or eligibility.store.schema != journal.store.schema
     ):
         raise Conflict("Managed runs belong to another workspace")
     identifier = str(identifier)
@@ -151,7 +153,11 @@ def trace_impact(eligibility, identifier, limit=200, *, journal=None):
             )
 
         tables = {
-            r["name"] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            r["name"]
+            for r in db.execute(
+                "SELECT table_name AS name FROM information_schema.tables "
+                "WHERE table_schema=current_schema()"
+            )
         }
         if "training_drafts" in tables:
             drafts = db.execute(

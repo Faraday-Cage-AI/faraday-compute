@@ -10,6 +10,7 @@ from test_reviewed_uploads import URL, upload
 from test_source_api import client_for
 from test_workflow_costs import reconcile
 
+from faraday_compute import dataset_history
 from faraday_compute.environment_models import EnvironmentBenchmark
 from faraday_compute.environment_service import EnvironmentService
 
@@ -53,7 +54,7 @@ def url(identifier):
     return f"/v1/environments/datasets/{identifier}/benchmarks"
 
 
-def test_dataset_result_history(comparison, wire, settings, monkeypatch):
+def test_dataset_result_history(comparison, wire, settings, monkeypatch, another_database):
     service, env, dataset, other = comparison
     spec = EnvironmentBenchmark(models=["small", "large"], protocol="direct_answer", max_cases=2)
     first = service.run(env, spec)
@@ -94,7 +95,12 @@ def test_dataset_result_history(comparison, wire, settings, monkeypatch):
             assert row["recorded_usd"] == "0.020000" and row["usd_per_correct"] == "0.010000"
         assert not any(s in str(page) for s in ("Review order", "expected", "canary", "base_url"))
     with client_for(
-        replace(settings, tenant="different", data_dir=settings.data_dir / "workspace-two")
+        replace(
+            settings,
+            tenant="different",
+            data_dir=settings.data_dir / "workspace-two",
+            database_url=another_database(),
+        )
     ) as client:
         assert client.get(url(dataset)).status_code == 404
     assert len(wire["requests"]) == 8
@@ -119,8 +125,13 @@ def test_history_upgrades_existing_reports_and_skips_unrelated_manifests(
     spec = EnvironmentBenchmark(models=["small"], protocol="direct_answer", max_cases=1)
     first = service.run(env, spec)
     with service.store.connection() as db:
-        db.execute("DROP TABLE environment_dataset_runs")
-        db.execute("UPDATE environment_benchmarks SET body=json_remove(body, '$.plan.dataset_id')")
+        db.execute("BEGIN")
+        db.execute("DELETE FROM environment_dataset_runs")
+        db.execute(
+            "UPDATE environment_benchmarks SET body=(body::jsonb #- '{plan,dataset_id}')::text"
+        )
+        # The SQLite import runs this for journals that predate the index.
+        dataset_history.backfill(db, service.artifacts)
     upgraded = EnvironmentService(settings, service.inference)
     second = upgraded.run(env, spec)
     reads = []

@@ -290,8 +290,8 @@ class ManagedCompute(StrictModel):
     backend: Literal["kubernetes", "local-qualification", "aws-sagemaker"]
     aws: SageMakerCompute | None = None
     shared_root: Path
-    # The SQLite journal stays on the operator's local block volume. This separate
-    # artifact mount may use a shared filesystem, including a qualified AWS EFS PVC.
+    # Records live in Postgres. This separate artifact mount may use a shared
+    # filesystem, including a qualified AWS EFS PVC.
     context: str | None = Field(default=None, min_length=1, max_length=200)
     namespace: KubeName | None = None
     volume_claim: KubeName | None = None

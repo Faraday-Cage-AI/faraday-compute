@@ -51,56 +51,9 @@ class CapacityBlocked(Conflict):
 class ManagedStore:
     def __init__(self, store, tenant):
         self.store, self.tenant = store, tenant
-        if store.read_only:
-            return
-        with store.connection() as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS managed_profiles (
-                    name TEXT PRIMARY KEY, tenant TEXT NOT NULL,
-                    digest TEXT NOT NULL, body TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS managed_runs (
-                    id TEXT PRIMARY KEY, tenant TEXT NOT NULL, profile TEXT NOT NULL,
-                    create_digest TEXT NOT NULL, phase TEXT NOT NULL,
-                    revision INTEGER NOT NULL, body TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS managed_run_evaluations ON managed_runs(
-                    tenant, CASE WHEN json_valid(body)
-                        THEN json_extract(body, '$.workflow.stages.evaluation') END
-                ) WHERE phase IN ('serving','stopped');
-                CREATE TABLE IF NOT EXISTS managed_operations (
-                    run_id TEXT NOT NULL, name TEXT NOT NULL,
-                    body TEXT NOT NULL, PRIMARY KEY(run_id,name)
-                );
-                CREATE TABLE IF NOT EXISTS managed_draft_runs (
-                    run_id TEXT PRIMARY KEY, draft_id TEXT NOT NULL,
-                    draft_digest TEXT NOT NULL, draft_revision INTEGER NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS managed_draft_runs_by_draft
-                    ON managed_draft_runs(draft_id);
-                CREATE TABLE IF NOT EXISTS managed_archive_holds (
-                    run_id TEXT PRIMARY KEY, project TEXT NOT NULL,
-                    bytes INTEGER NOT NULL
-                        CHECK(typeof(bytes)='integer' AND bytes BETWEEN 0 AND 68719476736),
-                    verified INTEGER NOT NULL CHECK(verified IN (0,1))
-                );
-                CREATE TABLE IF NOT EXISTS managed_compute_holds (
-                    run_id TEXT NOT NULL, stage TEXT NOT NULL,
-                    reserved_micro INTEGER NOT NULL, held_micro INTEGER NOT NULL,
-                    charge_micro INTEGER, revision INTEGER NOT NULL DEFAULT 0,
-                    PRIMARY KEY(run_id,stage)
-                );
-                CREATE TABLE IF NOT EXISTS managed_events (
-                    seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL,
-                    at TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL,
-                    detail TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS compute_charge_dates
-                    ON managed_events(at,run_id) WHERE action='charge_reconciled';
-                CREATE INDEX IF NOT EXISTS unsettled_compute_holds
-                    ON managed_compute_holds(held_micro) WHERE held_micro>0;
-            """)
-            archive_budget.backfill(db, self, TERMINAL)
+        if not store.read_only:
+            with store.connection() as db:
+                archive_budget.backfill(db, self, TERMINAL)
 
     @staticmethod
     def event(db, identifier, action, actor, detail):

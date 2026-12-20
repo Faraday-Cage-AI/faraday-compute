@@ -70,7 +70,7 @@ class ManagedRuns:
         self.settings, self.profile = settings, profile
         self.rates = reviewed_rates(profile.compute) if profile else None
         self.serving_digest = serving_digest(profile.compute) if profile else None
-        self.store = Store(settings.data_dir)
+        self.store = Store(settings)
         self.journal = ManagedStore(self.store, settings.tenant)
         self.drafts = TrainingDrafts(settings)
         self.inference = inference or InferenceService(settings)

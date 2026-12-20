@@ -53,7 +53,7 @@ Local validation cannot establish live GPU readiness or a successful training ru
 Each learning revision can create one job plan. Retrying the same setup returns
 that plan. A different setup or cluster context requires a new learning revision;
 existing job plans and approvals never change when learning choices are edited.
-Plan creation, the draft link and both audit entries commit in one SQLite
+Plan creation, the draft link and both audit entries commit in one database
 transaction. If an operation cannot be confirmed, reopen the draft before retrying.
 
 ## CLI and API

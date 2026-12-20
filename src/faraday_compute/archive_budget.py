@@ -99,10 +99,6 @@ def backfill(db, journal, terminal):
 
 def totals(db):
     """Return aggregate bytes without exposing run IDs, paths, prompts or source names."""
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='managed_runs'").fetchone():
-        return {}, 0, 0, 0, 0
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='managed_archive_holds'").fetchone():
-        raise Conflict("Initialize the managed journal before pricing archives")
     if db.execute(
         """SELECT 1 FROM managed_compute_holds h LEFT JOIN managed_archive_holds a
            ON h.run_id=a.run_id WHERE h.stage='training' AND a.run_id IS NULL LIMIT 1"""

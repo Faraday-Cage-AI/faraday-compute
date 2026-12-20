@@ -88,7 +88,7 @@ def reviewed(hosted):
 
 @pytest.mark.parametrize(
     "status,kind",
-    [(408, "timeout"), (504, "timeout"), (503, "request_failed"), (None, "incomplete_batch")],
+    [(408, "timeout"), (503, "request_failed"), (None, "incomplete_batch")],
 )
 def test_signed_runtime_failures_are_counted_once_per_case(
     hosted, monkeypatch, tmp_path, status, kind

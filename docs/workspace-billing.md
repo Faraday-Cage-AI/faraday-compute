@@ -104,8 +104,8 @@ same machine as Studio. Never forward Stripe events to the operator API.
    using the same sandbox. Run
    `stripe listen --all-snapshot --forward-to 127.0.0.1:8045/stripe`. Save the
    listener signing secret in a private file outside the repository.
-3. In a separate terminal, use the same data directory, Access team, Access
-   audience and Studio origin as Studio. Set
+3. In a separate terminal, use the same database (`FARADAY_DATABASE_URL`),
+   Access team, Access audience and Studio origin as Studio. Set
    `FARADAY_STRIPE_TEST_WEBHOOK_SECRET_FILE` to the private file path and run
    `faraday billing-events`. This loopback process needs no Stripe API key.
    Only the Studio process reads Stripe customer data. If the CLI changes

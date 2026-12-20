@@ -26,7 +26,7 @@ def digest_for(spec: dict, manifests: list[dict], context: str, provenance=None)
 class Service:
     def __init__(self, settings: Settings, driver: Kubernetes | None = None):
         self.settings = settings
-        self.store = Store(settings.data_dir)
+        self.store = Store(settings)
         self.eligibility = SourceEligibility(settings, self.store)
         self.driver = driver or Kubernetes(settings)
 

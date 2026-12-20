@@ -1,0 +1,160 @@
+# Operator database
+
+The operator keeps its records in Postgres: workspaces, datasets and drafts
+metadata, plans, budgets, inference requests, traces, credentials and audit
+events. Artifact files (uploaded data, exported datasets, reports, model
+outputs) stay in `FARADAY_DATA_DIR`. A complete backup needs both.
+
+Postgres is required in every mode, including local development and tests.
+Only the client-side trace SDK outbox (`outbox.sqlite3`) still uses SQLite,
+because it runs inside customer services.
+
+## Layout
+
+| Schema | Holds |
+| --- | --- |
+| `control` | Installation-wide tables: workspaces, membership, workspace events, test billing accounts, budget email preferences and migration history |
+| `home` | The default workspace's records |
+| `ws_<16 hex>` | One schema per additional workspace, created when the workspace is created |
+| `tmp_<16 hex>` | Scratch workspaces for demos and dataset checks. A process empties and reuses up to two for checks and drops them when it exits |
+
+Each request opens a connection with `search_path` set to one workspace schema,
+so one workspace's queries cannot read another's tables by accident. Writes take
+a transaction-scoped advisory lock per schema, which gives the same one-writer
+ordering the SQLite version had.
+
+## Configure
+
+Set one of:
+
+- `FARADAY_DATABASE_URL`: a `postgresql://` connection string.
+- `FARADAY_DATABASE_URL_FILE`: a file containing it. Use this for mounted secrets;
+  setting both is an error.
+
+`FARADAY_DATABASE_SCHEMA` selects the workspace schema for CLI commands (default
+`home`). `FARADAY_DATABASE_POOL_SIZE` (default 10) bounds connections per process,
+and `FARADAY_DATABASE_LOCK_POOL_SIZE` (default 32) bounds the extra sessions that
+hold long-running runner locks.
+
+On Neon, use the **direct** endpoint with `sslmode=require`. The operator refuses
+a `-pooler` host: transaction pooling does not keep a session's `search_path`,
+which would break workspace isolation.
+
+For local development:
+
+```sh
+docker run -d --name faraday-postgres -p 127.0.0.1:5432:5432 \
+  -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17
+export FARADAY_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/postgres
+make db
+```
+
+Tests need `FARADAY_TEST_DATABASE_URL`, a connection that may create databases.
+Each test gets its own database copied from a migrated template.
+
+## Migrate
+
+`faraday db migrate` applies numbered SQL files from
+`src/faraday_compute/migrations/{control,workspace}/` under a database-wide
+advisory lock, so concurrent runs wait for each other. It records each version,
+refuses an edited, already-released workspace migration, and brings every
+workspace schema to the latest version.
+
+The server never migrates. It checks the schema version at startup and stops
+with `Run faraday db migrate first` when the database is behind. Run the
+migration with the owner role before starting a new release.
+
+## Roles
+
+Use two roles in production:
+
+| Role | Used by | Can |
+| --- | --- | --- |
+| Owner (for example `neondb_owner`) | `faraday db migrate`, `faraday db import-sqlite` | Create and change schemas |
+| Runtime login (for example `faraday_compute`) | The operator, workers and CLI | Read and write rows only |
+
+`faraday db migrate --runtime-role faraday_compute` grants the runtime login
+membership in the `faraday_runtime` group role. That role can read and write
+rows (including the `control` billing tables), call
+`control.provision_workspace` to create a new workspace schema, and
+call `control.reset_scratch` and `control.drop_scratch`, which empty or drop only
+`tmp_` schemas. It cannot create
+tables, alter schemas or drop workspaces. Create the login role itself (with a
+generated password) in the Neon console or with `CREATE ROLE ... LOGIN`.
+
+## Back up and recover
+
+**Neon.** Point-in-time recovery is built in, within the project's history
+retention window. To recover, create a branch at the chosen time, run
+`faraday db migrate` against it if the release is newer, point a stopped
+operator at the branch's direct endpoint and verify records before switching
+traffic. Restoring the main branch in place (Neon's restore with a backup
+branch) keeps the pre-restore state as a branch for comparison.
+
+**Self-hosted Postgres.** Take logical backups with
+`pg_dump --format=custom --no-owner` from the owner role and restore into an
+empty database with `pg_restore --no-owner`, then rerun
+`faraday db migrate --runtime-role ...` to restore grants. Use WAL archiving
+(for example pgBackRest) when you need point-in-time recovery.
+
+**Artifact files.** `faraday host backup` copies `FARADAY_DATA_DIR` while the
+operator is stopped (see [hosting](hosting.md#back-up-and-recover)). Take it at
+the same stop as a database restore point, and record both together. Restoring
+records without their files, or files without their records, leaves references
+to missing artifacts.
+
+Restoring any older state can bring back revoked credentials, withdrawn traces
+and released budget holds. Reapply revocations and reconcile provider billing
+before accepting traffic. See [application access](application-access.md).
+
+## Move an existing SQLite installation
+
+Releases before this change stored records in `state.sqlite3` and
+`workspaces/ws-*/state.sqlite3` inside `FARADAY_DATA_DIR`.
+`faraday db import-sqlite` copies them into Postgres:
+
+- It opens each SQLite file read-only and runs its integrity check first.
+- It requires a migrated database whose target tables are empty.
+- It copies every row in one transaction, keeping row identities, and moves
+  installation tables (workspaces, membership, workspace events, test billing
+  records and budget email preferences, including delivered thresholds and
+  pending handoffs) to `control`.
+- It skips the SQLite daily inference totals and rebuilds them from the copied
+  receipts.
+- It compares the row count and a SHA-256 checksum of every table against the
+  source, and rolls back on any difference.
+- For files that predate the comparison provenance or dataset history indexes,
+  it rebuilds those indexes from the saved reports and environment manifests.
+  Run it with the operator's `FARADAY_TENANT` (or pass `--tenant`) so the home
+  workspace's manifests are found.
+
+### Cutover runbook
+
+1. **Prepare.** Create the database and roles. Run
+   `faraday db migrate --runtime-role <runtime login>` with the owner URL.
+   Deploy nothing yet.
+2. **Rehearse.** Copy a recent offline host backup to a scratch machine, import
+   it into a throwaway database or Neon branch, start an operator against it and
+   check Studio, budgets and inference history. Delete the rehearsal database.
+3. **Drain.** Run `python -m faraday_compute.operator_drain`, wait for
+   in-flight requests, then stop the operator and every CLI writer.
+4. **Back up.** Take `faraday host backup` of the stopped data directory. This is
+   the rollback point.
+5. **Import.** Run
+   `faraday db import-sqlite --data-dir <data dir> --database-url <owner URL>`.
+   Every table must report as verified.
+6. **Switch.** Start the new release with the runtime role's URL. Verify
+   authenticated health, workspaces, budgets, pending inference requests and
+   recent audit events. Then reopen traffic.
+7. **Retire.** Keep the SQLite files read-only and unchanged until the new
+   installation has been accepted. The new release ignores them. Remove them
+   only after the rollback window ends.
+
+### Roll back
+
+Before step 6 reopens traffic, rolling back means starting the previous release
+on the untouched data directory. After traffic resumes on Postgres, new records
+exist only there. Rolling back then means losing them, so prefer a fix-forward
+release. If you must roll back, stop the operator, restore the step 4 backup to
+a fresh volume, start the previous release and reconcile everything recorded
+since the cutover (budgets, inference requests, credential changes) by hand.

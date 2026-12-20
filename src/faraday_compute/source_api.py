@@ -1,7 +1,6 @@
 """Authenticated data workspace. Browser imports accept content, never server paths."""
 
 import re
-import sqlite3
 import tempfile
 from itertools import zip_longest
 from pathlib import Path
@@ -19,6 +18,7 @@ from .column_plan import PlanRequest, suggest_columns
 from .config import Settings
 from .connectors import strict_json
 from .dataset_checks import DatasetChecks
+from .db import DatabaseError
 from .environment_api import comparison_keys
 from .environment_models import DatasetBenchmark
 from .environment_runs import ComparisonRuns
@@ -390,7 +390,7 @@ def data_router(
         if getattr(request.state, "workspace_role", "admin") == "admin":
             try:
                 link.update(workspace_budget.notice(environments.store))
-            except (ValueError, sqlite3.Error):
+            except (ValueError, DatabaseError):
                 # Keep Stop and other recovery actions reachable. Paid admissions
                 # continue to check the original ledger under the write lock.
                 link["budget_notice_unavailable"] = True
@@ -435,7 +435,7 @@ def data_router(
                 eligibility.authorize_download(
                     manifest, filename, request.state.principal.get("email") or "operator-token", db
                 )
-        except sqlite3.Error:
+        except DatabaseError:
             raise HTTPException(
                 503, "Could not authorize the download; check operator storage"
             ) from None

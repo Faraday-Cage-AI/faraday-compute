@@ -113,7 +113,8 @@ def _latest(runs, db, parent, *, base=False):
     row = db.execute(
         """SELECT id FROM managed_runs WHERE tenant=? AND CASE WHEN json_valid(body)
            THEN json_extract(body, '$.serving_from.run_id')=?
-           AND (json_extract(body, '$.serving_from.evaluation_only') IS 'base')=?
+           AND CASE WHEN json_extract(body, '$.serving_from.evaluation_only') = 'base'
+               THEN 1 ELSE 0 END=?
            AND json_type(body, '$.result.evaluation')='object' END
            ORDER BY rowid DESC LIMIT 1""",
         (parent["tenant"], parent["id"], base),

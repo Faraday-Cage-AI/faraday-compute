@@ -2,6 +2,8 @@ import pytest
 
 from faraday_compute.quantity_mentions import QuantityMentionIndex, ReviewedMentions
 
+pytestmark = pytest.mark.benchmark
+
 
 def test_numeric_positions_follow_the_review_not_the_values():
     review = ReviewedMentions("Reference 909. Ordered 12. Sent 12.", (2, 3))

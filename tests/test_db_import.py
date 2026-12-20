@@ -1,0 +1,197 @@
+"""SQLite-era state imports into Postgres with every row and value verified."""
+
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+import psycopg
+import pytest
+
+from faraday_compute.config import Settings
+from faraday_compute.db import CONTROL
+from faraday_compute.db_import import CONTROL_TABLES, import_sqlite
+from faraday_compute.source_data import encode, sha
+from faraday_compute.store import Store
+from faraday_compute.workspaces import WorkspaceDirectory
+
+SCHEMA = (Path(__file__).parent / "fixtures" / "sqlite_state_schema.sql").read_text()
+SPACE = "ws-0123456789abcdef"
+
+pytestmark = pytest.mark.usefixtures("database_url")
+
+
+def value(kind, table, column, index):
+    kind = kind.upper()
+    if "INT" in kind:
+        return index if index < 3 else 2**62 + index  # Beyond 32 bits, as budgets use.
+    if "REAL" in kind:
+        return index + 0.1
+    if "BLOB" in kind:
+        return bytes([index, 0, 255])
+    return f"{table}.{column}.{index}-é"
+
+
+def build(file, *, control):
+    with closing(sqlite3.connect(file)) as db:
+        db.executescript(SCHEMA)
+        tables = [
+            r[0]
+            for r in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            )
+        ]
+        for table in tables:
+            if table in CONTROL_TABLES and not control:
+                db.execute(f'DROP TABLE "{table}"')
+                continue
+            columns = db.execute(f'PRAGMA table_info("{table}")').fetchall()
+            for index in (1, 2, 3):
+                row = [
+                    None
+                    if not c[3] and index == 2 and not c[5]
+                    else value(c[2], table, c[1], index)
+                    for c in columns
+                ]
+                try:
+                    db.execute(f'INSERT INTO "{table}" VALUES ({",".join("?" * len(row))})', row)
+                except sqlite3.IntegrityError:
+                    pass  # Single-row tables keep one row.
+            if table == "workspaces":
+                db.execute("DELETE FROM workspaces")
+                db.execute("INSERT INTO workspaces VALUES ('home','Home','home')")
+                db.execute(f"INSERT INTO workspaces VALUES ('{SPACE}','Two','two')")
+        db.execute("DELETE FROM capabilities WHERE rowid=2")  # A gap must survive.
+        db.commit()
+
+
+@pytest.fixture
+def installation(tmp_path):
+    build(tmp_path / "state.sqlite3", control=True)
+    (tmp_path / "workspaces" / SPACE).mkdir(parents=True)
+    build(tmp_path / "workspaces" / SPACE / "state.sqlite3", control=False)
+    return tmp_path
+
+
+def migrated(url):
+    from faraday_compute.db import database
+
+    database(url)  # Creates the test database from the migrated template.
+    return url
+
+
+def counts(file):
+    with closing(sqlite3.connect(file)) as db:
+        return {
+            r[0]: db.execute(f'SELECT count(*) FROM "{r[0]}"').fetchone()[0]
+            for r in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            )
+        }
+
+
+def test_import_copies_every_table_and_keeps_order(installation, database_url, tmp_path):
+    report = import_sqlite(migrated(database_url), installation)
+    home = counts(installation / "state.sqlite3")
+    space = counts(installation / "workspaces" / SPACE / "state.sqlite3")
+    assert report["control"] == {t: home[t] for t in CONTROL_TABLES}
+    assert report["home"] == {t: n for t, n in home.items() if t not in CONTROL_TABLES}
+    assert report["ws_0123456789abcdef"] == space
+    settings = Settings(data_dir=tmp_path / "check", token="t" * 40)
+    store = Store(settings)
+    with store.connection() as db:
+        rows = db.execute("SELECT rowid, id FROM capabilities ORDER BY rowid").fetchall()
+        assert [r[0] for r in rows] == [1, 3]
+        # Sequences continue after the imported rows instead of colliding with them.
+        db.execute("INSERT INTO plans (id, status, body) VALUES ('new','draft','{}')")
+        assert db.execute("SELECT rowid FROM plans WHERE id='new'").fetchone()[0] == 4
+    assert WorkspaceDirectory(settings).ids() == [SPACE]
+    with Store(settings, schema="ws_0123456789abcdef").connection() as db:
+        big = db.execute("SELECT version FROM capabilities WHERE rowid=3").fetchone()[0]
+        assert big == 2**62 + 3
+
+
+def test_import_refuses_a_database_that_already_has_rows(installation, database_url):
+    url = migrated(database_url)
+    import_sqlite(url, installation)
+    with pytest.raises(ValueError, match="already has rows"):
+        import_sqlite(url, installation)
+
+
+def test_import_rolls_back_everything_on_a_failure(installation, database_url):
+    url = migrated(database_url)
+    with closing(sqlite3.connect(installation / "workspaces" / SPACE / "state.sqlite3")) as db:
+        db.execute("CREATE TABLE unknown_legacy (id TEXT)")
+        db.commit()
+    with pytest.raises(ValueError, match="unknown_legacy"):
+        import_sqlite(url, installation)
+    with psycopg.connect(url) as conn:
+        assert conn.execute("SELECT count(*) FROM home.plans").fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM control.workspaces").fetchone()[0] == 0
+
+
+def test_import_indexes_reports_that_predate_dataset_history(installation, database_url):
+    payload = {
+        "schema_version": 1,
+        "kind": "environments",
+        "files": {"records.jsonl": "0" * 64},
+        "dataset_id": "d" * 64,
+    }
+    env = sha(encode(payload))
+    reports = [
+        ("run-1", json.dumps({"plan": {"environment_id": env}})),
+        ("run-2", json.dumps({"plan": {"environment_id": "e" * 64}})),  # Its copy is gone.
+    ]
+    homes = {
+        installation / "state.sqlite3": installation / "demo",
+        installation / "workspaces" / SPACE / "state.sqlite3": installation
+        / "workspaces"
+        / SPACE
+        / SPACE,
+    }
+    for file, home in homes.items():
+        folder = home / "sources" / "environments" / env
+        folder.mkdir(parents=True)
+        (folder / "manifest.json").write_bytes(encode({**payload, "id": env}))
+        with closing(sqlite3.connect(file)) as db:
+            db.execute("DROP TABLE environment_dataset_runs")
+            db.execute("DELETE FROM environment_benchmarks")
+            db.executemany("INSERT INTO environment_benchmarks VALUES (?,?)", reports)
+            db.commit()
+    import_sqlite(migrated(database_url), installation, tenant="demo")
+    with psycopg.connect(database_url) as conn:
+        for schema in ("home", "ws_0123456789abcdef"):
+            rows = conn.execute(
+                f"SELECT run_id, dataset_id, environment_id FROM {schema}.environment_dataset_runs"
+            ).fetchall()
+            assert rows == [("run-1", "d" * 64, env)]
+
+
+def test_import_keeps_budget_email_enrollment_marks_and_handoffs(
+    installation, database_url, tmp_path
+):
+    rows = [
+        (
+            "local",
+            "home",
+            "m1",
+            1,
+            3,
+            "2025-12-01",
+            '{"workspace": 1}',
+            "a" * 32,
+            "t",
+            "unconfirmed",
+            9,
+        ),
+        ("local", "home", "m2", 0, 2, None, "{}", None, None, "accepted", 0),
+    ]
+    with closing(sqlite3.connect(installation / "state.sqlite3")) as db:
+        db.execute("DELETE FROM budget_emails")
+        db.executemany(f"INSERT INTO budget_emails VALUES ({','.join('?' * 11)})", rows)
+        db.commit()
+    import_sqlite(migrated(database_url), installation)
+    settings = Settings(data_dir=tmp_path / "check", token="t" * 40)
+    with Store(settings, schema=CONTROL).connection() as db:
+        copied = db.execute("SELECT * FROM budget_emails ORDER BY member").fetchall()
+    assert [tuple(r) for r in copied] == rows

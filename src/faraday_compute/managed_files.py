@@ -1,6 +1,6 @@
 """Stage only approved training inputs; keep held-out data on the operator.
 
-Shared artifact storage is separate from the operator's SQLite block volume. Jobs
+Shared artifact storage is separate from the operator's database. Jobs
 receive individual read-only subdirectories, never the whole artifact mount.
 """
 

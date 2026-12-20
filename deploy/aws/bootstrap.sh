@@ -55,6 +55,10 @@ aws secretsmanager get-secret-value --secret-id '${OperatorToken}' \
   --query SecretString --output text > /etc/faraday-compute/operator-token
 chown 10000:10000 /etc/faraday-compute/operator-token
 chmod 400 /etc/faraday-compute/operator-token
+aws secretsmanager get-secret-value --secret-id '${DatabaseUrlSecret}' \
+  --query SecretString --output text > /etc/faraday-compute/database-url
+chown 10000:10000 /etc/faraday-compute/database-url
+chmod 400 /etc/faraday-compute/database-url
 
 cat > /etc/systemd/system/faraday-compute.service <<'UNIT'
 [Unit]
@@ -68,7 +72,7 @@ RestartSec=10
 TimeoutStopSec=90
 ExecStartPre=/usr/bin/mountpoint -q /var/lib/faraday-compute/volume
 ExecStartPre=-/usr/bin/docker rm -f faraday-compute
-ExecStart=/usr/bin/docker run --rm --name faraday-compute --read-only --cap-drop ALL --security-opt no-new-privileges --memory 1g --cpus 1 --pids-limit 128 --tmpfs /tmp:rw,noexec,nosuid,size=64m,mode=1777 --log-opt max-size=10m --log-opt max-file=3 -p 127.0.0.1:8080:8080 -e FARADAY_TENANT=${Tenant} -e FARADAY_API_TOKEN_FILE=/run/operator-token -e FARADAY_APPLY_ENABLED=false -e AWS_EC2_METADATA_DISABLED=true -v /etc/faraday-compute/operator-token:/run/operator-token:ro -v /var/lib/faraday-compute/volume/operator:/data faraday-compute:${SourceCommit}
+ExecStart=/usr/bin/docker run --rm --name faraday-compute --read-only --cap-drop ALL --security-opt no-new-privileges --memory 1g --cpus 1 --pids-limit 128 --tmpfs /tmp:rw,noexec,nosuid,size=64m,mode=1777 --log-opt max-size=10m --log-opt max-file=3 -p 127.0.0.1:8080:8080 -e FARADAY_TENANT=${Tenant} -e FARADAY_API_TOKEN_FILE=/run/operator-token -e FARADAY_DATABASE_URL_FILE=/run/database-url -e FARADAY_APPLY_ENABLED=false -e AWS_EC2_METADATA_DISABLED=true -v /etc/faraday-compute/operator-token:/run/operator-token:ro -v /etc/faraday-compute/database-url:/run/database-url:ro -v /var/lib/faraday-compute/volume/operator:/data faraday-compute:${SourceCommit}
 ExecStop=/usr/bin/docker stop --time 60 faraday-compute
 [Install]
 WantedBy=multi-user.target
@@ -90,6 +94,7 @@ if test "$fc_available" -lt "$((fc_needed + 268435456))"; then
   echo 'Insufficient free space for a consistent local backup; operator remains running' >&2
   exit 1
 fi
+# Artifact files only: records are in Postgres, recovered by its own point-in-time restore.
 # Restart even if snapshot creation or upload fails. No cloud retry releases budgets.
 trap 'systemctl start faraday-compute' EXIT
 systemctl stop faraday-compute

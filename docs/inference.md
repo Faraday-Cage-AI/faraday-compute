@@ -350,7 +350,7 @@ limits. API clients cannot alter them. Disable or enable the existing record wit
 `faraday inference disable NAME` / `enable NAME`. Disabling stops new reservations; existing calls may
 finish. A new configuration needs a new name and a fresh explicit operator registration.
 
-Every dispatch reserves an ID durably in SQLite before the HTTP request. All attempts, including
+Every dispatch reserves an ID durably in Postgres before the HTTP request. All attempts, including
 failed and unknown outcomes, consume the lifetime allowance. The concurrency limit applies across
 processes sharing that store. IAM identity/routing failures also consume an attempt; run the read-only
 check first. There are no automatic inference retries. Redirects and environment proxies are
@@ -418,10 +418,10 @@ Alternatively attach it after registration in Studio or with `attach-budget`. At
 endpoint destinations remain host-registered and immutable. Previously dispatched requests are not
 retroactively charged to the new budget. New endpoints used for a VPC migration can share the same budget.
 
-Before every interactive inference attempt, one SQLite transaction checks the endpoint's request limits,
+Before every interactive inference attempt, one database transaction checks the endpoint's request limits,
 the budget's available funds and its shared concurrency limit, then writes the request and money hold.
 Missing, paused or exhausted budgets block dispatch. Dry runs, registration and AWS readiness checks
-do not reserve funds. Separate processes must share the same local data directory to share accounting;
+do not reserve funds. Separate processes must share the same database to share accounting;
 independent installations and calls made outside these inference routes are not covered.
 
 | Amount | Meaning |
@@ -486,7 +486,7 @@ Prompts and completions exist in request memory and the current browser tab, and
 registered destination. They are not written to the inference ledger. New chat, model switch,
 disconnect and reload clear the tab conversation. Draft setup choices also clear on disconnect/reload.
 Request metadata includes endpoint digest, timing, status, token usage and bounded provider identifiers.
-Protect the SQLite directory and backups; no automatic metadata retention expiry is implemented yet.
+Protect the database and its backups; no automatic metadata retention expiry is implemented yet.
 The provider's own retention, logging and residency rules still apply. Data-policy references are
 operator attestations, not machine-verified permission checks.
 

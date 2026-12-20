@@ -1,9 +1,9 @@
 """Explicit per-endpoint capture; local storage and telemetry cannot retry inference."""
 
 import json
-import sqlite3
 from contextlib import nullcontext
 
+from .db import DatabaseUnavailable
 from .telemetry import DeliveryError, TraceClient, TraceWorkload
 from .trace_models import TraceCapture
 from .traces import TraceService
@@ -20,7 +20,7 @@ class InferenceTraces:
             if self._service is None:
                 self._service = TraceService(self.settings)
             self._service.record(TraceCapture.model_validate_json(payload), actor="host-inference")
-        except sqlite3.OperationalError:
+        except DatabaseUnavailable:
             raise DeliveryError(True) from None
 
     def validate(self, endpoint):

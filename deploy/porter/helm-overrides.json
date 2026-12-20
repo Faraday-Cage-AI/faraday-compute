@@ -42,7 +42,25 @@
     "albIngress": {"enabled": false},
     "customNodePort": {"enabled": false},
     "networkPolicy": {
-      "isolation": {"enabled": true, "ingress": [], "egress": []}
+      "isolation": {
+        "enabled": true,
+        "ingress": [],
+        "egress": [
+          {
+            "to": [
+              {
+                "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+                "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}}
+              }
+            ],
+            "ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]
+          },
+          {
+            "to": [{"ipBlock": {"cidr": "0.0.0.0/0", "except": ["169.254.169.254/32"]}}],
+            "ports": [{"protocol": "TCP", "port": 5432}]
+          }
+        ]
+      }
     },
     "health": {
       "livenessProbe": {"enabled": false},

@@ -1,10 +1,11 @@
-"""Trace inventory against a real SQLite journal, synthetic sources and a fake AWS backend."""
+"""Trace inventory against a real Postgres journal, synthetic sources and a fake AWS backend."""
 
 import json
 from dataclasses import replace
 from uuid import uuid4
 
 import pytest
+from db_faults import add_fault
 from test_managed_sagemaker import aws_managed as aws_managed
 from test_managed_sagemaker import evaluating
 from test_source_api import client_for
@@ -75,8 +76,7 @@ def test_export_use_survives_withdrawal_without_exposing_content(settings, envir
 def test_zip_never_released_without_audit(settings, environment, inbox):
     export = environment[1]["trace_source"]["export_id"]
     with inbox[0].store.connection() as db:
-        db.execute("""CREATE TRIGGER fail BEFORE INSERT ON download_authorizations
-        BEGIN SELECT RAISE(ABORT, 'private audit detail'); END""")
+        add_fault(db, "fail", "download_authorizations", "private audit detail")
     with client_for(settings) as client:
         r = client.get(f"/v1/traces/exports/{export}")
         assert r.status_code == 503 and "private" not in r.text and not r.content.startswith(b"PK")
@@ -179,10 +179,11 @@ def test_trace_checks_only_matching_runs(inbox, environment, aws_managed, monkey
     monkeypatch.setattr(journal, "get", unexpected)
     with journal.store.connection() as db:
         checked = []
-        db.set_trace_callback(checked.append)
+        execute = db.execute
+        db.execute = lambda *args: checked.append(args) or execute(*args)
         assert managed_uses(db, journal, {"environments": set()}, set()) == []
         assert not checked
-        db.set_trace_callback(None)
+        db.execute = execute
         db.execute(
             "INSERT INTO managed_runs VALUES('unrelated',?, 'fixture','fixture','stopped',1,?)",
             (journal.tenant, json.dumps({"source": {"kind": "environments", "id": "a" * 64}})),

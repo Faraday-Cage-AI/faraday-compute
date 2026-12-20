@@ -80,12 +80,19 @@ def inference_economics(db, run):
                COUNT(*) FILTER (WHERE status='completed') AS completed,
                COUNT(*) FILTER (WHERE status='pending') AS pending,
                COUNT(*) FILTER (WHERE status='completed'
-                   AND json_type(body, '$.usage.prompt_tokens')='integer'
-                   AND json_type(body, '$.usage.completion_tokens')='integer'
-                   AND json_extract(body, '$.usage.prompt_tokens') > 0
-                   AND json_extract(body, '$.usage.completion_tokens') > 0) AS measured,
-               TOTAL(json_extract(body, '$.usage.prompt_tokens')) AS prompt,
-               TOTAL(json_extract(body, '$.usage.completion_tokens')) AS completion
+                   AND CASE WHEN json_type(body, '$.usage.prompt_tokens')='integer'
+                       AND json_type(body, '$.usage.completion_tokens')='integer'
+                       THEN json_extract(body, '$.usage.prompt_tokens')::numeric > 0
+                       AND json_extract(body, '$.usage.completion_tokens')::numeric > 0
+                   END) AS measured,
+               COALESCE(SUM(CASE WHEN json_type(body, '$.usage.prompt_tokens')
+                   IN ('integer', 'real')
+                   THEN json_extract(body, '$.usage.prompt_tokens')::numeric END), 0)::float8
+                   AS prompt,
+               COALESCE(SUM(CASE WHEN json_type(body, '$.usage.completion_tokens')
+                   IN ('integer', 'real')
+                   THEN json_extract(body, '$.usage.completion_tokens')::numeric END), 0)::float8
+                   AS completion
            FROM inference_requests WHERE endpoint=?""",
         (model,),
     ).fetchone()

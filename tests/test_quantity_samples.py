@@ -3,6 +3,8 @@ import pytest
 from faraday_compute.quantity_references import QuantityRow
 from faraday_compute.quantity_samples import SampledColumns, suggest_from_samples
 
+pytestmark = pytest.mark.benchmark
+
 
 def row(a, b, c):
     return QuantityRow((("reported", a), ("repaired", b), ("reference", c)))

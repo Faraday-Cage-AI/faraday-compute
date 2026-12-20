@@ -1,10 +1,10 @@
 """Read the host's outstanding compute holds for manual provider reconciliation."""
 
 import re
-import sqlite3
 
 from . import compute_holds
 from .config import Settings
+from .db import DatabaseError
 from .inference_budget import dollars
 from .managed_sagemaker_contracts import RUN_TAG, resource_name
 from .managed_store import ManagedStore
@@ -51,7 +51,7 @@ def _report(journal, db, profile):
     # and the history list is limited to the latest hundred across profiles.
     rows = db.execute(
         "SELECT h.* FROM managed_compute_holds h JOIN managed_runs r ON r.id=h.run_id "
-        "WHERE r.tenant=? AND (? IS NULL OR r.profile=?) AND h.held_micro!=0 "
+        "WHERE r.tenant=? AND (?::text IS NULL OR r.profile=?) AND h.held_micro!=0 "
         "ORDER BY r.rowid, h.stage DESC",
         (journal.tenant, profile, profile),
     )
@@ -100,8 +100,8 @@ def review_holds(
     settings: Settings, profile: str | None = None, *, page: compute_holds.Query | None = None
 ) -> dict:
     """No controller, migrations, provider calls or inferred charges."""
-    journal = ManagedStore(Store(settings.data_dir, read_only=True), settings.tenant)
     try:
+        journal = ManagedStore(Store(settings, read_only=True), settings.tenant)
         with journal.store.connection() as db:
             db.execute("BEGIN")
             if page is not None:
@@ -109,8 +109,10 @@ def review_holds(
                     raise Conflict("Set the compute profile on the page query")
                 return compute_holds.read_page(journal, db, page).model_dump(mode="json")
             return _report(journal, db, profile)
-    except sqlite3.Error:
-        raise Conflict("Cannot read the managed compute ledger. Check FARADAY_DATA_DIR.") from None
+    except (DatabaseError, RuntimeError):
+        raise Conflict(
+            "Cannot read the managed compute ledger. Check FARADAY_DATABASE_URL."
+        ) from None
     except Conflict:
         raise
     except (ValueError, KeyError, TypeError, AttributeError):

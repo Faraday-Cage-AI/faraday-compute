@@ -1,11 +1,11 @@
 """Operator-lifetime trace cleanup. Stored policy decides expiry, never the worker."""
 
 import logging
-import sqlite3
 import time
 from datetime import UTC, datetime, timedelta
 from threading import Event, Lock, Thread
 
+from .db import DatabaseError
 from .store import Conflict, now
 
 logger = logging.getLogger(__name__)
@@ -71,7 +71,7 @@ class TraceRetention:
         except Exception as exc:
             code = (
                 "storage_unavailable"
-                if isinstance(exc, (sqlite3.Error, OSError))
+                if isinstance(exc, (DatabaseError, OSError))
                 else "cleanup_failed"
             )
             with self._guard:
@@ -110,7 +110,7 @@ class TraceRetention:
         try:
             evidence = self.service.retention_status()
             storage_available = True
-        except (sqlite3.Error, OSError):
+        except (DatabaseError, OSError):
             evidence = {"inbox": None, "last_cleanup": None}
             storage_available = False
         with self._guard:

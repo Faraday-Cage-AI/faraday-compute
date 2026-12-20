@@ -1,12 +1,12 @@
 """On-demand, read-only breakdown of the request holds counted in monthly budgets."""
 
 import json
-import sqlite3
 from typing import Annotated, Literal, get_args
 from uuid import UUID
 
 from pydantic import AwareDatetime, Field, model_validator
 
+from .db import DatabaseError
 from .inference_budget import BudgetLedger, InferenceBudget, dollars
 from .learning_models import Contract, Name
 from .ledger_pages import Amount, Amounts, Cursor, check_totals
@@ -56,7 +56,7 @@ def _summary(db, project):
         """
         SELECT h.budget, r.status, COUNT(*), SUM(h.held_micro / 1000000),
                SUM(h.held_micro % 1000000),
-               MAX(h.charge_micro IS NOT NULL OR typeof(h.held_micro)!='integer')
+               bool_or(h.charge_micro IS NOT NULL)
         FROM inference_budget_reservations h
         LEFT JOIN inference_requests r ON r.id=h.request_id
         WHERE h.held_micro>0 GROUP BY h.budget, r.status
@@ -115,15 +115,22 @@ def read(store, query: Query):
                        r.id,r.endpoint,r.status,r.body
                 FROM inference_budget_reservations h
                 JOIN inference_requests r ON r.id=h.request_id
-                WHERE h.held_micro>0 AND h.rowid>:after
-                  AND (:status IS NULL OR r.status=:status)
-                  AND (:project IS NULL OR h.budget IN (
+                WHERE h.held_micro>0 AND h.rowid>?
+                  AND (?::text IS NULL OR r.status=?)
+                  AND (?::text IS NULL OR h.budget IN (
                       SELECT name FROM inference_budgets
-                      WHERE json_extract(body,'$.config.project')=:project
+                      WHERE json_extract(body,'$.config.project')=?
                   ))
-                ORDER BY h.rowid LIMIT :size
+                ORDER BY h.rowid LIMIT ?
                 """,
-                {**query.model_dump(), "size": query.limit + 1},
+                (
+                    query.after,
+                    query.status,
+                    query.status,
+                    query.project,
+                    query.project,
+                    query.limit + 1,
+                ),
             ).fetchall()
             return Page(
                 project=query.project,
@@ -133,7 +140,7 @@ def read(store, query: Query):
                 items=[_item(r, projects) for r in rows[: query.limit]],
                 next_after=rows[query.limit - 1]["cursor"] if len(rows) > query.limit else None,
             )
-    except (KeyError, ValueError, TypeError, sqlite3.Error) as exc:
+    except (KeyError, ValueError, TypeError, DatabaseError) as exc:
         raise Conflict(
             "Cannot confirm request holds. Ask the operator to review the ledger."
         ) from exc

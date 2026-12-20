@@ -9,6 +9,7 @@ from .cli_support import handled, output
 from .cluster_cli import cluster
 from .config import Settings
 from .data import check_overlap, prepare_feedback, read_dataset
+from .db_cli import db_app
 from .decision_cli import decide
 from .environment_cli import environments
 from .hosting import hosting
@@ -38,6 +39,7 @@ app.add_typer(hosting, name="host")
 app.add_typer(traces, name="trace")
 app.add_typer(train, name="train")
 app.add_typer(managed, name="managed")
+app.add_typer(db_app, name="db")
 
 
 def service() -> Service:

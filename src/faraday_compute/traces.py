@@ -25,41 +25,14 @@ class TraceService:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.tenant = settings.tenant
-        self.store = Store(settings.data_dir)
+        self.store = Store(settings)
         self.credentials = TraceCredentials(settings)
         with self.store.connection() as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS trace_owner (tenant TEXT PRIMARY KEY);
-                CREATE TABLE IF NOT EXISTS traces (
-                    id TEXT PRIMARY KEY, project TEXT NOT NULL, trace_id TEXT NOT NULL,
-                    digest TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL,
-                    expires_at TEXT NOT NULL, body TEXT NOT NULL, review TEXT,
-                    redactions INTEGER NOT NULL, UNIQUE(project, trace_id)
-                );
-                CREATE INDEX IF NOT EXISTS traces_expiry ON traces(expires_at);
-                CREATE INDEX IF NOT EXISTS traces_request_identity ON traces(trace_id);
-                CREATE TABLE IF NOT EXISTS trace_events (
-                    seq INTEGER PRIMARY KEY AUTOINCREMENT, trace_id TEXT NOT NULL,
-                    at TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL,
-                    detail TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS trace_event_lookup ON trace_events(trace_id, action);
-                CREATE TABLE IF NOT EXISTS trace_exports (
-                    id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL,
-                    digest TEXT NOT NULL, trace_ids TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS trace_retention_state (
-                    id INTEGER PRIMARY KEY CHECK(id=1), checked_at TEXT NOT NULL,
-                    removed INTEGER NOT NULL, actor TEXT NOT NULL
-                );
-            """)
-            trace_relationships.create_index(db)
             db.execute("BEGIN IMMEDIATE")
             owner = db.execute("SELECT tenant FROM trace_owner").fetchone()
             if owner and owner["tenant"] != self.tenant:
                 raise Conflict("Trace state belongs to another tenant; use a separate directory")
-            db.execute("INSERT OR IGNORE INTO trace_owner VALUES (?)", (self.tenant,))
-        comparison_traces.initialize(self.store)
+            db.execute("INSERT INTO trace_owner VALUES (?) ON CONFLICT DO NOTHING", (self.tenant,))
         self.outcomes = TraceOutcomes(self)
 
     @staticmethod
@@ -392,7 +365,7 @@ class TraceService:
                 "Export capacity reached; operator maintenance is required before new exports"
             )
         inserted = db.execute(
-            "INSERT OR IGNORE INTO trace_exports VALUES(?,?,?,?,?)",
+            "INSERT INTO trace_exports VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING",
             (receipt["id"], spec.name, now(), receipt["digest"], json.dumps(receipt["trace_ids"])),
         )
         if inserted.rowcount:
@@ -446,9 +419,10 @@ class TraceService:
         return dict(
             db.execute(
                 "SELECT COUNT(*) AS total, "
-                "COALESCE(SUM(status='expired'),0) AS expired, "
-                "COALESCE(SUM(status='revoked'),0) AS withdrawn, "
-                "COALESCE(SUM(expires_at<=? AND status NOT IN ('expired','revoked')),0) AS due, "
+                "COUNT(*) FILTER (WHERE status='expired') AS expired, "
+                "COUNT(*) FILTER (WHERE status='revoked') AS withdrawn, "
+                "COUNT(*) FILTER (WHERE expires_at<=? AND status NOT IN ('expired','revoked')) "
+                "AS due, "
                 "MIN(CASE WHEN expires_at<=? AND status NOT IN ('expired','revoked') "
                 "THEN expires_at END) AS oldest_due_at "
                 "FROM traces",

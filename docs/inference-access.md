@@ -96,7 +96,7 @@ calls; granting application access does not enable or change capture.
 | `POST /v1/chat/completions` | Only approved models, under both application and existing endpoint/budget limits |
 | `GET /v1/inference/requests/{id}` | Only its own minimal request metadata; another application's or operator's request returns 404 |
 
-Admission rechecks scope, integrity, expiry and revocation in the same SQLite
+Admission rechecks scope, integrity, expiry and revocation in the same database
 write transaction as the shared-budget hold, request ID and application usage.
 Concurrent requests cannot independently spend the same allowance. Total-request
 and rate limits advance only for admitted requests; rejected attempts create no

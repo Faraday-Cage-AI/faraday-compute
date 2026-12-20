@@ -4,15 +4,14 @@ One local block filesystem, one worker lock, no automatic recovery dispatch.
 The request journal and inference ledger remain the evidence for possible charges.
 """
 
-import fcntl
 import json
 import logging
-import os
-import stat
 import uuid
+from contextlib import ExitStack
 from threading import Event, Lock, Thread
 
 from . import environment_resume
+from .db import LockBusy
 from .environment_checks import ComparisonAdmission, issue, preflight_issues
 from .environment_models import EnvironmentBenchmark
 from .store import Conflict, now
@@ -27,7 +26,8 @@ def execution(store, identifier, db=None):
         with store.connection() as connection:
             return execution(store, identifier, connection)
     if not db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='environment_runs'"
+        "SELECT 1 FROM information_schema.tables "
+        "WHERE table_schema=current_schema() AND table_name='environment_runs'"
     ).fetchone():
         return None  # Historical synchronous runs have no managed worker ownership.
     row = db.execute("SELECT state,body FROM environment_runs WHERE id=?", (identifier,)).fetchone()
@@ -44,17 +44,8 @@ class ComparisonRuns:
         self._pending_keys = {}
         self._stop, self._wake = Event(), Event()
         self._thread = None
-        self._fd = None
+        self._lease = None
         self._error = None
-        with self.store.connection() as db:
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS environment_runs "
-                "(id TEXT PRIMARY KEY, state TEXT NOT NULL, "
-                "owner TEXT NOT NULL, body TEXT NOT NULL)"
-            )
-            db.execute(
-                "CREATE INDEX IF NOT EXISTS environment_run_state ON environment_runs(state)"
-            )
 
     @staticmethod
     def _event(body, action, actor):
@@ -64,16 +55,13 @@ class ComparisonRuns:
         with self._guard:
             if self._thread and self._thread.is_alive():
                 return
-            fd = os.open(
-                self.store.path.parent / ".environment-runs.lock",
-                os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW,
-                0o600,
-            )
+            lease = ExitStack()
             try:
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
-                    raise ValueError("Comparison worker needs a regular local lock file")
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                self._fd = fd
+                try:
+                    lease.enter_context(self.store.lock("environment-runs"))
+                except LockBusy:
+                    raise BlockingIOError("Another comparison worker is running") from None
+                self._lease = lease
                 # Acquiring the lifetime lock proves the previous worker is gone.
                 # Saved work is never replayed on startup, even if it was only queued.
                 with self.store.connection() as db:
@@ -85,8 +73,8 @@ class ComparisonRuns:
                     for row in rows:
                         self._terminal(db, row["id"], "interrupted", "operator_restarted")
             except BaseException:
-                self._fd = None
-                os.close(fd)
+                self._lease = None
+                lease.close()
                 raise
             self._stop.clear()
             self._error = None
@@ -96,8 +84,8 @@ class ComparisonRuns:
             try:
                 self._thread.start()
             except BaseException:
-                self._fd = None
-                os.close(fd)
+                self._lease = None
+                lease.close()
                 raise
 
     def status(self):
@@ -363,9 +351,9 @@ class ComparisonRuns:
         finally:
             with self._guard:
                 self._pending_keys.clear()
-            fd, self._fd = self._fd, None
-            if fd is not None:
-                os.close(fd)
+            lease, self._lease = self._lease, None
+            if lease is not None:
+                lease.close()
 
     def close(self, timeout=5):
         with self._guard:

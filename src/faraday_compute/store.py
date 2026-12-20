@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
+
+from .db import database
 
 
 class Conflict(ValueError):
@@ -25,67 +25,24 @@ def record_download(db, tenant, kind, identifier, filename, actor):
 
 
 class Store:
-    """Single-host durable state. State transitions and audit entries commit together."""
+    """One workspace's durable state. State transitions and audit entries commit together."""
 
-    def __init__(self, directory: Path, *, read_only=False):
-        self.path = directory / "state.sqlite3"
+    def __init__(self, settings, *, schema: str | None = None, read_only=False):
         self.read_only = read_only
-        if read_only:
-            return
-        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with self.connection() as db:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS workspace_budget_versions (
-                    revision INTEGER PRIMARY KEY AUTOINCREMENT,
-                    changed_at TEXT NOT NULL, actor TEXT NOT NULL,
-                    period_start TEXT NOT NULL, reset_day INTEGER NOT NULL,
-                    policy TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS download_authorizations (
-                    tenant TEXT NOT NULL, kind TEXT NOT NULL, artifact_id TEXT NOT NULL,
-                    filename TEXT NOT NULL, actor TEXT NOT NULL, authorized_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS download_source
-                    ON download_authorizations(tenant, kind, artifact_id);
-                CREATE TABLE IF NOT EXISTS withdrawn_uploads (
-                    tenant TEXT NOT NULL, snapshot_id TEXT NOT NULL, dataset_id TEXT NOT NULL,
-                    actor TEXT NOT NULL, withdrawn_at TEXT NOT NULL,
-                    PRIMARY KEY(tenant, snapshot_id)
-                );
-                CREATE TABLE IF NOT EXISTS plans (
-                    id TEXT PRIMARY KEY, status TEXT NOT NULL, body TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS events (
-                    seq INTEGER PRIMARY KEY AUTOINCREMENT, plan_id TEXT NOT NULL,
-                    at TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS improvement_final_tests (
-                    tenant TEXT NOT NULL, source_id TEXT PRIMARY KEY, test_sha256 TEXT NOT NULL,
-                    run_id TEXT NOT NULL UNIQUE, test_id TEXT NOT NULL, actor TEXT NOT NULL,
-                    started TEXT NOT NULL, body TEXT NOT NULL, UNIQUE (tenant, test_sha256)
-                );
-                CREATE TABLE IF NOT EXISTS reports (
-                    plan_id TEXT PRIMARY KEY, body TEXT NOT NULL
-                );
-            """)
-        self.path.chmod(0o600)
+        if not read_only:
+            # Artifacts still live under the data directory; only state moved to Postgres.
+            settings.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.database = database(settings.database_url)
+        self.schema = schema or settings.database_schema
 
     @contextmanager
     def connection(self, *, timeout=10):
-        if self.read_only:
-            # Include committed WAL entries. Immutable mode could miss recent holds.
-            db = sqlite3.connect(
-                self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=timeout
-            )
-        else:
-            db = sqlite3.connect(self.path, timeout=timeout)
-        db.row_factory = sqlite3.Row
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+        with self.database.connect(self.schema, timeout=timeout, read_only=self.read_only) as db:
+            yield db
+
+    def lock(self, name: str):
+        """A named lock held across transactions; raises ``LockBusy`` when taken."""
+        return self.database.session_lock(self.schema, name)
 
     def create(self, plan: dict[str, Any]) -> dict[str, Any]:
         with self.connection() as db:
@@ -139,7 +96,8 @@ class Store:
     def save_report(self, plan_id: str, report: dict) -> dict:
         with self.connection() as db:
             inserted = db.execute(
-                "INSERT OR IGNORE INTO reports VALUES (?, ?)", (plan_id, json.dumps(report))
+                "INSERT INTO reports VALUES (?, ?) ON CONFLICT DO NOTHING",
+                (plan_id, json.dumps(report)),
             )
             if inserted.rowcount:
                 self._event(

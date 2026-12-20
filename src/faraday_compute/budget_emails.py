@@ -120,7 +120,7 @@ class BudgetEmails:
                 db.execute(
                     "INSERT INTO budget_emails (realm,space,member,enabled,revision) "
                     "VALUES (?,?,?,?,1) ON CONFLICT(realm,space,member) DO UPDATE SET "
-                    "enabled=excluded.enabled,revision=revision+1,attempt=NULL",
+                    "enabled=excluded.enabled,revision=budget_emails.revision+1,attempt=NULL",
                     (*key, change.enabled),
                 )
                 action = "budget_emails_enabled" if change.enabled else "budget_emails_disabled"

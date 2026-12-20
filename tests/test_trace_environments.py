@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
 import pytest
+from db_faults import add_fault, drop_fault
 from fastapi.testclient import TestClient
 from test_traces import capture, review, selection, withdraw
 from typer.testing import CliRunner
@@ -259,9 +260,9 @@ def test_audit_failure_after_publish_keeps_source_receipt_and_retry_repairs_audi
     traces, service, records, spec = inbox
     plan = service.preview(spec)
     with traces.store.connection() as db:
-        db.execute("""CREATE TRIGGER fail_build_audit BEFORE INSERT ON trace_events
-            WHEN NEW.action='environment_built'
-            BEGIN SELECT RAISE(ABORT,'private-failure-canary'); END""")
+        add_fault(
+            db, "fail_build_audit", "trace_events", "private-failure-canary", "environment_built"
+        )
     with TestClient(create_app(settings)) as client:
         client.headers["Authorization"] = f"Bearer {settings.token}"
         response = client.post(
@@ -271,7 +272,7 @@ def test_audit_failure_after_publish_keeps_source_receipt_and_retry_repairs_audi
     manifest = service.artifacts.load("environments", plan["environment_id"])
     assert manifest["trace_source"]["export_id"] in traces.get(records[0]["id"])["export_ids"]
     with traces.store.connection() as db:
-        db.execute("DROP TRIGGER fail_build_audit")
+        drop_fault(db, "fail_build_audit", "trace_events")
     service.build(build_request(spec, plan))
     assert (
         len(

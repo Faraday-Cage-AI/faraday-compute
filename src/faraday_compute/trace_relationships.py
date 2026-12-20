@@ -6,18 +6,6 @@ from .trace_context import TraceContext
 LIMIT = 100
 
 
-def create_index(db):
-    db.executescript("""
-        CREATE TABLE IF NOT EXISTS trace_contexts (
-            record_id TEXT PRIMARY KEY, project TEXT NOT NULL, evidence_kind TEXT NOT NULL,
-            trace_id TEXT NOT NULL, span_id TEXT NOT NULL, parent_span_id TEXT,
-            UNIQUE(project,evidence_kind,trace_id,span_id)
-        );
-        CREATE INDEX IF NOT EXISTS trace_context_lookup
-            ON trace_contexts(project,evidence_kind,trace_id);
-    """)
-
-
 def check_unique(db, capture):
     context = capture.context
     if (

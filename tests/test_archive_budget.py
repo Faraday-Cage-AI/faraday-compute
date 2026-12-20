@@ -100,7 +100,7 @@ def test_verified_size_replaces_ceiling_and_reuse_never_counts_twice(stopped_mod
     SavedServing(runs).submit(identifier, review_session(runs, identifier), "operator")
     assert monthly.read(runs.store)["archive_bytes"] == size
     with runs.store.connection() as db:
-        db.execute("DROP TABLE managed_archive_holds")
+        db.execute("DELETE FROM managed_archive_holds")
     ManagedStore(runs.store, runs.settings.tenant)
     assert monthly.read(runs.store)["archive_bytes"] == size
     assert not cloud.calls

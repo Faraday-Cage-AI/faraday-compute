@@ -275,7 +275,7 @@ revision and review the intervening changes before trying again. Application
 keys cannot read or change workspace budgets. A monthly refusal during inference
 returns HTTP 429 with code `monthly_budget` before the request is sent.
 
-Local operators can inspect the configured data directory with
+Local operators can inspect the configured workspace with
 `faraday managed workspace-budget` and apply a reviewed policy file with
 `faraday managed workspace-budget --set-from policy.json`. The
 [workspace MCP server](workspace-mcp.md) includes a read-only monthly summary in
@@ -283,11 +283,13 @@ Local operators can inspect the configured data directory with
 
 ## Checking performance with a long request history
 
-The operator builds daily inference totals for each shared budget on first
-open. It indexes the latest charge date and updates the totals in the same
-SQLite transaction as the underlying receipt, request or correction. Allow time
-for a one-time scan on upgrade. A missing index or mismatched receipt count
-uses the original receipts for reads and triggers a rebuild on operator startup.
+The operator keeps daily inference totals for each shared budget. Database
+triggers index the latest charge date and update the totals in the same
+transaction as the underlying receipt, request or correction. `faraday db
+migrate` and `faraday db import-sqlite` build the totals from existing receipts,
+so allow time for a one-time scan on upgrade. A mismatched receipt count uses
+the original receipts for reads and triggers a rebuild on operator startup or
+the next budget write.
 Application and endpoint limits still check their own usage directly.
 
 Run `uv run python scripts/benchmark_budget.py` in a checkout to compare versions.

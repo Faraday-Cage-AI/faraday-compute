@@ -1,6 +1,5 @@
 """Explicit local capture and review using the same rules as Studio."""
 
-import sqlite3
 from pathlib import Path
 
 import typer
@@ -8,6 +7,7 @@ import typer
 from .cli_support import handled, output
 from .config import Settings
 from .connectors import strict_json
+from .db import DatabaseError
 from .environment_data import EnvironmentStore
 from .trace_environments import TraceEnvironments
 from .trace_models import (
@@ -103,7 +103,7 @@ def record_outcome(file: Path):
     """Attach reported evidence by project/trace UUID. Does not approve a training answer."""
     try:
         output(service().outcomes.record(read(file, TraceOutcome)))
-    except sqlite3.Error:
+    except DatabaseError:
         raise ValueError("Outcome storage is unavailable; retry with the same outcome ID") from None
 
 
@@ -138,7 +138,7 @@ def purge():
     """Remove expired inbox content. Backups and external copies need separate handling."""
     try:
         output(service().purge())
-    except sqlite3.Error:
+    except DatabaseError:
         raise ValueError("Trace cleanup could not finish; check operator storage") from None
 
 
@@ -148,7 +148,7 @@ def retention():
     """Read the durable cleanup checkpoint and due count without removing content."""
     try:
         output(service().retention_status())
-    except sqlite3.Error:
+    except DatabaseError:
         raise ValueError("Trace cleanup status could not read operator storage") from None
 
 
@@ -166,7 +166,7 @@ def environment_plan(file: Path):
     selection = read(file, TraceExport)
     try:
         output(environment_service().preview(selection))
-    except (sqlite3.Error, OSError):
+    except (DatabaseError, OSError):
         raise ValueError("Could not preview the environment; check operator storage") from None
 
 
@@ -189,7 +189,7 @@ def environment_build(
     try:
         service = environment_service()
         output(service.artifacts.summary(service.build(request)))
-    except (sqlite3.Error, OSError):
+    except (DatabaseError, OSError):
         raise ValueError(
             "Could not confirm the build; check the previewed environment ID before retrying"
         ) from None

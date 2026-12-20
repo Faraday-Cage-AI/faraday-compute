@@ -1,12 +1,11 @@
 """Monthly limits across one workspace's existing compute and inference ledgers.
 
-Use the same SQLite snapshot for policy, usage and admission. There is no third
+Use the same database snapshot for policy, usage and admission. There is no third
 copy of the money to synchronise or release when a provider call fails.
 """
 
 import calendar
 import json
-import sqlite3
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -108,32 +107,29 @@ def _entries(db, start):
     """Count outstanding holds of any age and the final amount of each charge
     posted or corrected since the reset. A correction replaces a charge.
     """
-    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if "managed_compute_holds" in tables:
-        from .managed_store import TERMINAL
+    from .managed_store import TERMINAL
 
-        rows = db.execute(
-            """
-            SELECT json_extract(p.body, '$.project') AS project,
-                   CASE WHEN h.stage='serving' AND
-                       json_extract(r.body, '$.serving_from.evaluation_only') IS NOT NULL
-                       THEN 'evaluation' ELSE h.stage END AS kind,
-                   h.held_micro, h.charge_micro, r.phase
-            FROM managed_compute_holds h
-            LEFT JOIN managed_runs r ON r.id=h.run_id
-            LEFT JOIN managed_profiles p ON p.name=r.profile AND p.tenant=r.tenant
-            WHERE h.held_micro>0 OR (h.run_id,h.stage) IN (
-                SELECT run_id, json_extract(detail, '$.stage')
-                FROM managed_events WHERE action='charge_reconciled' AND at>=?
-            )
-        """,
-            (start.isoformat(),),
+    rows = db.execute(
+        """
+        SELECT json_extract(p.body, '$.project') AS project,
+               CASE WHEN h.stage='serving' AND
+                   json_extract(r.body, '$.serving_from.evaluation_only') IS NOT NULL
+                   THEN 'evaluation' ELSE h.stage END AS kind,
+               h.held_micro, h.charge_micro, r.phase
+        FROM managed_compute_holds h
+        LEFT JOIN managed_runs r ON r.id=h.run_id
+        LEFT JOIN managed_profiles p ON p.name=r.profile AND p.tenant=r.tenant
+        WHERE h.held_micro>0 OR (h.run_id,h.stage) IN (
+            SELECT run_id, json_extract(detail, '$.stage')
+            FROM managed_events WHERE action='charge_reconciled' AND at>=?
         )
-        for project, kind, held, charged, phase in rows:
-            yield project, kind, held, charged, phase in TERMINAL
-    if "inference_budget_reservations" in tables:
-        for project, kind, held, charged in _inference_entries(db, start):
-            yield project, kind, held, charged, False
+    """,
+        (start.isoformat(),),
+    )
+    for project, kind, held, charged, phase in rows:
+        yield project, kind, held, charged, phase in TERMINAL
+    for project, kind, held, charged in _inference_entries(db, start):
+        yield project, kind, held, charged, False
 
 
 def _inference_entries(db, start):
@@ -151,34 +147,20 @@ def _inference_entries(db, start):
     params = (start.isoformat(),)
     # Group before decoding the budget configuration. Keep holds and charges
     # separate so one request with both values still fails validation.
-    try:
-        rows = db.execute(
-            f"""
-            WITH totals AS (
-                SELECT budget, SUM(held_micro) AS held, SUM(charge_micro) AS charged,
-                       MIN(held_micro)<0 OR MIN(charge_micro)<0 AS invalid
-                {source}
-                GROUP BY budget, charge_micro IS NULL
-            )
-            SELECT json_extract(b.body,'$.config.project'), t.held, t.charged, t.invalid
-            FROM totals t LEFT JOIN inference_budgets b ON b.name=t.budget
-            """,
-            params,
-        ).fetchall()
-    except sqlite3.OperationalError as exc:
-        if str(exc) != "integer overflow":
-            raise
-        # SQLite can overflow partway through a result. No rows have been
-        # emitted yet, so we can sum the original amounts exactly in Python.
-        yield from db.execute(
-            f"""
-            WITH entries AS (SELECT budget, held_micro, charge_micro {source})
-            SELECT json_extract(b.body,'$.config.project'), 'inference',h.held_micro,h.charge_micro
-            FROM entries h LEFT JOIN inference_budgets b ON b.name=h.budget
-            """,
-            params,
+    # SUM over BIGINT yields NUMERIC in Postgres, so these totals cannot overflow.
+    rows = db.execute(
+        f"""
+        WITH totals AS (
+            SELECT budget, SUM(held_micro) AS held, SUM(charge_micro) AS charged,
+                   MIN(held_micro)<0 OR MIN(charge_micro)<0 AS invalid
+            {source}
+            GROUP BY budget, charge_micro IS NULL
         )
-        return
+        SELECT json_extract(b.body,'$.config.project'), t.held, t.charged, t.invalid
+        FROM totals t LEFT JOIN inference_budgets b ON b.name=t.budget
+        """,
+        params,
+    ).fetchall()
     for project, held, charged, invalid in rows:
         if invalid:
             raise Conflict("Incomplete workspace budget accounting. Ask the operator to review.")

@@ -328,25 +328,26 @@ def test_retry_requires_matching_terminal_receipts(settings, wire, damage):
             elif damage == "unknown":
                 db.execute(
                     """UPDATE inference_requests SET status='unknown',
-                    body=json_set(body,'$.status','unknown') WHERE id=?""",
+                    body=jsonb_set(body::jsonb,'{status}','"unknown"')::text WHERE id=?""",
                     (failed,),
                 )
             elif damage == "tampered":
                 db.execute(
                     """UPDATE inference_requests SET
-                    body=json_set(body,'$.failure_code','response_failed') WHERE id=?""",
+                    body=jsonb_set(body::jsonb,'{failure_code}','"response_failed"')::text
+                    WHERE id=?""",
                     (failed,),
                 )
             elif damage == "moved":
                 db.execute(
-                    """UPDATE environment_benchmarks SET body=json_set(body,
-                    '$.request_attempts[1].repetition',9) WHERE id=?""",
+                    """UPDATE environment_benchmarks SET body=jsonb_set(body::jsonb,
+                    '{request_attempts,1,repetition}','9')::text WHERE id=?""",
                     (run_id,),
                 )
             else:
                 db.execute(
-                    """UPDATE environment_benchmarks SET body=json_set(body,
-                    '$.request_attempts[1].id',?) WHERE id=?""",
+                    """UPDATE environment_benchmarks SET body=jsonb_set(body::jsonb,
+                    '{request_attempts,1,id}',to_jsonb(?::text))::text WHERE id=?""",
                     (before["request_ids"][0], run_id),
                 )
         with pytest.raises((Conflict, KeyError)):

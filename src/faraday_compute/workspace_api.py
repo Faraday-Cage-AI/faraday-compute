@@ -9,6 +9,7 @@ from fastapi import APIRouter, Request
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
+from .db import workspace_schema
 from .workspaces import AccessChange, Invitation, NewWorkspace
 
 
@@ -91,6 +92,7 @@ class WorkspaceApps:
             settings = replace(
                 root,
                 data_dir=directory,
+                database_schema=workspace_schema(space),
                 tenant=space,
                 context="",
                 managed_profile=None,

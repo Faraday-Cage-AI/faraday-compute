@@ -9,6 +9,8 @@ from faraday_compute.header_scorer import DecoderHeaderScorer, _packs
 from faraday_compute.header_tree import _tree_batches
 from faraday_compute.quantity_scoring import HeaderQuery
 
+pytestmark = pytest.mark.benchmark
+
 
 def test_all_tree_batches_respect_token_and_context_bounds():
     rng = Random(18623)

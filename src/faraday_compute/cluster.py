@@ -25,12 +25,7 @@ class ClusterProfile(StrictModel):
 
 class ClusterSetup:
     def __init__(self, settings: Settings):
-        self.settings, self.store = settings, Store(settings.data_dir)
-        with self.store.connection() as db:
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS cluster_profiles ("
-                "id TEXT PRIMARY KEY, tenant TEXT NOT NULL, body TEXT NOT NULL)"
-            )
+        self.settings, self.store = settings, Store(settings)
 
     def save(self, spec: ClusterProfile) -> dict:
         if not self.settings.context:
@@ -49,7 +44,7 @@ class ClusterSetup:
         }
         with self.store.connection() as db:
             db.execute(
-                "INSERT OR IGNORE INTO cluster_profiles VALUES (?, ?, ?)",
+                "INSERT INTO cluster_profiles VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
                 (digest, self.settings.tenant, json.dumps(record)),
             )
         return self.get(digest)

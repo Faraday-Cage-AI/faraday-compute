@@ -3,7 +3,6 @@
 import hashlib
 import os
 import re
-import sqlite3
 import stat
 from pathlib import Path
 from typing import Literal
@@ -13,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
+from .db import DatabaseError
 from .managed_meter import MeterRequest, TrainingMeter, verify_training_meter
 from .managed_models import (
     EvaluateSavedModel,
@@ -37,7 +37,7 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     def call(fn, *args, **kwargs):
         try:
             return fn(*args, **kwargs)
-        except (sqlite3.Error, OSError):
+        except (DatabaseError, OSError):
             raise HTTPException(
                 503, "Could not confirm the operation. Check this run before retrying"
             ) from None

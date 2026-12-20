@@ -80,8 +80,8 @@ def _account(directory, space, *, enroll=False):
             # Commit before contacting Stripe. Two admins (or a retry after a lost
             # response) must submit identical parameters with the same key.
             db.execute(
-                "INSERT OR IGNORE INTO billing_accounts(space, realm, reference, started) "
-                "VALUES(?,?,?,?)",
+                "INSERT INTO billing_accounts(space, realm, reference, started) "
+                "VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
                 (space, directory.realm, uuid4().hex, int(time.time())),
             )
         account = db.execute("SELECT * FROM billing_accounts WHERE space=?", (space,)).fetchone()
@@ -121,9 +121,10 @@ def _enroll(client, directory, space):
     if not account["customer"]:
         with directory.store.connection() as db:
             db.execute(
-                "UPDATE OR IGNORE billing_accounts SET customer=? "
-                "WHERE reference=? AND customer IS NULL",
-                (customer_id, ref),
+                # A customer already linked to another account keeps that link.
+                "UPDATE billing_accounts SET customer=? WHERE reference=? AND customer IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM billing_accounts WHERE customer=?)",
+                (customer_id, ref, customer_id),
             )
         _check(_account(directory, space)["customer"] == customer_id)
     return customer_id

@@ -11,6 +11,8 @@ from faraday_compute.quantity_consistency import (
 )
 from faraday_compute.quantity_layouts import ColumnProposal
 
+pytestmark = pytest.mark.benchmark
+
 A = ColumnProposal("one", ("needed", "sent"), ("total", "out", "hold"), ("total", "out"))
 B = replace(A, request_id="two", headers=("out", "total", "damaged"))
 C = replace(A, request_id="three", headers=("late", "total", "out"), suggested=("late", "out"))

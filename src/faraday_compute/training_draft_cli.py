@@ -1,6 +1,5 @@
 """Save learning choices now; connect an explicit compute setup later."""
 
-import sqlite3
 from pathlib import Path
 from typing import Annotated
 from uuid import UUID, uuid4
@@ -10,6 +9,7 @@ import yaml
 
 from .cli_support import handled, output
 from .config import Settings
+from .db import DatabaseError
 from .model_snapshot import inspect_model
 from .service import Service
 from .training_draft_models import TrainingDraftCreate, TrainingDraftPlan, TrainingDraftUpdate
@@ -43,7 +43,7 @@ def read(file):
 def call(method, *args):
     try:
         return getattr(TrainingDrafts(Settings.from_env()), method)(*args)
-    except sqlite3.Error:
+    except DatabaseError:
         raise ValueError(
             "Could not confirm the operation; reopen the saved draft before retrying"
         ) from None

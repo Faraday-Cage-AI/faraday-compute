@@ -12,6 +12,8 @@ from faraday_compute.quantity_references import QuantityRow
 from faraday_compute.quantity_scoring import suggest_columns
 from faraday_compute.qwen_header_scorer import QwenHeaderScorer
 
+pytestmark = pytest.mark.benchmark
+
 
 def row(*headers):
     return QuantityRow(tuple((h, 7000 + i) for i, h in enumerate(headers)))

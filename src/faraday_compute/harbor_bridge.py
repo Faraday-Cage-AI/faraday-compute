@@ -8,20 +8,20 @@ import sys
 import tempfile
 from pathlib import Path
 
+from .db import child_environment
+
 HARBOR_VERSION = "0.28.0"
 MAX_CASES = 10
 
 
 def runtime_available():
     try:
-        return sys.version_info >= (3, 12) and (
-            importlib.metadata.version("harbor") == HARBOR_VERSION
-        )
+        return importlib.metadata.version("harbor") == HARBOR_VERSION
     except importlib.metadata.PackageNotFoundError:
         return False
 
 
-def worker_environment(root):
+def worker_environment(root, settings):
     environment = {
         key: os.environ[key]
         for key in ("PATH", "SYSTEMROOT", "TMPDIR", "LANG")
@@ -40,6 +40,7 @@ def worker_environment(root):
         XDG_CACHE_HOME=str(root / "cache"),
         XDG_CONFIG_HOME=str(root / "config"),
     )
+    environment.update(child_environment(settings))
     return environment
 
 
@@ -77,7 +78,7 @@ def reference_check(service, identifier, *, split="dev", max_cases=3):
         try:
             process = subprocess.run(
                 [sys.executable, "-m", "faraday_compute.harbor_worker", str(root)],
-                env=worker_environment(root),
+                env=worker_environment(root, service.settings),
                 capture_output=True,
                 timeout=75,
                 check=False,

@@ -1,6 +1,4 @@
-import os
 import select
-import sqlite3
 import subprocess
 import sys
 import uuid
@@ -8,16 +6,18 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import pytest
+from db_faults import add_fault, drop_fault
 from fastapi.testclient import TestClient
 from test_access import access as access
 from test_inference import config, request
 from test_inference import connected as connected
 from test_inference import wire as wire
-from test_inference_budget import allowance, charge, chat, endpoint
+from test_inference_budget import allowance, charge, endpoint
 from test_inference_budget import setup as setup
 from test_trace_credentials import specification
 
 from faraday_compute.api import create_app
+from faraday_compute.db import IntegrityError
 from faraday_compute.host_backup import create_backup, restore_backup
 from faraday_compute.inference import InferenceService
 from faraday_compute.inference_recovery import UnknownOutcomeReview
@@ -136,16 +136,18 @@ def test_unknown_review_and_budget_audit_commit_together(setup):
     body = review(service, identifier)
     before = service.request(identifier)
     with service.store.connection() as db:
-        db.execute(
-            "CREATE TRIGGER reject_recovery BEFORE INSERT ON inference_budget_events "
-            "WHEN NEW.action='outcome_acknowledged' BEGIN "
-            "SELECT RAISE(ABORT,'synthetic storage failure'); END"
+        add_fault(
+            db,
+            "reject_recovery",
+            "inference_budget_events",
+            "synthetic storage failure",
+            "outcome_acknowledged",
         )
-    with pytest.raises(sqlite3.IntegrityError):
+    with pytest.raises(IntegrityError):
         service.acknowledge_unknown(identifier, body)
     assert service.request(identifier) == before
     with service.store.connection() as db:
-        db.execute("DROP TRIGGER reject_recovery")
+        drop_fault(db, "reject_recovery", "inference_budget_events")
     saved = service.acknowledge_unknown(identifier, body)
     assert saved["status"] == "unknown" and saved["budget"] == before["budget"]
     assert not calls
@@ -170,31 +172,6 @@ def test_late_settlement_stale_review_and_competing_reviews(setup):
         )
     service.budgets.reconcile(second, charge("0.01"))
     assert service.acknowledge_unknown(second, body, "operator-a")["budget"]["revision"] == 1
-
-
-@pytest.mark.parametrize("kind", ["link", "fifo", "mode"])
-def test_unsafe_runner_tracking_blocks_review_and_dispatch(setup, tmp_path, kind):
-    service, calls, _ = setup
-    identifier = pending(service)
-    path = service.store.path.parent / f".inference-{identifier}.lock"
-    if kind == "link":
-        target = tmp_path / "untouched"
-        target.write_text("private-canary")
-        path.symlink_to(target)
-    elif kind == "fifo":
-        os.mkfifo(path, 0o600)
-    else:
-        path.touch(mode=0o644)
-        path.chmod(0o644)  # Deliberately unsafe regardless of the process umask.
-    preview = service.recovery.preview(identifier)
-    assert preview["runner_state"] == "unavailable" and not preview["can_acknowledge"]
-    with pytest.raises(Conflict):
-        service.acknowledge_unknown(identifier, review(service, identifier))
-    with pytest.raises(ValueError, match="tracking"):
-        service.complete(chat(), identifier)
-    assert service.request(identifier)["status"] == "pending" and not calls
-    if kind == "link":
-        assert target.read_text() == "private-canary"
 
 
 def test_legacy_review_is_explicit_and_keeps_missing_accounting_unknown(setup):

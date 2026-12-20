@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import uuid4
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from test_inference_budget import allowance, charge, chat, endpoint
@@ -160,9 +161,14 @@ def test_snapshot_keeps_page_consistent_with_totals_during_concurrent_posting(se
     assert workspace_budget.read(service.store)["recorded_usd"] == "0.020000"
 
 
-def test_cli_does_not_initialize_a_missing_ledger(tmp_path, monkeypatch):
+def test_cli_does_not_initialize_a_missing_ledger(tmp_path, monkeypatch, database_url):
     path = tmp_path / "missing"
+    schema = "ws_00000000000000ff"
     monkeypatch.setenv("FARADAY_DATA_DIR", str(path))
+    monkeypatch.setenv("FARADAY_DATABASE_SCHEMA", schema)
     result = CliRunner().invoke(app, ["managed", "request-holds"])
     assert result.exit_code == 1 and "Cannot confirm" in result.output
     assert not path.exists()
+    with psycopg.connect(database_url) as conn:
+        found = conn.execute("SELECT 1 FROM pg_namespace WHERE nspname=%s", (schema,))
+        assert found.fetchone() is None

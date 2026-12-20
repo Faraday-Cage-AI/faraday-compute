@@ -1,6 +1,5 @@
 """Authenticated trace capture and review. Never enables automatic traffic logging."""
 
-import sqlite3
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -10,6 +9,7 @@ from starlette.concurrency import run_in_threadpool
 from .api_examples import TRACE_EXAMPLES
 from .api_schema import json_request
 from .connectors import strict_json
+from .db import DatabaseError
 from .source_eligibility import SourceEligibility
 from .source_impact import trace_impact
 from .trace_environments import TraceEnvironments
@@ -139,7 +139,7 @@ def trace_router(service: TraceService, retention: TraceRetention, environments:
     def environment_plan(body: TraceExport):
         try:
             return environments.preview(body)
-        except (sqlite3.Error, OSError):
+        except (DatabaseError, OSError):
             raise HTTPException(
                 503, "Could not preview the environment; check operator storage"
             ) from None
@@ -151,14 +151,14 @@ def trace_router(service: TraceService, retention: TraceRetention, environments:
             return environments.updates(identifier)
         except FileNotFoundError:
             raise HTTPException(404, "Environment unavailable") from None
-        except (sqlite3.Error, OSError):
+        except (DatabaseError, OSError):
             raise HTTPException(503, "Could not check for new reviews") from None
 
     @router.post("/environments", status_code=201)
     def build_environment(body: TraceEnvironmentBuild, request: Request):
         try:
             return environments.build(body, actor(request))
-        except (sqlite3.Error, OSError):
+        except (DatabaseError, OSError):
             raise HTTPException(
                 503,
                 "Could not confirm the build. Check the previewed environment ID before retrying",
@@ -168,7 +168,7 @@ def trace_router(service: TraceService, retention: TraceRetention, environments:
     def download(identifier: UUID, request: Request):
         try:
             content = service.download(identifier, actor(request))
-        except (sqlite3.Error, OSError):
+        except (DatabaseError, OSError):
             raise HTTPException(
                 503, "Could not authorize this export. Check operator storage."
             ) from None
@@ -188,7 +188,7 @@ def trace_router(service: TraceService, retention: TraceRetention, environments:
             return trace_impact(
                 eligibility, identifier, journal=request.app.state.managed_runs.journal
             )
-        except (sqlite3.Error, OSError):
+        except (DatabaseError, OSError):
             raise HTTPException(
                 503, "Could not inspect affected work; check operator storage"
             ) from None
@@ -203,7 +203,7 @@ def trace_router(service: TraceService, retention: TraceRetention, environments:
     def related_steps(identifier: UUID):
         try:
             return related(service, identifier)
-        except sqlite3.Error:
+        except DatabaseError:
             raise HTTPException(
                 503, "Could not load related work; check operator storage"
             ) from None

@@ -391,8 +391,7 @@ def test_cli_preview_and_readback(settings, monkeypatch, tmp_path):
     runner = CliRunner()
     args = ["managed", "workspace-budget"]
     assert (
-        runner.invoke(app, args).exit_code == 0
-        and monthly.read(Store(settings.data_dir))["revision"] == 0
+        runner.invoke(app, args).exit_code == 0 and monthly.read(Store(settings))["revision"] == 0
     )
     result = runner.invoke(app, [*args, "--set-from", str(path)])
     assert result.exit_code == 0, result.output

@@ -120,7 +120,7 @@ def recover_upload(runs, identifier, *, revision, cap, artifact_sha256, confirm_
         raise Conflict("The deadline did not occur during isolated output upload")
 
     # Use the normal archive reader, IAM checks and full binding verification. Do not
-    # keep the SQLite writer lock over network I/O or hashing multi-GB model files.
+    # keep the database write lock over network I/O or hashing multi-GB model files.
     observation = backend.observe(identifier, "training", receipt)
     archive = observation.get("training_archive")
     usage = observation.get("training_usage")

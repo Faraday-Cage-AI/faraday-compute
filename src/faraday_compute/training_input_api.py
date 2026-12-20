@@ -1,10 +1,9 @@
 """Operator-only training input packages. Browser callers cannot read server paths."""
 
-import sqlite3
-
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 
+from .db import DatabaseError
 from .training_inputs import TrainingInputs
 
 
@@ -17,7 +16,7 @@ def training_input_router(service):
             return getattr(inputs, method)(identifier, *args)
         except (FileNotFoundError, KeyError):
             raise HTTPException(404, "Training plan or reviewed data is unavailable") from None
-        except (sqlite3.Error, OSError, TypeError):
+        except (DatabaseError, OSError, TypeError):
             raise HTTPException(
                 503, "Could not read verified training inputs; check operator storage"
             ) from None

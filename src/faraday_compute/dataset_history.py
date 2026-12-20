@@ -122,32 +122,23 @@ def register(db, run_id, plan):
     """Index the first write only. Updating a report must not move it to the first page."""
     if plan.get("dataset_id"):
         db.execute(
-            "INSERT OR IGNORE INTO environment_dataset_runs VALUES (?,?,?)",
+            "INSERT INTO environment_dataset_runs (run_id, dataset_id, environment_id) "
+            "VALUES (?,?,?) ON CONFLICT (run_id) DO NOTHING",
             (run_id, plan["dataset_id"], plan["environment_id"]),
         )
 
 
-def initialize(service, db):
-    """Older plans lack a dataset ID. Resolve each original manifest just once at upgrade."""
-    exists = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='environment_dataset_runs'"
-    if db.execute(exists).fetchone():
-        return
-    db.execute("BEGIN IMMEDIATE")
-    if db.execute(exists).fetchone():
-        return
-    db.execute(
-        "CREATE TABLE environment_dataset_runs "
-        "(run_id TEXT PRIMARY KEY, dataset_id TEXT NOT NULL, environment_id TEXT NOT NULL)"
-    )
-    db.execute("CREATE INDEX dataset_runs_by_dataset ON environment_dataset_runs(dataset_id)")
+def backfill(db, artifacts):
+    """Older plans lack a dataset ID. Resolve each original manifest once, on import."""
     datasets = {}
-    for run, env in db.execute(
+    runs = db.execute(
         "SELECT id, json_extract(body, '$.plan.environment_id') "
         "FROM environment_benchmarks ORDER BY rowid"
-    ):
+    ).fetchall()
+    for run, env in runs:
         if env not in datasets:
             try:
-                datasets[env] = service.artifacts.metadata("environments", env).get("dataset_id")
+                datasets[env] = artifacts.metadata("environments", env).get("dataset_id")
             except (OSError, ValueError, TypeError, KeyError):
                 # A missing copy cannot be attributed to a dataset by name.
                 datasets[env] = None

@@ -16,7 +16,7 @@ from .harbor_rollouts import ADAPTER_VERSION
 async def run(root, channel_fds):
     os.environ["HARBOR_TELEMETRY"] = "off"
     os.environ["DO_NOT_TRACK"] = "1"
-    if sys.version_info < (3, 12) or importlib.metadata.version("harbor") != HARBOR_VERSION:
+    if importlib.metadata.version("harbor") != HARBOR_VERSION:
         raise ValueError("Use the pinned Harbor worker runtime")
     from harbor.job import Job
     from harbor.models.job.config import JobConfig

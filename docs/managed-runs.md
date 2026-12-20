@@ -386,8 +386,8 @@ Do not switch profiles while active runs need cleanup.
 For Kubernetes, configure an explicit context, tenant-labeled namespace, pinned
 training image, `ReadWriteMany` artifact PVC, controller namespace/pod selector and
 qualified training/inference GPU pools. Mount the same artifact volume on the operator
-at `shared_root`. Preload verified models at `models/{sha256}`. Keep the operator's
-SQLite journal on its local block volume, separate from shared artifact storage.
+at `shared_root`. Preload verified models at `models/{sha256}`. The operator's
+records live in Postgres, separate from shared artifact storage.
 Enable the existing write and network-isolation gates only after qualification.
 Required namespaced permissions cover Jobs, ConfigMaps, Secrets, Services, policies,
 PVC reads and pod observation; namespace ownership must also be readable.

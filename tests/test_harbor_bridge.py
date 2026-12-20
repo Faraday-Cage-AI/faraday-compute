@@ -2,7 +2,6 @@ import asyncio
 import importlib.metadata
 import json
 import subprocess
-import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -25,8 +24,6 @@ def source(settings):
 
 
 def runtime():
-    if sys.version_info < (3, 12):
-        pytest.skip("Harbor requires Python 3.12+")
     try:
         version = importlib.metadata.version("harbor")
     except importlib.metadata.PackageNotFoundError:

@@ -7,6 +7,8 @@ import pytest
 
 from faraday_compute.serving_windows import BatchWindow, Lease, plan_serving_windows
 
+pytestmark = pytest.mark.benchmark
+
 
 def _brute_force(jobs, setup, floor):
     windows = [range(j.ready_ms, j.deadline_ms - j.duration_ms + 1) for j in jobs]
