@@ -557,6 +557,106 @@ def test_definite_throttle_can_retry_but_retry_intent_is_committed_first(aws_man
     assert len([x for x in cloud.calls if x[0] == "create_training_job"]) == 2
 
 
+def quota_error(code=400, retries=0):
+    return ClientError(
+        {
+            "Error": {"Code": "ResourceLimitExceeded", "Message": "private AWS limit details"},
+            "ResponseMetadata": {"HTTPStatusCode": code, "RetryAttempts": retries},
+        },
+        "CreateTrainingJob",
+    )
+
+
+def test_quota_wait_survives_restart_then_retries_same_training_job(aws_managed, monkeypatch):
+    runs, _, cloud, _ = aws_managed
+    run = staged(aws_managed)
+    key = run["id"]
+    cloud.create_error = quota_error()
+    runs.controller.tick(key)
+    public = runs.get(key)
+    assert public["phase"] == "training"
+    assert public["progress"]["provider_status"] == "quota_wait"
+    assert "private AWS" not in json.dumps(public)
+    op = runs.controller.job_operation(run, "training")
+    assert op["state"] == "rejected" and op["quota"] and op["receipt"] is None
+    restarted = ManagedController(runs, SageMakerBackend(runs, Session(cloud)))
+    cloud.create_error = None
+    monkeypatch.setattr(time, "time", lambda: op["retry_at"] - 1)
+    restarted.tick(key)
+    assert sum(name == "create_training_job" for name, _ in cloud.calls) == 1
+    monkeypatch.setattr(time, "time", lambda: op["retry_at"] + 1)
+    restarted.tick(key)
+    jobs = [body for name, body in cloud.calls if name == "create_training_job"]
+    assert len(jobs) == 2 and jobs[0] == jobs[1]
+    assert restarted.job_operation(run, "training")["receipt"]
+    assert runs.get(key)["progress"]["provider_status"] == "allocating"
+    assert runs.get(key)["compute"] == run["compute"]
+    assert sum(name == "create_schedule" for name, _ in cloud.calls) == 1
+
+
+@pytest.mark.parametrize("outcome", ["stop", "deadline", "exhausted"])
+def test_quota_refusal_cleans_up_without_a_second_hold(aws_managed, monkeypatch, outcome):
+    runs, _, cloud, _ = aws_managed
+    run = staged(aws_managed)
+    key = run["id"]
+    cloud.create_error = quota_error()
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    for i in range(8 if outcome == "exhausted" else 1):
+        runs.controller.tick(key)
+        op = runs.controller.job_operation(run, "training")
+        assert op["rejections"] == i + 1 and op["state"] == "rejected"
+        assert op["retry_at"] - now == min(90, 15 * 2**i)
+        now = op["retry_at"]
+    if outcome == "stop":
+        runs.stop(key, "test")
+    elif outcome == "deadline":
+        now = run["result"]["training_deadline"]
+    for _ in range(3):
+        runs.controller.tick(key)
+    end = runs.journal.get(key)
+    assert end["phase"] == ("stopped" if outcome == "stop" else "failed")
+    assert end["result"]["cleanup_complete"]
+    assert end["compute"] == run["compute"]
+    assert sum(name == "delete_schedule" for name, _ in cloud.calls) == 1
+    assert not any(name == "stop_training_job" for name, _ in cloud.calls)
+    assert sum(name == "create_training_job" for name, _ in cloud.calls) == (
+        8 if outcome == "exhausted" else 1
+    )
+
+
+def test_ambiguous_retry_after_quota_keeps_guard(aws_managed, monkeypatch):
+    runs, _, cloud, _ = aws_managed
+    run = staged(aws_managed)
+    key = run["id"]
+    cloud.create_error = quota_error()
+    runs.controller.tick(key)
+    op = runs.controller.job_operation(run, "training")
+    monkeypatch.setattr(time, "time", lambda: op["retry_at"] + 1)
+    cloud.create_error = None
+    cloud.accept_then_timeout = cloud.hidden = True
+    runs.controller.tick(key)
+    assert runs.controller.job_operation(run, "training")["state"] == "intent"
+    runs.controller.tick(key)
+    runs.stop(key, "test")
+    runs.controller.tick(key)
+    assert runs.get(key)["phase"] == "stopping"
+    assert not any(name == "delete_schedule" for name, _ in cloud.calls)
+    assert sum(name == "create_training_job" for name, _ in cloud.calls) == 2
+
+
+@pytest.mark.parametrize("status,retries", [(500, 0), (400, 1)])
+def test_uncertain_quota_response_never_authorizes_retry(aws_managed, status, retries):
+    runs, _, cloud, _ = aws_managed
+    run = staged(aws_managed)
+    cloud.create_error = quota_error(status, retries)
+    for _ in range(3):
+        runs.controller.tick(run["id"])
+    assert runs.get(run["id"])["phase"] == "attention"
+    assert runs.controller.job_operation(run, "training")["state"] == "intent"
+    assert sum(name == "create_training_job" for name, _ in cloud.calls) == 1
+
+
 def test_cancel_confirms_terminal_job_before_removing_guard_and_keeps_cost_hold(aws_managed):
     runs, backend, cloud, _ = aws_managed
     run = staged(aws_managed)
@@ -1492,6 +1592,35 @@ def review_session(runs, parent, seconds=900, requests=3):
             for k in ("serving_seconds", "serving_requests", "max_serving_usd", "quote_sha256")
         },
     )
+
+
+def test_endpoint_quota_retry_keeps_its_lease_and_existing_model(stopped_model, monkeypatch):
+    runs, cloud, parent = stopped_model
+    key = SavedServing(runs).submit(parent, review_session(runs, parent), "operator")["id"]
+    create = cloud.create_endpoint
+    attempts = []
+
+    def quota_once(**kwargs):
+        attempts.append(kwargs)
+        if len(attempts) == 1:
+            raise quota_error()
+        return create(**kwargs)
+
+    monkeypatch.setattr(cloud, "create_endpoint", quota_once)
+    for _ in range(3):
+        runs.controller.tick(key)
+    run = runs.get(key)
+    assert run["phase"] == "candidate" and run["progress"]["provider_status"] == "quota_wait"
+    op = runs.controller.job_operation(run, "candidate")
+    assert op["state"] == "rejected" and op["quota"]
+    monkeypatch.setattr(time, "time", lambda: op["retry_at"] + 1)
+    runs.controller.tick(key)
+    after = runs.get(key)
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert sum(name == "create_model" for name, _ in cloud.calls) == 1
+    assert after["compute"] == run["compute"]
+    assert after["progress"]["lease_expires_at"] == run["progress"]["lease_expires_at"]
+    assert after["progress"]["provider_status"] == "allocating"
 
 
 @pytest.mark.parametrize(

@@ -89,6 +89,11 @@ const statusLabels: Record<string, string> = {
 export function managedStatusLabel(run: Partial<ManagedRun>): string {
     if (run.stop_requested && managedActive(run)) return "Stopping";
     const phase = run.phase ?? "";
+    if (
+        (phase === "training" || phase === "candidate") &&
+        run.progress?.provider_status === "quota_wait"
+    )
+        return "Waiting for AWS quota";
     if (phase === "staging")
         return run.serving_from ? "Checking weights" : "Preparing data";
     if (phase === "candidate") {
@@ -371,6 +376,8 @@ export function stopManagedPolling(studio: Studio): void {
 }
 
 const providerMessages: Record<string, string> = {
+    quota_wait:
+        "AWS GPU quota is full. Studio will retry within this run’s time limit using the same budget hold.",
     allocating: "Waiting for GPU capacity.",
     loading_data: "Loading training data.",
     optimizing: "Training your model.",

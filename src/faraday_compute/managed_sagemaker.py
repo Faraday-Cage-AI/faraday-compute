@@ -19,7 +19,7 @@ from .managed_sagemaker_contracts import (
 )
 from .managed_sagemaker_models import L4_TYPES
 from .managed_sagemaker_storage import SageMakerStorage
-from .managed_wait import PlacementMismatch, ProviderWait, ShutdownGuardLost
+from .managed_wait import PlacementMismatch, ProviderWait, QuotaWait, ShutdownGuardLost
 from .source_data import encode, sha
 from .store import Conflict
 
@@ -357,6 +357,16 @@ class SageMakerBackend:
         try:
             getattr(client, "create_" + resource)(**contract["request"])
         except ClientError as exc:
+            # Only a definitive refusal of this single create is safe to retry.
+            # A failed read or an accepted job that later fails is different.
+            meta = exc.response.get("ResponseMetadata", {})
+            if (
+                resource in {"training_job", "endpoint"}
+                and exc.response["Error"]["Code"] == "ResourceLimitExceeded"
+                and meta.get("HTTPStatusCode") == 400
+                and meta.get("RetryAttempts", 0) == 0
+            ):
+                raise QuotaWait() from None
             if exc.response["Error"]["Code"] in REJECTED:
                 raise ProviderWait(retry_create=True) from None
             if exc.response["Error"]["Code"] not in TRANSIENT | {
