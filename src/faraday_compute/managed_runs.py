@@ -456,6 +456,10 @@ class ManagedRuns:
                 requests = min(requests, 16)
         training = min(900, aws.max_training_seconds) if aws else 900
         serving = min(900, aws.max_serving_seconds) if aws else 900
+        if options.stage_limit_seconds is not None:
+            if options.stage_limit_seconds > min(training, serving):
+                raise Conflict("Choose a stage limit within both workspace time limits")
+            training = serving = options.stage_limit_seconds
         costs = self._amounts(training, serving)
         return ManagedRunCreate.model_validate(
             {

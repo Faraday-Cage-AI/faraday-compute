@@ -10,6 +10,7 @@ export type Rule = {
 };
 export type Recipe = Rule & {
     input_format?: "json" | "worksheet";
+    wording_test?: { count: number; style: "fields" | "stock_request" };
     count: number;
     edge_percent: number;
     seed: number;
@@ -59,7 +60,59 @@ export type Generated = {
         group: string;
     }[];
     metric: string;
+    wording_test?: {
+        seed: number;
+        count: number;
+        shares_test_group: boolean;
+        first_test_row: number;
+        last_test_row: number;
+        counts: { train: number; dev: number; test: number };
+    };
 };
+
+function validWording(
+    recipe: Recipe,
+    data: Generated & { version?: string; recipe?: Record<string, unknown> },
+) {
+    const extra = recipe.wording_test;
+    const test = data.wording_test;
+    if (
+        !extra ||
+        !test ||
+        !test.counts ||
+        data.version !== "numeric-wording-v1"
+    )
+        return false;
+    const echoed = data.recipe?.wording_test as Recipe["wording_test"];
+    const base = data.rows.slice(0, recipe.count);
+    const added = data.rows.slice(recipe.count);
+    const groups = new Set(base.map((r) => r.group));
+    const reserved = added[0]?.group;
+    return (
+        test.count === extra.count &&
+        test.seed === recipe.seed + 1 &&
+        echoed?.style === extra.style &&
+        echoed.count === extra.count &&
+        data.recipe?.offset === 0 &&
+        Object.entries(recipe).every(
+            ([k, v]) => k === "wording_test" || data.recipe?.[k] === v,
+        ) &&
+        Object.values(test.counts).every((n) => Number.isInteger(n) && n > 0) &&
+        test.counts.train + test.counts.dev + test.counts.test === data.count &&
+        test.first_test_row > 1 &&
+        test.first_test_row + test.count - 1 === test.last_test_row &&
+        test.last_test_row === test.counts.test &&
+        groups.size === recipe.count &&
+        groups.has(reserved) === test.shares_test_group &&
+        added.every((r) => r.group === reserved) &&
+        new Set(data.rows.map((r) => r.prompt)).size === data.count &&
+        [recipe.yes, recipe.no].every(
+            (label) =>
+                added.filter((r) => r.answer === label).length ===
+                test.count / 2,
+        )
+    );
+}
 
 function validOrderGroups(rows: Generated["rows"]) {
     if (
@@ -99,6 +152,7 @@ export async function requestExamples(
           : "record-practice-v1";
     const edge_percent = practice ? 50 : recipe.edge_percent;
     const pairs = practice ? false : recipe.pairs;
+    const extra = !practice ? (recipe.wording_test?.count ?? 0) : 0;
     const data = await studio.post<
         Generated & {
             version?: string;
@@ -112,9 +166,11 @@ export async function requestExamples(
     if (
         data?.evidence_kind !== "synthetic" ||
         data.model_requests !== 0 ||
-        data.count !== count ||
-        data.rows?.length !== count ||
-        (!practice &&
+        data.count !== count + extra ||
+        data.rows?.length !== count + extra ||
+        (!extra && data.wording_test !== undefined) ||
+        (!extra &&
+            !practice &&
             recipe.input_format &&
             (data.version !==
                 (recipe.input_format === "json"
@@ -124,7 +180,8 @@ export async function requestExamples(
                 !Object.entries(recipe).every(
                     ([k, v]) => data.recipe?.[k] === v,
                 ))) ||
-        data.edge_cases !== edges(offset + count) - edges(offset) ||
+        data.edge_cases !==
+            edges(offset + count) - edges(offset) + (extra * 2) / 3 ||
         data.metric !==
             ((practice && !matched) || task === "extract"
                 ? "json_match"
@@ -139,11 +196,13 @@ export async function requestExamples(
                 data.recipe.seed !== recipe.seed ||
                 data.recipe.offset !== offset ||
                 data.recipe.count !== count)) ||
-        (matched
-            ? !validOrderGroups(data.rows) ||
-              data.labels?.ship !== count / 4 ||
-              data.labels?.hold !== (count * 3) / 4
-            : new Set(data.rows.map((r) => r.group)).size !== count) ||
+        (extra && !practice
+            ? !validWording(recipe, data)
+            : matched
+              ? !validOrderGroups(data.rows) ||
+                data.labels?.ship !== count / 4 ||
+                data.labels?.hold !== (count * 3) / 4
+              : new Set(data.rows.map((r) => r.group)).size !== count) ||
         data.rows.some(
             (r, i) =>
                 r.row !== offset + i + 1 ||

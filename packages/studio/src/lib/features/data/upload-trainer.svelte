@@ -196,6 +196,7 @@
         problem = "";
     }
     let requests = $state<number | undefined>();
+    let stageSeconds = $state(0);
     const allowPairs = $derived(
         !catalog?.customer_sft_only || origin === "synthetic",
     );
@@ -218,6 +219,28 @@
               : "dpo",
     );
     const method = $derived(choice || recommended);
+    const shorterLimits = $derived(
+        [720, 600].filter(
+            (seconds) =>
+                seconds <
+                Math.min(
+                    catalog?.time_limits?.training_seconds ?? 900,
+                    catalog?.time_limits?.serving_seconds ?? 900,
+                ),
+        ),
+    );
+    const showStageLimits = $derived(
+        catalog?.execution === "aws-sagemaker" &&
+            catalog.save_after_evaluation &&
+            requests === 0 &&
+            method !== "reward" &&
+            shorterLimits.length > 0,
+    );
+    const stageLimit = $derived(
+        showStageLimits && shorterLimits.includes(stageSeconds)
+            ? stageSeconds
+            : 0,
+    );
     const automatic = $derived(!choice && !!catalog?.auto_recipe);
     const reason = $derived(
         !paired
@@ -355,6 +378,11 @@
     }
     let generator = $state.raw<Recipe | PracticeRecipe>();
     const generated = $derived(!!generator);
+    const wording = $derived(
+        generator && "wording_test" in generator
+            ? generator.wording_test
+            : undefined,
+    );
     const standalone = $derived(
         !!studio.workspace?.eval_suites &&
             studio.connected &&
@@ -447,6 +475,7 @@
     async function appendExamples(n: number) {
         if (
             !generator ||
+            wording ||
             !parsed ||
             busy ||
             editing ||
@@ -507,6 +536,7 @@
         loraEdits = {};
         quick = practice && file === "orders.csv";
         requests = undefined;
+        stageSeconds = 0;
         selected = "";
         gpu = "";
         choice = "";
@@ -699,6 +729,22 @@
             const rows = generated
                 ? review.rows
                 : await projectRows(review.rows);
+            const testGroup = wording ? rows.at(-1)?.group : undefined;
+            if (
+                wording &&
+                (!generator ||
+                    !testGroup ||
+                    rows.length !== generator.count + wording.count ||
+                    rows
+                        .slice(generator.count)
+                        .some((row) => row.group !== testGroup) ||
+                    edits.length ||
+                    excluded.size)
+            ) {
+                throw new Error(
+                    "The test set changed. Generate a new preview.",
+                );
+            }
             if (
                 (blocked && !practice && !evalOnly) ||
                 permission ||
@@ -716,6 +762,7 @@
                 principals: [approver.trim()],
                 rights_ref: rights.trim(),
                 approved_for_training_and_evaluation: approved,
+                ...(testGroup ? { test_only_group: testGroup } : {}),
                 rows,
             };
             if (practice) {
@@ -833,6 +880,8 @@
         quote = null;
         const id = crypto.randomUUID();
         const useQuick = compact;
+        const fullTest = !!wording && method !== "reward";
+        const timeLimit = stageLimit;
         try {
             const result = await studio.post<Quote>(
                 "/v1/managed-runs/prepare?include_blocked=true",
@@ -841,6 +890,8 @@
                     name: dataset.name,
                     dataset: dataset.id,
                     method: automatic ? "auto" : method,
+                    ...(fullTest ? { full_test_split: true } : {}),
+                    ...(timeLimit ? { stage_limit_seconds: timeLimit } : {}),
                     ...(method === "reward"
                         ? {
                               feedback_origin:
@@ -873,6 +924,12 @@
                 req.model !== model ||
                 req.recipe.order_balance !== (balance ? "v1" : undefined) ||
                 (balance && !result.raw_order_review) ||
+                (fullTest &&
+                    req.evaluation.max_samples !== dataset.counts?.test) ||
+                timeLimit !== stageLimit ||
+                (timeLimit &&
+                    (req.training_timeout_seconds !== timeLimit ||
+                        req.serving_seconds !== timeLimit)) ||
                 (req.instance_type ?? "") !== gpu ||
                 (method !== "reward" &&
                     requests !== undefined &&
@@ -917,6 +974,9 @@
             !matchesSettings(overrides, quote.request.recipe) ||
             quote.request.recipe.method !== method ||
             quote.request.model !== model ||
+            (stageLimit &&
+                (quote.request.training_timeout_seconds !== stageLimit ||
+                    quote.request.serving_seconds !== stageLimit)) ||
             (quote.request.instance_type ?? "") !== gpu
         )
             return;
@@ -1184,12 +1244,18 @@
                                 in training or evaluation.
                             </p>
                         {/if}
-                        <MoreExamples
-                            count={parsed.inputs.length}
-                            step={matchedOrders(generator) ? 4 : 1}
-                            disabled={busy || !!editing}
-                            append={appendExamples}
-                        />
+                        {#if wording}
+                            <p class="text-sm text-muted-foreground">
+                                The last {wording.count} questions are for the final
+                                test only. Generate a new set to change these examples.
+                            </p>
+                        {:else}
+                            <MoreExamples
+                                count={parsed.inputs.length}
+                                step={matchedOrders(generator) ? 4 : 1}
+                                disabled={busy || !!editing}
+                                append={appendExamples}
+                            />{/if}
                     </div>
                 {:else}
                     {@const canReject =
@@ -1446,7 +1512,7 @@
                     {#if review.skipped.length}
                         <CleanupIssues
                             skipped={review.skipped}
-                            disabled={busy || !!editing}
+                            disabled={busy || !!editing || !!wording}
                             fix={editRow}
                             restore={(row) => {
                                 excluded = new Set(
@@ -1610,7 +1676,9 @@
                                                     size="sm"
                                                     aria-label={"Edit row " +
                                                         r.row}
-                                                    disabled={busy || !!editing}
+                                                    disabled={busy ||
+                                                        !!editing ||
+                                                        !!wording}
                                                     onclick={() =>
                                                         editRow(r.row)}
                                                 >
@@ -1621,7 +1689,9 @@
                                                     size="sm"
                                                     aria-label={"Exclude row " +
                                                         r.row}
-                                                    disabled={busy || !!editing}
+                                                    disabled={busy ||
+                                                        !!editing ||
+                                                        !!wording}
                                                     onclick={() =>
                                                         remove(r.row)}
                                                 >
@@ -2033,10 +2103,39 @@
                     disabled={busy}
                     change={(n) => {
                         requests = n;
+                        stageSeconds = 0;
                         quote = null;
                         void prepare();
                     }}
                 />
+                {#if showStageLimits}
+                    <label class="mt-3 block max-w-md text-sm">
+                        Time limit per stage
+                        <select
+                            class="mt-1 block h-9 w-full rounded-md border bg-background px-2"
+                            value={String(stageLimit)}
+                            disabled={busy}
+                            onchange={(event) => {
+                                stageSeconds = Number(
+                                    event.currentTarget.value,
+                                );
+                                quote = null;
+                                void prepare();
+                            }}
+                        >
+                            <option value="0">Workspace default</option>
+                            {#each shorterLimits as seconds (seconds)}
+                                <option value={String(seconds)}>
+                                    {seconds / 60} minutes each
+                                </option>
+                            {/each}
+                        </select>
+                    </label>
+                    <p class="mt-1 max-w-md text-xs text-muted-foreground">
+                        Shorter limits reduce the hold. Training or evaluation
+                        can time out before it finishes. Cleanup stays covered.
+                    </p>
+                {/if}
             {/if}
             {#if quote}
                 <div
@@ -2098,9 +2197,11 @@
                             {/if}
                         {:else if quote.request.serving_requests === 0}
                             <p>
-                                Run the held-out tests and shut down the GPU.
-                                Start inference later from Models if the model
-                                passes.
+                                Run {wording
+                                    ? "all " +
+                                      quote.request.evaluation.max_samples
+                                    : "the"} held-out tests and shut down the GPU.
+                                Start inference later from Models if the model passes.
                             </p>
                         {:else}
                             <p>

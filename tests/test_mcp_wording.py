@@ -8,10 +8,10 @@ from pydantic import ValidationError
 from test_managed_sagemaker import aws_managed as aws_managed
 from test_workspace_mcp import REVIEW, managed_operator_settings, operator, refused, stdio, tool
 
-from faraday_compute.mcp.wording import SyntheticPreview, add_wording_test
 from faraday_compute.reviewed_uploads import Example, partition_rows
 from faraday_compute.source_data import SourceStore, sha
 from faraday_compute.synthetic_examples import SyntheticExamples, synthetic_examples
+from faraday_compute.synthetic_wording import add_wording_test
 
 STOCK = dict(
     task="compare",
@@ -44,14 +44,14 @@ EXTRA = dict(count=120, style="stock_request")
 )
 def test_reject_ambiguous_wording(change):
     with pytest.raises(ValidationError):
-        SyntheticPreview.model_validate({**STOCK, "wording_test": EXTRA, **change})
+        SyntheticExamples.model_validate({**STOCK, "wording_test": EXTRA, **change})
 
 
 def test_general_fields_preserve_sft_and_prevent_repeated_values():
     options = dict(
         task="compare", left="Budget", right="Cost", yes="approve", no="review", count=520, seed=68
     )
-    spec = SyntheticPreview(**options, wording_test={"count": 480})
+    spec = SyntheticExamples(**options, wording_test={"count": 480})
     data = synthetic_examples(SyntheticExamples(**options))
     rows = [Example(**r) for r in data["rows"]]
     original = rows[:]
@@ -78,7 +78,7 @@ def test_general_fields_preserve_sft_and_prevent_repeated_values():
 @pytest.mark.parametrize("seed", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
 def test_smallest_preview_keeps_each_original_assignment(seed):
     options = {**STOCK, "count": 3, "seed": seed}
-    spec = SyntheticPreview(**options, wording_test={"count": 24})
+    spec = SyntheticExamples(**options, wording_test={"count": 24})
     data = synthetic_examples(SyntheticExamples(**options))
     rows = [Example(**r) for r in data["rows"]]
     original = partition_rows("preview", rows)
@@ -157,3 +157,29 @@ def test_mcp_preserves_training_files_and_reserves_unseen_questions(
 
     with operator(settings) as api:
         asyncio.run(exercise())
+
+
+def test_studio_supports_same_wording_and_rejects_wrong_split(settings):
+    from test_synthetic_suites import BASE, client, suite
+
+    with client(settings) as api:
+        expected = {"train": 201, "dev": 57, "test": 182}
+        base = api.post(BASE, json=STOCK).json()
+        assert "wording_test" not in base["recipe"]
+        preview = api.post(BASE, json={**STOCK, "wording_test": EXTRA}).json()
+        assert preview["count"] == len(preview["rows"]) == 440
+        assert preview["model_requests"] == 0 and preview["version"] == "numeric-wording-v1"
+        assert preview["wording_test"]["counts"] == expected
+        assert preview["rows"][:320] == base["rows"]
+        group = preview["rows"][-1]["group"]
+        assert {r["group"] for r in preview["rows"][320:]} == {group}
+        rows = [Example.model_validate(r) for r in preview["rows"]]
+        split = partition_rows("preview", rows)
+        train = next(r.group for r in rows if SourceStore._split(r.group, split) == "train")
+        payload = suite(preview["rows"])
+        for bad in (train, "0" * 64):
+            result = api.post("/v1/data/eval-suites", json={**payload, "test_only_group": bad})
+            assert result.status_code == 422
+        saved = api.post("/v1/data/eval-suites", json={**payload, "test_only_group": group})
+        assert saved.status_code == 201
+        assert saved.json()["dataset"]["counts"] == expected

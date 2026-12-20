@@ -114,6 +114,14 @@ class ManagedRunOptions(ManagedPlacement):
         exclude_if=lambda value: not value,
         description="Include signed stock balance for supervised order worksheets.",
     )
+    stage_limit_seconds: int | None = Field(
+        default=None,
+        strict=True,
+        ge=60,
+        le=900,
+        exclude_if=lambda value: value is None,
+        description="Time limit per stage for training and evaluation with zero serving requests.",
+    )
     full_test_split: bool = Field(
         default=False,
         strict=True,
@@ -127,6 +135,12 @@ class ManagedRunOptions(ManagedPlacement):
             self.method not in ("auto", "sft") or self.metric != "exact_match"
         ):
             raise ValueError("Order balance requires supervised training and exact match")
+        if self.stage_limit_seconds is not None and (
+            self.serving_requests != 0
+            or self.start_from is not None
+            or self.method in {"reward", "sft_env", "grpo_env"}
+        ):
+            raise ValueError("Set zero serving requests and use a new text run for stage limits")
         if self.full_test_split and (
             self.start_from is not None or self.method in {"reward", "sft_env", "grpo_env"}
         ):

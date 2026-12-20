@@ -14,6 +14,7 @@ from .learning_models import Contract, Digest, Name
 from .reviewed_uploads import CONTACT, CONTROL, Example
 from .source_data import encode, normalize, sha
 from .store import Conflict
+from .synthetic_wording import WordingTest, add_wording_test
 from .trace_redaction import KEY, MARKER, redact
 
 
@@ -94,6 +95,28 @@ class SyntheticExamples(Recipe):
     seed: int = Field(default=42, strict=True, ge=0, le=2147483647)
     edge_percent: int = Field(default=25, strict=True, ge=0, le=100)
     pairs: StrictBool = False
+    wording_test: WordingTest | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Extra comparison tests. Use a multiple of 24, up to 1,000 total rows.",
+    )
+
+    @model_validator(mode="after")
+    def check_wording(self):
+        if not self.wording_test:
+            return self
+        if self.task != "compare" or self.input_format != "worksheet" or self.offset:
+            raise ValueError("Use a single worksheet comparison for a wording test")
+        if self.count + self.wording_test.count > 1000:
+            raise ValueError("At most 1,000 rows including the wording test")
+        if self.wording_test.style == "stock_request" and (
+            self.left,
+            self.right,
+            self.yes,
+            self.no,
+        ) != ("Stock", "Demand", "yes", "no"):
+            raise ValueError("Stock requests require Stock, Demand, yes and no")
+        return self
 
     @model_validator(mode="after")
     def check_page(self):
@@ -242,19 +265,20 @@ def synthetic_examples(spec: SyntheticExamples):
     if len({normalize(row.prompt) for row in rows}) != spec.count:
         raise Conflict("Repeated examples detected. Change the seed.")
     version = "numeric-json-v1" if spec.input_format == "json" else "numeric-v1"
-    return {
+    preview = {
         "recipe": spec.model_dump(),
         "version": "order-release-v1" if spec.task == "order_release" else version,
         "evidence_kind": "synthetic",
-        "count": len(rows),
         "edge_cases": edges,
         "labels": dict(Counter(r.answer for r in rows))
         if spec.task in ("compare", "order_release")
         else None,
         "metric": "json_match" if spec.task == "extract" else "exact_match",
-        "rows": [r.model_dump(exclude_none=True) for r in rows],
         "model_requests": 0,
     }
+    if spec.wording_test:
+        add_wording_test(spec, rows, preview)
+    return {**preview, "count": len(rows), "rows": [r.model_dump(exclude_none=True) for r in rows]}
 
 
 class DraftRecipe(Contract):
