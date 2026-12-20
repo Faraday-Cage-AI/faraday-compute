@@ -186,3 +186,85 @@ for (const role of ["viewer", "operator", "admin"] as const) {
         },
     );
 }
+
+const watching = {
+    state: "linked",
+    event_revision: 0,
+    has_payment_method: true,
+    has_contact: true,
+    credits: {},
+    invoices: [],
+    payments: [],
+    more_invoices: false,
+    more_payments: false,
+};
+
+it("refreshes from the provider only when the local billing revision changes", async () => {
+    const h = show("admin", watching);
+    await expect.element(button("Replace payment method")).toBeVisible();
+    const initial = h.calls.length;
+    const pending = deferred<Response>();
+    h.route = () => pending.wait();
+    document.dispatchEvent(new Event("visibilitychange"));
+    await until(() => pending.requested);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(h.calls).toHaveLength(initial + 1);
+    expect(h.calls.at(-1)?.path).toBe("/v1/billing/revision");
+    pending.resolve(response(200, { revision: 0 }));
+    await tick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.calls).toHaveLength(initial + 1);
+    h.route = async (path) =>
+        response(
+            200,
+            path.endsWith("/revision")
+                ? { revision: 2 }
+                : { ...watching, event_revision: 2, credits: { usd: 25 } },
+        );
+    document.dispatchEvent(new Event("visibilitychange"));
+    await expect
+        .element(page.getByText("$0.25", { exact: true }))
+        .toBeVisible();
+    expect(h.calls.slice(initial).map((c) => c.path)).toEqual([
+        "/v1/billing/revision",
+        "/v1/billing/revision",
+        "/v1/billing",
+    ]);
+    expect(h.calls.every((c) => !c.options.method)).toBe(true);
+});
+
+it("discards an old event check when a different account is opened", async () => {
+    const h = show("admin", watching);
+    await expect.element(button("Replace payment method")).toBeVisible();
+    const pending = deferred<Response>();
+    h.route = () => pending.wait();
+    document.dispatchEvent(new Event("visibilitychange"));
+    await until(() => pending.requested);
+    h.route = async (path) =>
+        response(
+            200,
+            path.endsWith("/contact") ? contact : { state: "disabled" },
+        );
+    h.studio.workspaceId = "ws-abcdabcdabcdabcd";
+    h.studio.epoch++;
+    await expect.element(page.getByText(/Online billing is off/)).toBeVisible();
+    const count = h.calls.length;
+    pending.resolve(response(200, { revision: 2 }));
+    await tick();
+    document.dispatchEvent(new Event("visibilitychange"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.calls).toHaveLength(count);
+});
+
+it("clears a prior account summary if the billing check fails", async () => {
+    const h = show("admin", watching);
+    await expect.element(button("Replace payment method")).toBeVisible();
+    h.route = async () => response(403, { detail: "forbidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await expect
+        .element(page.getByText(/Couldn’t check billing updates/))
+        .toBeVisible();
+    await expect
+        .element(button("Replace payment method"))
+        .not.toBeInTheDocument();
+});

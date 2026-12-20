@@ -75,6 +75,43 @@
             ticket++;
         };
     });
+
+    // Only linked test accounts with event updates enabled poll the local
+    // directory. A changed revision triggers one fresh read from Stripe.
+    $effect(() => {
+        const current = scope;
+        const seen =
+            summary?.state === "linked" ? summary.event_revision : undefined;
+        if (!current || seen === undefined || busy) return;
+        const controller = new AbortController();
+        let checking = false;
+        async function checkRevision() {
+            if (checking || document.hidden || controller.signal.aborted)
+                return;
+            checking = true;
+            try {
+                const result = await studio.api<{ revision: number }>(
+                    "/v1/billing/revision",
+                    { signal: controller.signal },
+                );
+                if (controller.signal.aborted || scope !== current) return;
+                if (result.revision !== seen) await run("refresh");
+            } catch {
+                if (controller.signal.aborted || scope !== current) return;
+                summary = undefined;
+                error = "Couldn’t check billing updates. Refresh to try again.";
+            } finally {
+                checking = false;
+            }
+        }
+        const timer = window.setInterval(checkRevision, 20000);
+        document.addEventListener("visibilitychange", checkRevision);
+        return () => {
+            controller.abort();
+            window.clearInterval(timer);
+            document.removeEventListener("visibilitychange", checkRevision);
+        };
+    });
 </script>
 
 <svelte:window

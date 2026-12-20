@@ -25,6 +25,7 @@ export type Summary =
     | { state: "unlinked" }
     | {
           state: "linked";
+          event_revision?: number;
           has_payment_method: boolean;
           has_contact: boolean;
           credits: Record<string, number>;
