@@ -246,12 +246,23 @@ function baseReply(scored: boolean) {
         comparison: scored ? pair : null,
     };
 }
-function checkQuote(target: "base" | "checkpoint", mismatch = false) {
+const payer = {
+    owner: "customer",
+    workspace: "home",
+    provider: "aws",
+    reference_suffix: "8123",
+} as const;
+function checkQuote(
+    target: "base" | "checkpoint",
+    mismatch = false,
+    customer = false,
+) {
     return response(200, {
         run_id: a.id,
         base_sha256: b.model_sha256,
         checkpoint_sha256: a.model_sha256,
         test_sha256: (mismatch ? "9" : "7").repeat(64),
+        ...(customer ? { customer_compute: payer } : {}),
         artifact_sha256: a.artifact_sha256,
         quote_sha256: "4".repeat(64),
         serving_seconds: 900,
@@ -350,7 +361,12 @@ it("drops a late quote when the checkpoint selection changes", async () => {
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 
-function baseScreen(scored = false, approved = true, mismatch = false) {
+function baseScreen(
+    scored = false,
+    approved = true,
+    mismatch = false,
+    customer = false,
+) {
     const h = show((url) => {
         if (url === root + "?kind=causal-lm&limit=50")
             return response(200, {
@@ -361,7 +377,7 @@ function baseScreen(scored = false, approved = true, mismatch = false) {
             });
         if (url === basePath) return response(200, baseReply(scored));
         if (url === checkPath + "?target=base&serving_seconds=900")
-            return checkQuote("base", mismatch);
+            return checkQuote("base", mismatch, customer);
         if (url === checkPath) {
             const posted = JSON.parse(
                 String(writesOf(h.calls)[0].options.body),
@@ -381,6 +397,12 @@ function baseScreen(scored = false, approved = true, mismatch = false) {
     });
     h.studio.managed.catalog = sagemakerCatalog({
         evaluation_only: { base: approved, checkpoint: true },
+        ...(customer
+            ? {
+                  customer_compute: payer,
+                  compute: { profile_sha256: "d".repeat(64) },
+              }
+            : {}),
     });
     return h;
 }
@@ -425,6 +447,16 @@ it("shows an absent score and requires a separate confirmation of the exact hold
         quote_sha256: "4".repeat(64),
         max_serving_usd: "1.136250",
     });
+});
+
+it("shows the paying account before buying an evaluation", async () => {
+    const h = baseScreen(false, true, false, true);
+    await selectBase();
+    await checkButton.click();
+    await expect
+        .element(page.getByText("AWS SageMaker · Account ending in 8123"))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
 });
 
 it("blocks an estimate that names a different test file", async () => {

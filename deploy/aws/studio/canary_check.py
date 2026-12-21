@@ -51,7 +51,7 @@ def configuration():
         "synthetic profile",
     )
     # Verify the real workload identity and storage without requiring provisioning.
-    SageMakerBackend(SimpleNamespace(profile=profile, settings=settings)).verify_workload_access()
+    SageMakerBackend(SimpleNamespace(profile=profile, settings=settings)).verify_destination()
     return settings.token, sha(encode(profile.model_dump(mode="json")))
 
 

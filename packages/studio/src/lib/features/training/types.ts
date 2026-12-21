@@ -1,3 +1,5 @@
+import type { CustomerCompute } from "./customer-compute.ts";
+
 export interface TrainingDrafts {
     items: Record<string, unknown>[];
     errors: unknown[];
@@ -76,6 +78,7 @@ export interface ManagedComputeRate {
 }
 
 export interface ManagedCatalog {
+    customer_compute?: CustomerCompute;
     compute?: { profile_sha256?: string; [key: string]: unknown };
     local_lora?: boolean;
     local_dataset_lora?: boolean;
@@ -293,6 +296,7 @@ export interface ManagedWorkflow {
 }
 
 export interface ManagedRun extends WarmSchedule {
+    customer_compute?: CustomerCompute;
     private_steps?: boolean;
     workflow?: ManagedWorkflow;
     next_action?: string;
@@ -381,6 +385,7 @@ export interface ManagedSubmission {
 
 /** The cost review of serving saved weights again, valid for these exact limits. */
 export interface ManagedServeQuote extends WarmSchedule {
+    customer_compute?: CustomerCompute;
     action: "start";
     run_id: string;
     artifact_sha256?: string;
@@ -403,6 +408,7 @@ export type ManagedServeOffer =
     | ManagedServeQuote
     | {
           action: "reuse" | "wait";
+          customer_compute?: CustomerCompute;
           artifact_sha256?: string;
           run_id: string;
           serving: WarmSchedule & { session_id: string };

@@ -1,0 +1,73 @@
+# Bring your own compute
+
+Per Datta's Dec 21, 2026 product brief following the customer engineering
+lead's question during the Dec 21 call at 15:13 ET, a team can choose where
+its training, evaluations and managed inference run. Keep the existing Faraday
+operator to use Faraday compute. Connect a dedicated operator to use an account
+your team controls. Each operator accepts one reviewed placement at a time.
+
+## Connect a workspace
+
+1. In **Training → Bring your own compute**, select the destination and download
+   `profile.json`. Copy the command shown for the current workspace.
+2. On the dedicated operator, fill in the profile with your infrastructure owner.
+   Set the existing project, approved model and license, immutable image digests,
+   full hourly rate, inference budget, spend limit and approval reference.
+   Keep credentials, tokens and kubeconfigs out of the file and browser.
+   The template cannot run with placeholders. Start with synthetic data.
+3. Run the command on that operator with its own workload identity. This checks
+   the destination and writes a local `customer.json`. It does not create a
+   cluster, allocate a GPU, move a dataset or activate the profile.
+4. Mount the file read-only and set `FARADAY_MANAGED_PROFILE` to its path.
+   Use the existing workspace data directory. Enable `FARADAY_APPLY_ENABLED=true`
+   only on the qualified operator. Restart it and use **Refresh connection** in
+   Studio. Confirm the account suffix and policy before approving a run.
+5. Review a small synthetic job and its full estimate. With explicit budget
+   approval, test training, evaluation, inference and Stop. Confirm resource
+   removal and reconcile the hold before enabling customer data.
+
+Home uses `--workspace home` and the operator's `FARADAY_TENANT`. A named
+workspace must already exist. Use its ID as both workspace and tenant. The
+named connection does not give Home or another workspace its compute rights.
+
+## What the operator checks
+
+| Choice | Existing infrastructure and checks |
+| --- | --- |
+| AWS SageMaker | Follow the [AWS setup](managed-aws-setup.md). Use an auto-renewing workload role, execution and cleanup roles, approved ECR images and private encrypted S3 storage. The operator matches [caller identity](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetCallerIdentity.html) to the profile and checks the bucket owner, public access blocks, encryption and region. |
+| Azure AKS | Use a qualified Kubernetes operator and set `AZURE_SUBSCRIPTION_ID` to the subscription UUID in lowercase. The operator checks node provider IDs in both GPU pools against the subscription. |
+| Google Cloud GKE | Use a qualified Kubernetes operator and set `GOOGLE_CLOUD_PROJECT` to the project ID. The operator checks node provider IDs in both pools against the project. |
+| Private Kubernetes | Use the same cluster checks without a cloud account assertion. Studio identifies the namespace by its UID suffix. |
+
+For Kubernetes, set `FARADAY_KUBE_CONTEXT` to the exact context, mount the
+shared artifact volume separately from operator state and qualify network
+isolation before setting `network_policy_verified` in the profile and
+`FARADAY_NETWORK_POLICY_VERIFIED=true` on the host. SageMaker-only operators
+cannot connect a cluster. Configure read access to the namespace and PVC,
+and permission to list nodes for AKS and GKE. Limit workload writes to the
+reviewed namespace. Protect node and namespace labels from changes by tenants.
+
+The namespace needs the `faraday.compute/tenant` label and the volume must
+be Bound with ReadWriteMany. Their [Kubernetes UIDs](https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#uids)
+are pinned, so replacing either requires a new review. AKS and GKE need nodes
+in both `faraday.compute/pool` selections at connection and creation time.
+An empty pool or mismatched provider ID blocks new work. Keep
+`kubernetes_customer_uploads` off until the data path has been approved.
+
+## Review a run
+
+Use [managed runs](managed-runs.md) to prepare the job. The catalog, prepare
+response, receipts and saved serving quotes carry `customer_compute` with
+the provider, workspace and last four characters of the reference. Check
+those fields and send the exact `profile_sha256` from the reviewed quote as
+`X-Faraday-Profile-SHA256` on submission. A changed destination requires
+a fresh quote. [MCP clients](workspace-mcp.md#choose-compute) can discover
+the target with `list_compute_targets` and keep that target through review.
+
+The operator does not read balances or determine credit eligibility. Estimates
+and limits use the full configured rate before credits. The provider bills the
+connected account. Separate external model calls and services keep their own
+billing. This setup does not migrate existing weights or change where Studio
+stores data. To switch, stop active runs, verify cleanup and settle outstanding
+holds on the original operator before replacing the profile. If checks fail,
+repair the original connection. There is no automatic rerouting.

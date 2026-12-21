@@ -155,7 +155,7 @@ budget and Cloudflare route unchanged. The stopped host from
 
 From the reviewed checkout on the host, set `CANARY_CONTAINER` to the
 replacement container name. Use a matching operator image that includes
-`SageMakerBackend.verify_workload_access`. Leave `FARADAY_APPLY_ENABLED=false`
+`SageMakerBackend.verify_destination`. Leave `FARADAY_APPLY_ENABLED=false`
 for these checks. Keep credentials in the container.
 
 ```sh

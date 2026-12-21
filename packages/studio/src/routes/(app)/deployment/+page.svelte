@@ -1,4 +1,5 @@
 <script lang="ts">
+    import CustomerCompute from "#lib/features/training/customer-compute.svelte";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import KeyValue from "#lib/components/studio/key-value.svelte";
     import KeyValues from "#lib/components/studio/key-values.svelte";
@@ -66,6 +67,12 @@
             </ActionButton>
         {/snippet}
     </PageHeading>
+
+    {#if studio.connected && workspace && !studio.managed.catalog?.local_lora}
+        {#key [studio.epoch, studio.workspaceId].join("/")}
+            <CustomerCompute />
+        {/key}
+    {/if}
 
     <Panel title="Compute setups">
         <div class="flex flex-col gap-3 text-sm">

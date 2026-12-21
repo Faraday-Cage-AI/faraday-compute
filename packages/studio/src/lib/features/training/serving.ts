@@ -1,3 +1,4 @@
+import { displayAccount, sameOwner } from "./customer-compute.ts";
 import {
     FormState,
     type FieldSpec,
@@ -69,6 +70,9 @@ export function servingQuoteCost(
 ): string {
     const short = Number(quote.original_startup_ms) >= seconds * 1000;
     return (
+        (quote.customer_compute
+            ? displayAccount(quote.customer_compute) + " · "
+            : "") +
         (short ? "This limit may expire before the model is ready. " : "") +
         `${managedMoney(quote.max_serving_usd)} compute hold · ` +
         `${managedMoney(requests * Number(quote.inference_reserve_per_request_usd))} request hold · No training charge`
@@ -318,6 +322,11 @@ export function openSavedServing(
                     `${path}?serving_seconds=${seconds}&serving_requests=${requests}&idle_seconds=${idle}&prefer_warm=true&include_blocked=true${readyAt ? `&ready_at=${readyAt}` : ""}${l4 ? "&l4_only=true" : ""}`,
                 );
                 if (!current() || ticket !== revision) return;
+                if (reply && !sameOwner(studio.managed.catalog, reply)) {
+                    values[costText] =
+                        "Compute account changed. Review this model again.";
+                    return;
+                }
                 if (artifact && reply?.artifact_sha256 !== artifact) {
                     values[costText] =
                         "Saved weights changed. Review the model again.";
@@ -334,6 +343,9 @@ export function openSavedServing(
                     values[existingSession] = true;
                     values[quotedLimits] = key;
                     values[costText] =
+                        (reply.customer_compute
+                            ? displayAccount(reply.customer_compute) + " · "
+                            : "") +
                         (reply.action === "reuse"
                             ? "GPU already running."
                             : reply.serving.prewarm_at &&
@@ -483,6 +495,7 @@ export function openSavedServing(
             if (
                 !current() ||
                 !quote ||
+                !sameOwner(studio.managed.catalog, quote) ||
                 values[quotedLimits] !== limits(requested)
             )
                 throw new Error("Wait for a current cost estimate.");

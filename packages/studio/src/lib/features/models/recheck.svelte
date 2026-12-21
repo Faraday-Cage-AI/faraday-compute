@@ -7,12 +7,18 @@
         sessionDuration,
     } from "#lib/features/training/managed.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
+    import {
+        displayAccount,
+        sameOwner,
+        type CustomerCompute,
+    } from "#lib/features/training/customer-compute.ts";
     import { modelChoice } from "./identity.ts";
     import { canServeTrainedModel } from "./status.ts";
     import type { TrainedModel } from "./types.ts";
 
     type Target = "base" | "checkpoint";
     type Quote = {
+        customer_compute?: CustomerCompute;
         run_id: string;
         target: Target;
         artifact_sha256: string;
@@ -82,6 +88,7 @@
             const valid = (s: string) => /^[0-9a-f]{64}$/.test(s);
             if (
                 q?.run_id !== model.id ||
+                !sameOwner(catalog, q) ||
                 q.target !== target ||
                 q.serving_seconds !== seconds ||
                 q.serving_requests !== 0 ||
@@ -117,6 +124,11 @@
 
     async function start(q: Quote) {
         if (!current() || busy || quote !== q || !available?.[q.target]) return;
+        if (!sameOwner(catalog, q)) {
+            quote = null;
+            error = "The compute account changed. Review the estimate again.";
+            return;
+        }
         busy = true;
         error = "";
         try {
@@ -202,6 +214,9 @@
         </p>
     {:else if quote}
         {@const q = quote}
+        {#if q.customer_compute}
+            <p class="font-medium">{displayAccount(q.customer_compute)}</p>
+        {/if}
         <strong>
             Check the {name(q.target)} · ${q.max_serving_usd} maximum hold
         </strong>

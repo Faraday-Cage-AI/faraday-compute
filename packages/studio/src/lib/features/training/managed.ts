@@ -1,3 +1,4 @@
+import { sameOwner, type CustomerCompute } from "./customer-compute.ts";
 import {
     filtered,
     labelStatus,
@@ -964,10 +965,11 @@ const changedProfile =
 /** A catalog refresh must never silently replace the reviewed model snapshot. */
 export function trainingProfile(
     catalog: ManagedCatalog | null,
-    quote?: { profile_sha256?: string },
+    quote?: { profile_sha256?: string; customer_compute?: CustomerCompute },
 ): string | undefined {
     const pin = catalog?.compute?.profile_sha256;
     if (
+        !sameOwner(catalog, quote) ||
         (pin !== undefined &&
             (typeof pin !== "string" || !/^[a-f0-9]{64}$/.test(pin))) ||
         (quote && pin !== quote.profile_sha256)

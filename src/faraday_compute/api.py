@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager, nullcontext
+from dataclasses import replace
 from threading import Event
 from typing import Annotated
 
@@ -94,6 +95,7 @@ def create_app(
     *,
     _directory=None,
     _draining=None,
+    _placement=None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     enable_private_mcp = _directory is None and settings.private_mcp
@@ -109,6 +111,49 @@ def create_app(
         raise ValueError("Private MCP requires a standalone local dataset operator.")
     if len(settings.token) < 32:
         raise RuntimeError("Set FARADAY_API_TOKEN to a random token of at least 32 characters")
+    managed_profile = (
+        ManagedProfile.model_validate_json(read_file(settings.managed_profile))
+        if settings.managed_profile
+        else None
+    )
+    placement = None
+    managed_settings = settings
+    if _placement:
+        # A named workspace gets controller authority only. The generic cluster
+        # API keeps the child application's read-only, context-free settings.
+        original, managed_profile = _placement
+        if _directory is None or managed_profile.customer_cloud.workspace != settings.tenant:
+            raise ValueError("Customer compute destination changed")
+        managed_settings = replace(
+            settings,
+            managed_profile=original.managed_profile,
+            context=original.context,
+            apply_enabled=original.apply_enabled,
+            network_policy_verified=original.network_policy_verified,
+        )
+    elif (
+        managed_profile
+        and managed_profile.customer_cloud
+        and managed_profile.customer_cloud.workspace != HOME
+    ):
+        if _directory is not None or service is not None:
+            raise ValueError("Use a dedicated operator for a named customer workspace")
+        placement = (settings, managed_profile)
+        settings = managed_settings = replace(
+            settings,
+            managed_profile=None,
+            context="",
+            apply_enabled=False,
+            network_policy_verified=False,
+        )
+        managed_profile = None
+    elif managed_profile and managed_profile.customer_cloud:
+        # A Home connection also grants rights to managed runs only.
+        if service is not None:
+            raise ValueError("Use a dedicated operator for customer compute")
+        settings = replace(settings, context="", apply_enabled=False, network_policy_verified=False)
+    if managed_profile and managed_profile.tenant != settings.tenant:
+        raise ValueError("Managed compute profile must belong to this workspace")
     service = service or Service(settings)
     bearer = HTTPBearer(auto_error=False)
     traces = TraceService(settings)
@@ -123,23 +168,20 @@ def create_app(
     )
     environments = EnvironmentService(settings, inference)
     comparisons = ComparisonRuns(environments)
-    training_drafts = TrainingDrafts(settings, service)
-    managed_profile = (
-        ManagedProfile.model_validate_json(read_file(settings.managed_profile))
-        if settings.managed_profile
-        else None
-    )
-    if managed_profile and managed_profile.tenant != settings.tenant:
-        raise ValueError("Managed compute profile must belong to this workspace")
+    customer = managed_profile and managed_profile.customer_cloud
+    if customer and managed_profile.compute.backend == "kubernetes":
+        # The draft and its renderer must hash the same context. Planning
+        # confers no permission to apply arbitrary cluster manifests.
+        training_drafts = TrainingDrafts(replace(managed_settings, apply_enabled=False))
+    else:
+        training_drafts = TrainingDrafts(settings, service)
     directory = _directory or WorkspaceDirectory(settings)
     authentication.directory = directory
+    synthetic_only = bool(managed_profile and managed_profile.synthetic_only(managed_settings))
     if home:
-        aws = managed_profile.compute.aws if managed_profile else None
-        directory.synthetic_only = bool(
-            (aws and aws.synthetic_only)
-            or (managed_profile and managed_profile.compute.backend == "local-qualification")
-        )
-    managed = ManagedRuns(settings, managed_profile, inference)
+        # Legacy installation restrictions still cover child workspaces.
+        directory.synthetic_only = synthetic_only and not customer
+    managed = ManagedRuns(managed_settings, managed_profile, inference)
     controller = ManagedController(managed)
     local_compute = not cloud_only()
     lab = (
@@ -161,7 +203,7 @@ def create_app(
         else None
     )
     draining = _draining or Event()
-    children = WorkspaceApps(directory, create_app, draining) if home else None
+    children = WorkspaceApps(directory, create_app, draining, placement=placement) if home else None
     emails = BudgetEmails(directory, HOME if home else settings.tenant, inference.store, draining)
 
     @asynccontextmanager
@@ -237,7 +279,7 @@ def create_app(
     api.add_middleware(InferenceBodyLimit)
     api.state.private_mcp = enable_private_mcp
     api.state.managed_runs = managed
-    api.state.synthetic_only = directory.synthetic_only
+    api.state.synthetic_only = directory.synthetic_only or synthetic_only
     api.state.workspace_name = directory.name(HOME if home else settings.tenant)
     if home:
         directory.checkpoint_shares = CheckpointShares(managed)
