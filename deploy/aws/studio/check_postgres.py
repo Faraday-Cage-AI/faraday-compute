@@ -133,7 +133,7 @@ def check_instance(db, vpc, subnets, group, parameters, now):
     )
 
 
-def verify(session, stack, account, vpc, subnet_ids):
+def verify(session, stack, account, vpc, subnet_ids, *, runtime=False):
     require(
         session.create_client("sts").get_caller_identity()["Account"] == account,
         "Unexpected AWS account.",
@@ -193,6 +193,12 @@ def verify(session, stack, account, vpc, subnet_ids):
         ),
         "No recent encrypted automated snapshot for this instance.",
     )
+    if runtime:
+        require(db["Endpoint"]["Port"] == 5432, "Unexpected database port.")
+        return {
+            "RuntimeClientGroup": resources["StudioClients"],
+            "DatabaseHost": db["Endpoint"]["Address"],
+        }
     return "Database, network and backup checks passed. Verify runtime access separately."
 
 

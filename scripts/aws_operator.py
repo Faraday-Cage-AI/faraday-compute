@@ -62,7 +62,7 @@ def write(file, value):
     file.chmod(0o600)
 
 
-def subnet_evidence(profile, region, subnet_id):
+def subnet_evidence(profile, region, subnet_id, *, private=False):
     subnet = aws(profile, region, "ec2", "describe-subnets", {"SubnetIds": [subnet_id]})["Subnets"][
         0
     ]
@@ -83,7 +83,23 @@ def subnet_evidence(profile, region, subnet_id):
     selected = explicit or [
         table for table in tables if any(assoc.get("Main") for assoc in table["Associations"])
     ]
-    if len(selected) != 1 or not any(
+    if private:
+        if (
+            subnet["State"] != "available"
+            or subnet["MapPublicIpOnLaunch"]
+            or len(selected) != 1
+            or any(
+                r["State"] != "active" or r.get("GatewayId", "").startswith("igw-")
+                for r in selected[0]["Routes"]
+            )
+            or not any(
+                r.get("DestinationCidrBlock") == "0.0.0.0/0"
+                and r.get("NatGatewayId", "").startswith("nat-")
+                for r in selected[0]["Routes"]
+            )
+        ):
+            raise ValueError("Private Studio needs an existing private subnet with NAT egress")
+    elif len(selected) != 1 or not any(
         route.get("DestinationCidrBlock") == "0.0.0.0/0"
         and route.get("GatewayId", "").startswith("igw-")
         and route.get("State") == "active"
@@ -99,13 +115,54 @@ def subnet_evidence(profile, region, subnet_id):
     }
 
 
-def render_template():
+def private_evidence(profile, region, account, subnet_id, stack, secret):
+    from botocore.exceptions import BotoCoreError, ClientError
+    from botocore.session import Session
+
+    if not re.fullmatch(
+        rf"arn:aws:secretsmanager:{re.escape(region)}:{re.escape(account)}:"
+        r"secret:faraday/studio/postgres/runtime-[a-zA-Z0-9]{6}",
+        secret,
+    ):
+        raise ValueError("Use the Studio runtime secret for this account and region")
+    network = subnet_evidence(profile, region, subnet_id, private=True)
+    spec = importlib.util.spec_from_file_location(
+        "check_postgres", ROOT / "deploy/aws/studio/check_postgres.py"
+    )
+    checks = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(checks)
+    session = Session(profile=profile)
+    session.set_config_variable("region", region)
+    try:
+        cfn = session.create_client("cloudformation")
+        data = cfn.describe_stacks(StackName=stack)["Stacks"][0]
+        parameters = {p["ParameterKey"]: p["ParameterValue"] for p in data["Parameters"]}
+        subnets = [parameters["PrivateSubnetA"], parameters["PrivateSubnetB"]]
+        if network["VpcId"] != parameters["Vpc"] or subnet_id not in subnets:
+            raise ValueError("Choose a reviewed private subnet of the database stack")
+        target = checks.verify(
+            session, data["StackId"], account, network["VpcId"], subnets, runtime=True
+        )
+        # Only metadata is read during planning. Credentials remain on the host.
+        meta = session.create_client("secretsmanager").describe_secret(SecretId=secret)
+        if (
+            meta["ARN"] != secret
+            or meta.get("DeletedDate")
+            or not any("AWSCURRENT" in stages for stages in meta["VersionIdsToStages"].values())
+        ):
+            raise ValueError("The runtime secret needs a current version")
+        return {**network, **target}, data["StackId"]
+    except (BotoCoreError, ClientError, KeyError, IndexError) as exc:
+        raise ValueError(f"Could not verify database access ({type(exc).__name__})") from None
+
+
+def render_template(*, private=False):
     spec = importlib.util.spec_from_file_location(
         "operator_template", ROOT / "deploy/aws/template.py"
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.template()
+    return module.template(private=private)
 
 
 def prepare(args):
@@ -118,7 +175,24 @@ def prepare(args):
     identity = aws(args.profile, args.region, "sts", "get-caller-identity")
     if identity["Account"] != args.account:
         raise ValueError("AWS identity does not match the expected account")
-    parameters = subnet_evidence(args.profile, args.region, args.subnet)
+    private = bool(args.studio_database_stack)
+    if private != bool(args.rds_ca_bundle):
+        raise ValueError("Set --studio-database-stack and --rds-ca-bundle together")
+    if private:
+        import ssl
+
+        parameters, stack_id = private_evidence(
+            args.profile,
+            args.region,
+            args.account,
+            args.subnet,
+            args.studio_database_stack,
+            args.database_url_secret,
+        )
+        ssl.create_default_context(cafile=str(args.rds_ca_bundle))
+        parameters["BundleSha256"] = file_digest(args.rds_ca_bundle)
+    else:
+        parameters = subnet_evidence(args.profile, args.region, args.subnet)
     ami = aws(
         args.profile,
         args.region,
@@ -180,7 +254,7 @@ def prepare(args):
             "DatabaseUrlSecret": args.database_url_secret,
         }
     )
-    body = render_template()
+    body = render_template(private=private)
     write(directory / "template.json", body)
     validation = aws(
         args.profile,
@@ -233,6 +307,14 @@ def prepare(args):
         "retained_after_stack_delete": ["data volume", "artifact/backup bucket", "operator secret"],
         "verification": "Template validated; cloud bootstrap and recovery remain unverified",
     }
+    if private:
+        plan["database_stack"] = stack_id
+        plan["resources"].update(instance="t3a.small", public_ipv4_for_egress=0, auto_start=False)
+        plan["cost"].update(
+            base_monthly_usd=None,
+            basis="730 on-demand hours, 40 GiB gp3, one operator secret, existing NAT and RDS",
+        )
+        plan["cost"]["excludes"].extend(["NAT usage", "RDS and database secrets"])
     plan["digest"] = digest(plan)
     write(directory / "plan.json", plan)
     return plan
@@ -311,7 +393,20 @@ def outputs(stack):
 def create(args):
     plan, body = load_plan(args.plan, args.confirm)
     selected_identity(args.profile, plan, write_access=True)
-    fresh = subnet_evidence(args.profile, plan["region"], plan["parameters"]["SubnetId"])
+    params = plan["parameters"]
+    if "database_stack" in plan:
+        fresh, stack_id = private_evidence(
+            args.profile,
+            plan["region"],
+            plan["account"],
+            params["SubnetId"],
+            plan["database_stack"],
+            params["DatabaseUrlSecret"],
+        )
+        if stack_id != plan["database_stack"] or body != render_template(private=True):
+            raise ValueError("Private operator template or database stack changed")
+    else:
+        fresh = subnet_evidence(args.profile, plan["region"], params["SubnetId"])
     if any(plan["parameters"][key] != value for key, value in fresh.items()):
         raise ValueError("Subnet or availability zone changed; prepare a new plan")
     stack = read_stack(args.profile, plan)
@@ -448,6 +543,8 @@ def main():
         required=True,
         help="Secrets Manager ARN holding the runtime role's Postgres connection string",
     )
+    prep.add_argument("--studio-database-stack", help="Stage a private operator for this RDS stack")
+    prep.add_argument("--rds-ca-bundle", type=Path, help="Reviewed regional AWS RDS PEM bundle")
     prep.add_argument("--output", type=Path, required=True)
     for name in ["create", "status", "connect"]:
         cmd = commands.add_parser(name)

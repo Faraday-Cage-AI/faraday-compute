@@ -16,8 +16,8 @@ def arn(name):
     return {"Fn::GetAtt": [name, "Arn"]}
 
 
-def template():
-    return {
+def template(*, private=False):
+    body = {
         "AWSTemplateFormatVersion": "2010-09-09",
         "Description": "One private-access Faraday Compute CPU operator; no GPUs or model calls.",
         "Parameters": {
@@ -237,6 +237,39 @@ def template():
             "Region": {"Value": ref("AWS::Region")},
         },
     }
+
+    if private:
+        private_runtime(body)
+    return body
+
+
+def private_runtime(body):
+    """Stage an isolated operator. Starting a second writer is a separate cutover step."""
+    body["Parameters"].update(
+        RuntimeClientGroup={"Type": "AWS::EC2::SecurityGroup::Id"},
+        DatabaseHost={"Type": "String", "AllowedPattern": r"[a-z0-9.-]+\.rds\.amazonaws\.com"},
+        BundleSha256={"Type": "String", "AllowedPattern": "[a-f0-9]{64}"},
+    )
+    resources = body["Resources"]
+    # Only the dedicated client group provides database egress.
+    security = resources["HostSecurityGroup"]["Properties"]
+    security["SecurityGroupEgress"] = [
+        rule for rule in security["SecurityGroupEgress"] if rule["FromPort"] == 443
+    ]
+    instance = resources["Host"]["Properties"]
+    instance["InstanceType"] = "t3a.small"
+    interface = instance["NetworkInterfaces"][0]
+    interface["AssociatePublicIpAddress"] = False
+    interface["GroupSet"].append(ref("RuntimeClientGroup"))
+    script = instance["UserData"]["Fn::Base64"]["Fn::Sub"]
+    start = "systemctl enable --now faraday-compute faraday-backup.timer"
+    if script.count(start) != 1 or script.count("# RDS_PREFLIGHT") != 1:
+        raise ValueError("Review the private bootstrap before preparing this host")
+    preflight = Path(__file__).with_name("studio").joinpath("runtime-check.sh").read_text()
+    script = script.replace("# RDS_PREFLIGHT", preflight).replace(
+        start, "/usr/local/sbin/faraday-check-runtime"
+    )
+    instance["UserData"] = {"Fn::Base64": sub(script)}
 
 
 if __name__ == "__main__":
