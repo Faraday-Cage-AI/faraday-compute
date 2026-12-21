@@ -37,6 +37,18 @@ def migrate_command(
     typer.echo("\n".join(applied) if applied else "Database schema is up to date.")
 
 
+@db_app.command("check-sqlite")
+@handled
+def check_sqlite_command(
+    data_dir: Annotated[Path, typer.Option(help="Operator data directory with state.sqlite3.")],
+):
+    """Check legacy workspace files before migration. No Postgres connection required."""
+    from .cli_support import output
+    from .sqlite_sources import inspect_sqlite
+
+    output(inspect_sqlite(data_dir.absolute()))
+
+
 @db_app.command("import-sqlite")
 @handled
 def import_command(

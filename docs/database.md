@@ -128,6 +128,21 @@ Releases before this change stored records in `state.sqlite3` and
   Run it with the operator's `FARADAY_TENANT` (or pass `--tenant`) so the home
   workspace's manifests are found.
 
+### Check the source before import
+
+Run `faraday db check-sqlite --data-dir <data dir>` on the offline backup.
+It needs no Postgres connection. It checks SQLite integrity and reports counts of
+state files, tables and outstanding compute holds. Compare open holds with the
+restored operator before allowing new jobs. Two stages of one job can have
+separate holds. The import rebuilds daily totals, so table counts can differ.
+
+Both commands reject shared state files, linked workspace paths and workspace
+files missing from the home registry. Registered workspaces that never created
+a state file still receive an empty schema. Each file is read in one transaction.
+A concurrent SQLite commit detected during that read aborts the import. Stop
+all writers before taking the final backup, since a transaction on one file
+cannot freeze changes to another workspace or to artifacts.
+
 ### Cutover runbook
 
 1. **Prepare.** Create the database and roles. Run

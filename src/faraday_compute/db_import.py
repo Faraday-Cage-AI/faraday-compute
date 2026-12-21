@@ -9,9 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
-import sqlite3
-from contextlib import closing
 from pathlib import Path
 
 import psycopg
@@ -20,6 +17,7 @@ from psycopg import sql
 from . import comparison_traces, dataset_history, inference_daily
 from .db import CONTROL, HOME_SCHEMA, Connection, _check_url, _configure, workspace_schema
 from .environment_data import EnvironmentStore
+from .sqlite_sources import snapshot, sources
 
 CONTROL_TABLES = {
     "workspaces",
@@ -33,30 +31,6 @@ CONTROL_TABLES = {
 # Derived from the receipts and rebuilt after the copy, never copied.
 DERIVED_TABLES = {"inference_budget_days", "inference_previous_values"}
 BATCH = 1000
-
-
-def sources(data_dir: Path) -> list[tuple[str, Path]]:
-    """The SQLite files of one installation, each with the workspace it belongs to."""
-    home = data_dir / "state.sqlite3"
-    if not home.is_file():
-        raise ValueError(f"No state.sqlite3 in {data_dir}")
-    found = [("home", home)]
-    folder = data_dir / "workspaces"
-    if folder.is_dir():
-        for item in sorted(folder.iterdir()):
-            file = item / "state.sqlite3"
-            if re.fullmatch(r"ws-[0-9a-f]{16}", item.name) and file.is_file():
-                found.append((item.name, file))
-    return found
-
-
-def _open(file: Path):
-    # immutable=1 would skip an uncheckpointed WAL; mode=ro still reads it.
-    db = sqlite3.connect(file.resolve().as_uri() + "?mode=ro", uri=True)
-    if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-        db.close()
-        raise ValueError(f"{file} did not pass its integrity check")
-    return db
 
 
 def _normal(value):
@@ -164,19 +138,12 @@ def import_sqlite(url: str, data_dir: Path, *, tenant: str = "demo") -> dict[str
         _configure(conn)
         if conn.execute("SELECT to_regclass('control.schema_migrations')").fetchone()[0] is None:
             raise ValueError("Run `faraday db migrate` before importing")
-        for space, file in files:
+        for space, file in files.items():
             schema = workspace_schema(space)
-            with closing(_open(file)) as source:
+            with snapshot(files, space) as (source, source_tables):
                 if space != HOME_SCHEMA:
                     conn.execute("SELECT control.provision_workspace(%s)", (schema,))
-                tables = [
-                    r[0]
-                    for r in source.execute(
-                        "SELECT name FROM sqlite_master WHERE type='table' "
-                        "AND name NOT LIKE 'sqlite_%' ORDER BY name"
-                    )
-                    if r[0] not in DERIVED_TABLES
-                ]
+                tables = sorted(source_tables - DERIVED_TABLES)
                 # Row-by-row index maintenance would dominate a large copy; rebuild once.
                 _daily_triggers(conn, schema, enable=False)
                 for table in tables:
