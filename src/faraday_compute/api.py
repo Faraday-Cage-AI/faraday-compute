@@ -10,7 +10,14 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from . import billing, compute_holds, request_holds, workspace_budget, workspace_storage
+from . import (
+    billing,
+    compute_holds,
+    managed_billing_batch,
+    request_holds,
+    workspace_budget,
+    workspace_storage,
+)
 from .access import OperatorAuthentication, budget_admin
 from .api_schema import register_json_models
 from .body_limit import InferenceBodyLimit
@@ -269,6 +276,14 @@ def create_app(
         if not budget_admin(request):
             raise HTTPException(403, "Ask a workspace admin to review compute holds.")
         return compute_holds.read(managed.journal, filters)
+
+    @api.get("/v1/workspace-budget/aws-billing", tags=["Workspaces"])
+    def aws_billing_eligibility(
+        request: Request, filters: Annotated[managed_billing_batch.Query, Query()]
+    ) -> managed_billing_batch.Page:
+        if not budget_admin(request):
+            raise HTTPException(403, "Ask a workspace admin to review compute holds.")
+        return managed_billing_batch.review_page(managed.journal, filters)
 
     @api.get("/v1/workspace-budget/request-holds", tags=["Workspaces"])
     def monthly_request_holds(

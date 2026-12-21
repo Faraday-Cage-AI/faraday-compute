@@ -1045,6 +1045,112 @@ it("ignores a late compute report after an admin role change", async () => {
     await expect.element(page.getByText(/aaaaaaaaaa/)).not.toBeInTheDocument();
 });
 
+function billingReview() {
+    const total = { count: 3, held_usd: "6.000000" };
+    const summary = {
+        ...withCompute,
+        held_usd: total.held_usd,
+        finished_compute_held_usd: total.held_usd,
+        compute_profile: {
+            ...profile,
+            name: "first",
+            held_usd: total.held_usd,
+            finished_held_usd: total.held_usd,
+        },
+    };
+    const h = show("admin", summary);
+    const base = computeReport("needs_evidence");
+    const item = base.items[0];
+    const items = [
+        { ...item, billing_status: "ready" },
+        {
+            ...item,
+            run_id: "b".repeat(32),
+            kind: "evaluation",
+            billing_status: "ready",
+        },
+        { ...item, run_id: "c".repeat(32), billing_status: "check_receipt" },
+    ];
+    const basic = items.map((r) => ({ ...r, billing_status: undefined }));
+    h.route = async (p) => {
+        const url = new URL(p, "https://studio.example");
+        const review = url.pathname.endsWith("/aws-billing");
+        if (!review && !url.pathname.endsWith("/compute-holds"))
+            return response(200, summary);
+        return response(200, {
+            ...base,
+            total,
+            profile: url.searchParams.get("profile"),
+            by_status: { ...base.by_status, needs_evidence: total },
+            items: review ? items : basic,
+        });
+    };
+    return { h, items };
+}
+
+async function openBilling() {
+    await button("Review compute holds").click();
+    const filter = page.getByLabelText(
+        "Filter compute holds by project or profile",
+    );
+    await expect.element(button("Check AWS billing")).not.toBeInTheDocument();
+    await filter.selectOptions("@first");
+    await button("Check AWS billing").click();
+    return filter;
+}
+
+it("copies only eligible AWS stages on the current profile, mapping evaluation to serving", async () => {
+    await page.viewport(320, 840);
+    const { h } = billingReview();
+    const filter = await openBilling();
+    await expect
+        .element(page.getByText(/2 of 3 stages/))
+        .toHaveTextContent("$4.00 reserved");
+    const command = page.getByText(/^faraday managed aws-billing-batch/);
+    await expect.element(command).not.toBeVisible();
+    await page.getByText("Show command and review steps").click();
+    await expect.element(command).toBeVisible();
+    await expect.element(page.getByText("Check the run receipt")).toBeVisible();
+    const clipboard = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText: clipboard } });
+    await button("Copy billing command").click();
+    expect(clipboard).toHaveBeenCalledWith(
+        "faraday managed aws-billing-batch " +
+            "a".repeat(32) +
+            ":training " +
+            "b".repeat(32) +
+            ":serving",
+    );
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(320);
+    await filter.selectOptions("");
+    await expect
+        .element(button("Copy billing command"))
+        .not.toBeInTheDocument();
+    expect(
+        h.calls.every((c) => !c.options.method || c.options.method === "GET"),
+    ).toBe(true);
+});
+
+it.each(["duplicate", "malformed", "unrecognized"])(
+    "hides the billing command for %s receipts",
+    async (problem) => {
+        const { items } = billingReview();
+        if (problem === "duplicate")
+            items[2] = { ...items[1], kind: "serving" };
+        if (problem === "malformed") items[0].run_id = "bad-data";
+        if (problem === "unrecognized") items[0].billing_status = "unknown";
+        await openBilling();
+        await expect
+            .element(page.getByRole("alert"))
+            .toHaveTextContent("Couldn’t verify compute holds");
+        await expect
+            .element(button("Copy billing command"))
+            .not.toBeInTheDocument();
+        await button("Refresh balances").click();
+        await expect.element(button("Check AWS billing")).toBeVisible();
+    },
+);
+
 const storagePath = "/v1/workspace-budget/storage";
 const measured = {
     measured_at: "2026-12-21T12:00:00Z",

@@ -2,6 +2,7 @@
     import { onMount } from "svelte";
     import { SvelteURLSearchParams } from "svelte/reactivity";
     import { Button } from "#lib/components/ui/button/index.js";
+    import { copyText } from "#lib/features/developer/clipboard.ts";
     import { openInferenceRequest } from "#lib/features/inference/open.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
     import { budgetMoney, timestamp } from "#lib/format/index.ts";
@@ -9,6 +10,8 @@
     import type { Summary } from "./budget.ts";
 
     import {
+        awsBillingEntries,
+        billingLabels,
         label,
         receipt,
         matchesBudget,
@@ -43,6 +46,17 @@
     let report = $state.raw<Report>();
     let loading = $state(false);
     let failed = $state(false);
+    let billing = $state(false);
+
+    async function copy(command: string) {
+        try {
+            await copyText(studio, command, "Billing command copied");
+        } catch {
+            studio.notify(
+                "Open the review steps and select the command to copy it.",
+            );
+        }
+    }
 
     const projects = $derived(
         (summary.project_usage ?? []).filter((row) =>
@@ -72,6 +86,7 @@
     });
 
     function filter(next = "") {
+        billing = false;
         status = next;
         cursors = [0];
     }
@@ -85,6 +100,8 @@
         const name = project;
         const selected = profile;
         const source = ledger;
+        const review = billing && compute && !!selected;
+        const path = review ? "aws-billing" : source + "-holds";
         const outcome = status;
         const after = cursors.at(-1) ?? 0;
         const params = new SvelteURLSearchParams({
@@ -99,12 +116,9 @@
         loading = true;
         failed = false;
         void studio
-            .api<Report>(
-                "/v1/workspace-budget/" + source + "-holds?" + params,
-                {
-                    signal,
-                },
-            )
+            .api<Report>("/v1/workspace-budget/" + path + "?" + params, {
+                signal,
+            })
             .then((data) => {
                 if (signal.aborted) return;
                 report = validateReport(
@@ -114,6 +128,7 @@
                     selected,
                     outcome,
                     after,
+                    review,
                 );
             })
             .catch(() => {
@@ -258,6 +273,71 @@
             {#if loading}
                 <p role="status">Checking {ledger} holds…</p>
             {:else}
+                {#if compute && profile && (billing || amounts.needs_evidence.count > 0)}
+                    <div class="grid min-w-0 justify-items-start gap-2">
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            aria-expanded={billing}
+                            {disabled}
+                            onclick={() => (billing = !billing)}
+                        >
+                            {billing ? "Hide AWS review" : "Check AWS billing"}
+                        </Button>
+                        {#if billing && !disabled}
+                            {@const { entries, held } =
+                                awsBillingEntries(report)}
+                            <p role="status">
+                                {entries.length} of {report.items.length} stages on
+                                this page eligible · {budgetMoney(held)} reserved
+                            </p>
+                            {#if entries.length >= 2}
+                                {@const command =
+                                    "faraday managed aws-billing-batch " +
+                                    entries.join(" ")}
+                                <p class="text-xs text-muted-foreground">
+                                    Prepare one private query on the operator
+                                    host. Sending it to AWS may incur a fee.
+                                    Holds stay in place.
+                                </p>
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onclick={() => copy(command)}
+                                >
+                                    Copy billing command
+                                </Button>
+                                <details class="max-w-full min-w-0 text-xs">
+                                    <summary
+                                        class="cursor-pointer py-1 font-medium"
+                                    >
+                                        Show command and review steps
+                                    </summary>
+                                    <code
+                                        class="my-2 block rounded bg-muted p-2 break-all select-all"
+                                    >
+                                        {command}
+                                    </code>
+                                    <p class="text-muted-foreground">
+                                        Save the output privately as <code>
+                                            request.json
+                                        </code>. Once the payer returns
+                                        <code>response.json</code>, repeat with
+                                        <code>
+                                            --request request.json --response
+                                            response.json
+                                        </code>.
+                                    </p>
+                                </details>
+                            {:else if entries.length === 1}
+                                <p class="text-xs text-muted-foreground">
+                                    Open the eligible run to check a single
+                                    stage.
+                                </p>
+                            {/if}
+                        {/if}
+                    </div>
+                {/if}
                 <ul
                     class="grid min-w-0 divide-y"
                     aria-label={compute ? "Held stages" : "Held requests"}
@@ -309,6 +389,11 @@
                                 >
                                     {label(item.status)}
                                 </p>
+                                {#if billing && "run_id" in item && item.billing_status}
+                                    <p class="text-xs font-medium">
+                                        {billingLabels[item.billing_status]}
+                                    </p>
+                                {/if}
                                 {#if "review_required" in item && item.review_required}<p
                                         class="text-xs font-medium"
                                     >

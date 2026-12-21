@@ -18,6 +18,7 @@ type Run = Reservation & {
     kind: Exclude<keyof typeof kinds, "inference">;
     profile: string;
     created_at: string;
+    billing_status?: keyof typeof billingLabels;
 };
 type Request = Reservation & {
     request_id: string;
@@ -35,6 +36,31 @@ export type Report = {
     next_after: number | null;
     items: (Request | Run)[];
 };
+
+export const billingLabels = {
+    ready: "Eligible for AWS query",
+    pending: "Waiting for shutdown",
+    other_provider: "Outside SageMaker",
+    check_receipt: "Check the run receipt",
+    archived: "Use archived billing records",
+    today: "Check after midnight UTC",
+};
+
+function entry(row: Run) {
+    return row.run_id + (row.kind === "training" ? ":training" : ":serving");
+}
+
+export function awsBillingEntries(report: Report) {
+    const entries: string[] = [];
+    let micros = 0n;
+    for (const row of report.items) {
+        if ("run_id" in row && row.billing_status === "ready") {
+            entries.push(entry(row));
+            micros += managedMicros(row.held_usd);
+        }
+    }
+    return { entries, held: Number(micros) / 1_000_000 };
+}
 
 export function label(status: string) {
     switch (status) {
@@ -73,6 +99,7 @@ export function validateReport(
     profile: string,
     status: string,
     after: number,
+    billing = false,
 ) {
     const keys = statuses[ledger];
     const compute = ledger === "compute";
@@ -103,6 +130,7 @@ export function validateReport(
                 managedMicros(row.held_usd) === 0n ||
                 ("run_id" in row
                     ? !compute ||
+                      typeof row.run_id !== "string" ||
                       !/^[a-f0-9]{32}$/.test(row.run_id) ||
                       !["training", "serving", "evaluation"].includes(
                           row.kind,
@@ -117,6 +145,22 @@ export function validateReport(
                 data.items.length !== 10))
     ) {
         throw new Error("Invalid hold report");
+    }
+    if (billing) {
+        const entries = new Set<string>();
+        for (const row of data.items) {
+            if (
+                !profile ||
+                !("run_id" in row) ||
+                typeof row.billing_status !== "string" ||
+                !Object.hasOwn(billingLabels, row.billing_status) ||
+                (row.billing_status === "pending") !==
+                    (row.status !== "needs_evidence") ||
+                entries.has(entry(row))
+            )
+                throw new Error("Invalid AWS billing eligibility");
+            entries.add(entry(row));
+        }
     }
     return data;
 }
