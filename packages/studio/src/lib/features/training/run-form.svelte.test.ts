@@ -360,6 +360,13 @@ it("shows who pays before the optional run check", async () => {
     expect(openManagedRunForm(h.studio)).toBe(true);
     await expect
         .element(
+            form().getByText("AWS SageMaker · Account ending in 4321", {
+                exact: true,
+            }),
+        )
+        .toBeVisible();
+    await expect
+        .element(
             form().getByText(
                 /Runs on your account · AWS SageMaker · Account ending in 4321/,
             ),

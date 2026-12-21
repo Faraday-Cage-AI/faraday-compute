@@ -1,4 +1,5 @@
 import type { Component } from "svelte";
+import { displayAccount } from "./customer-compute.ts";
 import { componentSection } from "#lib/forms/component-section.ts";
 import {
     FormState,
@@ -770,9 +771,11 @@ export function openManagedRunForm(
 
     const request: FormRequest = {
         title: draft ? "Review training run" : "New training run",
-        description: draft
-            ? "Set the budget, then start training."
-            : "Choose a method and train a LoRA adapter.",
+        description: catalog.customer_compute
+            ? displayAccount(catalog.customer_compute)
+            : draft
+              ? "Set the budget, then start training."
+              : "Choose a method and train a LoRA adapter.",
         fields,
         state,
         update,
