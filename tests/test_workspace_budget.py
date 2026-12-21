@@ -411,6 +411,9 @@ def test_workspace_scope_roles_history_and_conflict(access):
         assert api.get(path, headers=owner).json()["project_usage"] == []
         assert api.get(path + "/request-holds", headers=member).status_code == 403
         assert api.get(path + "/compute-holds", headers=member).status_code == 403
+        aws_review = path + "/aws-billing?profile=example"
+        assert api.get(aws_review, headers=member).status_code == 403
+        assert api.get(aws_review, headers=owner).json()["items"] == []
         assert api.get(path + "/request-holds", headers=owner).json()["items"] == []
         assert api.get(path + "/compute-holds", headers=owner).json()["items"] == []
         assert (

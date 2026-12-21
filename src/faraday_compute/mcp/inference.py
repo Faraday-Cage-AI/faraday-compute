@@ -5,9 +5,9 @@ from typing import Annotated, Literal
 from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
-from pydantic import Field, TypeAdapter
+from pydantic import Field, StrictBool, TypeAdapter
 
-from .. import compute_holds, request_holds, workspace_storage
+from .. import compute_holds, managed_billing_batch, request_holds, workspace_storage
 from ..evaluator import prompt_order
 from ..inference_capacity import MAX_BATCH_SIZE
 from ..inference_monitor import Monitor
@@ -162,18 +162,30 @@ async def list_request_holds(op, args):
     return await _holds(op, args, "request", request_holds.Page)
 
 
+class ComputeHolds(compute_holds.Query):
+    aws_billing: StrictBool = False
+
+
 async def list_compute_holds(op, args):
     """Inspect open compute reservations by project, profile and status as an admin.
     Each row is one stage, so a run may appear twice. Totals cover every status in scope.
     Continue with next_after as after. Inspect a run_id with training_status.
-    No provider calls or balance changes. A hold is not a final charge.
+    Set aws_billing=true with a profile for AWS receipt eligibility. Ready entries on this
+    page can be passed together to faraday managed aws-billing-batch (minimum two).
+    This checks local records only. No provider calls, charges or balance changes.
     """
-    return await _holds(op, args, "compute", compute_holds.Page)
+    filters = compute_holds.Query.model_validate(args.model_dump(exclude={"aws_billing"}))
+    if not args.aws_billing:
+        return await _holds(op, filters, "compute", compute_holds.Page)
+    if not args.profile:
+        raise Problem("Choose one compute profile to check AWS billing.")
+    return await _holds(op, filters, "compute", managed_billing_batch.Page, route="aws-billing")
 
 
-async def _holds(op, args, kind, schema):
+async def _holds(op, args, kind, schema, *, route=None):
     query = urlencode(args.model_dump(exclude_none=True))
-    page = schema.model_validate(await op.request(f"workspace-budget/{kind}-holds?{query}"))
+    path = route or f"{kind}-holds"
+    page = schema.model_validate(await op.request(f"workspace-budget/{path}?{query}"))
     if (
         page.project != args.project
         or page.status != args.status
@@ -185,7 +197,12 @@ async def _holds(op, args, kind, schema):
         )
     ):
         raise Problem(f"Unexpected {kind} holds. Refresh Budgets in Studio.")
-    return {**page.model_dump(mode="json"), "studio_path": op.budget_path}
+    report = {**page.model_dump(mode="json"), "studio_path": op.budget_path}
+    if isinstance(page, managed_billing_batch.Page):
+        report["billing_holds"] = [
+            item.entry for item in page.items if item.billing_status == "ready"
+        ]
+    return report
 
 
 async def contract(op, args, ids, sent=0):

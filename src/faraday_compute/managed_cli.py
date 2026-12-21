@@ -271,6 +271,23 @@ def review_charges(
     output(review_holds(Settings.from_env(), profile))
 
 
+@managed.command("aws-billing-batch")
+@handled
+def aws_billing_batch(
+    holds: Annotated[
+        list[str], typer.Argument(help="Two to 50 RUN_ID:training or RUN_ID:serving entries.")
+    ],
+    request: Annotated[Path | None, typer.Option(help="Original private query JSON.")] = None,
+    response: Annotated[
+        Path | None, typer.Option(help="Matching private Cost Explorer response JSON.")
+    ] = None,
+):
+    """Prepare or review one private query across runs. No AWS calls or ledger writes."""
+    from .managed_billing_batch import billing_batch
+
+    output(billing_batch(Settings.from_env(), holds, request, response))
+
+
 @managed.command("aws-billing")
 @handled
 def aws_billing(

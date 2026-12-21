@@ -1,0 +1,144 @@
+"""Workspace eligibility and private review of several SageMaker receipts at once."""
+
+import re
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, model_validator
+
+from . import compute_holds
+from .config import Settings
+from .connectors import strict_json
+from .db import DatabaseError
+from .learning_models import Name
+from .managed_aws_billing import DAY, _query, _review, _stage, _window
+from .managed_charge_review import read_ledger
+from .managed_files import read_file
+from .store import Conflict
+
+
+class Query(compute_holds.Query):
+    profile: Name
+
+
+class Item(compute_holds.Item):
+    billing_status: Literal[
+        "pending", "other_provider", "check_receipt", "archived", "today", "ready"
+    ]
+
+    @property
+    def entry(self):
+        # Evaluation uses the reservation for the serving endpoint.
+        stage = "training" if self.kind == "training" else "serving"
+        return f"{self.run_id}:{stage}"
+
+
+class Page(compute_holds.Page):
+    profile: Name
+    items: list[Item] = Field(max_length=50)
+
+    @model_validator(mode="after")
+    def check_entries(self):
+        if len({item.entry for item in self.items}) != len(self.items) or any(
+            (item.billing_status == "pending") != (item.status != "needs_evidence")
+            for item in self.items
+        ):
+            raise ValueError("Unexpected billing eligibility")
+        return self
+
+
+def _today():
+    return datetime.now(UTC).date()
+
+
+def _eligibility(journal, db, item, today):
+    if item.status != "needs_evidence":
+        return "pending"
+    run, _ = journal._row(db, item.run_id)
+    profile = journal.saved_profile(db, run)
+    if profile.compute.backend != "aws-sagemaker":
+        return "other_provider"
+    try:
+        scope = _stage(
+            journal, db, run, profile, "training" if item.kind == "training" else "serving"
+        )
+    except (ValueError, KeyError, TypeError, AttributeError):
+        # Some holds were never dispatched. Never invent a billable resource.
+        return "check_receipt"
+    if scope.start < today - 14 * DAY:
+        return "archived"
+    if scope.end > today + DAY:
+        return "check_receipt"
+    return "today" if scope.end > today else "ready"
+
+
+def review_page(journal, query: Query):
+    """Return only eligibility labels. Resource IDs and usage stay on the host."""
+    today = _today()
+    try:
+        with journal.store.connection() as db:
+            db.execute("BEGIN")
+            page = compute_holds.read_page(journal, db, query)
+            items = [
+                Item(**item.model_dump(), billing_status=_eligibility(journal, db, item, today))
+                for item in page.items
+            ]
+            return Page(**page.model_dump(exclude={"items"}), items=items)
+    except (DatabaseError, ValueError, KeyError, TypeError, AttributeError):
+        raise Conflict("Cannot check AWS billing eligibility. Review the compute ledger.") from None
+
+
+def _batch_scopes(settings, entries):
+    with read_ledger(settings) as (journal, db):
+        scopes = []
+        saved = None
+        for entry in entries:
+            identifier, stage = entry.split(":")
+            run, _ = journal._row(db, identifier)
+            if (
+                compute_holds.hold_status(run["phase"], run["result"].get("cleanup_complete"))
+                != "needs_evidence"
+            ):
+                raise Conflict("Confirm shutdown of every run before checking AWS billing")
+            if saved is None:
+                saved = journal.saved_profile(db, run)
+                digest = run["profile_digest"]
+            elif run["profile"] != saved.name or run["profile_digest"] != digest:
+                raise Conflict("Choose holds from the same saved compute profile")
+            scopes.append(_stage(journal, db, run, saved, stage))
+        return tuple(scopes)
+
+
+def billing_batch(
+    settings: Settings, entries: list[str], request: Path | None, response: Path | None
+):
+    if (request is None) != (response is None):
+        raise Conflict("Provide both the original --request and its --response for review")
+    if (
+        not 2 <= len(entries) <= 50
+        or any(not re.fullmatch(r"[0-9a-f]{32}:(training|serving)", entry) for entry in entries)
+        or len(set(entries)) != len(entries)
+    ):
+        raise Conflict("Choose 2 to 50 distinct RUN_ID:training or RUN_ID:serving entries")
+    scopes = _batch_scopes(settings, entries)
+    query = _query(scopes, batch=True)
+    start, end = _window(scopes)
+    today = _today()
+    if end > today or end - start > 14 * DAY:
+        raise Conflict("Choose up to 14 completed UTC days for one AWS query")
+    if response is None:
+        if start < today - 14 * DAY:
+            raise Conflict("Outside the resource query window. Review archived billing evidence.")
+        return query
+    try:
+        if strict_json(read_file(request).decode("utf-8")) != query:
+            raise ValueError()
+        report = _review(scopes, read_file(response), today, batch=True)
+    except OSError:
+        raise Conflict("Cannot open the private AWS billing files") from None
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        raise Conflict("Incomplete or mismatched AWS billing evidence. Keep the holds.") from None
+    if _batch_scopes(settings, entries) != scopes:
+        raise Conflict("Billing evidence changed during review. Recheck the outstanding holds.")
+    return report

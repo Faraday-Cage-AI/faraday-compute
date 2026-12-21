@@ -50,13 +50,15 @@ def _window(scopes):
     return min(s.start for s in scopes), max(s.end for s in scopes)
 
 
-def _query(scopes):
+def _query(scopes, *, batch=False):
     first = scopes[0]
     _, _, _, region, account, _ = first.arn.split(":", 5)
-    if any(
-        s.run_id != first.run_id or s.arn.split(":", 5)[3:5] != [region, account] for s in scopes
-    ):
+    if not batch and any(s.run_id != first.run_id for s in scopes):
         raise Conflict("AWS billing resources do not belong to the same run")
+    if len({s.arn for s in scopes}) != len(scopes) or any(
+        s.arn.split(":", 5)[3:5] != [region, account] for s in scopes
+    ):
+        raise Conflict("Choose distinct AWS resources in one account and region")
     dimensions = {
         "LINKED_ACCOUNT": [account],
         "REGION": [region],
@@ -226,9 +228,9 @@ def _stage_report(scope, groups, rows, start, today):
     }
 
 
-def _review(scopes, data, today):
+def _review(scopes, data, today, *, batch=False):
     rows, by_resource = _split(scopes, data)
-    query = _query(scopes)
+    query = _query(scopes, batch=batch)
     evidence = {
         "includes_credits": False,
         "query_sha256": sha(encode(query)),
@@ -236,20 +238,26 @@ def _review(scopes, data, today):
         "ledger_changed": False,
     }
     start, _ = _window(scopes)
-    reports = {s.stage: _stage_report(s, by_resource[s.arn], rows, start, today) for s in scopes}
+    # Multiple runs can have a training or serving charge on the same day.
+    reports = [_stage_report(s, by_resource[s.arn], rows, start, today) for s in scopes]
     if len(scopes) == 1:
-        return {**reports[scopes[0].stage], **evidence}
-    ready = all(r["status"] == "review" for r in reports.values())
-    return {
-        "run_id": scopes[0].run_id,
-        "stage": "both",
+        return {**reports[0], **evidence}
+    ready = all(r["status"] == "review" for r in reports)
+    result = {
         "period": query["TimePeriod"],
-        "stages": reports,
         "status": "review" if ready else "incomplete",
         "unblended_usage_usd": (
-            str(sum(Decimal(r["unblended_usage_usd"]) for r in reports.values())) if ready else None
+            str(sum(Decimal(r["unblended_usage_usd"]) for r in reports)) if ready else None
         ),
         **evidence,
+    }
+    if batch:
+        return {**result, "items": reports}
+    return {
+        **result,
+        "run_id": scopes[0].run_id,
+        "stage": "both",
+        "stages": {r["stage"]: r for r in reports},
     }
 
 
