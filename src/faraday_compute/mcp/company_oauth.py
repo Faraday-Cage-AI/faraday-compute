@@ -159,6 +159,7 @@ class StudioOAuth:
             meta.authorization_endpoint,
             meta.token_endpoint,
             meta.registration_endpoint,
+            meta.revocation_endpoint,
         ]:
             if endpoint and not str(endpoint).startswith(self.issuer + "/"):
                 raise ValueError
@@ -220,6 +221,26 @@ class StudioOAuth:
             refresh=token.refresh_token or grant.get("refresh_token"),
         )
 
+    def _discard_grant(self, http, meta, data):
+        # Only the new, unverified grant. Never touch an existing saved login.
+        if not meta.revocation_endpoint:
+            return
+        kind = "refresh" if data.get("refresh") else "access"
+        try:
+            http.post(
+                str(meta.revocation_endpoint),
+                data={
+                    "client_id": data["client_id"],
+                    "token": data[kind],
+                    "token_type_hint": kind + "_token",
+                },
+            ).raise_for_status()
+        except httpx.HTTPError:
+            # Preserve the original sign-in error without exposing grant details.
+            import sys
+
+            print("Could not verify grant revocation. Review Access sessions.", file=sys.stderr)
+
     def login(self):
         with self._locked(), httpx.Client(trust_env=False, follow_redirects=False) as http:
             meta = self._metadata(http)
@@ -272,8 +293,12 @@ class StudioOAuth:
                 redirect_uri=CALLBACK,
                 code_verifier=pkce.code_verifier,
             )
-            self._check_identity(http, data)
-            self._store(data)
+            try:
+                self._check_identity(http, data)
+                self._store(data)
+            except (Exception, SystemExit):
+                self._discard_grant(http, meta, data)
+                raise
 
     def token(self):
         with self._locked():

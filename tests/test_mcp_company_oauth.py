@@ -98,6 +98,7 @@ def metadata(**updates):
         issuer=ISSUER,
         authorization_endpoint=ISSUER + "/authorize",
         registration_endpoint=ISSUER + "/register",
+        revocation_endpoint=ISSUER + "/revoke",
         token_endpoint=ISSUER + "/token",
         code_challenge_methods_supported=["S256"],
         token_endpoint_auth_methods_supported=["none"],
@@ -115,7 +116,8 @@ def http_stub(monkeypatch, handler):
     monkeypatch.setattr(login.httpx, "Client", create)
 
 
-def test_public_client_login_refresh_and_identity_pin(session, monkeypatch, capsys):
+@pytest.mark.parametrize("revoke_status", [200, 503])
+def test_public_client_login_refresh_and_identity_pin(session, monkeypatch, capsys, revoke_status):
     calls = []
     authorized = [OWNER]
 
@@ -138,6 +140,11 @@ def test_public_client_login_refresh_and_identity_pin(session, monkeypatch, caps
             assert client["token_endpoint_auth_method"] == "none"
             assert client["redirect_uris"] == [login.CALLBACK]
             return httpx.Response(201, json=dict(client, client_id="studio-public"))
+        if r.url.path == "/revoke":
+            assert parse_qs(r.content.decode()) == dict(
+                client_id=["studio-public"], token=[REFRESH], token_type_hint=["refresh_token"]
+            )
+            return httpx.Response(revoke_status, text=REFRESH)
         assert r.url.path == "/token"
         data = parse_qs(r.content.decode())
         assert data["resource"] == [ORIGIN] and data["client_id"] == ["studio-public"]
@@ -172,8 +179,10 @@ def test_public_client_login_refresh_and_identity_pin(session, monkeypatch, caps
     authorized[0] = "wrong@example.com"
     with pytest.raises(SystemExit, match="identity"):
         login.main()
+    assert calls[-1] == ISSUER + "/revoke" and calls.count(ISSUER + "/revoke") == 1
     assert session.token() == UPDATED
     out = str(capsys.readouterr())
+    assert ("Could not verify grant revocation" in out) == (revoke_status != 200)
     assert all(value not in out for value in (ACCESS, REFRESH, UPDATED, "test-code"))
 
 
@@ -230,6 +239,7 @@ def test_rejection_identifies_layer_without_echoing_credentials(session, challen
         dict(issuer="https://elsewhere.invalid"),
         dict(authorization_endpoint="https://elsewhere.invalid/authorize"),
         dict(registration_endpoint="https://elsewhere.invalid/register"),
+        dict(revocation_endpoint="https://elsewhere.invalid/revoke"),
         dict(token_endpoint=ISSUER + ".elsewhere.invalid/token"),
         dict(code_challenge_methods_supported=["plain"]),
     ],

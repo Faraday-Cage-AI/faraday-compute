@@ -159,6 +159,8 @@ Check the browser login separately. Never supply a login link or token in chat.
 
 The login command checks the protected resource and its Access team before
 registration. It also reads `/v1/workspaces` before saving a new session.
+If verification fails, it preserves the existing login and requests revocation
+of the new grant when the configured team advertises a revocation endpoint.
 For a failed login, identify which service returned the error.
 
 - A Cloudflare challenge with `resource_metadata` after token issuance means
