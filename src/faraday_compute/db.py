@@ -601,6 +601,16 @@ def migrate(url, *, runtime_login=None):
                 "GRANT EXECUTE ON FUNCTION control.provision_workspace(text), "
                 f"control.drop_scratch(text), control.reset_scratch(text) TO {RUNTIME_ROLE}"
             )
+            # Share creation, cumulative limits and access history are committed
+            # with admission in the owner's transaction.
+            conn.execute(
+                f"GRANT SELECT, INSERT ON control.checkpoint_shares, "
+                f"control.checkpoint_share_events TO {RUNTIME_ROLE}"
+            )
+            conn.execute(
+                "GRANT UPDATE(committed_micro, revoked_at) ON control.checkpoint_shares "
+                f"TO {RUNTIME_ROLE}"
+            )
             if runtime_login:
                 if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", runtime_login):
                     raise ValueError("Runtime role must be a plain lowercase Postgres role name")

@@ -16,6 +16,65 @@ readable. Saved compute configuration is checked against the original record;
 it is never activated to read a model. Storage can continue to incur charges
 after compute stops.
 
+## Share a checkpoint with a project
+
+In **Home → Models**, open an original language model with a passing
+evaluation and select **Share privately**. Choose a named project workspace
+you administer, its permissions and an expiry. Send the link only to members
+of that project. Recipients sign in with their own company accounts. Studio
+checks membership on each use. A link never accepts an invitation.
+
+| Permission | What the recipient can do |
+| --- | --- |
+| Inspect | See the model name, source project, training run, artifact digest and evaluation summary. |
+| Evaluate | Ask the owner's worker to evaluate the saved checkpoint on its pinned test set and return aggregate results. |
+| Serve | Start a bounded inference session and send prompts through Studio. |
+
+Inspection is selected by default. Operators and admins can use granted compute
+permissions. Viewers can only inspect when that permission is granted. Current
+and future members of the chosen workspace share the same link and allowance.
+The link grants no file downloads, checkpoint transfers or access to training
+records. It cannot prevent someone from saving answers already displayed.
+
+The issuer must remain an active admin in Home and in the destination. A
+project label alone conveys no access. For company data, every input policy
+must include the exact destination workspace ID in `principals`. The original
+source version and its training and evaluation permissions must stay valid.
+
+For paid actions, stop the original run and wait for cleanup first. A managed
+SageMaker worker, available capacity and Home budget are required. The owner
+sets a cumulative USD ceiling for each link. **Review cost** spends nothing.
+Starting a session counts its full compute estimate and request allowance
+against the link, including when the session ends early. Home's existing
+billing and budget controls still apply. The allowance tracks approved
+estimates separately from actual charges. Revoke an old link before replacing
+it to avoid granting two allowances.
+
+Use **Access history** to check grant, view, start, prompt, stop and revoke
+events. Views are recorded once per member per minute. History excludes prompt
+and answer text. **Revoke and stop** closes access and requests shutdown of
+the active session. Expiry or lost membership blocks new work on the next
+authorization check. The controller handles cleanup. A provider request
+already dispatched can still complete.
+
+### Integration
+
+Apply `faraday db migrate` before starting the updated operator. Use signed-in
+company sessions and the normal CSRF header. Home admins manage access via
+`GET` and `POST /v1/managed-runs/{run}/shares`,
+`GET /v1/checkpoint-grants/{grant}/history` and
+`DELETE /v1/checkpoint-grants/{grant}`. Use the returned `next_before` as the
+`before` parameter to read older grants or events.
+
+Recipients read `/w/{workspace}/v1/shared-checkpoints/{grant}`. Post an
+`id` (fresh UUID), `action`, `seconds` and `requests` to its `/preview` path.
+Use zero requests for evaluation. After approval, post the same fields and
+`approval_sha256` to `/sessions`. Reuse that same ID and payload to confirm
+an uncertain launch. Read the shared checkpoint again to follow the session.
+Use `POST /sessions/{session}/prompt` with a fresh UUID, `prompt` and
+`max_tokens` within the session limit, or `POST /sessions/{session}/stop`.
+Do not automatically retry prompts.
+
 ## Train again from a saved model
 
 In **Models**, open a stopped SFT run that passed its evaluation, choose

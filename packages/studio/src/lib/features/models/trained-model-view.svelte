@@ -6,6 +6,7 @@
     first. The serving lease shows only while the model serves.
 -->
 <script lang="ts">
+    import ShareAccess from "./share-access.svelte";
     import { onMount } from "svelte";
     import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
     import TriangleAlertIcon from "@lucide/svelte/icons/triangle-exclamation-point";
@@ -205,6 +206,11 @@
                 View training run
             </Button>
         </div>
+        {#if studio.workspaceId === "home" && studio.session && studio.workspace?.workspace_role === "admin" && m.kind === "causal-lm" && !m.serving_from}
+            {#key m.id}
+                <ShareAccess model={m} {current} />
+            {/key}
+        {/if}
         {#if exporting && canExportAdapter(m)}
             <AdapterExport model={m} {current} />
         {/if}

@@ -60,7 +60,11 @@
     import { cn } from "#lib/utils.js";
     import { resolve } from "$app/paths";
 
+    import { page } from "$app/state";
+    import { checkpointLink } from "#lib/features/models/sharing.ts";
+    import SharedCheckpoint from "#lib/features/models/shared-checkpoint.svelte";
     const studio = useStudio();
+    const link = $derived(checkpointLink(page.url.searchParams));
     const searchId = $props.id();
     let table = $state<HTMLElement>();
     let visible = $state(true);
@@ -126,6 +130,7 @@
     $effect(() => {
         const s = studio.modelInventory;
         if (
+            link === null &&
             studio.page === "models" &&
             studio.workspace &&
             studio.connected &&
@@ -279,483 +284,523 @@
     {/if}
 {/snippet}
 
-<div class="flex flex-col gap-3">
-    <PageHeading title="Models" {filters} {actions} />
-
-    <section class="flex flex-col gap-3" aria-labelledby="{searchId}-heading">
-        <h2 id="{searchId}-heading" class="sr-only">Trained models</h2>
-        <CheckpointFilters {expanded} id="{searchId}-filters" />
-        {#if selection.length}
-            <div
-                class="sticky top-0 z-10 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border bg-background px-3 py-2 text-sm shadow-sm"
-            >
-                <span
-                    role="status"
-                    class="mr-auto min-w-0 [overflow-wrap:anywhere]"
-                >
-                    {selection.length === 1 ? "Baseline" : "Comparing"} · {selection
-                        .map((id) => {
-                            const m = comparable.find((m) => m.id === id);
-                            return m
-                                ? [modelName(m), qualifiers.get(id)]
-                                      .filter(Boolean)
-                                      .join(" · ")
-                                : "";
-                        })
-                        .join(" → ")}
-                </span>
-                <Button
-                    size="sm"
-                    variant="ghost"
-                    onclick={() => (selection = [])}
-                >
-                    Clear selection
-                </Button>
-                <Button
-                    size="sm"
-                    disabled={!!inventory.error || inventory.loading}
-                    onclick={() => openInventoryComparison(studio, selection)}
-                >
-                    {selection.length === 2
-                        ? "Compare models"
-                        : "Choose second model"}
-                </Button>
-            </div>
-        {/if}
-        <div role="status" class="flex flex-col gap-2 empty:hidden">
-            {#each inventory.awaiting as id (id)}
-                {@const run = studio.managed.items.find(
-                    (item) => item.id === id,
-                )}
-                <div class="flex flex-wrap items-center gap-2 text-sm">
-                    <Button
-                        variant="link"
-                        size="sm"
-                        onclick={() => openManagedRun(studio, run ?? { id })}
-                    >
-                        {run ? managedRunTitle(run) : "Run " + id.slice(0, 8)}
-                    </Button>
-                    <span class="text-muted-foreground">
-                        {inventory.trainingError
-                            ? "Checking training again…"
-                            : run
-                              ? managedStatusLabel(run)
-                              : "Checking training…"}
-                    </span>
-                </div>
-            {/each}
-            {#if inventory.sessionError}
-                <Alert.Root variant="destructive">
-                    <TriangleAlertIcon />
-                    <Alert.Title>
-                        Session updates interrupted. Retrying…
-                    </Alert.Title>
-                </Alert.Root>
-            {/if}
-            {#if inventory.error}
-                <Alert.Root variant="destructive">
-                    <TriangleAlertIcon />
-                    <Alert.Title>{inventory.error}</Alert.Title>
-                </Alert.Root>
-            {/if}
-            {#if inventory.errors.length}
-                <Alert.Root variant="destructive">
-                    <TriangleAlertIcon />
-                    <Alert.Title>
-                        {inventory.errors.length} model records could not be verified
-                        on this page. An operator needs to check storage.
-                    </Alert.Title>
-                </Alert.Root>
-            {/if}
-        </div>
-
-        {#key studio.epoch}
-            <ArchiveStorage
-                models={inventory.error ? [] : models}
-                partial={searching ||
-                    inventory.loading ||
-                    !!inventory.next_cursor ||
-                    !!inventory.errors.length}
-            />
+{#if link !== null}
+    {#if link && link.workspace === studio.workspaceId && studio.connected && studio.workspace}
+        {#key [studio.epoch, studio.workspaceId, studio.workspace.workspace_role, link.id].join("/")}
+            <SharedCheckpoint id={link.id} workspace={link.workspace} />
         {/key}
+    {:else if studio.workspace}
+        <p role="alert">
+            Open the original checkpoint link in its project workspace.
+        </p>
+    {/if}
+{:else}
+    <div class="flex flex-col gap-3">
+        <PageHeading title="Models" {filters} {actions} />
 
-        <div
-            class="model-list border-y"
-            bind:this={table}
-            aria-busy={inventory.loading}
+        <section
+            class="flex flex-col gap-3"
+            aria-labelledby="{searchId}-heading"
         >
-            {#if models.length}
-                <Table.Root data-stacked>
-                    <Table.Header>
-                        <Table.Row>
-                            <Table.Head scope="col">Model</Table.Head>
-                            {#each columns as column (column)}
-                                <Table.Head scope="col">{column}</Table.Head>
-                            {/each}
-                            <Table.Head scope="col">
-                                <span class="sr-only">Actions</span>
-                            </Table.Head>
-                        </Table.Row>
-                    </Table.Header>
-                    <Table.Body>
-                        {#each models as model (model.id)}
-                            {@const name = modelName(model)}
-                            {@const qualifier = qualifiers.get(model.id)}
-                            {@const label = qualifier
-                                ? name + " · " + qualifier
-                                : name}
-                            {@const subtitle = [
-                                !columns.includes("Base model") &&
-                                    model.base_model !== name &&
-                                    model.base_model,
-                                !columns.includes("Data origin") &&
-                                    model.source.evidence_kind ===
-                                        "synthetic" &&
-                                    "Synthetic data",
-                            ]
-                                .filter(Boolean)
-                                .join(" · ")}
-                            {@const ready = modelSessionRank(model) === 0}
-                            {@const status = modelSessionStatus(model, catalog)}
-                            {@const evaluation = modelEvaluationLabel(model)}
-                            {@const quick = modelSessionAction(model, catalog)}
-                            <Table.Row
-                                data-ready={ready || undefined}
-                                class={cn(ready && "bg-success-soft/30")}
-                            >
-                                <Table.Cell data-wide>
-                                    <div
-                                        class="flex min-w-0 items-start gap-2.5"
-                                    >
-                                        {#if (comparable.length > 1 || inventory.next_cursor) && comparable.includes(model)}
-                                            <input
-                                                type="checkbox"
-                                                class="mt-0.5 size-4 shrink-0 cursor-pointer accent-primary disabled:cursor-default disabled:opacity-50"
-                                                aria-label="Select {label} for comparison"
-                                                title="Select for comparison"
-                                                checked={selection.includes(
-                                                    model.id,
-                                                )}
-                                                disabled={!!inventory.error ||
-                                                    (selection.length === 2 &&
-                                                        !selection.includes(
-                                                            model.id,
-                                                        ))}
-                                                onchange={() =>
-                                                    toggleComparison(model.id)}
-                                            />
-                                        {/if}
+            <h2 id="{searchId}-heading" class="sr-only">Trained models</h2>
+            <CheckpointFilters {expanded} id="{searchId}-filters" />
+            {#if selection.length}
+                <div
+                    class="sticky top-0 z-10 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border bg-background px-3 py-2 text-sm shadow-sm"
+                >
+                    <span
+                        role="status"
+                        class="mr-auto min-w-0 [overflow-wrap:anywhere]"
+                    >
+                        {selection.length === 1 ? "Baseline" : "Comparing"} · {selection
+                            .map((id) => {
+                                const m = comparable.find((m) => m.id === id);
+                                return m
+                                    ? [modelName(m), qualifiers.get(id)]
+                                          .filter(Boolean)
+                                          .join(" · ")
+                                    : "";
+                            })
+                            .join(" → ")}
+                    </span>
+                    <Button
+                        size="sm"
+                        variant="ghost"
+                        onclick={() => (selection = [])}
+                    >
+                        Clear selection
+                    </Button>
+                    <Button
+                        size="sm"
+                        disabled={!!inventory.error || inventory.loading}
+                        onclick={() =>
+                            openInventoryComparison(studio, selection)}
+                    >
+                        {selection.length === 2
+                            ? "Compare models"
+                            : "Choose second model"}
+                    </Button>
+                </div>
+            {/if}
+            <div role="status" class="flex flex-col gap-2 empty:hidden">
+                {#each inventory.awaiting as id (id)}
+                    {@const run = studio.managed.items.find(
+                        (item) => item.id === id,
+                    )}
+                    <div class="flex flex-wrap items-center gap-2 text-sm">
+                        <Button
+                            variant="link"
+                            size="sm"
+                            onclick={() =>
+                                openManagedRun(studio, run ?? { id })}
+                        >
+                            {run
+                                ? managedRunTitle(run)
+                                : "Run " + id.slice(0, 8)}
+                        </Button>
+                        <span class="text-muted-foreground">
+                            {inventory.trainingError
+                                ? "Checking training again…"
+                                : run
+                                  ? managedStatusLabel(run)
+                                  : "Checking training…"}
+                        </span>
+                    </div>
+                {/each}
+                {#if inventory.sessionError}
+                    <Alert.Root variant="destructive">
+                        <TriangleAlertIcon />
+                        <Alert.Title>
+                            Session updates interrupted. Retrying…
+                        </Alert.Title>
+                    </Alert.Root>
+                {/if}
+                {#if inventory.error}
+                    <Alert.Root variant="destructive">
+                        <TriangleAlertIcon />
+                        <Alert.Title>{inventory.error}</Alert.Title>
+                    </Alert.Root>
+                {/if}
+                {#if inventory.errors.length}
+                    <Alert.Root variant="destructive">
+                        <TriangleAlertIcon />
+                        <Alert.Title>
+                            {inventory.errors.length} model records could not be verified
+                            on this page. An operator needs to check storage.
+                        </Alert.Title>
+                    </Alert.Root>
+                {/if}
+            </div>
+
+            {#key studio.epoch}
+                <ArchiveStorage
+                    models={inventory.error ? [] : models}
+                    partial={searching ||
+                        inventory.loading ||
+                        !!inventory.next_cursor ||
+                        !!inventory.errors.length}
+                />
+            {/key}
+
+            <div
+                class="model-list border-y"
+                bind:this={table}
+                aria-busy={inventory.loading}
+            >
+                {#if models.length}
+                    <Table.Root data-stacked>
+                        <Table.Header>
+                            <Table.Row>
+                                <Table.Head scope="col">Model</Table.Head>
+                                {#each columns as column (column)}
+                                    <Table.Head scope="col">
+                                        {column}
+                                    </Table.Head>
+                                {/each}
+                                <Table.Head scope="col">
+                                    <span class="sr-only">Actions</span>
+                                </Table.Head>
+                            </Table.Row>
+                        </Table.Header>
+                        <Table.Body>
+                            {#each models as model (model.id)}
+                                {@const name = modelName(model)}
+                                {@const qualifier = qualifiers.get(model.id)}
+                                {@const label = qualifier
+                                    ? name + " · " + qualifier
+                                    : name}
+                                {@const subtitle = [
+                                    !columns.includes("Base model") &&
+                                        model.base_model !== name &&
+                                        model.base_model,
+                                    !columns.includes("Data origin") &&
+                                        model.source.evidence_kind ===
+                                            "synthetic" &&
+                                        "Synthetic data",
+                                ]
+                                    .filter(Boolean)
+                                    .join(" · ")}
+                                {@const ready = modelSessionRank(model) === 0}
+                                {@const status = modelSessionStatus(
+                                    model,
+                                    catalog,
+                                )}
+                                {@const evaluation =
+                                    modelEvaluationLabel(model)}
+                                {@const quick = modelSessionAction(
+                                    model,
+                                    catalog,
+                                )}
+                                <Table.Row
+                                    data-ready={ready || undefined}
+                                    class={cn(ready && "bg-success-soft/30")}
+                                >
+                                    <Table.Cell data-wide>
                                         <div
-                                            class="flex min-w-0 flex-col items-start [overflow-wrap:anywhere] whitespace-normal"
+                                            class="flex min-w-0 items-start gap-2.5"
                                         >
-                                            <Button
-                                                variant="link"
-                                                class="h-auto max-w-full flex-wrap justify-start gap-x-2 gap-y-0 px-0 text-left whitespace-normal text-foreground hover:text-primary"
+                                            {#if (comparable.length > 1 || inventory.next_cursor) && comparable.includes(model)}
+                                                <input
+                                                    type="checkbox"
+                                                    class="mt-0.5 size-4 shrink-0 cursor-pointer accent-primary disabled:cursor-default disabled:opacity-50"
+                                                    aria-label="Select {label} for comparison"
+                                                    title="Select for comparison"
+                                                    checked={selection.includes(
+                                                        model.id,
+                                                    )}
+                                                    disabled={!!inventory.error ||
+                                                        (selection.length ===
+                                                            2 &&
+                                                            !selection.includes(
+                                                                model.id,
+                                                            ))}
+                                                    onchange={() =>
+                                                        toggleComparison(
+                                                            model.id,
+                                                        )}
+                                                />
+                                            {/if}
+                                            <div
+                                                class="flex min-w-0 flex-col items-start [overflow-wrap:anywhere] whitespace-normal"
+                                            >
+                                                <Button
+                                                    variant="link"
+                                                    class="h-auto max-w-full flex-wrap justify-start gap-x-2 gap-y-0 px-0 text-left whitespace-normal text-foreground hover:text-primary"
+                                                    data-id={model.id}
+                                                    data-action="open"
+                                                    onclick={() =>
+                                                        openTrainedModel(
+                                                            studio,
+                                                            model,
+                                                        )}
+                                                >
+                                                    {name}
+                                                    {#if qualifier}
+                                                        <span
+                                                            class="text-xs font-normal text-muted-foreground tabular-nums"
+                                                        >
+                                                            {qualifier}
+                                                        </span>
+                                                    {/if}
+                                                </Button>
+                                                {#if subtitle}
+                                                    <small
+                                                        class="text-xs text-muted-foreground"
+                                                    >
+                                                        {subtitle}
+                                                    </small>
+                                                {/if}
+                                            </div>
+                                        </div>
+                                    </Table.Cell>
+                                    {#each columns as column (column)}
+                                        <Table.Cell
+                                            data-label={column}
+                                            class={cn(
+                                                (column === "Updated" ||
+                                                    column === "Created") &&
+                                                    "text-muted-foreground",
+                                            )}
+                                        >
+                                            {#if column === "Method"}
+                                                {modelMethodLabel(model)}
+                                            {:else if column === "Evaluation"}
+                                                {#if evaluation.tone !== null}
+                                                    <ModelBadge
+                                                        label={evaluation.label}
+                                                        tone={evaluation.tone}
+                                                    />
+                                                {:else}
+                                                    <span
+                                                        class="text-muted-foreground"
+                                                    >
+                                                        {evaluation.label}
+                                                    </span>
+                                                {/if}
+                                            {:else if column === "Inference"}
+                                                <div
+                                                    class="flex flex-col items-start gap-0.5"
+                                                >
+                                                    <ModelBadge
+                                                        label={status.label}
+                                                        tone={status.tone}
+                                                    />
+                                                    {#if status.detail}
+                                                        <small
+                                                            class="text-xs text-muted-foreground"
+                                                        >
+                                                            {status.detail}
+                                                        </small>
+                                                    {/if}
+                                                </div>
+                                            {:else if column === "Updated"}
+                                                {date(model.updated_at)}
+                                            {:else if column === "Run ID"}
+                                                <code
+                                                    class="block max-w-44 text-xs break-all whitespace-normal select-all"
+                                                >
+                                                    {model.id}
+                                                </code>
+                                            {:else if column === "Base model"}
+                                                <span
+                                                    class="block max-w-52 [overflow-wrap:anywhere] whitespace-normal"
+                                                >
+                                                    {model.base_model || "—"}
+                                                </span>
+                                            {:else if column === "Created"}
+                                                {timestamp(model.created_at)}
+                                            {:else if column === "Training steps"}
+                                                {!inventory.error &&
+                                                model.access.allowed
+                                                    ? (model.training?.steps ??
+                                                      "—")
+                                                    : "—"}
+                                            {:else}
+                                                {@const archive =
+                                                    inventory.error
+                                                        ? null
+                                                        : modelArchive(model)}
+                                                {@const metadata =
+                                                    !inventory.error &&
+                                                    model.access.allowed
+                                                        ? model.metadata
+                                                        : undefined}
+                                                {#if column === "Project"}
+                                                    <span
+                                                        class="block max-w-44 [overflow-wrap:anywhere] whitespace-normal"
+                                                    >
+                                                        {metadata?.project ??
+                                                            archive?.project ??
+                                                            "—"}
+                                                    </span>
+                                                {:else if column === "Owner"}
+                                                    {metadata
+                                                        ? {
+                                                              mine: "You",
+                                                              member: "Member",
+                                                              operator:
+                                                                  "Operator key",
+                                                              unknown:
+                                                                  "Unknown",
+                                                          }[metadata.owner]
+                                                        : "—"}
+                                                {:else if column === "LoRA rank"}
+                                                    {metadata?.lora_rank ?? "—"}
+                                                {:else if column === "Data origin"}
+                                                    {metadata
+                                                        ? metadata.evidence_kind ===
+                                                          "customer"
+                                                            ? "Customer"
+                                                            : "Synthetic"
+                                                        : "—"}
+                                                {:else if column === "Starting weights"}
+                                                    {metadata
+                                                        ? metadata.starting_point ===
+                                                          "base"
+                                                            ? "Base model"
+                                                            : "Checkpoint"
+                                                        : "—"}
+                                                {:else if column === "Archive size"}
+                                                    {archive
+                                                        ? archiveSize(
+                                                              archive.archive_bytes,
+                                                          )
+                                                        : "—"}
+                                                {/if}
+                                            {/if}
+                                        </Table.Cell>
+                                    {/each}
+                                    <Table.Cell
+                                        data-wide
+                                        data-model-actions={quick.kind}
+                                        class="text-right"
+                                    >
+                                        {#if quick.kind === "try"}
+                                            {#if quick.batch}
+                                                <ActionButton
+                                                    variant="secondary"
+                                                    size="sm"
+                                                    class="mr-2"
+                                                    data-id={model.id}
+                                                    data-action="batch"
+                                                    aria-label="Run batch {label}"
+                                                    action={() =>
+                                                        openModelBatch(
+                                                            studio,
+                                                            model.id,
+                                                        )}
+                                                >
+                                                    Run batch
+                                                </ActionButton>
+                                            {/if}
+                                            <ActionButton
+                                                size="sm"
                                                 data-id={model.id}
-                                                data-action="open"
+                                                data-action="quick"
+                                                aria-label="Try model {label}"
+                                                action={() =>
+                                                    tryOwnedModel(
+                                                        studio,
+                                                        model.id,
+                                                    )}
+                                            >
+                                                Try model
+                                            </ActionButton>
+                                        {:else if quick.kind === "session"}
+                                            <Button
+                                                variant="outline"
+                                                size="sm"
+                                                data-id={model.id}
+                                                data-action="quick"
+                                                aria-label="View session {label}"
+                                                onclick={() =>
+                                                    openManagedRun(studio, {
+                                                        id: quick.session,
+                                                    })}
+                                            >
+                                                View session
+                                            </Button>
+                                        {:else if quick.kind === "start"}
+                                            <ActionButton
+                                                variant="outline"
+                                                size="sm"
+                                                data-id={model.id}
+                                                data-action="quick"
+                                                aria-label="Start inference {label}"
+                                                action={() =>
+                                                    openSavedServing(studio, {
+                                                        id: model.id,
+                                                    })}
+                                            >
+                                                Start inference
+                                            </ActionButton>
+                                        {:else}
+                                            <Button
+                                                variant="ghost"
+                                                size="icon-sm"
+                                                data-id={model.id}
+                                                data-action="quick"
+                                                aria-label="View model {label}"
+                                                title="View model"
+                                                class="text-muted-foreground"
                                                 onclick={() =>
                                                     openTrainedModel(
                                                         studio,
                                                         model,
                                                     )}
                                             >
-                                                {name}
-                                                {#if qualifier}
-                                                    <span
-                                                        class="text-xs font-normal text-muted-foreground tabular-nums"
-                                                    >
-                                                        {qualifier}
-                                                    </span>
-                                                {/if}
+                                                <ChevronRightIcon />
                                             </Button>
-                                            {#if subtitle}
-                                                <small
-                                                    class="text-xs text-muted-foreground"
-                                                >
-                                                    {subtitle}
-                                                </small>
-                                            {/if}
-                                        </div>
-                                    </div>
-                                </Table.Cell>
-                                {#each columns as column (column)}
-                                    <Table.Cell
-                                        data-label={column}
-                                        class={cn(
-                                            (column === "Updated" ||
-                                                column === "Created") &&
-                                                "text-muted-foreground",
-                                        )}
-                                    >
-                                        {#if column === "Method"}
-                                            {modelMethodLabel(model)}
-                                        {:else if column === "Evaluation"}
-                                            {#if evaluation.tone !== null}
-                                                <ModelBadge
-                                                    label={evaluation.label}
-                                                    tone={evaluation.tone}
-                                                />
-                                            {:else}
-                                                <span
-                                                    class="text-muted-foreground"
-                                                >
-                                                    {evaluation.label}
-                                                </span>
-                                            {/if}
-                                        {:else if column === "Inference"}
-                                            <div
-                                                class="flex flex-col items-start gap-0.5"
-                                            >
-                                                <ModelBadge
-                                                    label={status.label}
-                                                    tone={status.tone}
-                                                />
-                                                {#if status.detail}
-                                                    <small
-                                                        class="text-xs text-muted-foreground"
-                                                    >
-                                                        {status.detail}
-                                                    </small>
-                                                {/if}
-                                            </div>
-                                        {:else if column === "Updated"}
-                                            {date(model.updated_at)}
-                                        {:else if column === "Run ID"}
-                                            <code
-                                                class="block max-w-44 text-xs break-all whitespace-normal select-all"
-                                            >
-                                                {model.id}
-                                            </code>
-                                        {:else if column === "Base model"}
-                                            <span
-                                                class="block max-w-52 [overflow-wrap:anywhere] whitespace-normal"
-                                            >
-                                                {model.base_model || "—"}
-                                            </span>
-                                        {:else if column === "Created"}
-                                            {timestamp(model.created_at)}
-                                        {:else if column === "Training steps"}
-                                            {!inventory.error &&
-                                            model.access.allowed
-                                                ? (model.training?.steps ?? "—")
-                                                : "—"}
-                                        {:else}
-                                            {@const archive = inventory.error
-                                                ? null
-                                                : modelArchive(model)}
-                                            {@const metadata =
-                                                !inventory.error &&
-                                                model.access.allowed
-                                                    ? model.metadata
-                                                    : undefined}
-                                            {#if column === "Project"}
-                                                <span
-                                                    class="block max-w-44 [overflow-wrap:anywhere] whitespace-normal"
-                                                >
-                                                    {metadata?.project ??
-                                                        archive?.project ??
-                                                        "—"}
-                                                </span>
-                                            {:else if column === "Owner"}
-                                                {metadata
-                                                    ? {
-                                                          mine: "You",
-                                                          member: "Member",
-                                                          operator:
-                                                              "Operator key",
-                                                          unknown: "Unknown",
-                                                      }[metadata.owner]
-                                                    : "—"}
-                                            {:else if column === "LoRA rank"}
-                                                {metadata?.lora_rank ?? "—"}
-                                            {:else if column === "Data origin"}
-                                                {metadata
-                                                    ? metadata.evidence_kind ===
-                                                      "customer"
-                                                        ? "Customer"
-                                                        : "Synthetic"
-                                                    : "—"}
-                                            {:else if column === "Starting weights"}
-                                                {metadata
-                                                    ? metadata.starting_point ===
-                                                      "base"
-                                                        ? "Base model"
-                                                        : "Checkpoint"
-                                                    : "—"}
-                                            {:else if column === "Archive size"}
-                                                {archive
-                                                    ? archiveSize(
-                                                          archive.archive_bytes,
-                                                      )
-                                                    : "—"}
-                                            {/if}
                                         {/if}
                                     </Table.Cell>
-                                {/each}
-                                <Table.Cell
-                                    data-wide
-                                    data-model-actions={quick.kind}
-                                    class="text-right"
-                                >
-                                    {#if quick.kind === "try"}
-                                        {#if quick.batch}
-                                            <ActionButton
-                                                variant="secondary"
-                                                size="sm"
-                                                class="mr-2"
-                                                data-id={model.id}
-                                                data-action="batch"
-                                                aria-label="Run batch {label}"
-                                                action={() =>
-                                                    openModelBatch(
-                                                        studio,
-                                                        model.id,
-                                                    )}
-                                            >
-                                                Run batch
-                                            </ActionButton>
-                                        {/if}
-                                        <ActionButton
-                                            size="sm"
-                                            data-id={model.id}
-                                            data-action="quick"
-                                            aria-label="Try model {label}"
-                                            action={() =>
-                                                tryOwnedModel(studio, model.id)}
-                                        >
-                                            Try model
-                                        </ActionButton>
-                                    {:else if quick.kind === "session"}
-                                        <Button
-                                            variant="outline"
-                                            size="sm"
-                                            data-id={model.id}
-                                            data-action="quick"
-                                            aria-label="View session {label}"
-                                            onclick={() =>
-                                                openManagedRun(studio, {
-                                                    id: quick.session,
-                                                })}
-                                        >
-                                            View session
-                                        </Button>
-                                    {:else if quick.kind === "start"}
-                                        <ActionButton
-                                            variant="outline"
-                                            size="sm"
-                                            data-id={model.id}
-                                            data-action="quick"
-                                            aria-label="Start inference {label}"
-                                            action={() =>
-                                                openSavedServing(studio, {
-                                                    id: model.id,
-                                                })}
-                                        >
-                                            Start inference
-                                        </ActionButton>
-                                    {:else}
-                                        <Button
-                                            variant="ghost"
-                                            size="icon-sm"
-                                            data-id={model.id}
-                                            data-action="quick"
-                                            aria-label="View model {label}"
-                                            title="View model"
-                                            class="text-muted-foreground"
-                                            onclick={() =>
-                                                openTrainedModel(studio, model)}
-                                        >
-                                            <ChevronRightIcon />
-                                        </Button>
-                                    {/if}
-                                </Table.Cell>
-                            </Table.Row>
-                        {/each}
-                    </Table.Body>
-                </Table.Root>
-            {:else if inventory.loading || (!inventory.loaded && !inventory.error)}
-                <p
-                    role="status"
-                    class="p-6 text-center text-sm text-muted-foreground"
-                >
-                    Loading models…
-                </p>
-            {:else if inventory.error || inventory.errors.length}
-                <p class="p-6 text-center text-sm text-muted-foreground">
-                    Models could not be loaded completely.
-                </p>
-            {:else if searching}
-                <EmptyState
-                    title="No matching models"
-                    description="Try a different name, dataset, run ID or weight hash."
-                    icon={Search}
-                />
-            {:else}
-                <EmptyState
-                    title="No trained models yet"
-                    artwork="model"
-                    description="Your weights and evaluation results will appear here after training."
-                >
-                    {#snippet action()}
-                        <a
-                            href={resolve("/(app)/training")}
-                            class={buttonVariants({
-                                variant: catalog?.available
-                                    ? "outline"
-                                    : "default",
-                                class: "rounded-lg px-4",
-                            })}
-                        >
-                            View training
-                        </a>
-                    {/snippet}
-                </EmptyState>
-            {/if}
-        </div>
+                                </Table.Row>
+                            {/each}
+                        </Table.Body>
+                    </Table.Root>
+                {:else if inventory.loading || (!inventory.loaded && !inventory.error)}
+                    <p
+                        role="status"
+                        class="p-6 text-center text-sm text-muted-foreground"
+                    >
+                        Loading models…
+                    </p>
+                {:else if inventory.error || inventory.errors.length}
+                    <p class="p-6 text-center text-sm text-muted-foreground">
+                        Models could not be loaded completely.
+                    </p>
+                {:else if searching}
+                    <EmptyState
+                        title="No matching models"
+                        description="Try a different name, dataset, run ID or weight hash."
+                        icon={Search}
+                    />
+                {:else}
+                    <EmptyState
+                        title="No trained models yet"
+                        artwork="model"
+                        description="Your weights and evaluation results will appear here after training."
+                    >
+                        {#snippet action()}
+                            <a
+                                href={resolve("/(app)/training")}
+                                class={buttonVariants({
+                                    variant: catalog?.available
+                                        ? "outline"
+                                        : "default",
+                                    class: "rounded-lg px-4",
+                                })}
+                            >
+                                View training
+                            </a>
+                        {/snippet}
+                    </EmptyState>
+                {/if}
+            </div>
 
-        <div
-            class="flex flex-wrap items-center justify-between gap-3 text-xs text-muted-foreground"
-        >
-            <span role="status">{footer}</span>
-            {#if inventory.next_cursor}
+            <div
+                class="flex flex-wrap items-center justify-between gap-3 text-xs text-muted-foreground"
+            >
+                <span role="status">{footer}</span>
+                {#if inventory.next_cursor}
+                    <ActionButton
+                        variant="outline"
+                        size="sm"
+                        disabled={inventory.loading}
+                        action={() => refreshModelInventory(studio, true)}
+                    >
+                        Load more
+                    </ActionButton>
+                {/if}
+            </div>
+        </section>
+
+        <Collapsible.Root>
+            <Collapsible.Trigger
+                class={cn(
+                    buttonVariants({ variant: "ghost", size: "sm" }),
+                    "group/plans -ml-2.5",
+                )}
+            >
+                <ChevronRightIcon
+                    data-icon="inline-start"
+                    class="transition-transform group-data-[state=open]/plans:rotate-90"
+                />
+                Advanced serving plans
+            </Collapsible.Trigger>
+            <Collapsible.Content class="flex flex-col items-start gap-3 pt-3">
                 <ActionButton
                     variant="outline"
-                    size="sm"
-                    disabled={inventory.loading}
-                    action={() => refreshModelInventory(studio, true)}
+                    action={() => openNewPlan(studio, { kind: "model" })}
                 >
-                    Load more
+                    New serving plan
                 </ActionButton>
-            {/if}
-        </div>
-    </section>
-
-    <Collapsible.Root>
-        <Collapsible.Trigger
-            class={cn(
-                buttonVariants({ variant: "ghost", size: "sm" }),
-                "group/plans -ml-2.5",
-            )}
-        >
-            <ChevronRightIcon
-                data-icon="inline-start"
-                class="transition-transform group-data-[state=open]/plans:rotate-90"
-            />
-            Advanced serving plans
-        </Collapsible.Trigger>
-        <Collapsible.Content class="flex flex-col items-start gap-3 pt-3">
-            <ActionButton
-                variant="outline"
-                action={() => openNewPlan(studio, { kind: "model" })}
-            >
-                New serving plan
-            </ActionButton>
-            <div class="w-full">
-                <PlanTable plans={servingPlans} createKind="model" />
-            </div>
-        </Collapsible.Content>
-    </Collapsible.Root>
-</div>
+                <div class="w-full">
+                    <PlanTable plans={servingPlans} createKind="model" />
+                </div>
+            </Collapsible.Content>
+        </Collapsible.Root>
+    </div>
+{/if}
 
 <style>
     /* A sidebar can leave less room than the six inventory columns need. */
