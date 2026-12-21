@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 from pydantic import Field, StrictBool, model_validator
 
 from .connectors import strict_json
+from .customer_compute import verify_data_target
 from .learning_models import Actor, Contract, Digest, Name
 from .source_data import SourceStore, encode, jsonl, normalize
 from .source_models import DatasetSpec, SourcePolicy, SourceSpec
@@ -149,6 +150,8 @@ def save_reviewed(body: ReviewedUpload, settings, profile, store):
     methods = {"dpo", "reward"} if paired else {"sft"}
     if not any(methods.intersection(m.methods) and m.kind == "causal-lm" for m in profile.models):
         raise Conflict("No compatible training method is configured for these examples")
+    if body.evidence_kind == "customer":
+        verify_data_target(settings, profile)
     return build_reviewed(body, settings, store)
 
 

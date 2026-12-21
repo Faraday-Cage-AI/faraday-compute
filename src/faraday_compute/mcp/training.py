@@ -187,6 +187,17 @@ def workflow_fields(record, compare_to=None):
     return result
 
 
+def compute_owner(op, catalog):
+    owner = {}
+    if "customer_compute" in catalog:
+        binding = CustomerCompute.model_validate(catalog["customer_compute"])
+        expected = "aws-sagemaker" if binding.provider == "aws" else "kubernetes"
+        if binding.workspace != op.workspace or catalog.get("execution") != expected:
+            raise Problem("Customer compute does not match this workspace or backend.")
+        owner["customer_compute"] = binding.model_dump()
+    return owner
+
+
 async def training_catalog(op, args):
     """Discover managed methods, compatible base/reward models, GPU choices, rates and limits."""
     catalog = await op.request("managed-runs/catalog")
@@ -239,15 +250,8 @@ async def training_catalog(op, args):
         or len(set(instances)) != len(instances)
     ):
         raise Problem("Unexpected managed instance catalog. Check Studio.")
-    owner = {}
-    if "customer_compute" in catalog:
-        binding = CustomerCompute.model_validate(catalog["customer_compute"])
-        expected = "aws-sagemaker" if binding.provider == "aws" else "kubernetes"
-        if binding.workspace != op.workspace or catalog.get("execution") != expected:
-            raise Problem("Customer compute does not match this workspace or backend.")
-        owner["customer_compute"] = binding.model_dump()
     return {
-        **owner,
+        **compute_owner(op, catalog),
         **fields(
             catalog,
             "available reason profile execution project synthetic_only customer_sft_only "

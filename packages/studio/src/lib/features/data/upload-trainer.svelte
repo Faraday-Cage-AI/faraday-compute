@@ -37,6 +37,12 @@
         submitManagedRun,
         trainingProfile,
     } from "#lib/features/training/managed.ts";
+    import {
+        type CustomerCompute,
+        destinations,
+        displayAccount,
+        sameOwner,
+    } from "#lib/features/training/customer-compute.ts";
     import { gpuOptions } from "#lib/features/training/gpu.ts";
     import {
         openManagedRun,
@@ -104,6 +110,7 @@
         saved_model?: SavedModelMatch;
         next_action?: string;
         profile_sha256?: string;
+        customer_compute?: CustomerCompute;
         raw_order_review?: { min_score: number | null };
         recommendation?: { method: string; adapter: string };
         request: ManagedSubmission & {
@@ -438,6 +445,45 @@
             studio.workspace?.workspace_role !== "viewer",
     );
     const local = $derived(catalog?.execution === "local-qualification");
+    const cluster = $derived(catalog?.execution === "kubernetes");
+    const account = $derived(catalog?.customer_compute);
+    const profile = $derived(catalog?.compute?.profile_sha256);
+    const invalidDestination = $derived(
+        !sameOwner(catalog) ||
+            (account && account.workspace !== studio.workspaceId) ||
+            ((cluster || profile !== undefined) &&
+                !/^[a-f0-9]{64}$/.test(profile ?? "")),
+    );
+    const targetName = $derived.by(() => {
+        if (!cluster) return "AWS";
+        if (!account || invalidDestination || account.provider === "kubernetes")
+            return "Kubernetes";
+        const target = destinations[account.provider];
+        return target.name + " " + target.service;
+    });
+    const uploadsDisabled = $derived(
+        !!(parsed || dataset) &&
+            origin === "customer" &&
+            (catalog?.customer_uploads === false ||
+                ((cluster || !!account) && catalog?.customer_uploads !== true)),
+    );
+    const viewer = $derived(studio.workspace?.workspace_role === "viewer");
+    $effect(() => {
+        if (cluster) {
+            gpu = "";
+            if (requests === 0) requests = undefined;
+        }
+        if (
+            quote &&
+            (cluster || account || quote.customer_compute) &&
+            (invalidDestination ||
+                !sameOwner(catalog, quote) ||
+                profile !== quote.profile_sha256)
+        ) {
+            quote = null;
+            problem = "Compute settings changed. Review the run again.";
+        }
+    });
     // The draft editor only collects data. Keep compute actions unavailable.
     const blocked = $derived(
         !!draftTarget ||
@@ -445,7 +491,11 @@
             studio.epoch !== epoch ||
             !!studio.managed.error ||
             !catalog?.available ||
+            viewer ||
+            invalidDestination ||
+            uploadsDisabled ||
             (catalog.execution !== "aws-sagemaker" &&
+                !cluster &&
                 !(local && origin === "synthetic")) ||
             !catalog.project ||
             (paired && !allowPairs) ||
@@ -470,23 +520,35 @@
             ? "suite/workspace"
             : practice
               ? "practice"
-              : "save/" + catalog?.project,
+              : JSON.stringify([
+                    studio.workspaceId,
+                    catalog?.project,
+                    catalog?.execution,
+                    profile,
+                    account?.provider,
+                    account?.workspace,
+                    account?.reference_suffix,
+                ]),
     );
+    $effect(() => {
+        if (approved && approvalScope !== scope) approved = false;
+    });
     // A reviewed upload needs a permitted project and a matching training file.
     // A paused controller or an unselected GPU only matters when preparing a run.
     const saveBlocked = $derived(
         draftTarget
             ? !studio.connected ||
                   studio.epoch !== epoch ||
-                  studio.workspace?.workspace_role === "viewer" ||
+                  viewer ||
                   !!studio.managed.error ||
                   (!evalOnly &&
                       !practice &&
-                      (!catalog?.project ||
+                      (invalidDestination ||
+                          !catalog?.project ||
                           (origin === "customer" &&
                               catalog.customer_uploads !== true) ||
                           (paired ? !acceptsPairs : !compatible("sft").length)))
-            : blocked && !practice && !evalOnly,
+            : viewer || (blocked && !practice && !evalOnly),
     );
     const checked = $derived(
         !!dataset &&
@@ -797,6 +859,7 @@
                 saveBlocked ||
                 permission ||
                 scope !== target ||
+                approvalScope !== target ||
                 !project ||
                 epoch !== studio.epoch ||
                 !approved
@@ -833,6 +896,7 @@
                     "Reviewed rows exceed 2 MiB. Exclude some rows before saving. Nothing was sent.";
                 return;
             }
+            const pin = evalOnly ? undefined : trainingProfile(catalog);
             const result = await studio.api<{
                 dataset: DataArtifact;
                 evaluation?: EvalCheck;
@@ -841,6 +905,9 @@
                 {
                     method: "POST",
                     timeoutMs: 90000,
+                    headers: pin
+                        ? { "X-Faraday-Profile-SHA256": pin }
+                        : undefined,
                     body,
                 },
             );
@@ -866,7 +933,10 @@
             studio.dataTab = "datasets";
             if (evalOnly && !result.evaluation)
                 throw new Error("Dataset saved. Retry the evaluation check.");
-            await checkAndQuote(evalOnly ? result.evaluation : undefined);
+            await checkAndQuote(
+                evalOnly ? result.evaluation : undefined,
+                target,
+            );
         } catch (err) {
             problem =
                 message(err) +
@@ -877,7 +947,7 @@
             busy = false;
         }
     }
-    async function checkAndQuote(completed?: EvalCheck) {
+    async function checkAndQuote(completed?: EvalCheck, reviewedScope = scope) {
         if (!dataset || studio.epoch !== epoch || !studio.connected) return;
         const source = dataset;
         busy = true;
@@ -904,7 +974,10 @@
             if (draftTarget) {
                 await tick();
                 if (studio.epoch === epoch) reviewHeading?.focus();
-            } else if (studio.epoch === epoch && !evalOnly) await prepare();
+            } else if (scope !== reviewedScope) {
+                problem =
+                    "Dataset saved. Compute settings changed. Check the destination and review the run again.";
+            } else if (!evalOnly) await prepare();
         } catch (err) {
             if (studio.epoch === epoch) problem = message(err);
         } finally {
@@ -962,6 +1035,7 @@
         const useQuick = compact;
         const fullTest = !!wording && method !== "reward";
         const timeLimit = stageLimit;
+        const target = scope;
         try {
             const result = await studio.post<Quote>(
                 "/v1/managed-runs/prepare?include_blocked=true",
@@ -994,6 +1068,10 @@
                 },
             );
             if (epoch !== studio.epoch) return;
+            if (scope !== target)
+                throw new Error(
+                    "Compute settings changed. Review the run again.",
+                );
             const req = result?.request;
             if (
                 result?.reserved !== false ||
@@ -1066,6 +1144,7 @@
         problem = "";
         const approved = quote;
         try {
+            trainingProfile(catalog, approved);
             const run = await submitManagedRun(
                 studio,
                 approved.request,
@@ -1191,7 +1270,7 @@
                           ? "Evaluation ready"
                           : local
                             ? "Review local CPU training"
-                            : "Review training on AWS"
+                            : "Review training on " + targetName
                     : "Check your evals"
               : parsed
                 ? "Check your examples"
@@ -1450,7 +1529,7 @@
                                 for company data. Rejected answers stay local.
                             </p>
                         {/if}
-                        {#if !sample && !permission && studio.workspace?.workspace_role !== "viewer"}
+                        {#if !sample && !permission && !uploadsDisabled && !invalidDestination && !viewer}
                             {#key parsed}
                                 {#key JSON.stringify( [mapping, extras, mask, canReject, [...excluded]] )}
                                     <ColumnAdvisor
@@ -1889,6 +1968,13 @@
                                 <p class="text-xs text-muted-foreground">
                                     {reason}
                                 </p>
+                                {#if account || cluster}
+                                    <p class="mt-1 font-medium">
+                                        {account
+                                            ? displayAccount(account)
+                                            : targetName} · {catalog?.project}
+                                    </p>
+                                {/if}
                             </div>
                             {#if paired && origin === "customer" && compatible("reward").length}
                                 <label class="flex items-center gap-2">
@@ -2289,6 +2375,11 @@
                     </p>
                 {/if}
             {/if}
+            {#if !quote && account && !invalidDestination}
+                <p class="mt-3 text-sm">
+                    {displayAccount(account)} · {catalog?.project}
+                </p>
+            {/if}
             {#if quote}
                 <div
                     class="mt-4 grid gap-3 rounded-lg border bg-muted/30 p-4 text-sm sm:grid-cols-2"
@@ -2398,10 +2489,16 @@
                         {/if}
                     </div>
                 </div>
+                {#if quote.customer_compute && !quote.workflow}
+                    <p class="mt-3 text-sm">
+                        {displayAccount(quote.customer_compute)} · Estimates exclude
+                        credits.
+                    </p>
+                {/if}
                 {#if quote.workflow}
                     <div class="mt-3">
                         <RunPlan
-                            customer={catalog?.customer_compute}
+                            customer={quote.customer_compute}
                             plan={quote.workflow}
                             match={quote.saved_model}
                             onleave={close}
@@ -2490,7 +2587,7 @@
                             ? "Submitting…"
                             : local
                               ? "Start local CPU training"
-                              : "Start training on AWS"}
+                              : "Start training on " + targetName}
                     </Button>
                 {/if}
             {:else}
@@ -2533,10 +2630,24 @@
             class="mt-5 text-xs text-muted-foreground"
             role="status"
         >
-            {local
-                ? "This local run needs compatible synthetic examples."
-                : "Connect AWS to save a dataset and train."}
-            {#if studio.connected && !catalog?.project}Samples work without AWS.{/if}
+            {#if viewer}
+                Ask a workspace operator to save and train.
+            {:else if invalidDestination}
+                Check the compute account for this workspace and refresh Studio.
+            {:else if uploadsDisabled && parsed}
+                Company uploads are disabled. Ask your operator to enable them
+                or try a synthetic example.
+            {:else if local}
+                This local run needs compatible synthetic examples.
+            {:else if catalog?.project}
+                {catalog.available
+                    ? "Choose a supported model and training method."
+                    : "Check the connection to " +
+                      targetName +
+                      " and refresh Studio."}
+            {:else}
+                Connect compute to train. You can try a sample first.
+            {/if}
         </p>{/if}
     {#if problem}<p class="mt-3 text-sm text-destructive" role="alert">
             {problem}

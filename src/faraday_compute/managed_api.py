@@ -29,6 +29,17 @@ from .model_snapshot import plain_path
 from .store import record_download
 
 
+def profile_header(request: Request, *, required=False):
+    pinned = request.headers.getlist("X-Faraday-Profile-SHA256")
+    if not pinned and not required:
+        return None
+    if len(pinned) != 1 or not re.fullmatch(r"[0-9a-f]{64}", pinned[0]):
+        raise HTTPException(
+            409, "Compute settings changed. Refresh Studio and review the run again."
+        )
+    return pinned[0]
+
+
 def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     saved = SavedServing(runs)
     router = APIRouter(prefix="/v1/managed-runs", tags=["Managed training"])
@@ -69,7 +80,7 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
         return review(request, body, compare_to, include_blocked)
 
     def review(request, body, compare_to, include_blocked, **options):
-        runs.check_profile(profile_header(request, launching=False))
+        runs.check_profile(profile_header(request))
         pin = workflow_header(request)
         quote = call(
             runs.prepare, body, compare_to.hex if compare_to else None, include_blocked, **options
@@ -84,19 +95,12 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     def listing():
         return call(runs.list)
 
-    def profile_header(request: Request, *, launching=True):
+    def launch_profile(request: Request):
         # Customer accounts and Studio must always use a reviewed destination.
-        # Legacy direct clients on other profiles can still omit the pin.
-        pinned = request.headers.getlist("X-Faraday-Profile-SHA256")
-        browser_launch = launching and request.state.principal.get("method") == "cloudflare_access"
-        customer_launch = launching and runs.profile and runs.profile.customer_cloud
-        if not pinned and not browser_launch and not customer_launch:
-            return None
-        if len(pinned) != 1 or not re.fullmatch(r"[0-9a-f]{64}", pinned[0]):
-            raise HTTPException(
-                409, "Compute settings changed. Refresh Studio and review the run again."
-            )
-        return pinned[0]
+        browser = request.state.principal.get("method") == "cloudflare_access"
+        return profile_header(
+            request, required=browser or bool(runs.profile and runs.profile.customer_cloud)
+        )
 
     def workflow_header(request: Request):
         versions = request.headers.getlist("X-Faraday-Workflow-SHA256")
@@ -110,7 +114,7 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
             runs.submit,
             body,
             actor(request),
-            profile_header(request),
+            launch_profile(request),
             workflow_header(request),
             submitted_by=submitter(request),
         )
@@ -137,7 +141,7 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
             str(identifier),
             body,
             actor(request),
-            profile_header(request),
+            launch_profile(request),
             reviewed_workflow=workflow_header(request),
             submitted_by=submitter(request),
         )

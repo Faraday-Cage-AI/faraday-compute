@@ -24,6 +24,7 @@ from .environment_models import DatasetBenchmark
 from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
 from .learning_models import Actor, Contract, Digest, Name
+from .managed_api import profile_header
 from .record_practice import RecordPractice, practice_examples
 from .reviewed_uploads import MAX_UPLOAD, ReviewedUpload, build_reviewed, save_reviewed
 from .source_data import SourceStore, encode, sha
@@ -44,6 +45,21 @@ class WithdrawUpload(Contract):
 
 class EvalSuiteUpload(ReviewedUpload):
     approve_retained_copy: StrictBool
+
+
+def upload_request(model, *, description):
+    return {
+        **json_request(model, examples={}, limit=MAX_UPLOAD, description=description),
+        "parameters": [
+            {
+                "in": "header",
+                "name": "X-Faraday-Profile-SHA256",
+                "description": "Use compute.profile_sha256 from the reviewed managed run catalog. "
+                "Required for company data on a customer compute account.",
+                "schema": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+            }
+        ],
+    }
 
 
 class UploadSource(Contract):
@@ -109,6 +125,15 @@ def data_router(
         }
 
     async def approved_rows(request: Request, model=ReviewedUpload):
+        unreviewed_account = False
+        if model in (ReviewedUpload, EvalSuiteUpload):
+            # Reject a changed operator profile before consuming any approved rows.
+            managed = request.app.state.managed_runs
+            pin = profile_header(request)
+            managed.check_profile(pin)
+            unreviewed_account = not pin and bool(
+                managed.profile and managed.profile.customer_cloud
+            )
         raw = bytearray()
         async for chunk in request.stream():
             if len(raw) + len(chunk) > MAX_UPLOAD:
@@ -117,9 +142,14 @@ def data_router(
                 )
             raw.extend(chunk)
         try:
-            return model.model_validate(strict_json(raw.decode()))
+            body = model.model_validate(strict_json(raw.decode()))
         except (ValueError, TypeError, RecursionError):
             raise HTTPException(422, "Check the approved fields, rows and group hashes") from None
+        if unreviewed_account and body.evidence_kind == "customer":
+            raise HTTPException(
+                409, "Review the connected compute profile before uploading company data."
+            )
+        return body
 
     def trial_gate(request):
         def allowed(dataset):
@@ -154,10 +184,8 @@ def data_router(
     @router.post(
         "/eval-suites",
         status_code=201,
-        openapi_extra=json_request(
+        openapi_extra=upload_request(
             EvalSuiteUpload,
-            examples={},
-            limit=MAX_UPLOAD,
             description="Store reviewed rows and a verified environment. No model calls.",
         ),
     )
@@ -190,10 +218,8 @@ def data_router(
         "/reviewed-uploads",
         status_code=201,
         summary="Save reviewed examples and build group-separated SFT and evaluation files",
-        openapi_extra=json_request(
+        openapi_extra=upload_request(
             ReviewedUpload,
-            examples={},
-            limit=MAX_UPLOAD,
             description="Only approved, projected rows. Hash group IDs before upload. "
             "This creates a dataset without reserving compute.",
         ),

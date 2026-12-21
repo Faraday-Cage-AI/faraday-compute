@@ -13,6 +13,7 @@ from test_managed_kube import setup
 from test_synthetic_suites import RECIPE
 from test_workspace_mcp import REVIEW, approval, operator, refused, tool
 
+from faraday_compute.compute_policy import CLOUD_REQUIRED, cloud_only
 from faraday_compute.inference import InferenceService
 from faraday_compute.managed_runs import ManagedRuns
 from faraday_compute.mcp.compute import load_targets
@@ -154,6 +155,9 @@ def test_cluster_compute_catalog_exposes_capabilities_without_mounts(settings):
     try:
         runs = ManagedRuns(settings, backend.profile, service)
         row = runs.catalog()
+        if cloud_only():
+            assert row == {"available": False, "reason": CLOUD_REQUIRED, "models": []}
+            return
         assert row["execution"] == "kubernetes"
         assert row["compute"]["device"] == "gpu" and row["compute"]["gpu_count"] == 1
         assert not row["compute"]["serve_saved"]
@@ -196,6 +200,11 @@ def test_cluster_upload_to_lora_quote_without_gpu(settings, monkeypatch, allow):
 
         async with stdio(api, settings) as c:
             row = (await tool(c, "list_compute_targets"))["targets"][0]
+            if cloud_only():
+                assert row["connected"] and not row["training_available"]
+                assert "execution" not in row and "compute" not in row
+                assert "managed_worker_unavailable" in row["customer_preflight"]["blockers"]
+                return
             assert row["customer_uploads"] is allow and row["execution"] == "kubernetes"
             assert row["instance_choices"] == ["auto"]
             content = json.dumps(
@@ -234,6 +243,63 @@ def test_cluster_upload_to_lora_quote_without_gpu(settings, monkeypatch, allow):
 
     with operator(settings) as api:
         asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("retain", [False, True])
+def test_mcp_pins_the_permitted_cluster_before_sending_rows(settings, retain):
+    import httpx
+    from test_reviewed_uploads import upload
+
+    from faraday_compute.mcp.data import Save, save_data
+    from faraday_compute.mcp.operator import Problem
+
+    profile = "e" * 64
+    owner = dict(owner="customer", workspace="home", provider="azure", reference_suffix="1234")
+    catalog = dict(
+        customer_compute=owner,
+        project="inventory-review",
+        execution="kubernetes",
+        customer_uploads=True,
+        synthetic_only=False,
+    )
+    posts = []
+
+    def handle(request):
+        if request.method == "GET":
+            assert request.url.path == "/v1/managed-runs/catalog"
+            return httpx.Response(200, json=catalog)
+        posts.append(request)
+        return httpx.Response(201, json={"snapshot": {}, "dataset": {}})
+
+    async def exercise():
+        op = Operator(
+            "http://localhost", settings.token, "home", transport=httpx.MockTransport(handle)
+        )
+        async with op.http:
+            preview = op.remember("data", upload())
+            save = Save(
+                **{
+                    **REVIEW,
+                    "preview_id": preview,
+                    "project": catalog["project"],
+                    "approve_retained_copy": retain,
+                }
+            )
+            with pytest.raises(Problem):
+                await save_data(op, save)
+            catalog["compute"] = {"profile_sha256": profile}
+            owner["workspace"] = "ws-a1234567890abcde"
+            with pytest.raises(Problem):
+                await save_data(op, save)
+            assert not posts
+            owner["workspace"] = "home"
+            await save_data(op, save)
+            assert len(posts) == 1
+            assert posts[0].headers["X-Faraday-Profile-SHA256"] == profile
+            route = "eval-suites" if retain else "reviewed-uploads"
+            assert posts[0].url.path == "/v1/data/" + route
+
+    asyncio.run(exercise())
 
 
 def test_customer_preflight_separates_catalog_upload_capacity_and_permission():

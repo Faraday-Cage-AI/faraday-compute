@@ -54,6 +54,26 @@ in both `faraday.compute/pool` selections at connection and creation time.
 An empty pool or mismatched provider ID blocks new work. Keep
 `kubernetes_customer_uploads` off until the data path has been approved.
 
+## Upload and train
+
+1. Open **Upload and train** and select a file. Check the input, approved answer
+   and grouping. Verify the project and masked account before you approve.
+2. Choose **Save and check evals**. Studio saves the reviewed rows, checks
+   the grader and requests a quote. These steps allocate no GPU.
+3. Check the operator's rate, the training and inference limits and the destination.
+   Start the run only after reviewing the quote. Kubernetes uses the operator's
+   GPU pools. Private uploads require explicit permission on that cluster.
+   While the cluster is synthetic-only, use a synthetic example instead.
+
+For company data on a customer account, direct uploads require the catalog's
+`compute.profile_sha256` in
+`X-Faraday-Profile-SHA256` on `POST /v1/data/reviewed-uploads` or
+`POST /v1/data/eval-suites`. Studio sends it on managed uploads. MCP uses
+the checked catalog for company rows. A stale or repeated header returns
+HTTP 409. Refresh the destination and review again before retrying. The operator
+rechecks the bound namespace, volume and cloud pools before saving company rows
+and again before copying the training file to shared storage.
+
 ## Review a run
 
 Use [managed runs](managed-runs.md) to prepare the job. The catalog, prepare

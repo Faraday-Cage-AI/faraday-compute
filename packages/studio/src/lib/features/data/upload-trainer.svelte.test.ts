@@ -204,6 +204,9 @@ function show(
             first = false;
             return h.response(200, {
                 profile_sha256: "c".repeat(64),
+                customer_compute: h.studio.managed.catalog?.customer_compute
+                    ? { ...h.studio.managed.catalog.customer_compute }
+                    : undefined,
                 ...(plan
                     ? {
                           workflow: plan,
@@ -289,6 +292,145 @@ const pick = () =>
     page
         .getByLabelText(/CSV, TSV/)
         .upload(new File([practiceOrders()], "private-account.csv"));
+
+function connectedCluster(provider: "azure" | "gcp" | "kubernetes") {
+    const context = show();
+    const { studio } = context.h;
+    studio.managed.catalog = {
+        ...studio.managed.catalog!,
+        execution: "kubernetes",
+        customer_uploads: true,
+        save_after_evaluation: false,
+        customer_compute: {
+            owner: "customer",
+            provider,
+            workspace: "home",
+            reference_suffix: "4321",
+        },
+    };
+    return context;
+}
+
+async function reviewClusterFile() {
+    await pick();
+    await page.getByLabelText("Reviewer").fill("Reviewer");
+    await page.getByLabelText("Approval reference").fill("Approved policy");
+    return page.getByRole("checkbox");
+}
+
+it.each([
+    ["azure", "Azure AKS"],
+    ["gcp", "Google Cloud GKE"],
+    ["kubernetes", "Kubernetes"],
+] as const)(
+    "reviews the connected cluster and explicitly starts on %s",
+    async (provider, label) => {
+        const { h, detail } = connectedCluster(provider);
+        const approval = await reviewClusterFile();
+        await expect.element(approval).toBeEnabled();
+        await expect.element(page.getByText(/ending in 4321/)).toBeVisible();
+        await approval.click();
+        await button("Save and check evals").click();
+        const start = button("Start training on " + label);
+        await expect.element(start).toBeEnabled();
+        await expect
+            .element(page.getByRole("combobox", { name: "GPU", exact: true }))
+            .not.toBeInTheDocument();
+        await expect
+            .element(button("Start training on AWS"))
+            .not.toBeInTheDocument();
+        await expect.element(page.getByText(/ending in 4321/)).toBeVisible();
+        const posts = writesOf(h.calls);
+        expect(posts.map((c) => c.path)).toEqual([
+            "/v1/data/reviewed-uploads",
+            "/v1/data/datasets/" + "d".repeat(64) + "/eval-check",
+            "/v1/managed-runs/prepare?include_blocked=true",
+        ]);
+        const pin = "X-Faraday-Profile-SHA256";
+        expect(new Headers(posts[0].options.headers).get(pin)).toBe(
+            "c".repeat(64),
+        );
+        expect(
+            JSON.parse(String(posts[2].options.body)).instance_type,
+        ).toBeUndefined();
+        await start.click();
+        await vi.waitFor(() => expect(detail).toHaveBeenCalledOnce());
+        const submitted = writesOf(h.calls).filter(
+            (c) => c.path === "/v1/managed-runs",
+        );
+        expect(submitted).toHaveLength(1);
+        expect(new Headers(submitted[0].options.headers).get(pin)).toBe(
+            "c".repeat(64),
+        );
+    },
+);
+
+it("requires a permitted connected cluster in this workspace before sending company rows", async () => {
+    const { h } = connectedCluster("azure");
+    const catalog = h.studio.managed.catalog!;
+    const account = catalog.customer_compute!;
+    catalog.customer_uploads = undefined;
+    const approval = await reviewClusterFile();
+    await expect.element(approval).toBeDisabled();
+    catalog.customer_uploads = false;
+    await expect.element(approval).toBeDisabled();
+    account.workspace = "ws-a1234567890abcde";
+    catalog.customer_uploads = true;
+    await expect.element(approval).toBeDisabled();
+    account.workspace = "home";
+    await expect.element(approval).toBeEnabled();
+    await approval.click();
+    const save = button("Save and check evals");
+    await expect.element(save).toBeEnabled();
+    catalog.compute!.profile_sha256 = "f".repeat(64);
+    await expect.element(save).toBeDisabled();
+    await expect.element(approval).not.toBeChecked();
+    catalog.compute!.profile_sha256 = "c".repeat(64);
+    await expect.element(approval).not.toBeChecked();
+    await approval.click();
+    account.reference_suffix = "1234";
+    await expect.element(save).toBeDisabled();
+    await expect.element(approval).not.toBeChecked();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("pauses before quoting if the connected cluster changed during evaluation", async () => {
+    const { h } = connectedCluster("gcp");
+    const approval = await reviewClusterFile();
+    await approval.click();
+    vi.mocked(h.studio.refresh).mockImplementationOnce(async () => {
+        h.studio.managed.catalog!.customer_compute!.reference_suffix = "1234";
+    });
+    await button("Save and check evals").click();
+    await expect
+        .element(page.getByText(/Dataset saved. Compute settings changed/))
+        .toBeVisible();
+    await expect.element(page.getByText(/ending in 1234/)).toBeVisible();
+    expect(writesOf(h.calls).map((c) => c.path)).toEqual([
+        "/v1/data/reviewed-uploads",
+        "/v1/data/datasets/" + "d".repeat(64) + "/eval-check",
+    ]);
+    await button("Review run").click();
+    await expect
+        .element(button("Start training on Google Cloud GKE"))
+        .toBeEnabled();
+    expect(writesOf(h.calls)).toHaveLength(3);
+});
+
+it("drops the quote when a connected cluster changes after review", async () => {
+    const { h } = connectedCluster("azure");
+    const approval = await reviewClusterFile();
+    await approval.click();
+    await button("Save and check evals").click();
+    const start = button("Start training on Azure AKS");
+    await expect.element(start).toBeEnabled();
+    h.studio.managed.catalog!.customer_compute!.reference_suffix = "1234";
+    await expect.element(start).not.toBeInTheDocument();
+    await expect.element(button("Review run")).toBeEnabled();
+    expect(writesOf(h.calls).some((c) => c.path === "/v1/managed-runs")).toBe(
+        false,
+    );
+});
 
 it("shows an unfunded LoRA minimum before an upload without blocking data review", async () => {
     const { h } = show();

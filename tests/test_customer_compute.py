@@ -21,13 +21,14 @@ from faraday_compute.api import create_app
 from faraday_compute.compute_policy import cloud_only
 from faraday_compute.customer_compute import CustomerCloud, check_cluster, cluster_binding
 from faraday_compute.customer_connect import connect_profile, reviewed_profile
-from faraday_compute.kubernetes import ClusterError
+from faraday_compute.kubernetes import ClusterError, Kubernetes
 from faraday_compute.managed_cli import managed
 from faraday_compute.managed_models import ManagedProfile
 from faraday_compute.managed_serving import SavedServing
 from faraday_compute.mcp.operator import Problem
 from faraday_compute.mcp.serving import Recheck, Serving, _recheck_plan, serving_plan
 from faraday_compute.source_data import encode, sha
+from faraday_compute.store import Conflict
 from faraday_compute.training_draft_models import TrainingDraftCreate
 
 
@@ -396,6 +397,113 @@ def test_mcp_keeps_the_payer_for_rechecks_and_warm_cluster_sessions():
         asyncio.run(serving_plan(op, Serving(run_id=identifier)))
 
 
+def storage_probe(monkeypatch, profile):
+    ids = {
+        "namespace": profile.customer_cloud.namespace_uid,
+        "pvc": profile.customer_cloud.claim_uid,
+    }
+
+    def get(driver, verb, kind, *args):
+        assert driver.settings.context == profile.compute.context
+        assert verb == "get"
+        if kind == "namespace":
+            return json.dumps(
+                {
+                    "metadata": {
+                        "uid": ids[kind],
+                        "labels": {"faraday.compute/tenant": profile.tenant},
+                    }
+                }
+            )
+        assert kind == "pvc"
+        return json.dumps(
+            {
+                "metadata": {"uid": ids[kind]},
+                "status": {"phase": "Bound"},
+                "spec": {"accessModes": ["ReadWriteMany"]},
+            }
+        )
+
+    monkeypatch.setattr(Kubernetes, "run", get)
+    return ids
+
+
+def test_guided_upload_checks_the_bound_profile_before_accepting_rows(
+    settings, tmp_path, monkeypatch
+):
+    from test_dataset_checks import endpoint
+    from test_managed_runs import create_budget
+    from test_reviewed_uploads import URL, upload
+
+    backend, driver, _ = setup(settings)
+    profile = backend.profile
+    profile.compute.kubernetes_customer_uploads = True
+    profile.customer_cloud = CustomerCloud(
+        workspace="home", provider="kubernetes", namespace_uid=str(uuid4()), claim_uid=str(uuid4())
+    )
+    path = tmp_path / "customer.json"
+    path.write_bytes(encode(profile.model_dump(mode="json")))
+    create_budget(settings).close()
+    app = create_app(replace(backend.settings, managed_profile=path))
+    # No controller startup. Admission and the evaluation use the workspace API.
+    api = TestClient(app, headers={"Authorization": "Bearer " + settings.token})
+    runs = app.state.managed_runs
+    runs.controller.accepting = lambda: True
+    header = "X-Faraday-Profile-SHA256"
+    pin = runs.profile_sha256()
+    ids = storage_probe(monkeypatch, profile)
+    for values in [["a" * 64], ["bad"], [pin, pin]]:
+        rejected = api.post(URL, json=upload(), headers=[(header, value) for value in values])
+        assert rejected.status_code == 409
+        assert "Compute settings changed" in rejected.json()["detail"]
+    ids["pvc"] = str(uuid4())
+    for route, body in [
+        (URL, upload()),
+        ("/v1/data/eval-suites", dict(upload(), approve_retained_copy=True)),
+    ]:
+        params = app.openapi()["paths"][route]["post"]["parameters"]
+        assert any(item["in"] == "header" and item["name"] == header for item in params)
+        assert api.post(route, json=body).status_code == 409
+        stale = api.post(route, json=body, headers={header: pin})
+        assert stale.status_code == 409
+        assert "cluster verification failed" in stale.json()["detail"]
+    assert not api.get("/v1/data/workspace").json()["artifacts"]
+    ids["pvc"] = profile.customer_cloud.claim_uid
+    saved = api.post(URL, json=upload(), headers={header: pin})
+    assert saved.status_code == 201, saved.text
+    dataset = saved.json()["dataset"]
+    report = api.post(endpoint(dataset["id"]), json={})
+    assert report.status_code == 200, report.text
+    assert report.json()["model_requests"] == 0
+    quote = api.post(
+        "/v1/managed-runs/prepare?include_blocked=true",
+        json=dict(
+            id=str(uuid4()),
+            name=dataset["name"],
+            dataset=dataset["id"],
+            model="tiny",
+            method="auto",
+        ),
+        headers={header: pin},
+    )
+    if cloud_only():
+        assert quote.status_code == 409
+    else:
+        assert quote.status_code == 200, quote.text
+        body = quote.json()
+        assert not body["reserved"] and body["profile_sha256"] == pin
+        assert body["customer_compute"] == profile.customer_cloud.summary()
+        assert body["request"]["recipe"]["method"] == "sft"
+        assert body["request"]["serving_requests"] > 0
+    assert not api.get("/v1/managed-runs").json()["items"]
+    ids["namespace"] = str(uuid4())
+    identifier = uuid4().hex
+    with pytest.raises(Conflict, match="cluster verification failed"):
+        runs.files.stage({"id": identifier})
+    assert not runs.files.folder(identifier).exists()
+    assert not driver.creates
+
+
 def test_customer_cluster_uses_approved_upload_policy_for_trial_offers(
     settings, tmp_path, monkeypatch
 ):
@@ -413,6 +521,8 @@ def test_customer_cluster_uses_approved_upload_policy_for_trial_offers(
     path.write_bytes(encode(profile.model_dump(mode="json")))
     app = create_app(replace(backend.settings, managed_profile=path))
     api = TestClient(app, headers={"Authorization": "Bearer " + settings.token})
+    storage_probe(monkeypatch, profile)
+    api.headers["X-Faraday-Profile-SHA256"] = app.state.managed_runs.profile_sha256()
     original = cpu_trial.permitted
     checks = []
 
