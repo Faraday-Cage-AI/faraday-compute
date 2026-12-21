@@ -14,6 +14,7 @@ from ..learning_models import Contract, Digest
 from ..managed_meter import MeterRequest, TrainingMeter
 from ..managed_models import ManagedRunCreate, ManagedRunOptions
 from ..managed_recovery import CheckedStep, StepChoice, StepPage
+from ..managed_request_fit import request_fit
 from ..source_data import encode, sha
 from ..trace_redaction import redact
 from .operator import OperatorConflict, Problem, dollars, fields, host_limit, money
@@ -250,6 +251,9 @@ async def prepare(op, options):
         "profile_sha256"
     ):
         raise Problem("Compute settings changed. Check training_catalog and request a new quote.")
+    # Recompute any suggestion from the reviewed plan and local host cap.
+    # Never sign or forward a server's proposed alternative.
+    preview.pop("request_fit", None)
     review_blocks(preview, options.get("inspect_only", False))
     request = preview["request"]
     # Operators predating instance selection omit this field entirely.
@@ -280,6 +284,7 @@ async def prepare(op, options):
         or str(run.id) != options["id"]
         or run.source.id != options["dataset"]
         or run.name != options["name"]
+        or run.serving_requests != options.get("serving_requests", run.serving_requests)
         or run.model != options.get("model", run.model)
         or options["method"] not in {"auto", run.recipe.method}
         or (
@@ -323,6 +328,10 @@ async def prepare(op, options):
         reviewed["workflow"]["model_sha256"] != snapshot
         or reviewed["workflow"]["profile_sha256"] != preview.get("profile_sha256")
         or money(reviewed["workflow"]["limits_usd"]["combined"]) != total
+        or money(reviewed["workflow"]["limits_usd"]["requests"])
+        != money(preview["inference_hold_usd"])
+        or reviewed["workflow"]["serving_requests"]
+        != (0 if run.recipe.method == "reward" else run.serving_requests)
     ):
         raise Problem("Unexpected model or budget. Review the workflow again.")
     # An existing session may change while the user reviews training. It
@@ -363,6 +372,8 @@ async def quote_training(op, args):
     inspect_only returns a read-only plan even when compute or budget is busy.
     launch_blockers lists overlapping limits. Never add shortfalls. Ask admins about
     workspace/project caps, operators about compute/requests, or wait for a run slot.
+    request_fit suggests fewer serving_requests with the same evaluation and training.
+    Zero means save after evaluation. Quote again with that count before approval.
     Open studio_path for funding blocks. This cannot approve or change the plan.
     Check host_limit before seeking approval. A blocked plan has no approval digest.
     """
@@ -378,6 +389,8 @@ async def quote_training(op, args):
     quote = await prepare(op, options)
     limit = host_limit(op.max_hold, quote["total_hold_usd"])
     blocked = limit["status"] != "within_limit"
+    review = quote.get("raw_order_review")
+    needs_minimum = review is not None and review.get("min_score") is None
     if args.inspect_only or blocked:
         quote.pop("approval_digest")
         quote["inspect_only"] = True
@@ -386,7 +399,7 @@ async def quote_training(op, args):
         elif quote.get("next_action", "").startswith("approve_"):
             quote["next_action"] = "request_quote"
     else:
-        if (review := quote.get("raw_order_review")) and review.get("min_score") is None:
+        if needs_minimum:
             raise Problem(
                 "The workspace needs an approved raw order minimum score. No GPU reserved."
             )
@@ -395,7 +408,18 @@ async def quote_training(op, args):
     # no remedy on the Budgets page. Never pass through a server-provided URL.
     blocks = quote.get("launch_blockers") or [quote.get("launch_blocked")]
     funding = any(block and block["reason"] != "active_runs" for block in blocks)
+    fit = None
+    if (
+        quote.get("inspect_only")
+        and quote.get("execution") == "aws-sagemaker"
+        and quote.get("workflow")
+        and limit["status"] != "starts_disabled"
+        and ("launch_blocked" not in quote or "launch_blockers" in quote)
+        and not needs_minimum
+    ):
+        fit = request_fit(quote["workflow"], quote.get("launch_blockers", []), host_cap=op.max_hold)
     return {
+        **({"request_fit": fit} if fit else {}),
         **({"studio_path": op.budget_path} if funding else {}),
         **fields(
             quote,

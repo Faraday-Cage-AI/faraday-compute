@@ -898,6 +898,12 @@ additions persist in the new version. Use its ID with `check_dataset` and
    on the MCP host alone does not produce a budget link. A money check's `shortfall_usd` includes existing commitments
    over the cap. Never sum overlapping limits. Check the separate `host_limit`
    and `next_action`, then request a fresh quote before approving.
+   On SageMaker, `request_fit` can suggest a smaller `serving_requests` count
+   that fits both the operator limits and the host cap. It preserves training,
+   evaluation and GPU time. Zero means save the model after evaluation with no
+   serving session. Confirm the count with the user, then call `quote_training`
+   with that count and the original settings, omitting `inspect_only`. Only
+   the new quote can provide an approval digest.
    Supply an earlier managed run ID in `compare_to` on `quote_training` or
    `training_status` to see changed stages and profile changes.
    `workflow.limits_usd` counts the shared evaluation and serving GPU once.

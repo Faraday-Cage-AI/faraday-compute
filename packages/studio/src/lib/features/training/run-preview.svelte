@@ -13,7 +13,8 @@
         SavedModelMatch,
         ManagedCatalog,
     } from "./types.ts";
-    import { untrack } from "svelte";
+    import { tick, untrack } from "svelte";
+    import { checkedFit, type RequestFit } from "./request-fit.ts";
     import CodeBlock from "#lib/components/studio/code-block.svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { copyText } from "#lib/features/developer/clipboard.ts";
@@ -52,6 +53,7 @@
     let action = $state<string>();
     let status = $state(idle);
     let blocked = $state<{ first: CapacityBlock; checks?: CapacityBlock[] }>();
+    let fit = $state<RequestFit>();
     let checking = $state(false);
     let revision = 0;
 
@@ -65,6 +67,7 @@
         commands = "";
         status = idle;
         blocked = undefined;
+        fit = undefined;
         checking = false;
     }
 
@@ -91,7 +94,40 @@
         );
     }
 
-    async function check() {
+    async function reduceRequests() {
+        const live = studio.form?.state?.values;
+        const form = section?.closest("form");
+        if (
+            !live ||
+            live !== values ||
+            !fit ||
+            !form ||
+            checking ||
+            studio.form !== request ||
+            studio.epoch !== context.epoch ||
+            !studio.connected ||
+            studio.workspaceId !== workspace ||
+            live.serving_requests !== plan?.serving_requests
+        )
+            return;
+        const count = fit.serving_requests;
+        const expected = { ...body(form), serving_requests: count };
+        live.serving_requests = count;
+        // Let the normal edit invalidate the old plan and update the input first.
+        await tick();
+        if (
+            studio.form !== request ||
+            studio.epoch !== context.epoch ||
+            !studio.connected ||
+            studio.workspaceId !== workspace ||
+            checking ||
+            live.serving_requests !== count
+        )
+            return;
+        await check(expected);
+    }
+
+    async function check(expected?: ManagedRunBody) {
         clear();
         const form = section?.closest("form");
         if (!form || !form.reportValidity()) return;
@@ -107,6 +143,8 @@
         status = "Checking data and allowances…";
         try {
             const sent = body(form);
+            if (expected && JSON.stringify(sent) !== JSON.stringify(expected))
+                throw new Error("The form changed. Check the run again.");
             const pin = trainingProfile(context.catalog);
             const result = await studio.api<{
                 reserved?: boolean;
@@ -116,6 +154,7 @@
                 saved_model?: SavedModelMatch;
                 launch_blocked?: CapacityBlock;
                 launch_blockers?: CapacityBlock[];
+                request_fit?: RequestFit;
                 allowances?: Pick<
                     ManagedCatalog,
                     | "compute_allowance"
@@ -140,7 +179,12 @@
             if (
                 result?.reserved !== false ||
                 result.request?.id !== context.id ||
-                result.request.instance_type !== sent.instance_type
+                result.request.instance_type !== sent.instance_type ||
+                result.request.serving_requests !== sent.serving_requests ||
+                (expected &&
+                    (result.workflow?.serving_requests !==
+                        sent.serving_requests ||
+                        !result.workflow?.version_sha256))
             )
                 throw new Error("Check the run again.");
             trainingProfile(context.catalog, result);
@@ -175,6 +219,13 @@
                     first: result.launch_blocked,
                     checks: result.launch_blockers,
                 };
+                fit = checkedFit(
+                    result.request_fit,
+                    plan,
+                    sent.serving_requests,
+                    result.launch_blockers,
+                    !!context.catalog.save_after_evaluation,
+                );
                 return;
             }
             if (result.raw_order_review?.min_score === null) {
@@ -249,7 +300,13 @@
     class="flex flex-col gap-2 text-sm"
 >
     <div class="flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" disabled={checking} onclick={check}>
+        <Button
+            variant="outline"
+            size="sm"
+            type="button"
+            disabled={checking}
+            onclick={() => check()}
+        >
             Check run &amp; view API request
         </Button>
         {#if preview}
@@ -268,6 +325,38 @@
         />{/if}
     {#if blocked}
         <LaunchBlockers {...blocked} />
+        {#if fit && plan}
+            <div
+                class="flex min-w-0 flex-col items-start gap-2 rounded-md border p-3"
+            >
+                <p class="text-sm font-medium">
+                    Inference requests · {fit.serving_requests} of {plan.serving_requests}
+                </p>
+                <p class="text-xs text-muted-foreground">
+                    {managedMoney(fit.total_hold_usd)} maximum with the same training
+                    and tests.
+                    {#if fit.serving_requests === 0}
+                        Save the model and stop the GPU after evaluation. Start
+                        inference later from Models.
+                    {/if}
+                </p>
+                <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    class="h-auto max-w-full py-1.5 whitespace-normal"
+                    onclick={reduceRequests}
+                >
+                    {#if fit.serving_requests === 0}
+                        Recheck without serving
+                    {:else}
+                        Use {fit.serving_requests}
+                        {fit.serving_requests === 1 ? "request" : "requests"} and
+                        recheck
+                    {/if}
+                </Button>
+            </div>
+        {/if}
     {:else}
         <small role="status" class="text-xs text-muted-foreground">
             {status}

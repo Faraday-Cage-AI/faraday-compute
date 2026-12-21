@@ -19,6 +19,7 @@ from .managed_models import (
     ManagedRunOptions,
 )
 from .managed_recovery import has_receipts
+from .managed_request_fit import request_fit
 from .managed_sagemaker_models import reviewed_rates, serving_digest
 from .managed_serving import (
     SavedServing,
@@ -646,6 +647,9 @@ class ManagedRuns:
             count = 0 if request.recipe.method == "reward" else request.serving_requests
             plan = workflow(self, request, model, source, budget, reward, check, test_sha, db=db)
             aws = self.profile.compute.aws
+            if blocked and aws and not (check and check.minimum is None):
+                if fit := request_fit(plan, blocked["launch_blockers"]):
+                    blocked["request_fit"] = fit
             idle = aws.session_idle(request.serving_seconds) if aws and count else 0
             return {
                 "request": body,
