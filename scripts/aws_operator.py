@@ -1,7 +1,7 @@
 """Review, create and inspect a single AWS operator host using the AWS CLI.
 
-prepare is read-only in AWS. create requires the exact saved plan digest and a
-non-root identity in its reviewed account. No credentials are copied to EC2.
+prepare is read-only in AWS. create and verify-staged require a reviewed plan
+digest and a non-root identity in its account. The host uses an instance role.
 """
 
 from __future__ import annotations
@@ -491,7 +491,128 @@ def status(args):
         "outputs": values,
         "ssm_status": managed[0]["PingStatus"] if managed else "not_registered",
         "cloud_ready": False,
-        "next": "Connect and verify authenticated Studio, restart and off-host recovery",
+        "next": (
+            "Run verify-staged with the reviewed digest before changing writers"
+            if "database_stack" in plan
+            else "Connect and verify authenticated Studio, restart and off-host recovery"
+        ),
+    }
+
+
+def staged_command(commit, archive, volume):
+    # Everything interpolated into SSM must be a reviewed hex identifier.
+    if not (
+        re.fullmatch("[0-9a-f]{40}", commit)
+        and re.fullmatch("[0-9a-f]{64}", archive)
+        and re.fullmatch("vol-[0-9a-f]{17}", volume)
+    ):
+        raise ValueError("Invalid source revision, archive or volume")
+    return f"""#!/bin/bash
+set -euo pipefail
+# Only report the current check. Never forward logs or connection details to SSM.
+exec 3>&1 >/dev/null 2>&1
+echo boot >&3
+test "$(cloud-init status)" = 'status: done'
+echo disk >&3
+mountpoint -q /var/lib/faraday-compute/volume
+device=$(findmnt --noheadings --mountpoint /var/lib/faraday-compute/volume -o SOURCE)
+test "$(lsblk -dn -o SERIAL "$device")" = '{volume.replace("-", "")}'
+echo release >&3
+cd /opt/faraday-compute
+printf '%s  %s\\n' '{archive}' source.tar.gz | sha256sum --check
+docker image inspect 'faraday-compute:{commit}'
+stopped() {{
+    echo stopped >&3
+    for unit in faraday-compute.service faraday-backup.timer faraday-backup.service; do
+        test "$(systemctl show "$unit" -p LoadState --value)" = loaded
+        test "$(systemctl show "$unit" -p ActiveState --value)" = inactive
+        expected=disabled
+        if [[ "$unit" == faraday-backup.service ]]; then expected=static; fi
+        test "$(systemctl show "$unit" -p UnitFileState --value)" = "$expected"
+    done
+    running=$(docker ps -q --filter 'name=^/faraday-compute$')
+    test -z "$running"
+}}
+stopped
+echo runtime >&3
+/usr/local/sbin/faraday-check-runtime |
+    grep -Fx 'Verified the private runtime, TLS and schema versions.'
+stopped
+echo verified >&3"""
+
+
+def run_staged_check(ssm, instance, script):
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    if not re.fullmatch("i-[0-9a-f]{17}", instance):
+        raise ValueError("Invalid operator instance")
+    try:
+        command_id = ssm.send_command(
+            InstanceIds=[instance],
+            DocumentName="AWS-RunShellScript",
+            Comment="Check a stopped Studio host and its read-only PostgreSQL connection",
+            Parameters={"commands": [script], "executionTimeout": ["90"]},
+            TimeoutSeconds=90,
+        )["Command"]["CommandId"]
+        for _ in range(55):
+            time.sleep(2)
+            try:
+                response = ssm.get_command_invocation(CommandId=command_id, InstanceId=instance)
+            except ssm.exceptions.InvocationDoesNotExist:
+                continue
+            if response["Status"] in ("Pending", "InProgress", "Delayed"):
+                continue
+            steps = response.get("StandardOutputContent", "").splitlines()
+            expected = ["boot", "disk", "release", "stopped", "runtime", "stopped", "verified"]
+            if (
+                response["Status"] == "Success"
+                and response["ResponseCode"] == 0
+                and steps == expected
+                and response["InstanceId"] == instance
+                and response["CommandId"] == command_id
+            ):
+                return
+            last = steps[-1] if steps and steps[-1] in expected[:-1] else "SSM"
+            raise ValueError(f"Private Studio verification failed at {last}")
+    except (BotoCoreError, ClientError, KeyError) as exc:
+        raise ValueError(f"Cannot verify host through SSM ({type(exc).__name__})") from None
+    raise ValueError("Studio verification timed out. Inspect the existing SSM command.")
+
+
+def verify_staged(args):
+    from botocore.session import Session
+
+    plan, template = load_plan(args.plan, args.confirm)
+    if not plan.get("database_stack") or template != render_template(private=True):
+        raise ValueError("Requires a reviewed private Studio stack")
+    selected_identity(args.profile, plan, write_access=True)
+    stack = read_stack(args.profile, plan)
+    if not stack or stack["StackStatus"] != "CREATE_COMPLETE":
+        raise ValueError("Wait for the reviewed private stack to finish provisioning")
+    values = outputs(stack)
+    params = plan["parameters"]
+    if values["SourceCommit"] != params["SourceCommit"]:
+        raise ValueError("Deployed revision differs from the reviewed plan")
+    verified, stack_id = private_evidence(
+        args.profile,
+        plan["region"],
+        plan["account"],
+        params["SubnetId"],
+        plan["database_stack"],
+        params["DatabaseUrlSecret"],
+    )
+    if stack_id != plan["database_stack"] or any(params[k] != v for k, v in verified.items()):
+        raise ValueError("Private database or network differs from the reviewed plan")
+    script = staged_command(params["SourceCommit"], params["SourceSha256"], values["DataVolumeId"])
+    ssm = Session(profile=args.profile).create_client("ssm", region_name=plan["region"])
+    run_staged_check(ssm, values["InstanceId"], script)
+    return {
+        "state": "staged",
+        "source_commit": params["SourceCommit"],
+        "database_check": "passed",
+        "operator_running": False,
+        "cloud_ready": False,
+        "next": "Verify the gateway and migrate the stopped source before switching traffic",
     }
 
 
@@ -546,18 +667,22 @@ def main():
     prep.add_argument("--studio-database-stack", help="Stage a private operator for this RDS stack")
     prep.add_argument("--rds-ca-bundle", type=Path, help="Reviewed regional AWS RDS PEM bundle")
     prep.add_argument("--output", type=Path, required=True)
-    for name in ["create", "status", "connect"]:
+    for name in ["create", "status", "connect", "verify-staged"]:
         cmd = commands.add_parser(name)
         cmd.add_argument("plan", type=Path)
-        if name == "create":
+        if name in ("create", "verify-staged"):
             cmd.add_argument("--confirm", required=True, help="Exact digest printed by prepare")
         elif name == "connect":
             cmd.add_argument("--port", type=int, default=8080)
     args = parser.parse_args()
     try:
-        result = {"prepare": prepare, "create": create, "status": status, "connect": connect}[
-            args.action
-        ](args)
+        result = {
+            "prepare": prepare,
+            "create": create,
+            "status": status,
+            "connect": connect,
+            "verify-staged": verify_staged,
+        }[args.action](args)
         print(json.dumps(result, indent=2))
     except (ValueError, OSError, KeyError, subprocess.TimeoutExpired) as exc:
         parser.exit(1, f"{exc}\n")
