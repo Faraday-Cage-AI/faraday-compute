@@ -69,7 +69,13 @@ function setup(
 
 const dialog = () => page.getByRole("dialog");
 
-it("test_closed_replaced_or_disconnected_rule_reads_never_reopen", async () => {
+it("test_closed_replaced_or_disconnected_rule_reads_never_reopen", async ({
+    onTestFinished,
+}) => {
+    const warnings = vi.spyOn(console, "warn");
+    onTestFinished(() => {
+        warnings.mockRestore();
+    });
     let reply = deferred<Response>();
     const h = setup((url) => (url === listPath ? reply.wait() : undefined));
 
@@ -101,6 +107,7 @@ it("test_closed_replaced_or_disconnected_rule_reads_never_reopen", async () => {
     await Promise.resolve();
     expect(h.studio.detail).toBeNull();
     expect(h.calls.filter((c) => c.options.method === "POST")).toHaveLength(0);
+    expect(warnings.mock.calls.flat().join(" ")).not.toContain("derived_inert");
 });
 
 it("lists saved rules and prepares a final test while the test partition is unused", async () => {

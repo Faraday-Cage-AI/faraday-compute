@@ -85,6 +85,7 @@
     } from "./upload.ts";
 
     import EvalSummary from "./eval-summary.svelte";
+    import PendingSubmission from "../training/pending-submission.svelte";
     import LocalLora from "../training/local-lora.svelte";
     import CpuTrial from "./cpu-trial.svelte";
     import BenchmarkSetupControl from "./benchmark-setup.svelte";
@@ -200,6 +201,7 @@
     let offset = $state(0);
     let dataset = $state<DataArtifact | null>(null);
     let quote = $state<Quote | null>(null);
+    let interrupted = $state.raw<Quote | null>(null);
     const fit = $derived(guidedFit(quote, catalog?.save_after_evaluation));
     const timing = $derived(guidedTime(quote, catalog));
     let balanceDataset = $state("");
@@ -690,7 +692,11 @@
         progress = undefined;
         busy = false;
     }
-    onDestroy(() => currentRead?.abort());
+    let activeEditor = true;
+    onDestroy(() => {
+        activeEditor = false;
+        currentRead?.abort();
+    });
     $effect(() => {
         if (studio.epoch !== epoch) cancelRead();
     });
@@ -1057,22 +1063,23 @@
             return;
         busy = true;
         problem = "";
+        const approved = quote;
         try {
             const run = await submitManagedRun(
                 studio,
-                quote.request,
+                approved.request,
                 undefined,
-                quote.profile_sha256,
-                quote.workflow?.version_sha256,
+                approved.profile_sha256,
+                approved.workflow?.version_sha256,
             );
+            if (!activeEditor || epoch !== studio.epoch || !studio.connected)
+                return;
+            interrupted = run ? null : approved;
             quote = null;
-            if (epoch !== studio.epoch) return;
             if (run) {
                 close();
                 openManagedRun(studio, run);
-            } else
-                problem =
-                    "Check the last submission in Training before trying again.";
+            }
         } catch (err) {
             quote = null;
             problem = message(err);
@@ -1989,6 +1996,22 @@
                 </Button>
             {/if}
         {/if}
+    {:else if interrupted && studio.managed.pending?.id === interrupted.request.id}
+        <div class="mt-4 space-y-3">
+            <p class="text-sm wrap-anywhere">
+                {interrupted.request.model} · Approved limit
+                {managedMoney(
+                    interrupted.workflow?.limits_usd.combined ??
+                        Number(interrupted.compute_hold_usd) +
+                            Number(interrupted.inference_hold_usd),
+                )}
+            </p>
+            <PendingSubmission
+                confirmed={() => {
+                    if (activeEditor) close();
+                }}
+            />
+        </div>
     {:else if dataset && report && draftTarget}
         <h2
             class="studio-title scroll-mt-24 outline-none"
@@ -2488,7 +2511,7 @@
                     showCheck={false}
                 />{/if}
         {/if}
-        {#if studio.managed.pending}<p class="mt-2 text-sm">
+        {#if studio.managed.pending && !busy}<p class="mt-2 text-sm">
                 Check your last submission in Training first.
             </p>{/if}
     {/if}

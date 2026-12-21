@@ -253,6 +253,13 @@ it("filters runs by status, base model and name, and clears the filters", async 
     await expect.element(row("first-run")).toBeVisible();
     await expect.element(row("second-run")).toBeVisible();
 
+    const search = page.getByRole("searchbox", { name: "Search runs" });
+    await search.fill("AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA");
+    await expect.element(row("first-run")).toBeVisible();
+    await expect.element(row("second-run")).not.toBeInTheDocument();
+    await search.fill("");
+    await expect.element(row("second-run")).toBeVisible();
+
     await page.getByRole("button", { name: "Active", exact: true }).click();
     await expect.element(row("second-run")).not.toBeInTheDocument();
     await page.getByRole("button", { name: "All", exact: true }).click();

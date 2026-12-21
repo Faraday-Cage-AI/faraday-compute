@@ -63,6 +63,113 @@ afterEach(() => {
 });
 
 describe("managed run submissions", () => {
+    it("keeps a newer pending request when an old response arrives on the same connection", async () => {
+        const h = connectHarness(createHarness());
+        const reply = deferred<Response>();
+        h.route = () => reply.wait();
+        const launch = submitManagedRun(h.studio, { id: runId });
+        await until(() => reply.requested);
+        h.studio.managed.pending = {
+            id: "b".repeat(32),
+            body: "{}",
+            path: "/v1/managed-runs",
+            epoch: h.studio.epoch,
+        };
+        const newer = h.studio.managed.pending;
+        reply.resolve(response(202, record("queued")));
+        expect(await launch).toBeNull();
+        expect(h.studio.managed.pending).toBe(newer);
+        expect(h.studio.managed.items).toEqual([]);
+        expect(h.calls).toHaveLength(1);
+    });
+
+    it("looks up a lost start once by the original ID without another write", async () => {
+        const h = connectHarness(createHarness());
+        const id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        h.route = async (path, options) => {
+            if (options.method === "POST") throw new Error("interrupted");
+            expect(path).toBe("/v1/managed-runs/" + id);
+            return response(200, record("queued"));
+        };
+        const run = await submitManagedRun(h.studio, { id });
+        expect(run?.id).toBe(runId);
+        expect(h.calls).toHaveLength(2);
+        expect(writesOf(h.calls)).toHaveLength(1);
+        expect(h.studio.managed.pending).toBeNull();
+        expect(h.studio.managed.items.map((r) => r.id)).toEqual([runId]);
+        expect(h.studio.detail).toBeNull();
+    });
+
+    it("serializes retries and checks, even before the first response arrives", async () => {
+        const h = connectHarness(createHarness());
+        const { studio } = h;
+        const post = deferred<Response>();
+        h.route = async (_path, options) =>
+            options.method === "POST" ? post.wait() : response(404, {});
+        const first = submitManagedRun(studio, { id: runId });
+        await until(() => post.requested);
+        expect(managedPendingNotice(studio.managed)).toBeNull();
+        await expect(retryManagedRun(studio)).rejects.toThrow();
+        expect(await recoverManagedRun(studio)).toBeNull();
+        expect(h.calls).toHaveLength(1);
+        post.resolve(response(502, {}));
+        expect(await first).toBeNull();
+        expect(h.calls).toHaveLength(2);
+
+        const read = deferred<Response>();
+        h.route = () => read.wait();
+        const check = recoverManagedRun(studio);
+        await until(() => read.requested);
+        await expect(retryManagedRun(studio)).rejects.toThrow();
+        expect(await recoverManagedRun(studio)).toBeNull();
+        expect(h.calls).toHaveLength(3);
+        read.resolve(response(404, {}));
+        await expect(check).rejects.toThrow("No run is recorded yet");
+
+        const retryReply = deferred<Response>();
+        h.route = () => retryReply.wait();
+        const retry = retryManagedRun(studio);
+        await until(() => retryReply.requested);
+        await expect(retryManagedRun(studio)).rejects.toThrow();
+        expect(await recoverManagedRun(studio)).toBeNull();
+        retryReply.resolve(response(202, record("queued")));
+        expect((await retry)?.id).toBe(runId);
+        expect(writesOf(h.calls)).toHaveLength(2);
+        expect(h.calls).toHaveLength(4);
+    });
+
+    it("ignores a lost start lookup after changing workspaces", async () => {
+        const h = connectHarness(createHarness());
+        const lookup = deferred<Response>();
+        h.route = async (_path, options) =>
+            options.method === "POST" ? response(408, {}) : lookup.wait();
+        const launch = submitManagedRun(h.studio, { id: runId });
+        await until(() => lookup.requested);
+        h.studio.epoch++;
+        h.studio.managed = newManagedState();
+        lookup.resolve(response(200, record("queued")));
+        expect(await launch).toBeNull();
+        expect(h.studio.managed).toEqual(newManagedState());
+        expect(h.studio.detail).toBeNull();
+        expect(writesOf(h.calls)).toHaveLength(1);
+    });
+
+    it("never checks a rejected first request or confirms an unrelated run", async () => {
+        const h = connectHarness(createHarness());
+        h.route = async () => response(409, { detail: "limits changed" });
+        await expect(submitManagedRun(h.studio, { id: runId })).rejects.toThrow(
+            "limits changed",
+        );
+        expect(h.calls).toHaveLength(1);
+        h.route = async (_path, options) =>
+            options.method === "POST"
+                ? response(504, {})
+                : response(200, { ...record("queued"), id: "b".repeat(32) });
+        expect(await submitManagedRun(h.studio, { id: runId })).toBeNull();
+        expect(h.calls).toHaveLength(3);
+        expect(h.studio.managed.pending?.id).toBe(runId);
+        expect(h.studio.managed.items).toEqual([]);
+    });
     it("pins the same compute profile on a manual retry after a catalog refresh", async () => {
         const h = connectHarness(createHarness());
         const { studio } = h;
@@ -175,9 +282,8 @@ describe("managed run submissions", () => {
         expect(studio.managed.pending?.id).toBe(runId);
         expect(managedPendingNotice(studio.managed)).toEqual({
             title: "Check your last submission",
-            message:
-                "The response was interrupted. Run aaaaaaaaaa may already exist.",
-            hint: "Retries keep the same run ID and choices.",
+            message: "Studio could not confirm whether this run started.",
+            hint: "Retry can start the run and reserve its budget. It keeps the same ID and settings.",
         });
         expect(managedPendingNotice(newManagedState())).toBeNull();
     });
@@ -364,6 +470,13 @@ describe("managed run list", () => {
             dpo.id,
         ]);
         expect(matchingManagedRuns(managed, "eeee")).toHaveLength(1);
+        expect(
+            matchingManagedRuns(
+                managed,
+                " EEEEEEEE-EEEE-EEEE-EEEE-EEEEEEEEEEEE ",
+            ),
+        ).toEqual([dpo]);
+        expect(matchingManagedRuns(managed, "ee-ee")).toHaveLength(0);
         managed.model = "alpha";
         expect(managedModelChoices(managed)).toEqual(["alpha", "tiny", "zeta"]);
     });

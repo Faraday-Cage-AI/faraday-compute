@@ -102,7 +102,13 @@ it("test_unknown_stale_and_zero_costs_remain_distinct_and_references_are_escaped
         .toBeVisible();
 });
 
-it("test_closed_replaced_or_disconnected_dialogs_never_reopen_from_late_reads", async () => {
+it("test_closed_replaced_or_disconnected_dialogs_never_reopen_from_late_reads", async ({
+    onTestFinished,
+}) => {
+    const warnings = vi.spyOn(console, "warn");
+    onTestFinished(() => {
+        warnings.mockRestore();
+    });
     let reply = deferred<Response>();
     const h = setup((url) => (url === path ? reply.wait() : undefined));
 
@@ -134,6 +140,7 @@ it("test_closed_replaced_or_disconnected_dialogs_never_reopen_from_late_reads", 
     await Promise.resolve();
     expect(h.studio.detail).toBeNull();
     expect(h.calls.filter((c) => c.options.method === "POST")).toHaveLength(0);
+    expect(warnings.mock.calls.flat().join(" ")).not.toContain("derived_inert");
 });
 
 it("saving costs posts the basis and revision on screen and shows the saved plan", async () => {
