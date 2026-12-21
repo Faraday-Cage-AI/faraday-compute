@@ -82,6 +82,7 @@ class ServingRequest(ChatRequest):
 
 
 class TrainedModel:
+    _closed = False
     order_balance: Literal["v1"] | None = None
 
     def __init__(
@@ -186,11 +187,17 @@ class TrainedModel:
             self.batcher = InferenceBatcher(width, owner=self)
 
     def close(self):
-        if isinstance(self.batcher, ContinuousBatcher):
+        # Revoke delivery before waiting for a busy decoder to shut down.
+        self._closed = True
+        if isinstance(self.batcher, (ContinuousBatcher, InferenceBatcher)):
             self.batcher.close(self)
 
     def _available(self):
-        if time.time() >= self.limits.expires_at or time.monotonic() >= self.lease_deadline:
+        if (
+            self._closed
+            or time.time() >= self.limits.expires_at
+            or time.monotonic() >= self.lease_deadline
+        ):
             raise HTTPException(503, "Candidate serving lease expired")
 
     def metadata(self):
@@ -458,7 +465,12 @@ class TrainedModel:
             self.lock.release()
 
     def _check_deadline(self, deadline):
-        if time.monotonic() >= deadline or time.time() >= self.limits.expires_at:
+        if self._closed:
+            raise HTTPException(503, "Candidate worker closed")
+        if (
+            time.monotonic() >= min(deadline, self.lease_deadline)
+            or time.time() >= self.limits.expires_at
+        ):
             raise HTTPException(504, "Candidate generation deadline reached")
 
     def _prefill(self, rows, chunks, plan):
