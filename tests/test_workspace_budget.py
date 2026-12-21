@@ -288,6 +288,73 @@ def test_month_rollover_keeps_holds_and_corrects_charges_once(setup, monkeypatch
     assert monthly.boundaries(31, date(2026, 12, 31)) == (date(2026, 12, 31), date(2027, 1, 31))
 
 
+@pytest.mark.parametrize("scope", ["workspace", "project"])
+def test_comparison_reports_the_blocking_limit_at_admission(benchmark, settings, scope):
+    service, manifest, calls, _ = benchmark
+    base = "/v1/environments/" + manifest["id"]
+    body = {"protocol": "json_actions", "models": ["baseline", "candidate"], "max_cases": 2}
+    headers = {"Authorization": f"Bearer {settings.token}"}
+    with TestClient(create_app(settings), headers=headers) as api:
+        quote = api.post(base + "/benchmark-plan", json=body).raise_for_status().json()
+        assert not quote["blockers"]
+        if scope == "project":
+            change(service.store, "10", projects=[{"project": "workflow", "limit_usd": "0.799999"}])
+        else:
+            change(service.store, "0.999999", storage_reserve_usd="0.20")
+        reply = api.post(
+            base + "/runs",
+            json={**body, "approved": True, "approved_plan": quote["approval_digest"]},
+            headers={"Idempotency-Key": str(uuid4())},
+        )
+        assert reply.status_code == 409
+        refusal = reply.json()["comparison_admission"]
+        assert refusal["state"] == "rejected"
+        blocked = api.post(base + "/benchmark-plan", json=body).raise_for_status().json()
+        assert blocked["issues"] == refusal["issues"]
+        (problem,) = blocked["issues"]
+        assert problem["code"] == "monthly_budget" and problem["budget"] == scope
+        assert problem["required_usd"] == "0.800000"
+        assert problem["available_usd"] == "0.799999"
+        assert not calls and not service.inference.requests()
+        assert monthly.read(service.store)["held_usd"] == "0.000000"
+        assert not service.reports()
+        # Neither clients nor agents can enable privileged diagnostics in their payload.
+        bad = api.post(base + "/benchmark-plan", json={**body, "include_budget_details": True})
+        assert bad.status_code == 422
+        public = service.plan(manifest["id"], EnvironmentBenchmark(**body))
+        assert "available_usd" not in public["issues"][0]
+        assert "required_usd" not in public["issues"][0]
+
+
+def test_comparison_balances_stay_in_admin_previews_and_refusals(benchmark, access):
+    service, manifest, calls, _ = benchmark
+    url = "/v1/environments/" + manifest["id"]
+    body = {"protocol": "json_actions", "models": ["baseline", "candidate"], "max_cases": 2}
+    owner, operator = login(access), login(access, "guest@example.com")
+    invite = "/v1/workspaces/home/invitations"
+    with TestClient(create_app(access[0])) as api:
+        ticket = (
+            api.post(invite, headers=owner, json={"email": "guest@example.com", "role": "operator"})
+            .raise_for_status()
+            .json()
+        )
+        api.post(invite + "/" + ticket["id"] + "/accept", headers=operator).raise_for_status()
+        change(service.store, "10", projects=[{"project": "workflow", "limit_usd": "0.123456"}])
+        for user, private in [(owner, True), (operator, False)]:
+            preview = api.post(url + "/benchmark-plan", headers=user, json=body).raise_for_status()
+            submission = api.post(
+                url + "/runs",
+                headers={**user, "Idempotency-Key": str(uuid4())},
+                json={**body, "approved": True, "approved_plan": preview.json()["approval_digest"]},
+            )
+            assert submission.status_code == 409
+            assert submission.json()["comparison_admission"]["issues"] == preview.json()["issues"]
+            assert preview.json()["issues"][0]["budget"] == "project"
+            assert ("0.123456" in preview.text) is private
+            assert ("0.123456" in submission.text) is private
+    assert not calls and not service.reports()
+
+
 def test_workflow_preview_checks_all_models_before_first_call(benchmark):
     service, manifest, calls, _ = benchmark
     spec = EnvironmentBenchmark(

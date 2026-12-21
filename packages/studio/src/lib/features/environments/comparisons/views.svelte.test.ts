@@ -108,6 +108,56 @@ it("test_preview_requires_available_worker_and_escapes_diagnostics", async () =>
     expect(writes(h)).toEqual([]);
 });
 
+it("shows a monthly budget refusal separately from the larger endpoint allowance", async () => {
+    const { h } = await setup();
+    const issue = {
+        code: "monthly_budget",
+        budget: "project",
+        message: "The monthly budget cannot cover these requests.",
+    };
+    showEnvironmentPreview(
+        h.studio,
+        "env",
+        plan({ blockers: [issue.message], issues: [issue] }),
+    );
+    await expect
+        .element(dialog().getByText(/Monthly project limit/))
+        .toBeVisible();
+    await expect.element(dialog().getByText(issue.message)).toBeVisible();
+    await expect
+        .element(dialog().getByText("$10.00 available"))
+        .not.toBeInTheDocument();
+    await expect
+        .element(dialog().getByText(/needed ·/))
+        .not.toBeInTheDocument();
+
+    showEnvironmentPreview(
+        h.studio,
+        "env",
+        plan({
+            blockers: [issue.message],
+            issues: [
+                {
+                    ...issue,
+                    budget: "workspace",
+                    available_usd: "0.499999",
+                    required_usd: "0.500000",
+                },
+            ],
+        }),
+    );
+    await expect
+        .element(dialog().getByText(/Monthly workspace limit/))
+        .toBeVisible();
+    await expect
+        .element(dialog().getByText("$0.50 needed · $0.499999 available"))
+        .toBeVisible();
+    await expect
+        .element(dialog().getByText("No funds were reserved for this request."))
+        .toBeVisible();
+    expect(writes(h)).toEqual([]);
+});
+
 it("sends personal keys once and clears them when the run is submitted", async () => {
     const { h } = await setup();
     h.route = async (path) =>

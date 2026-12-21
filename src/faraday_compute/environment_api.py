@@ -7,6 +7,7 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from .access import budget_admin
 from .api_examples import ENVIRONMENT_EXAMPLES
 from .api_schema import json_request
 from .company_example import CompanyExample, company_example, preview
@@ -209,12 +210,17 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
         spec = EnvironmentBenchmark.model_validate(
             body.model_dump(exclude={"resume_run_id", "retry_timeouts"})
         )
+        details = budget_admin(request)
         plan = (
             comparisons.resume_plan(
-                identifier, spec, str(body.resume_run_id), retry=body.retry_timeouts
+                identifier,
+                spec,
+                str(body.resume_run_id),
+                retry=body.retry_timeouts,
+                include_budget_details=details,
             )
             if body.resume_run_id
-            else service.plan(identifier, spec)
+            else service.plan(identifier, spec, include_budget_details=details)
         )
         return {**plan, "worker": comparisons.status(), "regrade_capture": regrade_capture(plan)}
 
@@ -261,6 +267,7 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
                 provider_keys=comparison_keys(request, spec.personal_providers),
                 resume_run_id=body.resume_run_id,
                 retry=body.retry_timeouts,
+                include_budget_details=budget_admin(request),
             )
         except ComparisonAdmission as error:
             return JSONResponse(

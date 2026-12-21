@@ -16,6 +16,13 @@ from .trace_credentials import TraceCredentialError
 from .workspaces import HOME
 
 
+def budget_admin(request: Request):
+    return (
+        request.state.principal["method"] == "operator_token"
+        or getattr(request.state, "workspace_role", None) == "admin"
+    )
+
+
 class OperatorAuthentication:
     def __init__(
         self,

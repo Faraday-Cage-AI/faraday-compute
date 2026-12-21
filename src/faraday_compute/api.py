@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from . import billing, compute_holds, request_holds, workspace_budget
-from .access import OperatorAuthentication
+from .access import OperatorAuthentication, budget_admin
 from .api_schema import register_json_models
 from .body_limit import InferenceBodyLimit
 from .budget_emails import BudgetEmails
@@ -242,12 +242,6 @@ def create_app(
     api.include_router(billing.billing_router(directory, HOME if home else settings.tenant))
     api.include_router(emails.router())
     api.include_router(share_router(directory.checkpoint_shares, HOME if home else settings.tenant))
-
-    def budget_admin(request: Request):
-        return (
-            request.state.principal["method"] == "operator_token"
-            or getattr(request.state, "workspace_role", None) == "admin"
-        )
 
     @api.get("/v1/workspace-budget", tags=["Workspaces"])
     def monthly_budget(request: Request, history: bool = False):

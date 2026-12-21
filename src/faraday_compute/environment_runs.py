@@ -123,21 +123,35 @@ class ComparisonRuns:
         if count >= MAX_ACTIVE:
             raise ComparisonAdmission(run_id, issues=[issue("queue_full")])
 
-    def resume_plan(self, identifier, spec, run_id, *, retry=False):
+    def resume_plan(self, identifier, spec, run_id, *, retry=False, include_budget_details=False):
         with self.store.connection() as db:
             db.execute("BEGIN")
             plan, _, _ = environment_resume.preview(
-                self.service, db, identifier, spec, run_id, retry=retry
+                self.service,
+                db,
+                identifier,
+                spec,
+                run_id,
+                retry=retry,
+                include_budget_details=include_budget_details,
             )
             return plan
 
-    def _resume(self, identifier, spec, approved_plan, run_id, actor, *, retry):
+    def _resume(
+        self, identifier, spec, approved_plan, run_id, actor, *, retry, include_budget_details
+    ):
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             self._check_worker(db, run_id)
             try:
                 plan, report, body = environment_resume.preview(
-                    self.service, db, identifier, spec, run_id, retry=retry
+                    self.service,
+                    db,
+                    identifier,
+                    spec,
+                    run_id,
+                    retry=retry,
+                    include_budget_details=include_budget_details,
                 )
             except (ValueError, KeyError, FileNotFoundError) as error:
                 raise ComparisonAdmission(run_id, issues=preflight_issues(error)) from None
@@ -168,6 +182,7 @@ class ComparisonRuns:
         provider_keys=None,
         resume_run_id=None,
         retry=False,
+        include_budget_details=False,
     ):
         run_id = str(uuid.UUID(run_id))
         with self._guard:
@@ -176,15 +191,30 @@ class ComparisonRuns:
             if resume_run_id:
                 if run_id != str(resume_run_id):
                     raise ComparisonAdmission(run_id, issues=[issue("resume_unavailable")])
-                self._resume(identifier, spec, approved_plan, run_id, actor, retry=retry)
+                self._resume(
+                    identifier,
+                    spec,
+                    approved_plan,
+                    run_id,
+                    actor,
+                    retry=retry,
+                    include_budget_details=include_budget_details,
+                )
             else:
-                self._admit(identifier, spec, approved_plan, run_id, actor)
+                self._admit(
+                    identifier,
+                    spec,
+                    approved_plan,
+                    run_id,
+                    actor,
+                    include_budget_details=include_budget_details,
+                )
             if provider_keys:
                 self._pending_keys[run_id] = dict(provider_keys)
         self._wake.set()
         return self.service.report(run_id)
 
-    def _admit(self, identifier, spec, approved_plan, run_id, actor):
+    def _admit(self, identifier, spec, approved_plan, run_id, actor, *, include_budget_details):
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             # Check identity before other admission gates. A repeated ID must point
@@ -193,7 +223,9 @@ class ComparisonRuns:
                 raise ComparisonAdmission(run_id, existing=True)
             self._check_worker(db, run_id)
             try:
-                plan = self.service.plan(identifier, spec)
+                plan = self.service.plan(
+                    identifier, spec, include_budget_details=include_budget_details
+                )
             except (ValueError, KeyError, FileNotFoundError) as error:
                 raise ComparisonAdmission(run_id, issues=preflight_issues(error)) from None
             if plan["approval_digest"] != approved_plan:

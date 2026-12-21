@@ -69,7 +69,7 @@ def remaining(report):
     return details, pending, retained
 
 
-def preview(service, db, identifier, spec, run_id, *, retry=False):
+def preview(service, db, identifier, spec, run_id, *, retry=False, include_budget_details=False):
     """Bind a new approval to the saved journal and recheck the original approval in full."""
     import json
 
@@ -100,7 +100,12 @@ def preview(service, db, identifier, spec, run_id, *, retry=False):
         details, _, retained = environment_timeouts.schedule(report, service, db)
     else:
         details, _, retained = remaining(report)
-    current = service.plan(identifier, spec, remaining_by_model=details["remaining_by_model"])
+    current = service.plan(
+        identifier,
+        spec,
+        remaining_by_model=details["remaining_by_model"],
+        include_budget_details=include_budget_details,
+    )
     if current["approval_digest"] != original["approval_digest"]:
         raise ComparisonBlocked([issue("choices_changed")])
     # Keep the original plan intact on disk and charge only the remaining work in this preview.

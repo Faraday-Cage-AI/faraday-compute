@@ -4,6 +4,7 @@
     message and the next step. Renders nothing for an empty or malformed list.
 -->
 <script lang="ts">
+    import { budgetMoney } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import type { ComparisonIssue } from "./types.ts";
@@ -32,12 +33,25 @@
         {#each items as issue, index (index)}
             <div class="flex flex-col gap-0.5">
                 <strong class="font-medium">
-                    {#if issue.endpoint || issue.budget}
-                        {issue.endpoint
-                            ? modelLabel(issue.endpoint)
-                            : issue.budget} ·
+                    {#if issue.code === "monthly_budget" && (issue.budget === "project" || issue.budget === "workspace")}
+                        Monthly {issue.budget} limit
+                        {#if issue.available_usd != null && issue.required_usd != null}
+                            <span class="block tabular-nums">
+                                {budgetMoney(issue.required_usd)} needed · {budgetMoney(
+                                    issue.available_usd,
+                                )} available
+                            </span>
+                        {:else}
+                            <span class="block">{issue.message}</span>
+                        {/if}
+                    {:else}
+                        {#if issue.endpoint || issue.budget}
+                            {issue.endpoint
+                                ? modelLabel(issue.endpoint)
+                                : issue.budget} ·
+                        {/if}
+                        {issue.message}
                     {/if}
-                    {issue.message}
                 </strong>
                 {#if issue.next_step}
                     <p class="text-muted-foreground">{issue.next_step}</p>

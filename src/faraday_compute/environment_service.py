@@ -101,7 +101,14 @@ class EnvironmentService:
             },
         )
 
-    def plan(self, identifier: str, spec: EnvironmentBenchmark, *, remaining_by_model=None) -> dict:
+    def plan(
+        self,
+        identifier: str,
+        spec: EnvironmentBenchmark,
+        *,
+        remaining_by_model=None,
+        include_budget_details=False,
+    ) -> dict:
         from .harbor_rollouts import execution_contract
 
         manifest = self.artifacts.load("environments", identifier)
@@ -226,7 +233,12 @@ class EnvironmentService:
             try:
                 require_funds(db, required_by_project)
             except BudgetExceeded as exc:
-                issues.append(issue("monthly_budget", budget=exc.scope))
+                blocked = issue("monthly_budget", budget=exc.scope)
+                # Only budget admins may inspect project balances. Report the figures
+                # checked here, before other submissions have a chance to change them.
+                if include_budget_details:
+                    blocked.update(available_usd=exc.available, required_usd=exc.required)
+                issues.append(blocked)
         body = {
             "environment_id": identifier,
             **({"dataset_id": manifest["dataset_id"]} if manifest.get("dataset_id") else {}),
