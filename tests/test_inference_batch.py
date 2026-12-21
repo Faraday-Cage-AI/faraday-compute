@@ -248,3 +248,55 @@ def test_split_saves_the_most_padding_at_every_supported_width():
             )
             actual = sum(len(g) * max(lengths[i] for i in g) for g in groups)
             assert padded - actual == (best if best >= max(1024, padded / 4) else 0)
+
+
+def test_close_wakes_queued_rows_and_rejects_later_calls():
+    runtime = worker(2)
+    queue = runtime.batcher
+    queue.window_seconds = 30
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(runtime.complete, request("one"))
+        with queue.ready:
+            assert queue.ready.wait_for(lambda: bool(queue.queue), timeout=3)
+        runtime.close()
+        runtime.close()
+        with pytest.raises(HTTPException) as error:
+            pending.result(timeout=2)
+        assert error.value.status_code == 503
+    runtime._inputs = lambda req: pytest.fail("retired worker saw a new request")
+    with pytest.raises(HTTPException) as error:
+        runtime.complete(request("two"))
+    assert error.value.status_code == 503
+    assert not queue.queue and not runtime.calls
+
+
+@pytest.mark.parametrize("change", ["close", "replace", "shorten"])
+def test_lease_changes_during_generation_discard_all_claimed_rows(change):
+    runtime = worker(2)
+    original = runtime._generate
+    runtime.batcher.window_seconds = 5
+
+    def generate(*args, **kwargs):
+        outputs = original(*args, **kwargs)
+        if change == "close":
+            runtime.close()
+        elif change == "replace":
+            runtime.model = object()
+        else:
+            runtime.lease_deadline = time.monotonic() - 1
+        return outputs
+
+    runtime._generate = generate
+    status = 504 if change == "shorten" else 503
+    assert together(runtime, [request("one"), request("two")]) == [status, status]
+    assert runtime.calls == [2] and not runtime.batcher.running and not runtime.batcher.queue
+
+
+def test_other_worker_cannot_close_fixed_batch():
+    first, other = worker(2), worker(2)
+    other.batcher = first.batcher
+    with pytest.raises(HTTPException) as error:
+        other.close()
+    assert error.value.status_code == 503
+    first.batcher.window_seconds = 0
+    assert first.complete(request("ok"))["text"] == "ok"

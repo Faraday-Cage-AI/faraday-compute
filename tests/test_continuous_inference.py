@@ -497,3 +497,71 @@ def test_simultaneous_worker_isolation(offline_model_kernels, record_testsuite_p
         for worker in workers:
             worker.close()
     assert all(not w.lock.locked() and w.batcher._manager is None for w in workers)
+
+
+def test_close_while_result_reader_is_unlocked_discards_completion(controlled):
+    w, engine = controlled
+    reading, release = threading.Event(), threading.Event()
+    read = engine.get_result
+
+    def wait_for_close(timeout):
+        reading.set()
+        assert release.wait(4)
+        return read(timeout)
+
+    engine.get_result = wait_for_close
+    with ThreadPoolExecutor(1) as pool:
+        running = pool.submit(w.complete, request())
+        task = engine.sent.get(timeout=2)
+        try:
+            assert reading.wait(2)
+            w.close()
+            engine.finish(task, [7])
+        finally:
+            release.set()
+        with pytest.raises(HTTPException) as error:
+            running.result(2)
+    assert error.value.status_code == 503 and w.used == 1
+    assert engine.stopped and not w.batcher._pending and not w.lock.locked()
+    with pytest.raises(HTTPException) as error:
+        w.complete(request())
+    assert error.value.status_code == 503 and engine.sent.empty()
+
+
+def test_recheck_worker_after_decoder_initialization(controlled, monkeypatch):
+    w, engine = controlled
+
+    def start(runtime, width):
+        runtime.limits = runtime.limits.model_copy()
+        return engine
+
+    monkeypatch.setattr(cb, "_start", start)
+    with pytest.raises(HTTPException) as error:
+        w.complete(request())
+    assert error.value.status_code == 503 and not w.used and engine.sent.empty()
+    assert not w.lock.locked()
+
+
+@pytest.mark.parametrize("change", ["close", "replace", "shorten"])
+def test_revocation_during_response_formatting_discards_text(controlled, change):
+    w, engine = controlled
+    respond = w._response
+
+    def response(tokens, size):
+        result = respond(tokens, size)
+        if change == "close":
+            w.close()
+        elif change == "replace":
+            w.tokenizer = object()
+        else:
+            w.lease_deadline = time.monotonic() - 1
+        return result
+
+    w._response = response
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(w.complete, request())
+        engine.finish(engine.sent.get(timeout=2), [7])
+        with pytest.raises(HTTPException) as error:
+            pending.result(2)
+    assert error.value.status_code == (504 if change == "shorten" else 503)
+    assert w.used == 1 and not w.batcher._pending and not w.lock.locked()

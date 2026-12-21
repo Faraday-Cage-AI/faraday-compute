@@ -103,6 +103,8 @@ class ContinuousBatcher:
                 runtime.lease_deadline,
             )
             with runtime.tokenizer_lock:
+                self._owner.check(runtime)
+                runtime._available()
                 inputs = runtime._inputs(request)
             runtime.check_size(inputs["input_ids"].shape[-1], limit)
             if not runtime._can_repad([inputs]):
@@ -112,6 +114,7 @@ class ContinuousBatcher:
             self._owner.check(runtime)
             runtime._check_deadline(deadline)
             response = runtime._response(result, len(row.prompt))
+            self._owner.check(runtime)
             runtime._check_deadline(deadline)
             return response
         finally:
@@ -148,6 +151,8 @@ class ContinuousBatcher:
             try:
                 if self._manager is None:
                     self._manager = _start(runtime, self.width)
+                # Initialization can outlive the worker that admitted this row.
+                self._owner.check(runtime)
                 runtime._check_deadline(row.deadline)
                 self._pending[key] = row
                 runtime.used += 1
@@ -175,7 +180,7 @@ class ContinuousBatcher:
 
     def _wait(self, runtime, key, row):
         while row.output is None:
-            remaining = row.deadline - time.monotonic()
+            remaining = min(row.deadline, runtime.lease_deadline) - time.monotonic()
             if remaining <= 0 or time.time() >= runtime.limits.expires_at:
                 # Cancellation is asynchronous. Drain any unaffected requests
                 # and retire this manager before admitting replacements.
@@ -204,6 +209,10 @@ class ContinuousBatcher:
             finally:
                 self._reading = False
                 self._ready.notify_all()
+        # get_result releases the condition. A concurrent shutdown may
+        # have won even when the decoder returned a valid answer.
+        if self._closed:
+            raise RuntimeError("Decoder stopped")
         output = row.output
         if (
             output.error is not None

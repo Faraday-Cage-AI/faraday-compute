@@ -61,6 +61,16 @@ class InferenceBatcher:
         self.queue: list[_Ticket] = []
         self.running = False
 
+    def close(self, runtime):
+        self._owner.check(runtime, closing=True)
+        with self.ready:
+            # Wake unclaimed callers immediately. Claimed rows stay with their
+            # leader until the kernel exits and are checked again at delivery.
+            for row in self.queue:
+                row.error = 503
+            self.queue.clear()
+            self.ready.notify_all()
+
     def complete(self, runtime, request, limit):
         self._owner.check(runtime)
         if not self.slots.acquire(blocking=False):
@@ -72,20 +82,26 @@ class InferenceBatcher:
             )
             # A malformed or oversized prompt must never reject unrelated rows.
             with runtime.tokenizer_lock:
+                self._owner.check(runtime)
+                runtime._available()
                 inputs = runtime._inputs(request)
             runtime.check_size(inputs["input_ids"].shape[-1], limit)
             row = _Ticket(limit, request, inputs, deadline, start + self.window_seconds)
-            group = self._join(row)
+            group = self._join(runtime, row)
             if group:
                 self._run(runtime, group)
             if row.error:
                 raise HTTPException(row.error, "Candidate generation did not complete")
+            self._owner.check(runtime)
+            runtime._check_deadline(row.deadline)
             return row.response
         finally:
             self.slots.release()
 
-    def _join(self, row):
+    def _join(self, runtime, row):
         with self.ready:
+            self._owner.check(runtime)
+            runtime._available()
             self.queue.append(row)
             self.ready.notify_all()
             while row.response is None and row.error is None:
@@ -124,6 +140,7 @@ class InferenceBatcher:
         error = 503
         try:
             self._owner.check(runtime)
+            runtime._available()
             result = runtime._generate(
                 [r.request for r in group],
                 prepared=[r.inputs for r in group],
