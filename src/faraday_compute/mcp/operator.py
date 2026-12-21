@@ -187,6 +187,11 @@ class Operator(PreviewStore):
                     413: "Reduce the input size.",
                     422: "Check the fields and operator version.",
                 }.get(response.status_code, "Check the operator connection and health.")
+                if response.status_code == 404 and route.split("/", 1)[0] == "workspace-budget":
+                    hint = (
+                        "Monthly budget data unavailable. Check the workspace and Studio "
+                        "operator version before assuming funds are available."
+                    )
                 # Do not forward response text or unknown header values to the client.
                 if response.status_code == 409 and route.split("/", 1)[0] == "local-lora":
                     hint = WORKER_HINTS.get(response.headers.get(WORKER_HEADER, ""), hint)

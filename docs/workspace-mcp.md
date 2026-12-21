@@ -125,6 +125,50 @@ afterwards. If a response is lost, inspect membership before trying again.
 Approvals bind requests to previews. They do not authenticate a human.
 Enforce human confirmation for writes in the MCP client.
 
+### Review and save a monthly budget
+
+On `faraday-studio-mcp`, call `list_workspaces` first. Choose a workspace
+where you are an admin. Call `list_budgets` to inspect spending, then
+`preview_workspace_budget` with an edit like this one.
+
+```json
+{
+  "workspace_id": "home",
+  "change": {
+    "limit_usd": "20",
+    "storage_reserve_usd": "2",
+    "projects": [{"project": "support", "limit_usd": "6"}]
+  }
+}
+```
+
+With no usage or archive reserve, this leaves $18 for the workspace.
+Support can use up to $6 of that balance. Read the proposed period, holds,
+charges, storage costs and remaining amounts to the user before asking for
+approval. A preview works on a read-only connection.
+
+- For the first budget, supply `limit_usd`. The reset day defaults to 1 in UTC.
+  Zero stops new paid work. A lower limit leaves current jobs and holds in place.
+- Later edits keep omitted settings. Use `reset_day` (1–31) to change the cycle.
+  Supply USD amounts as decimal strings. To remove a project cap, name the
+  project in `remove_projects`. An empty `projects` list preserves existing caps.
+- Set `archive_usd_per_gib_month` to reserve archive costs automatically.
+  Set `disable_archive_reserve` to true to turn that reserve off.
+
+Saving requires both `FARADAY_MCP_READ_ONLY=0` and
+`FARADAY_MCP_ALLOW_BUDGETS=1` on the host. The first flag enables other
+workflow writes too. Keep directory changes and the per-action spending
+allowance disabled unless separately needed. Check `budget_changes_enabled`
+in `list_workspaces` after reconnecting.
+
+Require explicit human confirmation in the client. Send the returned
+`workspace_id`, `preview_id` and `approval_digest` to `apply_workspace_budget`
+with `approved` set to true. The preview expires after five minutes and a
+submission consumes it. If the reply is lost, inspect `list_budgets` before
+making a fresh preview. Another admin's edit requires a new review.
+Saving changes the monthly policy only. It never enables payments, adds
+funds or starts compute.
+
 ## Sign in with Cloudflare Managed OAuth
 
 Use this mode on a trusted Mac or Linux host. The host signs in through the

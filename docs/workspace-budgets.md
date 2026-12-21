@@ -297,7 +297,10 @@ Local operators can inspect the configured workspace with
 `faraday managed workspace-budget` and apply a reviewed policy file with
 `faraday managed workspace-budget --set-from policy.json`. The
 [workspace MCP server](workspace-mcp.md) includes a read-only monthly summary in
-`list_budgets`. Use Studio or the admin API to change a limit.
+`list_budgets`. On `faraday-studio-mcp`, admins can also
+[preview a change and approve it](workspace-mcp.md#review-and-save-a-monthly-budget).
+Saving requires the host to opt in. The single-workspace `faraday-mcp` connection
+can only read monthly budgets.
 
 ## Checking performance with a long request history
 

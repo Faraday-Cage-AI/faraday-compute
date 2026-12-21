@@ -426,10 +426,12 @@ def preview(store, reset_day, *, include_projects=False):
     return {key: info[key] for key in keys}
 
 
-def save(store, change: Change, actor: str, *, managed=None):
+def save(store, change: Change, actor: str, *, managed=None, authorize=None):
     policy = change.model_dump(mode="json", exclude={"expected_revision"})
     with store.connection() as db:
         db.execute("BEGIN IMMEDIATE")
+        if authorize is not None:
+            authorize(db)
         row = _latest(db)
         current = row["revision"] if row else 0
         if change.expected_revision != current:
