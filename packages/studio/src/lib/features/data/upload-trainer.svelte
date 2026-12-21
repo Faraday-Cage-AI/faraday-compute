@@ -41,6 +41,12 @@
         openManagedRun,
         openNewLearningDraft,
     } from "#lib/features/training/open.ts";
+    import RequestFitAction from "#lib/features/training/request-fit.svelte";
+    import {
+        guidedFit,
+        matchesReduction,
+        type GuidedReview,
+    } from "#lib/features/training/request-fit.ts";
     import AfterEvaluation from "#lib/features/training/after-evaluation.svelte";
     import InputColumns from "./input-columns.svelte";
     import ColumnAdvisor from "./column-advisor.svelte";
@@ -50,9 +56,7 @@
     import RunPlan from "#lib/features/training/run-plan.svelte";
     import type {
         ManagedSubmission,
-        ManagedWorkflow,
         SavedModelMatch,
-        CapacityBlock,
     } from "#lib/features/training/types.ts";
     import type { DataArtifact } from "./types.ts";
     import {
@@ -85,10 +89,7 @@
         type BenchmarkSetup,
     } from "./eval-check.ts";
 
-    interface Quote {
-        launch_blocked?: CapacityBlock;
-        launch_blockers?: CapacityBlock[];
-        workflow?: ManagedWorkflow;
+    interface Quote extends GuidedReview {
         saved_model?: SavedModelMatch;
         next_action?: string;
         profile_sha256?: string;
@@ -187,6 +188,7 @@
     let offset = $state(0);
     let dataset = $state<DataArtifact | null>(null);
     let quote = $state<Quote | null>(null);
+    const fit = $derived(guidedFit(quote, catalog?.save_after_evaluation));
     let balanceDataset = $state("");
     let quick = $state(false);
     let loraEdits = $state<LoRASettings>({});
@@ -863,7 +865,33 @@
             balanceDataset === dataset?.id && method === "sft",
         );
     }
-    async function reviewTraining(balance: boolean) {
+    const recheckDisabled = $derived(
+        busy ||
+            blocked ||
+            permission ||
+            !!studio.managed.pending ||
+            !checked ||
+            !!settingsIssue,
+    );
+    function reduceRequests() {
+        if (
+            recheckDisabled ||
+            !fit ||
+            !quote ||
+            quote.request.source.id !== dataset?.id ||
+            quote.request.model !== model ||
+            quote.request.recipe.method !== method ||
+            (quote.request.instance_type ?? "") !== gpu
+        )
+            return;
+        requests = fit.serving_requests;
+        stageSeconds = 0;
+        return reviewTraining(
+            quote.request.recipe.order_balance === "v1",
+            quote,
+        );
+    }
+    async function reviewTraining(balance: boolean, reducedFrom?: Quote) {
         if (
             settingsIssue ||
             !dataset ||
@@ -919,6 +947,7 @@
                 result?.reserved !== false ||
                 result.data_origin !== origin ||
                 req?.id !== id ||
+                (reducedFrom && !matchesReduction(reducedFrom, result)) ||
                 req.source.id !== dataset.id ||
                 req.source.kind !== "datasets" ||
                 req.model !== model ||
@@ -2269,13 +2298,20 @@
                         first={quote.launch_blocked}
                         checks={quote.launch_blockers}
                     />
+                    {#if fit && method !== "reward" && quote.raw_order_review?.min_score !== null}
+                        <div class="mt-3">
+                            <RequestFitAction
+                                {fit}
+                                count={quote.request.serving_requests}
+                                disabled={recheckDisabled}
+                                recheck={reduceRequests}
+                            />
+                        </div>
+                    {/if}
                     <Button
                         class="mt-3"
                         variant="outline"
-                        disabled={busy ||
-                            blocked ||
-                            permission ||
-                            !!studio.managed.pending}
+                        disabled={recheckDisabled}
                         onclick={prepare}
                     >
                         Recheck availability

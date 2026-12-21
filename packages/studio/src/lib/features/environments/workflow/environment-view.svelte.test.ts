@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { cleanup, render } from "vitest-browser-svelte";
+import { budgetReview } from "#lib/features/training/testing/fixtures.ts";
 import { sha256 } from "#lib/features/data/logic.ts";
 import DetailHost from "#lib/shell/detail-host.svelte";
 import { resetShell } from "#lib/shell/testing/render-shell.ts";
@@ -442,64 +443,107 @@ it("refreshing the workflow reads the saved state again without writing", async 
     expect(h.calls.filter((c) => c.options.method === "POST")).toHaveLength(0);
 });
 
-it("reviews Harbor LoRA without spending and submits only the reviewed ID", async () => {
-    const env = environment("orders");
-    env.policy.project = "inventory";
-    const sent: Record<string, unknown>[] = [];
-    const h = show(env, activity(), (url, init) => {
-        if (init.method !== "POST") return;
-        const body = JSON.parse(String(init.body));
-        if (url === "/v1/managed-runs/prepare?include_blocked=true") {
-            expect(body.method).toBe("grpo_env");
-            expect(body.dataset).toBe("orders");
-            return response(200, {
-                reserved: false,
-                profile_sha256: "a".repeat(64),
-                request: {
-                    id: body.id,
-                    source: { kind: "environments", id: body.dataset },
-                    recipe: {
-                        method: body.method,
-                        lora_rank: 16,
-                        max_steps: 32,
+it.each([
+    { method: "grpo_env", limit: 32 },
+    { method: "grpo_env", limit: 0 },
+    { method: "sft_env", limit: 1 },
+] as const)(
+    "reviews Harbor LoRA ($method, request limit $limit) without spending and submits only the reviewed ID",
+    async ({ method, limit }) => {
+        const reviews: Record<string, unknown>[] = [];
+        const env = environment("orders");
+        env.policy.project = "inventory";
+        const sent: Record<string, unknown>[] = [];
+        const h = show(env, activity(), (url, init) => {
+            if (init.method !== "POST") return;
+            const body = JSON.parse(String(init.body));
+            if (url === "/v1/managed-runs/prepare?include_blocked=true") {
+                reviews.push(body);
+                expect(body.method).toBe(method);
+                expect(body.dataset).toBe("orders");
+                return response(200, {
+                    reserved: false,
+                    profile_sha256: "c".repeat(64),
+                    request: {
+                        id: body.id,
+                        source: { kind: "environments", id: body.dataset },
+                        recipe: {
+                            method: body.method,
+                            lora_rank: 16,
+                            max_steps: 32,
+                        },
+                        model: body.model,
+                        serving_requests: body.serving_requests ?? 32,
+                        serving_seconds: 900,
+                        evaluation: { min_score: 0.9 },
                     },
-                    model: body.model,
-                    serving_requests: 32,
-                    serving_seconds: 900,
-                    evaluation: { min_score: 0.9 },
-                },
-                compute_hold_usd: "2.37",
-                inference_hold_usd: "0.32",
-                idle_seconds: 300,
+                    ...budgetReview(
+                        body.serving_requests ?? 32,
+                        limit,
+                        "harbor",
+                    ),
+                    idle_seconds: 300,
+                });
+            }
+            if (url === "/v1/managed-runs") {
+                expect(
+                    new Headers(init.headers).get("X-Faraday-Profile-SHA256"),
+                ).toBe("c".repeat(64));
+                sent.push(body);
+                return response(202, {
+                    id: body.id.replaceAll("-", ""),
+                    phase: "queued",
+                    request: body,
+                });
+            }
+        });
+        h.studio.managed.catalog = {
+            available: true,
+            compute: { profile_sha256: "c".repeat(64) },
+            project: "inventory",
+            models: [],
+            synthetic_only: true,
+            save_after_evaluation: true,
+            training_options: [{ method, models: ["tiny"] }],
+        };
+        await dialog().getByRole("button", { name: "Review run" }).click();
+        await expect.element(dialog().getByText(/Budget hold/)).toBeVisible();
+        const start = dialog().getByRole("button", { name: "Start training" });
+        if (limit < 32) {
+            await expect.element(start).not.toBeInTheDocument();
+            await dialog()
+                .getByRole("button", {
+                    name:
+                        limit === 0
+                            ? "Recheck without serving"
+                            : "Use 1 request and recheck",
+                })
+                .click();
+            await expect.element(start).toBeEnabled();
+            expect(reviews).toHaveLength(2);
+            expect(reviews[1]).toEqual({
+                ...reviews[0],
+                id: expect.any(String),
+                serving_requests: limit,
             });
+            await expect
+                .element(
+                    dialog().getByText(
+                        limit === 0
+                            ? /GPU stops after testing/
+                            : "1 request · 15 min max",
+                    ),
+                )
+                .toBeVisible();
         }
-        if (url === "/v1/managed-runs") {
-            expect(
-                new Headers(init.headers).get("X-Faraday-Profile-SHA256"),
-            ).toBe("a".repeat(64));
-            sent.push(body);
-            return response(202, {
-                id: body.id.replaceAll("-", ""),
-                phase: "queued",
-                request: body,
-            });
-        }
-    });
-    h.studio.managed.catalog = {
-        available: true,
-        compute: { profile_sha256: "a".repeat(64) },
-        project: "inventory",
-        models: [],
-        synthetic_only: true,
-        training_options: [{ method: "grpo_env", models: ["tiny"] }],
-    };
-    await dialog().getByRole("button", { name: "Review run" }).click();
-    await expect.element(dialog().getByText(/Budget hold/)).toBeVisible();
-    expect(sent).toHaveLength(0);
-    await dialog().getByRole("button", { name: "Start training" }).click();
-    await vi.waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0]).toMatchObject({
-        source: { id: "orders" },
-        recipe: { lora_rank: 16, method: "grpo_env" },
-    });
-});
+        expect(sent).toHaveLength(0);
+        await start.click();
+        await vi.waitFor(() => expect(sent).toHaveLength(1));
+        expect(sent[0]).toMatchObject({
+            source: { id: "orders" },
+            id: reviews.at(-1)?.id,
+            serving_requests: limit,
+            recipe: { lora_rank: 16, method },
+        });
+    },
+);

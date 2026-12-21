@@ -22,6 +22,12 @@
         }}
     >
         <option value="default">Keep available until idle</option>
+        {#if requests && requests !== 4}
+            <option value={String(requests)}>
+                Try up to {requests}
+                {requests === 1 ? "request" : "requests"}, then stop
+            </option>
+        {/if}
         <option value="4">Try up to 4 requests, then stop</option>
         <option value="0">Save and stop the GPU</option>
     </select>

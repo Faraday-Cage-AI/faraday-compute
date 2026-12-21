@@ -64,3 +64,54 @@ export function checkedFit(
     )
         return fit;
 }
+
+export interface GuidedReview {
+    launch_blocked?: CapacityBlock;
+    launch_blockers?: CapacityBlock[];
+    workflow?: ManagedWorkflow;
+    request_fit?: RequestFit;
+    request: {
+        serving_requests: number;
+        serving_seconds: number;
+        training_timeout_seconds?: number;
+    };
+}
+
+/** Only offer an adjustment when the guide can display and edit it. */
+export function guidedFit(quote: GuidedReview | null, canSave?: boolean) {
+    if (
+        !canSave ||
+        !quote?.launch_blocked ||
+        quote.launch_blocked.reason !== quote.launch_blockers?.[0]?.reason ||
+        !quote.workflow?.stages?.evaluation ||
+        quote.workflow.engine === "reward"
+    )
+        return;
+    return checkedFit(
+        quote.request_fit,
+        quote.workflow,
+        quote.request.serving_requests,
+        quote.launch_blockers,
+        canSave,
+    );
+}
+
+/** Only deployment and budget may change when accepting a smaller count. */
+export function matchesReduction(before: GuidedReview, after: GuidedReview) {
+    const prior = before.workflow;
+    const next = after.workflow;
+    return (
+        !!prior &&
+        !!next?.version_sha256 &&
+        next.version_sha256 !== prior.version_sha256 &&
+        next.profile_sha256 === prior.profile_sha256 &&
+        next.serving_requests === before.request_fit?.serving_requests &&
+        next.serving_requests === after.request.serving_requests &&
+        next.stages?.data === prior.stages.data &&
+        next.stages?.training === prior.stages.training &&
+        next.stages?.evaluation === prior.stages.evaluation &&
+        after.request.serving_seconds === before.request.serving_seconds &&
+        after.request.training_timeout_seconds ===
+            before.request.training_timeout_seconds
+    );
+}
