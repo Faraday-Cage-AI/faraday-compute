@@ -1,6 +1,14 @@
 <script lang="ts">
     import { ApiError } from "#lib/api/errors.ts";
-    import { untrack } from "svelte";
+    import { tick, untrack } from "svelte";
+    import {
+        type BillingPages,
+        type BillingList,
+        firstPages,
+        historyPath,
+        checkPage,
+        documentSelection,
+    } from "#lib/features/billing/history.ts";
     import { resolve } from "$app/paths";
     import RefreshIcon from "@lucide/svelte/icons/refresh-cw";
     import Panel from "#lib/components/studio/panel.svelte";
@@ -43,7 +51,11 @@
     let busy = $state.raw<Action | null>(null);
     let error = $state("");
     let ticket = 0;
-    let notice = $state("");
+    let pages = $state.raw<BillingPages>(firstPages);
+    const messages = $state<Partial<Record<BillingList, HTMLParagraphElement>>>(
+        {},
+    );
+    let notice = $state.raw<Partial<Record<BillingList, string>>>({});
     const attemptTime = new Intl.DateTimeFormat(undefined, {
         month: "short",
         day: "numeric",
@@ -56,41 +68,53 @@
         summary?.state === "linked" && summary.invoice_status === "open",
     );
 
-    async function readSummary(open: boolean) {
-        const result = await studio.api<Summary>(
-            open ? "/v1/billing?invoice_status=open" : "/v1/billing",
-        );
-        if (
-            result.state === "linked" &&
-            (result.invoice_status !== (open ? "open" : undefined) ||
-                (open &&
-                    result.invoices.some(
-                        (invoice) => invoice.status !== "open",
-                    )))
-        ) {
-            throw new Error("Invoice filter was not applied");
-        }
-        return result;
-    }
-
-    async function run(action: Action, open = openOnly) {
+    async function run(action: Action, target = pages) {
         if (!scope || busy) return;
         const id = ++ticket;
         const requestScope = scope;
         const current = () => id === ticket && scope === requestScope;
         busy = action;
         error = "";
-        notice = "";
+        notice = {};
+
+        async function refresh() {
+            let view = target;
+            let result: Summary;
+            try {
+                result = await studio.api<Summary>(historyPath(view));
+            } catch (e) {
+                if (
+                    !current() ||
+                    !(e instanceof ApiError) ||
+                    e.status !== 409 ||
+                    !(view.invoices.length || view.payments.length)
+                )
+                    throw e;
+                // A page can expire or lose its last entry. Only retry a read.
+                view = { ...firstPages, open: target.open };
+                result = await studio.api<Summary>(historyPath(view));
+                if (current()) {
+                    const message =
+                        "This list changed or expired. Showing the newest entries.";
+                    notice = {
+                        invoices: target.invoices.length ? message : undefined,
+                        payments: target.payments.length ? message : undefined,
+                    };
+                }
+            }
+            if (!current()) return;
+            checkPage(result, view);
+            pages = result.state === "linked" ? view : firstPages;
+            summary = result;
+        }
+
         try {
             if (action === "refresh") {
-                const result = await readSummary(open);
-                if (current()) summary = result;
+                await refresh();
             } else if (typeof action === "object") {
                 const result = await studio.post<{ url: string }>(
                     "/v1/billing/document",
-                    open && action.kind !== "receipt"
-                        ? { ...action, invoice_status: "open" }
-                        : action,
+                    documentSelection(action, target),
                 );
                 if (current())
                     studio.env.assign(documentUrl(action.kind, result.url));
@@ -102,28 +126,38 @@
                 if (current()) studio.env.assign(portalUrl(result.url));
             }
         } catch (e) {
+            if (!current()) return;
             if (
-                current() &&
                 typeof action === "object" &&
-                action.kind === "hosted_invoice" &&
                 e instanceof ApiError &&
                 e.status === 409
             ) {
-                // Refresh the list once. Only another explicit click can open a changed invoice.
-                summary = undefined;
+                // Leave the lists mounted but disabled until the fresh read finishes.
+                const receipt = action.kind === "receipt";
+                const list = receipt ? "payments" : "invoices";
                 try {
-                    const refreshed = await readSummary(open);
+                    await refresh();
+                    if (!current()) return;
+                    if (!notice[list]) {
+                        notice = {
+                            [list]: receipt
+                                ? "The receipt changed or left this list. Review the latest payments."
+                                : "The invoice changed or left this list. Review the latest details.",
+                        };
+                    }
+                    await tick();
                     if (current()) {
-                        summary = refreshed;
-                        notice =
-                            "The invoice changed or left this list. Review the latest details.";
+                        const message = messages[list];
+                        message?.focus({ preventScroll: true });
+                        message?.scrollIntoView({ block: "center" });
                     }
                 } catch {
-                    if (current())
-                        error =
-                            "Couldn’t verify the invoice. Refresh to try again.";
+                    if (!current()) return;
+                    summary = undefined;
+                    error =
+                        "Couldn’t verify the document. Refresh to try again.";
                 }
-            } else if (current()) {
+            } else {
                 summary = undefined;
                 error =
                     action === "refresh"
@@ -143,7 +177,8 @@
             summary = undefined;
             busy = null;
             error = "";
-            notice = "";
+            notice = {};
+            pages = firstPages;
             if (active) void run("refresh");
         });
         return () => {
@@ -211,6 +246,51 @@
                 ? "Review on Stripe"
                 : "Receipt"}
     </Button>
+{/snippet}
+
+{#snippet pager(list: BillingList, after?: string)}
+    {@const previous = pages[list]}
+    {#if after || previous.length}
+        <nav
+            aria-label={list === "invoices" ? "Invoice pages" : "Payment pages"}
+            class="flex flex-wrap items-center justify-between gap-2 text-sm"
+        >
+            <Button
+                variant="outline"
+                size="sm"
+                aria-label={"Newer " + list}
+                disabled={!!busy || !previous.length}
+                onclick={() =>
+                    run("refresh", { ...pages, [list]: previous.slice(0, -1) })}
+            >
+                Newer
+            </Button>
+            <span role="status" class="text-muted-foreground tabular-nums">
+                Page {previous.length + 1}
+            </span>
+            <Button
+                variant="outline"
+                size="sm"
+                aria-label={"Older " + list}
+                disabled={!!busy || !after}
+                onclick={() =>
+                    after &&
+                    run("refresh", { ...pages, [list]: [...previous, after] })}
+            >
+                Older
+            </Button>
+        </nav>
+    {/if}
+    {#if notice[list]}
+        <p
+            bind:this={messages[list]}
+            tabindex="-1"
+            role="status"
+            class="text-sm text-muted-foreground"
+        >
+            {notice[list]}
+        </p>
+    {/if}
 {/snippet}
 
 {#snippet actions()}
@@ -332,7 +412,11 @@
             {#if summary.state === "linked"}
                 <div class="grid min-w-0 items-start gap-5 lg:grid-cols-2">
                     <Panel
-                        title={openOnly ? "Open invoices" : "Recent invoices"}
+                        title={openOnly
+                            ? "Open invoices"
+                            : pages.invoices.length
+                              ? "Invoice history"
+                              : "Recent invoices"}
                     >
                         {#snippet action()}
                             {#if openOnly || (summary?.state === "linked" && (summary.more_invoices || summary.invoices.length))}
@@ -340,20 +424,18 @@
                                     size="sm"
                                     variant="outline"
                                     disabled={!!busy}
-                                    onclick={() => run("refresh", !openOnly)}
+                                    onclick={() =>
+                                        run("refresh", {
+                                            ...pages,
+                                            open: !openOnly,
+                                            invoices: [],
+                                        })}
                                 >
                                     {openOnly ? "Show recent" : "Show open"}
                                 </Button>
                             {/if}
                         {/snippet}
-                        {#if notice}
-                            <p
-                                role="status"
-                                class="text-sm text-muted-foreground"
-                            >
-                                {notice}
-                            </p>
-                        {/if}
+                        {@render pager("invoices", summary.next_invoice_after)}
                         <ul class="divide-y text-sm">
                             {#each summary.invoices as invoice (invoice)}
                                 {@const open = invoice.status === "open"}
@@ -458,7 +540,7 @@
                                 </li>
                             {/each}
                         </ul>
-                        {#if summary.more_invoices}<p
+                        {#if summary.more_invoices && !summary.next_invoice_after}<p
                                 class="text-sm text-muted-foreground"
                             >
                                 {openOnly
@@ -466,7 +548,12 @@
                                     : "Open Stripe for older invoices."}
                             </p>{/if}
                     </Panel>
-                    <Panel title="Recent payments">
+                    <Panel
+                        title={pages.payments.length
+                            ? "Payment history"
+                            : "Recent payments"}
+                    >
+                        {@render pager("payments", summary.next_payment_after)}
                         <ul class="divide-y text-sm">
                             {#each summary.payments as payment (payment)}
                                 <li
@@ -522,7 +609,7 @@
                                 </li>
                             {/each}
                         </ul>
-                        {#if summary.more_payments}<p
+                        {#if summary.more_payments && !summary.next_payment_after}<p
                                 class="text-sm text-muted-foreground"
                             >
                                 Showing the latest 10 payments.
