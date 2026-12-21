@@ -327,7 +327,7 @@ it("shows an unfunded LoRA minimum before an upload without blocking data review
         .element(link)
         .toHaveAttribute(
             "href",
-            "/studio/training?workspace=ws-a1234567890abcde&review=holds",
+            "/studio/budgets?workspace=ws-a1234567890abcde&review=compute",
         );
     await expect.element(link).toHaveAttribute("target", "_blank");
     await pick();

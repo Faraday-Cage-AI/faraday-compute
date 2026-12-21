@@ -52,7 +52,7 @@
             <a
                 class="shrink-0 font-medium text-primary underline-offset-4 hover:underline"
                 href={resolve(
-                    `/(app)/training?workspace=${encodeURIComponent(studio.workspaceId)}&review=holds`,
+                    `/(app)/budgets?workspace=${encodeURIComponent(studio.workspaceId)}&review=compute`,
                 )}
                 aria-label="Review holds in a new tab"
                 target="_blank"
