@@ -113,6 +113,7 @@ it("clears the open link on revocation and discards a late answer", async () => 
               });
     };
     show();
+    await expect.element(page.getByText("Serving · Ready")).toBeVisible();
     await page.getByLabelText("Test prompt").fill("private text");
     await button(/Send one request/).click();
     await until(() => late.requested);

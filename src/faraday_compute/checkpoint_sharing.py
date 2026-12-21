@@ -223,7 +223,10 @@ class CheckpointShares:
             ]
             # Do not require a usable artifact to inspect history or remove a grant.
             rows = db.execute(
-                "SELECT g.*, w.name FROM control.checkpoint_shares g JOIN "
+                "SELECT g.rowid AS grant_cursor, g.id, g.target, g.expires_at, g.permissions, "
+                "g.allowance_micro, g.committed_micro, g.grantor, g.submitted_by, "
+                "g.artifact_sha256, g.project, g.created_at, g.revoked_at, w.name "
+                "FROM control.checkpoint_shares g JOIN "
                 "control.workspaces w ON g.target=w.id "
                 "WHERE g.realm=? AND g.tenant=? AND g.run_id=? AND g.rowid<? "
                 "ORDER BY g.rowid DESC LIMIT 21",
@@ -245,7 +248,7 @@ class CheckpointShares:
                     )
                     for r in rows[:20]
                 ],
-                next_before=rows[19]["rowid"] if len(rows) > 20 else None,
+                next_before=rows[19]["grant_cursor"] if len(rows) > 20 else None,
             )
 
     def grant(self, run, member, body):

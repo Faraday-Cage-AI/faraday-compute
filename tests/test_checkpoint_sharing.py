@@ -268,3 +268,27 @@ def test_shared_controller_and_private_prompt(shared, stopped_model, monkeypatch
     assert seen == ["private example"]
     history = api.get(admin + "/history", headers=owner)
     assert '"prompt"' in history.text and "private example" not in history.text
+
+
+def test_project_links_paginate_across_revocations(shared):
+    api, owner, guest, url, link, spec = shared
+    spec.update(permissions=["inspect"], allowance_usd="0")
+    identifiers = []
+    for index in range(21):
+        if index:
+            spec["id"] = uuid4().hex
+        identifiers.append(spec["id"])
+        path = grant(shared)
+        if index in (1, 17):
+            assert api.delete(path, headers=owner).status_code == 200
+    first = api.get(url, headers=owner)
+    assert first.status_code == 200, first.text
+    data = first.json()
+    assert [row["id"] for row in data["items"]] == identifiers[:0:-1]
+    second = api.get(url, params={"before": data["next_before"]}, headers=owner).json()
+    assert second["next_before"] is None
+    assert [row["id"] for row in second["items"]] == identifiers[:1]
+    assert api.get(link, headers=guest).status_code == 200
+    old = "/v1/checkpoint-grants/" + second["items"][0]["id"]
+    assert api.delete(old, headers=owner).status_code == 200
+    assert api.get(link, headers=guest).status_code == 403

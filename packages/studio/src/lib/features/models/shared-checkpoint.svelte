@@ -262,7 +262,9 @@
                             : "Serving"} · {session.stop_requested &&
                         !session.finished
                             ? "Stopping"
-                            : session.phase}
+                            : session.phase === "serving"
+                              ? "Ready"
+                              : session.phase}
                     </h2>
                     {#if !session.finished && !session.stop_requested}
                         <Button
