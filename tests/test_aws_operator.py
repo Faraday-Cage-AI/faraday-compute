@@ -155,7 +155,10 @@ def test_private_host_is_staged_without_a_second_writer():
     assert resources["DataVolume"]["Properties"]["Encrypted"]
     assert "MigrationClients" not in json.dumps(template)
     script = props["UserData"]["Fn::Base64"]["Fn::Sub"]
-    assert "systemctl enable" not in script
+    # Docker must run the preflight even while the operator and timer stay stopped.
+    assert [line for line in script.splitlines() if line.startswith("systemctl enable")] == [
+        "systemctl enable --now docker"
+    ]
     assert "systemctl start faraday-compute" not in script.split("<<'BACKUP'")[0]
     assert script.rstrip().endswith("/usr/local/sbin/faraday-check-runtime")
     assert "ExecStartPre=/usr/local/sbin/faraday-check-runtime" in script
