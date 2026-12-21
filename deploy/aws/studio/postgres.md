@@ -1,0 +1,71 @@
+# Private PostgreSQL for Studio on AWS
+
+Use [postgres.yaml](postgres.yaml) to prepare a dedicated RDS instance for the operator.
+It creates a PostgreSQL 17 primary and a standby, a subnet group, a parameter group
+that requires TLS, and separate database, runtime and migration security groups.
+Creating the stack leaves the current operator, data and traffic unchanged.
+
+## Check the network before provisioning
+
+Use the production account and region for Studio. Identify the expected VPC from
+the operator deployment, independently of the database stack. Select two private
+subnets in different availability zones. Run from the repository root with the
+project's Python dependencies and the approved AWS identity.
+
+```sh
+python deploy/aws/studio/check_postgres.py --account "$EXPECTED_ACCOUNT" \
+  --region "$REGION" --vpc "$STUDIO_VPC" --subnets "$SUBNET_A" "$SUBNET_B"
+```
+
+The check reads the caller identity, VPC DNS configuration, subnet capacity and
+effective route tables, including the main table when there is no subnet override.
+It rejects public IP assignment, direct internet gateway routes and inactive routes.
+Review other network paths, transit routing and access controls in the intended VPC.
+
+Review the regional [RDS price](https://aws.amazon.com/rds/postgresql/pricing/) and
+available minor versions. The template fixes the instance size at `db.t4g.small`
+and allocates 20 GiB of gp3 without automatic growth. Include Secrets Manager,
+CPU credits, additional backup storage and transfer in the budget. Monitor free
+storage before any import. An AWS budget by itself cannot enforce a spending cap.
+
+Create a CloudFormation change set with `Vpc`, `PrivateSubnetA` and
+`PrivateSubnetB`. For a new installation expect eight additions. Stop on any
+replacement or deletion. Review before execution. The stack retains a snapshot on
+replacement or deletion and protects the instance from deletion.
+
+## Verify the deployed database
+
+Wait for the standby, a fresh point-in-time recovery window and the first automated
+snapshot. Repeat the command with `--stack "$STACK_NAME"`. The check also reads
+CloudFormation, RDS and EC2 security groups. It never reads a password or executes
+SQL. A failure during initial setup can mean AWS is still creating the standby or
+the backup. Investigate pending changes before retrying.
+
+Attach the `RuntimeClientGroup` output only to the operator's dedicated network
+interface or isolated pod. Attach `MigrationClientGroup` only to the approved
+migration job. Neither belongs on a shared node, GPU worker or general runner.
+These groups only allow outbound TCP 5432 to the database. Inspect all other
+groups attached to each client. Test access from both approved clients, and verify
+that an unrelated client in the same VPC cannot open a database connection.
+
+## Prepare the roles and rehearse
+
+Use the RDS-managed administrator secret solely for bootstrap in the private VPC.
+Create separate migration and runtime logins without superuser, database creation,
+role creation, replication or row security bypass privileges. Restrict database
+access to the required roles. Precreate the `faraday_runtime` group with
+`NOLOGIN`. Grant the migration login schema creation on the dedicated database
+and admin option on that group so it can run `faraday db migrate --runtime-role`.
+The runtime login gets connect and inherits the group. Verify it cannot create
+tables, create roles or assume the owner role.
+
+Keep each connection URL in its own secret. Mount only the appropriate one with
+`FARADAY_DATABASE_URL_FILE`. Require `sslmode=verify-full`, the RDS hostname
+and an explicit `sslrootcert` path to the mounted
+[regional CA bundle](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html).
+Verify TLS in the session and confirm an unencrypted connection is denied.
+
+Follow the [cutover runbook](../../../docs/database.md#cutover-runbook) for a
+rehearsal with an offline copy, the final import, and recovery of both the
+database and matching artifact volume. A passing infrastructure check alone
+cannot confirm workspace authorization, data integrity or the ability to restore.
