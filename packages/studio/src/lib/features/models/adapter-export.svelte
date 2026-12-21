@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onMount } from "svelte";
+    import { workspacePath } from "#lib/api/fetch.ts";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import CodeBlock from "#lib/components/studio/code-block.svelte";
     import { copyText } from "#lib/features/developer/clipboard.ts";
@@ -51,7 +52,7 @@
         if (info.bytes > managedDownloadLimit) {
             command =
                 'curl --fail --no-clobber --header "Authorization: Bearer $FARADAY_API_TOKEN" "$FARADAY_URL' +
-                path +
+                workspacePath(studio.workspaceId, path) +
                 '" --output ' +
                 name;
             return;

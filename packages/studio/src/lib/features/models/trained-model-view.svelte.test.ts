@@ -625,11 +625,17 @@ it("checks only the LoRA pair, verifies a download and drops a changed file", as
 
 it("blocks a mismatched approval and offers a command for large LoRA files", async () => {
     const report = await adapterReport(64 * 1024 ** 2);
+    const workspaceId = "ws-c0dec0dec0dec0de";
+    const prefix = "/w/" + workspaceId;
     let changed = true;
     const { h } = await show({
         record: exportModel,
+        setup(h) {
+            h.studio.workspaceId = workspaceId;
+        },
         route(url) {
-            if (url === exportPath)
+            if (url === prefix + path) return response(200, exportModel);
+            if (url === prefix + exportPath)
                 return response(
                     200,
                     changed
@@ -652,7 +658,12 @@ it("blocks a mismatched approval and offers a command for large LoRA files", asy
     await expect
         .element(page.getByText(/curl --fail --no-clobber/))
         .toBeVisible();
-    expect(h.calls.some((c) => c.path.startsWith(filePath))).toBe(false);
+    await expect
+        .element(page.getByText(/curl --fail --no-clobber/))
+        .toHaveTextContent(
+            "$FARADAY_URL" + prefix + filePath + "adapter_model.safetensors",
+        );
+    expect(h.calls.some((c) => c.path.includes(filePath))).toBe(false);
     expect(h.downloads).toHaveLength(0);
 });
 

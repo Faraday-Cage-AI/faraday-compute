@@ -29,7 +29,11 @@
 
     async function download(file: ManagedFile) {
         if (file.bytes > managedDownloadLimit) {
-            command = managedDownloadCommand(files.runId, file);
+            command = managedDownloadCommand(
+                files.runId,
+                file,
+                studio.workspaceId,
+            );
             return;
         }
         await downloadManagedFile(studio, files.runId, file);
