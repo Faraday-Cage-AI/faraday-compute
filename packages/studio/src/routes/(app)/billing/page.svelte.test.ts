@@ -615,3 +615,178 @@ it("discards a hosted review link when the admin switches workspaces", async () 
     await expect.element(page.getByText(/Online billing is off/)).toBeVisible();
     expect(h.assigned).toEqual([]);
 });
+
+const newest = {
+    ...documents,
+    next_invoice_after: "inv=",
+    next_payment_after: "pay=",
+};
+const pastInvoices = {
+    ...newest,
+    invoices: [{ ...documents.invoices[0], number: "FC-17" }],
+    invoice_after: "inv=",
+    next_invoice_after: undefined,
+};
+
+it("keeps separate positions for invoices and receipts through filters and Back", async () => {
+    await page.viewport(320, 690);
+    const h = show("admin", newest);
+    await expect.element(button("Newer invoices")).toBeDisabled();
+    h.route = async () => response(200, pastInvoices);
+    await button("Older invoices").click();
+    await expect.element(button("Invoice PDF for FC-17")).toBeEnabled();
+    expect(h.calls.at(-1)?.path).toBe("/v1/billing?invoice_after=inv%3D");
+    await expect.element(button("Older invoices")).toBeDisabled();
+    const pastPayments = {
+        payment_after: "pay=",
+        next_payment_after: undefined,
+        payments: [{ ...documents.payments[0], amount_received: 500 }],
+    };
+    h.route = async () => response(200, { ...pastInvoices, ...pastPayments });
+    await button("Older payments").click();
+    await expect.element(button("Newer payments")).toBeEnabled();
+    expect(h.calls.at(-1)?.path).toBe(
+        "/v1/billing?invoice_after=inv%3D&payment_after=pay%3D",
+    );
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(320);
+    h.route = async () => response(200, { url: pdf });
+    await button("Invoice PDF for FC-17").click();
+    await until(() => h.assigned.length === 1);
+    expect(JSON.parse(String(h.calls.at(-1)?.options.body))).toEqual({
+        kind: "invoice",
+        reference: documents.invoices[0].document,
+        after: "inv=",
+    });
+    const open = {
+        ...newest,
+        ...pastPayments,
+        invoice_status: "open",
+        invoices: [due],
+        next_invoice_after: "due",
+    };
+    h.route = async () => response(200, open);
+    await button("Show open").click();
+    await expect.element(review()).toBeEnabled();
+    expect(h.calls.at(-1)?.path).toBe(onlyOpen + "&payment_after=pay%3D");
+    await expect.element(button("Newer invoices")).toBeDisabled();
+    h.route = async () =>
+        response(200, {
+            ...open,
+            invoice_after: "due",
+            next_invoice_after: undefined,
+        });
+    await button("Older invoices").click();
+    await expect.element(button("Newer invoices")).toBeEnabled();
+    const path = onlyOpen + "&invoice_after=due&payment_after=pay%3D";
+    expect(h.calls.at(-1)?.path).toBe(path);
+    window.dispatchEvent(
+        new PageTransitionEvent("pageshow", { persisted: true }),
+    );
+    await expect.element(review()).toBeEnabled();
+    expect(h.calls.filter((c) => c.path === path)).toHaveLength(2);
+    h.route = async () => response(200, { url: hosted });
+    await review().click();
+    await until(() => h.assigned.length === 2);
+    expect(JSON.parse(String(h.calls.at(-1)?.options.body))).toEqual({
+        kind: "hosted_invoice",
+        reference: due.review,
+        invoice_status: "open",
+        after: "due",
+    });
+    h.route = async () => response(200, { url: receipt });
+    await page.getByRole("button", { name: /^Receipt for/ }).click();
+    await until(() => h.assigned.length === 3);
+    expect(JSON.parse(String(h.calls.at(-1)?.options.body))).toEqual({
+        kind: "receipt",
+        reference: documents.payments[0].document,
+        after: "pay=",
+    });
+    expect(h.assigned).toEqual([pdf, hosted, receipt]);
+    h.route = async () => response(200, { ...open, invoices: [] });
+    await button("Newer invoices").click();
+    await expect.element(page.getByText("No open invoices.")).toBeVisible();
+    expect(h.calls.at(-1)?.path).toBe(onlyOpen + "&payment_after=pay%3D");
+});
+
+it("recovers from an expired page with one read and keeps the open filter", async () => {
+    const h = show("admin", newest);
+    await expect.element(button("Show open")).toBeEnabled();
+    const open = { ...newest, invoice_status: "open", invoices: [due] };
+    h.route = async (url) =>
+        url === onlyOpen
+            ? response(200, open)
+            : response(409, { detail: "expired" });
+    await button("Show open").click();
+    await expect.element(review()).toBeEnabled();
+    const before = h.calls.length;
+    await button("Older invoices").click();
+    await expect
+        .element(page.getByText(/Showing the newest entries/))
+        .toBeVisible();
+    await expect.element(button("Newer invoices")).toBeDisabled();
+    expect(h.calls.slice(before).map((c) => c.path)).toEqual([
+        onlyOpen + "&invoice_after=inv%3D",
+        onlyOpen,
+    ]);
+    expect(h.calls.every((c) => !c.options.method)).toBe(true);
+    expect(h.assigned).toEqual([]);
+});
+
+it("drops mismatched pages and ignores a late page after losing billing access", async () => {
+    const h = show("admin", newest);
+    await button("Older invoices").click();
+    await expect.element(page.getByText(/Couldn’t load billing/)).toBeVisible();
+    await expect
+        .element(button("Invoice PDF for FC-27"))
+        .not.toBeInTheDocument();
+    await button("Refresh").click();
+    await expect.element(button("Older invoices")).toBeEnabled();
+    const pending = deferred<Response>();
+    h.route = () => pending.wait();
+    await button("Older invoices").click();
+    await until(() => pending.requested);
+    h.studio.workspace!.workspace_role = "viewer";
+    await expect.element(page.getByText(/Ask a workspace admin/)).toBeVisible();
+    pending.resolve(response(200, pastInvoices));
+    await tick();
+    await expect
+        .element(button("Invoice PDF for FC-17"))
+        .not.toBeInTheDocument();
+    h.route = async (url) => view(url, newest);
+    h.studio.workspace!.workspace_role = "admin";
+    await expect.element(button("Invoice PDF for FC-27")).toBeEnabled();
+    await expect.element(button("Newer invoices")).toBeDisabled();
+    expect(
+        h.calls.every(
+            (c) => !c.path.includes("payment_after") && !c.options.method,
+        ),
+    ).toBe(true);
+});
+
+it("brings a changed receipt into view on its page and never retries the click", async () => {
+    await page.viewport(320, 690);
+    const h = show("admin", newest);
+    await expect.element(button("Older payments")).toBeEnabled();
+    const history = {
+        ...documents,
+        payment_after: "pay=",
+        payments: [{ ...documents.payments[0], amount_received: 2500 }],
+    };
+    h.route = async () => response(200, history);
+    await button("Older payments").click();
+    const receipt = page.getByRole("button", { name: /^Receipt for \$25/ });
+    await expect.element(receipt).toBeEnabled();
+    const before = h.calls.length;
+    h.route = async (url) =>
+        url.endsWith("/document")
+            ? response(409, { detail: "Replaced receipt" })
+            : response(200, { ...history, payments: [] });
+    await receipt.click();
+    await expect.element(page.getByText(/receipt changed/)).toHaveFocus();
+    await expect.element(receipt).not.toBeInTheDocument();
+    expect(h.calls.slice(before).map((c) => c.path)).toEqual([
+        "/v1/billing/document",
+        "/v1/billing?payment_after=pay%3D",
+    ]);
+    expect(h.assigned).toEqual([]);
+});

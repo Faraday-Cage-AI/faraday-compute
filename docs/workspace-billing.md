@@ -38,17 +38,18 @@ add `--extra billing` to the usual `uv sync --locked` command.
    checks your access and reads the current default method, invoice email,
    outstanding amounts, credits, authorizations and refunds. Use **Refresh**
    if Stripe is still processing a change.
-   Select **Invoice PDF** or **Receipt** on a recent entry to open it on
-   Stripe. These actions appear when Stripe provides a supported link for
-   a finalized invoice or successful charge. For older entries or missing
-   links, open **Invoice details and receipts** for hosted history.
+   Select **Older** or **Newer** above invoices or payments. You can move
+   through one list while keeping your place in the other. Each page shows
+   up to ten entries. **Invoice PDF** and **Receipt** appear when Stripe
+   provides a supported link for a finalized invoice or successful charge.
+   **Invoice details and receipts** opens the hosted portal.
 
 ### Review a balance after a decline
 
-In **Recent invoices**, choose **Show open**. Stripe filters by status before
-returning up to ten invoices, so recent paid invoices cannot hide an older
-open one. **Show recent** restores the original list. For more than ten open
-invoices, use **Invoice details and receipts**.
+Choose **Show open** above the invoices. Stripe filters by status before
+pagination, so paid invoices cannot hide an older open one. Choose **Older**
+to continue through outstanding invoices. **Show recent** returns to the
+newest invoices across all statuses. Both filters preserve your payment page.
 
 Check the invoice number and amount due. An open invoice can show its due
 date or next scheduled payment attempt when [Stripe supplies that
@@ -80,8 +81,9 @@ return address. Responses are marked `no-store`.
 | --- | --- |
 | `GET /v1/billing/contact` | Admin choices, selected member ID and revision |
 | `POST /v1/billing/contact` | Pass `member` and `expected_revision`. A null member clears it. Refresh after a conflict. |
-| `GET /v1/billing` | Disabled, unlinked or linked. Linked accounts show up to ten invoices and ten payment attempts. |
+| `GET /v1/billing` | Disabled, unlinked or linked. Linked accounts return up to ten invoices and ten payment attempts per page. |
 | `GET /v1/billing?invoice_status=open` | Up to ten open invoices for the linked workspace. Payments keep their original order. |
+| `GET /v1/billing?invoice_after=…&payment_after=…` | Send either or both cursors. Keep the same invoice filter when using its cursor. |
 | `POST /v1/billing/document` | Pass `{"kind":"invoice","reference":"…"}` or use `receipt`. Take the reference from the row’s `document` field. Returns the requested Stripe link. |
 | `POST /v1/billing/document` for review | Use `{"kind":"hosted_invoice","reference":"…"}` with the row’s `review` reference. For the open list, include `"invoice_status":"open"` for both reviews and PDFs. |
 | `GET /v1/billing/revision` | Admin-only local change count for linked accounts with event updates enabled |
@@ -93,10 +95,22 @@ when a payment still needs a method and Stripe reports
 [`card_declined`](https://docs.stripe.com/error-codes#card-declined) for that
 attempt. Updating the default method does not retry the payment in Studio.
 
-The summary omits document links and Stripe IDs. A document request rechecks
-the account, retrieves the latest ten entries for the chosen category and
-checks admin access again before returning one link. A replaced charge or an
-entry outside that window returns HTTP 409. Refresh before trying again.
+Use `next_invoice_after` as the next `invoice_after` and `next_payment_after`
+as the next `payment_after`. URL-encode each value. Omit a cursor for the
+first page. A missing next cursor means the list has ended. The server uses
+[Stripe pagination](https://docs.stripe.com/api/pagination) separately for
+[invoices](https://docs.stripe.com/api/invoices/list) and
+[payments](https://docs.stripe.com/api/payment_intents/list).
+
+For a document on an older page, pass the **current** page's echoed
+`invoice_after` or `payment_after` as `after` in the JSON body. For example,
+`{"kind":"receipt","reference":"…","after":"…"}` opens a receipt.
+The summary omits document links and Stripe IDs. The server checks the
+workspace, reads the selected page again and checks admin access before
+returning one link. If a document changes, HTTP 409 triggers a fresh read.
+Cursors expire after one hour. An expired or empty page also returns HTTP
+409. Studio returns to the newest entries with the same invoice filter.
+Review the refreshed records and choose a document again.
 [Receipt links](https://docs.stripe.com/receipts) and
 [invoice links](https://docs.stripe.com/invoicing/hosted-invoice-page) can
 expire. Keep them private. Studio neither downloads nor stores the files.
@@ -158,6 +172,9 @@ the following against an actual Stripe sandbox.
   [Stripe test methods](https://docs.stripe.com/testing). Check the invoice email.
 - Use the sandbox dashboard to create test invoices, preauthorize, settle and
   refund a payment. Verify current amounts, PDF and receipt downloads.
+- Page through more than ten open invoices and ten payments. Check a PDF
+  and a receipt on the second pages against the test dashboard. Add a new
+  invoice and verify the older page still opens the selected document.
 - Put a test invoice behind ten newer paid invoices. Verify **Show open**
   finds it. Change the amount due and confirm the stale selection refreshes
   without navigating. Check that Stripe opens the correct invoice after

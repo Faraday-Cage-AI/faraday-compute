@@ -1,15 +1,19 @@
 """Hosted test billing for company admins. Only Stripe can supply payment activity."""
 
+import base64
 import hashlib
 import os
 import re
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlencode
 from uuid import uuid4
 
+from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import Field
 
@@ -27,7 +31,11 @@ class PortalRequest(Contract):
     action: Literal["manage", "payment_method"]
 
 
+After = Annotated[str, Field(min_length=1, max_length=512)]
+
+
 class DocumentRequest(Contract):
+    after: After | None = None
     kind: Literal["invoice", "receipt", "hosted_invoice"]
     invoice_status: Literal["open"] | None = None
     reference: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -74,7 +82,9 @@ def _provider():
             key, max_network_retries=0, http_client=stripe.RequestsClient(timeout=5)
         )
         yield client.v1, config
-    except (stripe.StripeError, KeyError, TypeError, ValueError, AttributeError):
+    except (stripe.StripeError, KeyError, TypeError, ValueError, AttributeError) as exc:
+        if isinstance(exc, stripe.InvalidRequestError) and exc.param == "starting_after":
+            raise _stale_page() from None
         # Never surface processor errors, links, payment details or credentials.
         raise HTTPException(502, "Billing is temporarily unavailable. Try again.") from None
 
@@ -193,18 +203,64 @@ def _attach_document(row, documents, customer, source, kind, link):
     documents[kind, reference] = link
 
 
-def _activity(client, customer, kind, invoice_status=None):
+def _stale_page():
+    return HTTPException(409, "This billing page changed or expired. Refresh Billing.")
+
+
+class _HistoryPage:
+    """An opaque position in a single account's filtered, newest-first list."""
+
+    def __init__(self, directory, account, kind, after=None, status=None):
+        self.kind = kind
+        self.status = status
+        self.after = after
+        # Scope each cursor to the account, list and filter. Keep raw provider
+        # IDs out of the browser and avoid storing page state on the server.
+        info = f"faraday/billing/page/v1/{account['customer']}/{kind}/{status or 'all'}"
+        key = HKDF(
+            algorithm=hashes.SHA256(),
+            length=32,
+            salt=account["reference"].encode(),
+            info=info.encode(),
+        ).derive(directory.settings.token.encode())
+        self.cipher = Fernet(base64.urlsafe_b64encode(key))
+        self.params = {}
+        if after:
+            try:
+                self.params["starting_after"] = self.cipher.decrypt(
+                    after.encode(), ttl=3600
+                ).decode("ascii")
+            except (InvalidToken, ValueError):
+                raise _stale_page() from None
+
+    def next_after(self, page):
+        if not page.data and self.after:
+            raise _stale_page()
+        if not page.has_more:
+            return None
+        _check(bool(page.data))
+        last = page.data[-1]
+        _check(
+            last.object == ("invoice" if self.kind == "invoice" else "payment_intent")
+            and re.fullmatch(r"[A-Za-z0-9_]{1,255}", last.id)
+            and last.id != self.params.get("starting_after")
+        )
+        return self.cipher.encrypt(last.id.encode("ascii")).decode("ascii")
+
+
+def _activity(client, customer, window):
+    kind, invoice_status = window.kind, window.status
     # Restrict every read to the linked customer. Never look up a Stripe object
     # using an identifier supplied by the browser.
     if kind == "invoice":
-        params = {"customer": customer, "limit": 10}
+        params = {"customer": customer, "limit": 10, **window.params}
         if invoice_status:
             params["status"] = invoice_status
         page = client.invoices.list(params)
         fields = ("number", "created", "status", "currency", "total", "amount_remaining")
     else:
         page = client.payment_intents.list(
-            {"customer": customer, "limit": 10, "expand": ["data.latest_charge"]}
+            {"customer": customer, "limit": 10, "expand": ["data.latest_charge"], **window.params}
         )
         fields = ("created", "status", "currency", "amount_received", "amount_capturable")
     rows, documents = [], {}
@@ -253,18 +309,18 @@ def _activity(client, customer, kind, invoice_status=None):
             row["amount_refunded"] = charge.amount_refunded if charge else 0
         _attach_document(row, documents, customer, source, kind, link)
         rows.append(row)
-    return rows, page.has_more, documents
+    return rows, window.next_after(page), documents
 
 
-def _summary(client, account, invoice_status):
+def _summary(client, account, invoice_page, payment_page):
     # Always read the provider's current state. No local payment ledger, webhook
     # replay or summing of invoices with payments for those same invoices.
     customer = client.customers.retrieve(
         account["customer"], {"expand": ["invoice_credit_balance"]}
     )
     cid = _verify(customer, account)
-    invoices, more_invoices, _ = _activity(client, cid, "invoice", invoice_status)
-    payments, more_payments, _ = _activity(client, cid, "receipt")
+    invoices, next_invoice_after, _ = _activity(client, cid, invoice_page)
+    payments, next_payment_after, _ = _activity(client, cid, payment_page)
     balances = customer.to_dict()["invoice_credit_balance"]
     return {
         "state": "linked",
@@ -272,10 +328,14 @@ def _summary(client, account, invoice_status):
         "has_payment_method": bool(customer.invoice_settings.default_payment_method),
         "credits": {code: -value for code, value in balances.items() if value < 0},
         "invoices": invoices,
-        **({"invoice_status": invoice_status} if invoice_status else {}),
+        **({"invoice_status": invoice_page.status} if invoice_page.status else {}),
         "payments": payments,
-        "more_invoices": more_invoices,
-        "more_payments": more_payments,
+        "more_invoices": bool(next_invoice_after),
+        "more_payments": bool(next_payment_after),
+        **({"invoice_after": invoice_page.after} if invoice_page.after else {}),
+        **({"payment_after": payment_page.after} if payment_page.after else {}),
+        **({"next_invoice_after": next_invoice_after} if next_invoice_after else {}),
+        **({"next_payment_after": next_payment_after} if next_payment_after else {}),
     }
 
 
@@ -320,10 +380,23 @@ def billing_router(directory: WorkspaceDirectory, space: str):
         return directory.billing_contact(space, request.state.principal["email"], body)
 
     @router.get("")
-    def status(request: Request, invoice_status: Literal["open"] | None = None):
+    def status(
+        request: Request,
+        invoice_status: Literal["open"] | None = None,
+        invoice_after: After | None = None,
+        payment_after: After | None = None,
+    ):
         if not enabled(request):
             return {"state": "disabled"}
         account = _account(directory, space)
+        pages = (
+            (
+                _HistoryPage(directory, account, "invoice", invoice_after, invoice_status),
+                _HistoryPage(directory, account, "receipt", payment_after),
+            )
+            if account and account["customer"]
+            else None
+        )
         # Read before asking Stripe so deliveries during the read trigger
         # another refresh, even if the result was already stale on arrival.
         before = (
@@ -333,11 +406,7 @@ def billing_router(directory: WorkspaceDirectory, space: str):
         )
         with _provider() as (client, configuration):
             _check_configuration(client, configuration)
-            summary = (
-                _summary(client, account, invoice_status)
-                if account and account["customer"]
-                else {"state": "unlinked"}
-            )
+            summary = _summary(client, account, *pages) if pages else {"state": "unlinked"}
         require_admin(request)
         if before is not None:
             summary["event_revision"] = before
@@ -350,11 +419,12 @@ def billing_router(directory: WorkspaceDirectory, space: str):
         account = _account(directory, space)
         if not account or not account["customer"]:
             raise HTTPException(404, "No billing account is connected.")
+        category = "receipt" if body.kind == "receipt" else "invoice"
+        window = _HistoryPage(directory, account, category, body.after, body.invoice_status)
         with _provider() as (client, configuration):
             _check_configuration(client, configuration)
             cid = _verify(client.customers.retrieve(account["customer"]), account)
-            category = "receipt" if body.kind == "receipt" else "invoice"
-            _, _, documents = _activity(client, cid, category, body.invoice_status)
+            _, _, documents = _activity(client, cid, window)
         require_admin(request)
         link = documents.get((body.kind, body.reference))
         if not link:

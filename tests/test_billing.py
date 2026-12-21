@@ -104,6 +104,12 @@ class Processor:
             if "status" in args:
                 assert route == "/v1/invoices" and args["status"] == ["open"]
                 rows = [v for v in rows if v["status"] == "open"]
+            if "starting_after" in args:
+                (after,) = args["starting_after"]
+                offset = next((i + 1 for i, row in enumerate(rows) if row["id"] == after), None)
+                if offset is None:
+                    raise stripe.InvalidRequestError("Missing entry", "starting_after")
+                rows = rows[offset:]
             result = {"object": "list", "data": rows[:10], "has_more": len(rows) > 10, "url": route}
             if self.before_return:
                 self.before_return()
@@ -690,3 +696,191 @@ def test_hosted_invoice_is_test_only_and_requires_the_exact_target(access, proce
         invoice.update(livemode=True, hosted_invoice_url=HOSTED)
         denied = api.post(DOCUMENT, headers=owner, json=data)
         assert denied.status_code == 502 and HOSTED not in denied.text
+
+
+def _history(processor, customer):
+    invoice, charge = _documents(processor, customer)
+    payment = processor.payments[0]
+    processor.invoices = [
+        dict(
+            invoice,
+            id=f"in_private{i}",
+            number=f"TEST-{i}",
+            status="paid" if i < 3 else "open",
+            amount_remaining=0 if i < 3 else 650,
+            hosted_invoice_url=HOSTED.replace("current", f"i{i}"),
+            invoice_pdf=PDF.replace("example", f"i{i}"),
+        )
+        for i in range(25)
+    ]
+    processor.payments = [
+        dict(
+            payment,
+            id=f"pi_private{i}",
+            amount_received=1000 + i,
+            latest_charge=dict(
+                charge,
+                id=f"ch_private{i}",
+                payment_intent=f"pi_private{i}",
+                receipt_url=RECEIPT.replace("example", f"p{i}"),
+            ),
+        )
+        for i in range(15)
+    ]
+
+
+def test_older_billing_documents_use_independent_customer_scoped_pages(access, processor):
+    owner = login(access)
+    with TestClient(create_app(access[0]), headers=owner) as api:
+        api.post(PORTAL, json=SETUP).raise_for_status()
+        customer = next(iter(processor.customers.values()))["id"]
+        _history(processor, customer)
+        processor.calls.clear()
+        first = api.get(BILLING).raise_for_status().json()
+        assert first["invoices"][-1]["number"] == "TEST-9"
+        inv, pay = first["next_invoice_after"], first["next_payment_after"]
+        assert inv != pay
+        # An insert cannot shift the next page or repeat the last invoice.
+        processor.invoices.insert(0, dict(processor.invoices[0], id="in_latest", number="NEW"))
+        r = api.get(BILLING, params={"invoice_after": inv, "payment_after": pay}).raise_for_status()
+        second = r.json()
+        assert r.headers["cache-control"] == "no-store"
+        assert second["invoice_after"] == inv and second["payment_after"] == pay
+        assert [x["number"] for x in second["invoices"]] == [f"TEST-{i}" for i in range(10, 20)]
+        assert [x["amount_received"] for x in second["payments"]] == list(range(1010, 1015))
+        assert second["more_invoices"] and not second["more_payments"]
+        assert "next_payment_after" not in second
+        assert not any(
+            v in r.text
+            for v in [
+                customer,
+                "in_private",
+                "pi_private",
+                "ch_private",
+                "stripe.com",
+                access[0].token,
+            ]
+        )
+        invoice = second["invoices"][0]
+        pdf = dict(kind="invoice", reference=invoice["document"], after=inv)
+        receipt = dict(kind="receipt", reference=second["payments"][0]["document"], after=pay)
+        assert api.post(DOCUMENT, json=pdf).json() == {"url": PDF.replace("example", "i10")}
+        assert api.post(DOCUMENT, json=receipt).json() == {"url": RECEIPT.replace("example", "p10")}
+        for row in (pdf, receipt):
+            assert api.post(DOCUMENT, json={**row, "after": None}).status_code == 409
+        processor.payments[10]["latest_charge"]["id"] = "ch_replaced"
+        assert api.post(DOCUMENT, json=receipt).status_code == 409
+        third = api.get(BILLING, params={"invoice_after": second["next_invoice_after"]}).json()
+        assert third["invoices"][0]["number"] == "TEST-20"
+        assert third["payments"][0]["amount_received"] == 1000
+        assert not third["more_invoices"] and "next_invoice_after" not in third
+        assert all(
+            args.get("customer") == [customer] and args["limit"] == ["10"]
+            for path, args in processor.calls
+            if path in ("/v1/invoices", "/v1/payment_intents")
+        )
+        assert not any(
+            path in ("/v1/customers", "/v1/billing_portal/sessions") for path, _ in processor.calls
+        )
+
+
+def test_open_invoice_history_revalidates_amount_and_scope(access, processor):
+    owner = login(access)
+    with TestClient(create_app(access[0]), headers=owner) as api:
+        api.post(PORTAL, json=SETUP).raise_for_status()
+        _history(processor, next(iter(processor.customers.values()))["id"])
+        filters = {"invoice_status": "open"}
+        first = api.get(BILLING, params=filters).json()
+        after = first["next_invoice_after"]
+        params = {**filters, "invoice_after": after}
+        second = api.get(BILLING, params=params).raise_for_status().json()
+        invoice = second["invoices"][0]
+        assert invoice["number"] == "TEST-13"
+        review = dict(kind="hosted_invoice", reference=invoice["review"], after=after, **filters)
+        assert api.post(DOCUMENT, json=review).json() == {"url": HOSTED.replace("current", "i13")}
+        assert api.post(
+            DOCUMENT, json={**review, "kind": "invoice", "reference": invoice["document"]}
+        ).json() == {"url": PDF.replace("example", "i13")}
+        processor.invoices[13]["amount_remaining"] = 100
+        assert api.post(DOCUMENT, json=review).status_code == 409
+        processor.invoices[13]["status"] = "paid"
+        assert api.post(DOCUMENT, json=review).status_code == 409
+        processor.invoices[14]["customer"] = "cus_someone_else"
+        assert api.get(BILLING, params=params).status_code == 502
+        processor.invoices = processor.invoices[:13]
+        assert api.get(BILLING, params=params).status_code == 409
+        processor.invoices = []
+        assert api.get(BILLING, params=params).status_code == 409
+
+
+def test_billing_page_is_bound_to_workspace_list_filter_and_lifetime(
+    access, processor, monkeypatch
+):
+    from cryptography.fernet import Fernet
+
+    owner = login(access)
+    with TestClient(create_app(access[0]), headers=owner) as api:
+        api.post(PORTAL, json=SETUP).raise_for_status()
+        _history(processor, next(iter(processor.customers.values()))["id"])
+        first = api.get(BILLING).raise_for_status().json()
+        after = first["next_invoice_after"]
+        other = "/w/" + api.post("/v1/workspaces", json={"name": "Other"}).json()["id"]
+        api.post(other + PORTAL, json=SETUP).raise_for_status()
+        processor.calls.clear()
+        for query in (
+            {"invoice_after": after[:-8] + "abcdabcd"},
+            {"invoice_after": "in_private9"},
+            {"invoice_after": after, "invoice_status": "open"},
+            {"payment_after": after},
+        ):
+            assert api.get(BILLING, params=query).status_code == 409
+        wrong = {"invoice_after": after}
+        assert api.get(other + BILLING, params=wrong).status_code == 409
+        document = dict(kind="invoice", reference="a" * 64, after=after)
+        assert api.post(other + DOCUMENT, json=document).status_code == 409
+        assert api.post(DOCUMENT, json={**document, "kind": "receipt"}).status_code == 409
+        assert api.get(BILLING, params={"invoice_after": "x" * 2048}).status_code == 422
+        token = {"Authorization": "Bearer " + access[0].token}
+        assert api.get(BILLING, params=wrong, headers=token).status_code == 403
+        assert not processor.calls
+        # Simulate a signed, outdated page without expiring the Studio session.
+        with monkeypatch.context() as mp:
+            mp.setattr(Fernet, "encrypt", lambda self, data: self.encrypt_at_time(data, 1))
+            expired = api.get(BILLING).json()["next_invoice_after"]
+        processor.calls.clear()
+        assert api.get(BILLING, params={"invoice_after": expired}).status_code == 409
+        assert not processor.calls
+
+
+def test_page_rechecks_admin_after_reading_older_entries(access, processor):
+    owner, guest = login(access), login(access, "guest@example.com")
+    with TestClient(create_app(access[0])) as api:
+        space = api.post("/v1/workspaces", headers=owner, json={"name": "Other"}).json()["id"]
+        people = "/v1/workspaces/" + space
+        other = "/w/" + space
+        api.post(other + PORTAL, headers=owner, json=SETUP).raise_for_status()
+        _history(processor, next(iter(processor.customers.values()))["id"])
+        invite = api.post(
+            people + "/invitations",
+            headers=owner,
+            json={"role": "admin", "email": "guest@example.com"},
+        ).json()["id"]
+        api.post(people + "/invitations/" + invite + "/accept", headers=guest).raise_for_status()
+        first = api.get(other + BILLING, headers=guest).raise_for_status().json()
+
+        def revoke():
+            processor.before_return = None
+            api.patch(
+                people + "/members/" + invite, headers=owner, json={"role": "viewer"}
+            ).raise_for_status()
+
+        processor.before_return = revoke
+        query = {
+            "invoice_after": first["next_invoice_after"],
+            "payment_after": first["next_payment_after"],
+        }
+        denied = api.get(other + BILLING, headers=guest, params=query)
+        assert denied.status_code == 403 and "TEST-10" not in denied.text
+        processor.calls.clear()
+        assert api.get(other + BILLING, headers=guest, params=query).status_code == 403
+        assert not processor.calls

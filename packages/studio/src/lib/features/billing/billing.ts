@@ -40,6 +40,10 @@ export type Summary =
           more_invoices: boolean;
           payments: Payment[];
           more_payments: boolean;
+          invoice_after?: string;
+          payment_after?: string;
+          next_invoice_after?: string;
+          next_payment_after?: string;
       };
 
 // Stripe amounts are in minor units, including hundredths for ISK and UGX.
