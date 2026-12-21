@@ -147,10 +147,23 @@ def test_missing_service_time_is_explicit_and_blocks_only_an_opted_in_release(pa
 def test_optional_limit_validation_preserves_the_legacy_wire_format():
     from pydantic import ValidationError
 
-    from faraday_compute.rollouts import Criteria
+    from faraday_compute.rollouts import Approval, Criteria
 
     original = dict(min_samples=1, min_score=0.9, max_error_rate=0.0, max_p95_ms=1000)
     assert Criteria(**original).model_dump(mode="json") == original
+    approval = dict(
+        id="00000000-0000-4000-8000-000000000001",
+        expected_digest="a" * 64,
+        action="shadow",
+        reason="Verify stage",
+        endpoint="candidate",
+        policy=original,
+        approval_sha256="b" * 64,
+    )
+    for supplied in (original, dict(original, max_service_p95_ms=None)):
+        assert Approval(**dict(approval, policy=supplied)).model_dump(mode="json") == approval
+    limited = dict(approval, policy=dict(original, max_service_p95_ms=2000))
+    assert Approval(**limited).model_dump(mode="json") == limited
     for value in (True, 0, -1, 1.5, "3", 3600001):
         with pytest.raises(ValidationError):
             Criteria(**original, max_service_p95_ms=value)

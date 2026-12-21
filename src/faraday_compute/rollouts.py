@@ -5,7 +5,7 @@ import time
 from typing import Literal
 from uuid import UUID
 
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, model_serializer, model_validator
 
 from . import rollout_evidence, rollout_health
 from .inference_aliases import Reason
@@ -21,10 +21,15 @@ class Criteria(Contract):
     min_score: float = Field(strict=True, gt=0, le=1, allow_inf_nan=False)
     max_error_rate: float = Field(strict=True, ge=0, lt=1, allow_inf_nan=False)
     max_p95_ms: int = Field(strict=True, ge=1, le=3600000)
-    # Omitting the new gate must keep existing approval digests and retries stable.
-    max_service_p95_ms: int | None = Field(
-        default=None, strict=True, ge=1, le=3600000, exclude_if=lambda value: value is None
-    )
+    max_service_p95_ms: int | None = Field(default=None, strict=True, ge=1, le=3600000)
+
+    @model_serializer(mode="wrap")
+    def preserve_approval_digest(self, handler):
+        # Preserve both the preview and the nested retry fingerprint on Pydantic 2.10+.
+        values = handler(self)
+        if self.max_service_p95_ms is None:
+            values.pop("max_service_p95_ms", None)
+        return values
 
 
 class Proposal(Contract):
