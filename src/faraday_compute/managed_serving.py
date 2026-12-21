@@ -7,6 +7,7 @@ from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
 
 from .managed_models import EvaluateSavedModel, ManagedRunCreate, ServeSavedModel
+from .managed_request_fit import serving_fit
 from .managed_sagemaker_models import L4_TYPES
 from .managed_sagemaker_storage import training_output_key
 from .managed_store import TERMINAL
@@ -113,6 +114,7 @@ class SavedServing:
         l4_only=False,
         *,
         target=None,
+        include_blocked=False,
     ):
         runs, parent = self.runs, self.runs.journal.get(identifier, db)
         profile = runs.profile
@@ -170,20 +172,25 @@ class SavedServing:
         archive = serving_archive_receipt(runs.journal, db, parent, previous, aws)
         budget = runs.inference.budgets.summary(db, profile.inference_budget)
         per_request = Decimal(budget["config"]["reserve_per_request_usd"])
-        if (
-            not budget["can_dispatch"]
-            or budget["config"]["project"] != profile.project
-            or per_request * requests > Decimal(budget["available_usd"])
-        ):
+        if budget["config"]["project"] != profile.project or not budget["enabled"]:
+            raise Conflict("Ask the operator to check the inference budget for this project")
+        if budget["pending"] >= budget["config"]["max_concurrency"]:
+            raise Conflict("The inference budget has no free request slots. Wait and check again.")
+        if not budget["can_dispatch"] and (not include_blocked or not requests):
             raise Conflict("The inference budget cannot cover this request count")
         rate = profile.compute.full_hourly_usd
         amount = (
             Decimal(seconds + aws.cleanup_seconds) * rate / 3600
             + profile.compute.per_run_overhead_usd
         ).quantize(Decimal("0.000001"), rounding=ROUND_CEILING)
-        runs.journal.check_capacity(db, profile, amount)
-        if requests:
-            runs.journal.check_monthly(db, profile, amount + requests * per_request)
+        # Check the full request allowance and GPU time against each monthly
+        # limit once. Evaluation-only sessions still require compute.
+        blocked = runs.review_capacity(
+            runs.funding_blocks(db, amount, budget, requests),
+            runs.journal.capacity(db, profile),
+            amount,
+            include_blocked,
+        )
         review = {
             "run_id": identifier,
             "artifact_sha256": result["artifact"]["sha256"],
@@ -216,6 +223,23 @@ class SavedServing:
             review["l4_only"] = True
         if idle:
             review["idle_seconds"] = idle
+        if blocked:
+            # A blocked preview never has the start token that submit requires.
+            inference = per_request * requests
+            fit = serving_fit(requests, inference, amount, blocked["launch_blockers"])
+            return (
+                parent,
+                archive,
+                {
+                    **review,
+                    **blocked,
+                    "action": "blocked",
+                    "reserved": False,
+                    "inference_hold_usd": format(inference, ".6f"),
+                    "total_hold_usd": format(amount + inference, ".6f"),
+                    **({"request_fit": fit} if fit else {}),
+                },
+            )
         # A new session runs the held-out check again, even with the same weights.
         gate = harness(runs.settings, request["recipe"]["method"], check is not None)
         digest = sha(
@@ -342,7 +366,16 @@ class SavedServing:
         return {"saved_model": choice} if choice else {}
 
     def quote(
-        self, identifier, seconds, requests, idle=0, prefer_warm=False, ready_at=None, l4_only=False
+        self,
+        identifier,
+        seconds,
+        requests,
+        idle=0,
+        prefer_warm=False,
+        ready_at=None,
+        l4_only=False,
+        *,
+        include_blocked=False,
     ):
         with self.runs.store.connection() as db:
             db.execute("BEGIN")
@@ -357,8 +390,17 @@ class SavedServing:
                     raise Conflict("The saved model is unavailable")
                 if warm := self._warm_offer(info, identifier, ready_at, l4_only):
                     return warm
-            quote = self._review(db, identifier, seconds, requests, idle, ready_at, l4_only)[2]
-            if prefer_warm:
+            quote = self._review(
+                db,
+                identifier,
+                seconds,
+                requests,
+                idle,
+                ready_at,
+                l4_only,
+                include_blocked=include_blocked,
+            )[2]
+            if prefer_warm and "launch_blocked" not in quote:
                 return {
                     "action": "start",
                     "max_output_tokens": parent["request"]["evaluation"]["max_tokens"],

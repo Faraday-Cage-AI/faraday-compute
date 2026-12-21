@@ -1,4 +1,4 @@
-"""Read-only alternatives to a training plan, with unchanged compute and evaluation."""
+"""Read-only request limits for training and serving, with unchanged compute."""
 
 from decimal import Decimal
 
@@ -9,6 +9,16 @@ def request_fit(workflow, blocks, *, host_cap=None):
     limits = workflow["limits_usd"]
     requests = Decimal(limits["requests"])
     total = Decimal(limits["combined"])
+    return _fit(count, requests, total, blocks, host_cap)
+
+
+def serving_fit(count, inference, compute, blocks, *, host_cap=None):
+    """A serving lease must leave room for at least one inference request."""
+    fit = _fit(count, inference, compute + inference, blocks, host_cap)
+    return fit if fit and fit["serving_requests"] > 0 else None
+
+
+def _fit(count, requests, total, blocks, host_cap):
     if not count or requests <= 0 or requests > total:
         return None
     # Each request reserves a whole number of microdollars. Never approximate

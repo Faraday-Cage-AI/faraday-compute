@@ -5,9 +5,19 @@ import {
 } from "#lib/forms/index.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
 import type { FormRequest } from "#lib/state/types.ts";
-import { managedMoney, sessionDuration, submitManagedRun } from "./managed.ts";
+import {
+    managedMoney,
+    managedMicros,
+    sessionDuration,
+    submitManagedRun,
+} from "./managed.ts";
+import { get, writable } from "svelte/store";
+import { componentSection } from "#lib/forms/component-section.ts";
+import { studioContext } from "#lib/state/context.ts";
+import { checkedFit, type RequestFit } from "./request-fit.ts";
 import { openManagedRun } from "./open.ts";
 import type {
+    CapacityBlock,
     ManagedRun,
     ManagedServeQuote,
     ManagedServeOffer,
@@ -69,7 +79,9 @@ export function servingQuoteCost(
 const hardStopOnly = (seconds: unknown) =>
     typeof seconds === "number" && seconds >= 1 && seconds <= 10;
 
-const limits = (values: Record<string, unknown>) =>
+const limits = (
+    values: Record<string, unknown> | ManagedServeQuote | BlockedSession,
+) =>
     JSON.stringify([
         values.serving_seconds,
         values.serving_requests,
@@ -84,18 +96,32 @@ const validLimit = (value: unknown, max: number) =>
     value >= 1 &&
     value <= max;
 
+export type BlockedSession = Omit<
+    ManagedServeQuote,
+    "action" | "quote_sha256"
+> & {
+    action: "blocked";
+    reserved: false;
+    artifact_sha256: string;
+    launch_blocked: CapacityBlock;
+    launch_blockers: CapacityBlock[];
+    inference_hold_usd: string;
+    total_hold_usd: string;
+    request_fit?: RequestFit;
+};
+
 function verifiedQuote(
-    quote: ManagedServeOffer | null,
+    quote: ManagedServeOffer | BlockedSession | null,
     parent: string,
     seconds: number,
     requests: number,
     idle: number,
     readyAt: number,
     l4: boolean,
-): quote is ManagedServeQuote {
+): quote is ManagedServeQuote | BlockedSession {
     return Boolean(
         quote &&
-        quote.action === "start" &&
+        (quote.action === "start" || quote.action === "blocked") &&
         quote.run_id === parent &&
         (quote.idle_seconds ?? 0) === idle &&
         (quote.l4_only ?? false) === l4 &&
@@ -106,7 +132,14 @@ function verifiedQuote(
                 readyAt > Date.now() / 1000)) &&
         quote.serving_seconds === seconds &&
         quote.serving_requests === requests &&
-        /^[a-f0-9]{64}$/.test(quote.quote_sha256) &&
+        (quote.action === "start"
+            ? !("launch_blocked" in quote || "launch_blockers" in quote) &&
+              /^[a-f0-9]{64}$/.test(quote.quote_sha256)
+            : quote.reserved === false &&
+              !("quote_sha256" in quote) &&
+              !!quote.launch_blockers?.length &&
+              quote.launch_blocked?.reason ===
+                  quote.launch_blockers[0].reason) &&
         Number.isFinite(Number(quote.max_serving_usd)) &&
         Number(quote.max_serving_usd) > 0 &&
         Number.isFinite(Number(quote.inference_reserve_per_request_usd)) &&
@@ -153,7 +186,9 @@ export function openSavedServing(
     const ceiling = studio.managed.catalog?.idle_limit_seconds ?? 300;
     const idle = Math.min(defaults?.idle_seconds ?? 120, ceiling);
     const id = crypto.randomUUID();
+    const blocked = writable<BlockedSession | null>(null);
     let quote: ManagedServeOffer | null = null;
+    let artifact = match?.artifact_sha256;
     let revision = 0;
     let timer: unknown;
 
@@ -236,6 +271,7 @@ export function openSavedServing(
         timers.clearTimeout(timer);
         const ticket = ++revision;
         quote = null;
+        blocked.set(null);
         values[existingSession] = false;
         values[quotedLimits] = "";
         values[factsText] = "";
@@ -276,11 +312,13 @@ export function openSavedServing(
         const update = async () => {
             if (!current() || ticket !== revision) return;
             try {
-                const reply = await studio.api<ManagedServeOffer | null>(
-                    `${path}?serving_seconds=${seconds}&serving_requests=${requests}&idle_seconds=${idle}&prefer_warm=true${readyAt ? `&ready_at=${readyAt}` : ""}${l4 ? "&l4_only=true" : ""}`,
+                const reply = await studio.api<
+                    ManagedServeOffer | BlockedSession | null
+                >(
+                    `${path}?serving_seconds=${seconds}&serving_requests=${requests}&idle_seconds=${idle}&prefer_warm=true&include_blocked=true${readyAt ? `&ready_at=${readyAt}` : ""}${l4 ? "&l4_only=true" : ""}`,
                 );
                 if (!current() || ticket !== revision) return;
-                if (match && reply?.artifact_sha256 !== match.artifact_sha256) {
+                if (artifact && reply?.artifact_sha256 !== artifact) {
                     values[costText] =
                         "Saved weights changed. Review the model again.";
                     return;
@@ -319,6 +357,42 @@ export function openSavedServing(
                     throw new Error(
                         "Unable to verify this estimate. Reopen the model.",
                     );
+                if (reply.action === "blocked") {
+                    if (!/^[a-f0-9]{64}$/.test(reply.artifact_sha256))
+                        throw new Error(
+                            "Reopen the saved model to check its weights.",
+                        );
+                    const inference = managedMicros(reply.inference_hold_usd);
+                    if (
+                        inference !==
+                            managedMicros(
+                                reply.inference_reserve_per_request_usd,
+                            ) *
+                                BigInt(reply.serving_requests) ||
+                        managedMicros(reply.total_hold_usd) !==
+                            inference + managedMicros(reply.max_serving_usd)
+                    )
+                        throw new Error(
+                            "Unable to verify the serving budget. Check again.",
+                        );
+                    const fit = checkedFit(
+                        reply.request_fit,
+                        {
+                            serving_requests: reply.serving_requests,
+                            limits_usd: {
+                                requests: reply.inference_hold_usd,
+                                combined: reply.total_hold_usd,
+                            },
+                        },
+                        requests,
+                        reply.launch_blockers,
+                        false,
+                    );
+                    artifact = reply.artifact_sha256;
+                    values[costText] = "";
+                    blocked.set({ ...reply, request_fit: fit });
+                    return;
+                }
                 values[factsText] = servingQuoteFacts(reply);
                 values[costText] = servingQuoteCost(
                     reply,
@@ -343,12 +417,35 @@ export function openSavedServing(
             "Reuse one GPU across batches. It stops at the first limit.",
         fields,
         state: form,
+        after: componentSection(() => import("./serving-budget.svelte"), {
+            context: studioContext(studio),
+            props: () => ({
+                blocked,
+                recheck(review: BlockedSession, reduce: boolean) {
+                    if (
+                        !current() ||
+                        get(blocked) !== review ||
+                        limits(values) !== limits(review)
+                    )
+                        return;
+                    if (reduce) {
+                        if (!review.request_fit) return;
+                        values.serving_requests =
+                            review.request_fit.serving_requests;
+                    }
+                    void refresh(false);
+                },
+            }),
+        }),
         update: (live: FormValues) => ({
             [factsText]: {
                 label: String(live[factsText] ?? ""),
                 hidden: !live[factsText],
             },
-            [costText]: { label: String(live[costText] ?? "") },
+            [costText]: {
+                label: String(live[costText] ?? ""),
+                hidden: !live[costText],
+            },
             ready_at: { hidden: !!live[existingSession] },
             l4_only: { hidden: !!live[existingSession] },
             serving_seconds: { hidden: !!live[existingSession] },

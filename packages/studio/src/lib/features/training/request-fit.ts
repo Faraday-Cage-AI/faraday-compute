@@ -10,7 +10,15 @@ export interface RequestFit {
 /** A suggestion can only reduce the request line of this exact preview. */
 export function checkedFit(
     fit: RequestFit | undefined,
-    plan: ManagedWorkflow | undefined,
+    plan:
+        | {
+              serving_requests: number;
+              limits_usd: Pick<
+                  ManagedWorkflow["limits_usd"],
+                  "requests" | "combined"
+              >;
+          }
+        | undefined,
     count: unknown,
     checks: CapacityBlock[] | undefined,
     saveAfterEvaluation: boolean,
