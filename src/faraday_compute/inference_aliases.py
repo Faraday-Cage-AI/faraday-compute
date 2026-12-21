@@ -179,6 +179,8 @@ class InferenceAliases:
                 "reason": request.reason,
                 "restored_revision": None,
             }
+            if "rollout" in current and not isinstance(request, AliasState):
+                raise Conflict("Finish or roll back this rollout before switching targets")
             if isinstance(request, AliasPromote):
                 record.update(
                     endpoint=request.endpoint,
@@ -194,6 +196,8 @@ class InferenceAliases:
                     ).fetchone(),
                     name,
                 )
+                if "rollout" in old:
+                    raise Conflict("Choose a stable revision outside a staged rollout")
                 if old["revision"] >= current["revision"]:
                     raise Conflict("Choose an earlier revision to restore")
                 record.update(
@@ -223,6 +227,13 @@ class InferenceAliases:
             blocker = None if record["enabled"] else "This model name is paused"
         except (Conflict, InferenceError, KeyError, OSError, ValueError):
             target, blocker = None, "Target unavailable; check its current access, lease and budget"
+        if (stage := record.get("rollout")) and 0 < stage["percent"] < 100:
+            try:
+                self._target(
+                    db, {**stage["candidate"], "project": record["project"]}, require_available=True
+                )
+            except (Conflict, InferenceError, KeyError, OSError, ValueError):
+                blocker = "Canary unavailable. Check its access, lease and budget or roll back."
         return {**record, "target": target, "blocker": blocker}
 
     def get(self, name):

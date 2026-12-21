@@ -1,0 +1,103 @@
+"""Release health is derived from admitted requests, never client-supplied counts."""
+
+import json
+from uuid import UUID
+
+from pydantic import Field
+
+from .learning_models import Contract, Digest
+from .store import Conflict, now
+
+
+class Grade(Contract):
+    expected_digest: Digest
+    request_id: UUID
+    passed: bool = Field(strict=True)
+
+
+def report(db, rollout):
+    # No prompts or outputs are retained. Incomplete reservations and missing
+    # timings block promotion. Count failures even when no reply was returned.
+    lane = "shadow" if rollout["percent"] == 0 else "candidate"
+    policy = rollout["policy"]
+    rows = db.execute(
+        """
+        WITH requests AS (
+            SELECT o.lane, r.status,
+                 row_number() OVER(PARTITION BY o.lane,r.status ORDER BY o.rowid) AS rank,
+                 (r.body::jsonb->>'elapsed_ms')::float8 AS elapsed,
+                 (o.verdict::jsonb->>'passed')::boolean AS passed
+            FROM rollout_observations o JOIN inference_requests r ON r.id=o.request_id
+            WHERE o.stage_id=?
+        )
+        SELECT lane, count(*) AS total,
+            count(*) FILTER (WHERE status='pending') AS pending,
+            count(*) FILTER (WHERE status NOT IN ('completed','pending')) AS failures,
+            count(*) FILTER (WHERE status='completed' AND passed IS NOT NULL) AS reviewed,
+            count(*) FILTER (WHERE status='completed' AND passed) AS correct,
+            count(*) FILTER (WHERE status='completed' AND rank<=? AND passed IS NULL)
+                AS missing_reviews,
+            count(elapsed) AS timed,
+            percentile_disc(0.95) WITHIN GROUP (ORDER BY elapsed) AS p95_ms
+        FROM requests GROUP BY lane
+        """,
+        (rollout["stage_id"], policy["min_samples"]),
+    ).fetchall()
+    metrics = {r["lane"]: dict(r) for r in rows}
+    sample = metrics.get(lane, {})
+    total = sample.get("total", 0)
+    reviewed = sample.get("reviewed", 0)
+    reasons = []
+    if total < policy["min_samples"]:
+        reasons.append("More candidate requests needed")
+    if sample.get("pending"):
+        reasons.append("Wait for pending requests")
+    if reviewed < policy["min_samples"] or sample.get("missing_reviews"):
+        reasons.append("More reviewed outcomes needed")
+    if reviewed and sample["correct"] / reviewed < policy["min_score"]:
+        reasons.append("Reviewed quality is below the minimum")
+    if total and sample["failures"] / total > policy["max_error_rate"]:
+        reasons.append("Error rate exceeds the limit")
+    if total and (
+        sample["timed"] != total
+        or sample["p95_ms"] is None
+        or sample["p95_ms"] > policy["max_p95_ms"]
+    ):
+        reasons.append("Latency exceeds the limit or timing is incomplete")
+    pending = (
+        [
+            dict(r)
+            for r in db.execute(
+                "SELECT o.request_id, r.body::jsonb->>'finished_at' AS finished_at "
+                "FROM rollout_observations o JOIN inference_requests r ON r.id=o.request_id "
+                "WHERE o.stage_id=? AND o.lane='candidate' AND r.status='completed' "
+                "AND o.verdict IS NULL ORDER BY o.rowid LIMIT 20",
+                (rollout["stage_id"],),
+            )
+        ]
+        if lane == "candidate"
+        else []
+    )
+    return dict(metrics=metrics, blockers=reasons, needs_review=pending)
+
+
+def record_grade(db, stage_id, identifier, lane, passed, actor):
+    row = db.execute(
+        "SELECT o.verdict,r.status FROM rollout_observations o "
+        "JOIN inference_requests r ON o.request_id=r.id "
+        "WHERE o.request_id=? AND o.stage_id=? AND o.lane=?",
+        (identifier, stage_id, lane),
+    ).fetchone()
+    if not row or row["status"] != "completed":
+        raise Conflict("Choose a completed candidate request from this stage")
+    if row["verdict"] is not None:
+        existing = json.loads(row["verdict"])
+        if existing["passed"] != passed or existing["actor"] != actor:
+            raise Conflict("This request has already been reviewed")
+        return existing
+    result = dict(request_id=identifier, passed=passed, actor=actor, at=now())
+    db.execute(
+        "UPDATE rollout_observations SET verdict=? WHERE request_id=?",
+        (json.dumps(result), identifier),
+    )
+    return result

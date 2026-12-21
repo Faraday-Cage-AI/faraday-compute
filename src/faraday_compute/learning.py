@@ -10,6 +10,7 @@ from . import portable_runtime
 from .config import Settings
 from .learning_models import Activation, CapabilitySpec, Correction, Deactivation, Review
 from .portable_runtime import content_digest, matching_lessons, verify_bundle
+from .release_gates import require_customer_evidence
 from .store import Conflict, Store, now
 
 
@@ -233,9 +234,8 @@ class LearningService:
             or report["capability_digest"] != approval.digest
         ):
             raise Conflict("Evaluation evidence belongs to another capability")
-        if not report["gate_passed"]:
-            raise Conflict("Comparison did not pass its quality and regression gates")
-        if report["transport"] != "http" or report["evidence_kind"] != "customer":
+        require_customer_evidence(report.get("evidence_kind"), report["gate_passed"])
+        if report["transport"] != "http":
             raise Conflict("Activation requires HTTP evaluation on a customer-labeled suite")
         name = capability["content"]["name"]
         with self.store.connection() as db:

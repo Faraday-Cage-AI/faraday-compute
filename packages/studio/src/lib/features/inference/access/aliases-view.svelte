@@ -107,6 +107,11 @@
                             </strong>
                             <p class="text-xs text-muted-foreground">
                                 {modelLabel(item.endpoint)} · Version {item.revision}
+                                {#if item.rollout}
+                                    · {item.rollout.percent
+                                        ? item.rollout.percent +
+                                          "% to candidate"
+                                        : "Shadow"}{/if}
                             </p>
                             <StatusBadge
                                 status={aliasStatus(item)}

@@ -25,6 +25,7 @@ from .managed_orders import ShipmentReview, order_review_error, withhold_order
 from .portability import CompletionSettings, HTTPCompleter
 from .portable_runtime import content_digest
 from .provider_config import personal_destination
+from .release_routing import observation, select_endpoint
 from .store import Conflict, now
 from .workspace_budget import BudgetExceeded, require_funds
 
@@ -222,6 +223,11 @@ class InferenceService:
                 "SELECT * FROM inference_endpoints WHERE name=?", (endpoint.name,)
             ).fetchone()
             profile = self._describe(db, row)
+            observed = (
+                observation(alias, ids[0], endpoint, profile, shadow=alias.get("_shadow", False))
+                if alias and alias.get("rollout")
+                else {}
+            )
             managed = db.execute(
                 "SELECT run_id FROM managed_endpoints WHERE endpoint=?", (endpoint.name,)
             ).fetchone()
@@ -300,12 +306,18 @@ class InferenceService:
             if alias:
                 body["alias_revision"] = alias["revision"]
                 body["alias_digest"] = alias["digest"]
+                body.update(observed)
             if application:
                 body["application_credential_id"] = application
             db.executemany(
                 "INSERT INTO inference_requests VALUES (?, ?, 'pending', ?)",
                 [(rid, endpoint.name, json.dumps({**body, "id": rid})) for rid in ids],
             )
+            if body.get("rollout_stage"):
+                db.execute(
+                    "INSERT INTO rollout_observations(request_id,stage_id,lane) VALUES(?,?,?)",
+                    (ids[0], body["rollout_stage"], body["rollout_lane"]),
+                )
             # Verification and accounting can outlast a caller's deadline.
             if admission_check:
                 admission_check()
@@ -329,7 +341,7 @@ class InferenceService:
             )
             self.budgets.estimate(db, request_id, estimated_cost)
 
-    def route_request(self, request, expected_alias_digest=None):
+    def route_request(self, request, expected_alias_digest=None, request_id=None, *, shadow=False):
         alias = self.aliases.resolve(request.model)
         if expected_alias_digest is not None and (
             not alias or alias["digest"] != expected_alias_digest
@@ -341,9 +353,10 @@ class InferenceService:
             )
             error.before_reservation = True
             raise error
-        return (
-            request.model_copy(update={"model": alias["endpoint"]}) if alias else request
-        ), alias
+        target = select_endpoint(alias, request_id, shadow=shadow)
+        if shadow:
+            alias = {**alias, "_shadow": True}
+        return (request.model_copy(update={"model": target}) if alias else request), alias
 
     def preview(self, request: ChatRequest, *, usage=True) -> dict:
         request, alias = self.route_request(request)
@@ -409,11 +422,14 @@ class InferenceService:
         expected_alias_digest=None,
         admission_check=None,
         provider_key=None,
+        shadow=False,
     ) -> dict:
         if request.stream:
             raise InferenceError(422, "Use the streaming response path for this request")
         request_id = str(uuid.UUID(request_id)) if request_id else str(uuid.uuid4())
-        request, alias = self.route_request(request, expected_alias_digest)
+        request, alias = self.route_request(
+            request, expected_alias_digest, request_id, shadow=shadow
+        )
         if provider_key and alias:
             raise InferenceError(422, "Choose the direct provider endpoint to use your own key")
         if application:
