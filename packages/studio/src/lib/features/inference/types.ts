@@ -154,6 +154,7 @@ export interface InferenceAlias {
     budget_digest?: string;
     blocker?: string | null;
     target?: InferenceEndpoint | null;
+    rollout?: import("./access/releases.ts").Stage;
     at?: string;
     actor?: string;
     reason?: string;

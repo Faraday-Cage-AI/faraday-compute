@@ -89,7 +89,11 @@
                         </p>
                         <p>{item.reason}</p>
                     </div>
-                    {#if item.revision < latest.revision}
+                    {#if item.revision < latest.revision && (latest.rollout || item.rollout)}
+                        <span class="text-xs text-muted-foreground">
+                            Staged release
+                        </span>
+                    {:else if item.revision < latest.revision}
                         <ActionButton
                             variant="outline"
                             size="sm"

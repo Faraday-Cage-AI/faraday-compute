@@ -147,7 +147,7 @@ class InferenceQueue:
         owner = options["application"] or principal.get("email") or "operator"
         identifier = identifier or str(uuid4())
         target, alias = await run_in_threadpool(
-            service.route_request, body, options["expected_alias_digest"]
+            service.route_request, body, options["expected_alias_digest"], identifier
         )
         if alias:
             options["expected_alias_digest"] = alias["digest"]

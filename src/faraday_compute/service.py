@@ -6,6 +6,7 @@ from .compute_policy import require_local_compute
 from .config import Settings
 from .kubernetes import Kubernetes
 from .models import EvaluationSpec, ModelSpec, Spec, TrainingSpec
+from .release_gates import comparison_gate
 from .render import namespace_for, render
 from .source_eligibility import SourceEligibility
 from .store import Conflict, Store, now
@@ -164,13 +165,7 @@ class Service:
         ):
             raise Conflict("Evaluation does not target this model candidate")
         report = self.results(evaluation_id)
-        reasons = [] if report["gate_passed"] else ["Evaluation threshold or error gate failed"]
-        if baseline_id:
-            baseline = self.results(baseline_id)
-            if any(report[k] != baseline[k] for k in ("dataset_sha256", "metric", "total")):
-                raise Conflict("Baseline must use the same dataset, metric, and case count")
-            if report["score"] < baseline["score"]:
-                reasons.append("Candidate score regressed against baseline")
+        reasons = comparison_gate(report, self.results(baseline_id) if baseline_id else None)
         if self.observe(model_id)["phase"] != "ready":
             reasons.append("Model candidate is not currently ready")
         return {

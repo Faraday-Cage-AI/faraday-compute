@@ -136,3 +136,81 @@ digests from the endpoint record. The OpenAPI schema describes the exact contrac
 This is an inference routing control. Production GPU training, worker lifetime,
 machine network access and measured cost/latency still require their own
 qualification with approved data, destinations and spend limits.
+
+## Release a managed model in stages
+
+In the home workspace open **Inference → Manage → Model names**, open the
+existing name and choose **Review candidates**. Keep both managed SageMaker
+models running. Allow applications to use both endpoints before moving traffic.
+A request that lands outside its application's grant fails. This feature never
+expands access, starts a worker or extends its lease.
+
+1. Select a candidate and set the minimum number of reviews, minimum fraction
+   correct, maximum error rate and maximum p95 response time for each stage.
+   Give a reason and review the exact evidence. Approve **Start shadow**.
+2. Submit approved examples one at a time with an expected answer. Only the
+   prompt goes to the candidate. Each check uses a normal request hold.
+   Studio compares trimmed answers for exact equality. It never sends the
+   candidate reply to the customer or runs tools. Ordinary traffic stays on
+   the original model. There is no automatic copying of private prompts.
+3. Refresh and review **10%**, **50%** and **100%** separately. Match each
+   candidate request ID with its response in your application, then confirm
+   the verdict. The earliest completed requests up to your minimum all need
+   review. Additional verdicts also count. A confirmed verdict is final.
+4. After the 100% stage passes, review and approve **Finish** to close the
+   rollout. During any stage, **Review rollback** can restore the original
+   endpoint, context limits, data policy and budget binding. A paused name
+   stays paused. If the original model is no longer healthy, pause the name
+   instead. Keep both leases and request allowances available through finish.
+
+Both endpoints must be managed, text-only models in the same project with
+matching approved customer data, policy, request limits and per-request holds.
+They must have passing managed evaluation receipts on the same held-out split,
+metric and case count. The candidate must meet the quality floor and equal or
+beat the baseline. Synthetic evidence, shared checkpoints, tracing and tool
+calling are excluded. Each approval checks the data files and verifies the
+expected isolated deployment with SageMaker before committing a route. This
+changes Faraday's routing for the name. Direct endpoint calls are unaffected.
+
+The split is a percentage of request IDs. The same UUID stays in its lane
+across queue retries within a stage. Small samples can differ from the target
+percentage. Pending requests or missing timings block advancement. Errors and
+p95 cover all admitted candidate requests in the current stage. Time is measured
+from model dispatch through reply or failure. Queue time and rejected admissions
+are excluded. A failure blocks advancement according to your criteria. Rollback
+is an explicit operator action. It never cancels in-flight calls or refunds holds.
+
+### Release API
+
+Use the operator API or a signed-in workspace admin or operator. Append the
+following paths to `/v1/inference/aliases/NAME/rollout`.
+
+| Method and suffix | Use |
+| --- | --- |
+| `GET` | Read the current digest, observed route, stage measurements and last ten attempts |
+| `POST /preview` | Review the proposed route and obtain its approval digest |
+| `POST /apply` | Submit that same body with the returned `approval_sha256` after review |
+| `POST /shadow` | Send one approved prompt with a fresh UUID `id`, `expected_digest`, `prompt`, `expected` and `max_tokens` |
+| `POST /reviews` | Grade a completed candidate request with `request_id`, `expected_digest` and boolean `passed` |
+
+Example preview body with placeholders for the current digest and candidate
+endpoint. Scores and error rates are fractions in the API.
+
+```json
+{
+  "id": "812fbce9-7cb7-44ce-b5bc-85c204f782c7",
+  "action": "shadow",
+  "expected_digest": "<current digest>",
+  "reason": "Verify reviewed order handling",
+  "endpoint": "<managed endpoint name>",
+  "policy": {"min_samples": 10, "min_score": 0.95, "max_error_rate": 0.01, "max_p95_ms": 3000}
+}
+```
+
+For each subsequent preview submit a new UUID, current digest, reason and
+`action` of `advance` or `rollback`. Omit endpoint and policy. Advancing at 100%
+finishes the rollout. After a lost reply, read the observed route and attempts
+before acting. Only `applied` confirms a committed version. An identical apply
+retry returns the stored result or resumes interrupted verification. Changing
+the approval requires a new review. A shadow check is a paid inference request.
+Check its ID before submitting another one.

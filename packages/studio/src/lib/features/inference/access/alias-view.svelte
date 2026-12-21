@@ -30,6 +30,7 @@
         useInferenceAlias,
     } from "./aliases.ts";
     import Disclosure from "./disclosure.svelte";
+    import ReleasePanel from "./release-panel.svelte";
     import TargetSummary from "./target-summary.svelte";
 
     let { detail }: DetailViewProps = $props();
@@ -118,7 +119,17 @@
         </div>
         <p class="text-sm break-all">
             <code>{alias.name}</code> →
-            <strong>{modelLabel(alias.endpoint)}</strong>
+            {#if alias.rollout && alias.rollout.percent > 0 && alias.rollout.percent < 100}
+                <strong>
+                    {100 - alias.rollout.percent}% {modelLabel(
+                        alias.rollout.baseline.endpoint,
+                    )} · {alias.rollout.percent}% {modelLabel(
+                        alias.rollout.candidate.endpoint,
+                    )}
+                </strong>
+            {:else}
+                <strong>{modelLabel(alias.endpoint)}</strong>
+            {/if}
         </p>
         {#if alias.blocker}
             <Alert.Root variant="destructive">
@@ -135,7 +146,7 @@
             </ActionButton>
             <ActionButton
                 variant="outline"
-                disabled={saving}
+                disabled={saving || Boolean(alias.rollout)}
                 action={() => editInferenceAlias(studio, alias)}
             >
                 Switch target
@@ -159,6 +170,9 @@
             Applications still need access to the target. Switching does not
             reset budgets or change requests already in flight.
         </p>
+        {#if studio.workspaceId === "home" && studio.workspace?.workspace_role !== "viewer" && (alias.rollout || (alias.endpoint.startsWith("managed-") && target?.config.aws?.service === "sagemaker"))}
+            <ReleasePanel {alias} {current} refreshAlias={load} />
+        {/if}
         <div class="flex flex-col gap-1">
             {#if target}
                 <Disclosure title="Target, budget & data permission">

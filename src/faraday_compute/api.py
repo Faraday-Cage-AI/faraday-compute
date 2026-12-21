@@ -54,6 +54,7 @@ from .open_models import search as search_open_models
 from .provider_config import provider_catalog
 from .providers import ProviderComparison
 from .reviewed_uploads import ReviewedUpload
+from .rollout_api import release_router
 from .service import Service
 from .source_api import EvalSuiteUpload, UploadSource, data_router
 from .store import Conflict
@@ -234,6 +235,7 @@ def create_app(
     if home:
         directory.checkpoint_shares = CheckpointShares(managed)
         api.include_router(workspace_router(directory))
+        api.include_router(release_router(managed))
         api.include_router(study_router(settings.tenant))
         api.mount("/w", children)
 
