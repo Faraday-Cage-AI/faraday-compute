@@ -66,7 +66,26 @@ def report(db, rollout):
     for row in metrics.values():
         if row["service_timed"] != row["total"]:
             row["service_p50_ms"] = row["service_p95_ms"] = None
-    sample = metrics.get(lane, {})
+    reasons = blockers(policy, metrics.get(lane, {}))
+    pending = (
+        [
+            dict(r)
+            for r in db.execute(
+                "SELECT o.request_id, r.body::jsonb->>'finished_at' AS finished_at "
+                "FROM rollout_observations o JOIN inference_requests r ON r.id=o.request_id "
+                "WHERE o.stage_id=? AND o.lane='candidate' AND r.status='completed' "
+                "AND o.verdict IS NULL ORDER BY o.rowid LIMIT 20",
+                (rollout["stage_id"],),
+            )
+        ]
+        if lane == "candidate"
+        else []
+    )
+    return dict(metrics=metrics, blockers=reasons, needs_review=pending)
+
+
+def blockers(policy, sample):
+    """Use the same promotion criteria for admission and read-only status checks."""
     total = sample.get("total", 0)
     reviewed = sample.get("reviewed", 0)
     reasons = []
@@ -92,21 +111,7 @@ def report(db, rollout):
             reasons.append("Server timing including queue time is incomplete")
         elif sample["service_p95_ms"] > limit:
             reasons.append("Server p95 including queue time exceeds the limit")
-    pending = (
-        [
-            dict(r)
-            for r in db.execute(
-                "SELECT o.request_id, r.body::jsonb->>'finished_at' AS finished_at "
-                "FROM rollout_observations o JOIN inference_requests r ON r.id=o.request_id "
-                "WHERE o.stage_id=? AND o.lane='candidate' AND r.status='completed' "
-                "AND o.verdict IS NULL ORDER BY o.rowid LIMIT 20",
-                (rollout["stage_id"],),
-            )
-        ]
-        if lane == "candidate"
-        else []
-    )
-    return dict(metrics=metrics, blockers=reasons, needs_review=pending)
+    return reasons
 
 
 def record_grade(db, stage_id, identifier, lane, passed, actor):

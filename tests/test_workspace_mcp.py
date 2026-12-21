@@ -59,9 +59,11 @@ def managed_operator_settings(settings, aws_managed, tmp_path, monkeypatch):
 
 
 @contextmanager
-def operator(settings):
-    app = create_app(settings)
-    server = uvicorn.Server(uvicorn.Config(app, log_level="error", ws="none"))
+def operator(settings, *, active_app=None):
+    # An existing TestClient already owns its comparison worker and lifecycle.
+    app = create_app(settings) if active_app is None else active_app
+    lifecycle = "auto" if active_app is None else "off"
+    server = uvicorn.Server(uvicorn.Config(app, log_level="error", ws="none", lifespan=lifecycle))
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         origin = "http://127.0.0.1:" + str(sock.getsockname()[1])

@@ -1349,6 +1349,15 @@ Omit `additional_candidates` to keep the original two-model response.
   and route checks. For other endpoints, `configuration_only` means the operator
   checked credentials, limits and budget locally. Confirm connectivity with one
   approved request before relying on the endpoint.
+- In Home, call `monitor_release` with `{}` to list model names and revisions.
+  Pass the returned `next_cursor` as `after` for another page. Use
+  `{"name":"orders","expected_revision":3}` to inspect the observed route,
+  candidate share, reviewed results, failures and latency for that revision.
+  Omit `expected_revision` to read the current revision after a change.
+  `enabled: false` means routing is paused. A clear list of measurement
+  blockers does not authorize a traffic change or verify endpoint readiness.
+  The tool makes no model requests and returns no prompts, outputs or review
+  identities. See [release metrics](model-names.md#monitor-a-release-through-mcp).
 - `monitor_inference` reads one registered endpoint's last 1–256 admissions
   and flags missed latency targets, failures, truncations and corrections.
   Try `{"model":"orders-v1","limit":100,"target_ms":500}` on the chosen compute
