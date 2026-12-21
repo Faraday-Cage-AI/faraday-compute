@@ -213,6 +213,20 @@ class WorkspaceDirectory:
         if not db.execute("SELECT 1 FROM workspaces WHERE id=?", (space,)).fetchone():
             raise KeyError(space)
 
+    def require_active_admin(self, db, space, email, member):
+        """Recheck the same company membership inside a workspace write transaction."""
+        row = db.execute(
+            "SELECT role,configured FROM control.workspace_members WHERE realm=? AND space=? "
+            "AND id=? AND email=? AND status='active' FOR SHARE",
+            (self.realm, space, member, email),
+        ).fetchone()
+        if (
+            not row
+            or (row["role"] != "admin" and not self._protected(space, email))
+            or (row["configured"] and email not in self.configured)
+        ):
+            deny()
+
     def _protected(self, space, email):
         return space == HOME and self.configured and email == self.configured[0]
 

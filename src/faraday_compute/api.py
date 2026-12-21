@@ -297,8 +297,24 @@ def create_app(
     def change_monthly_budget(request: Request, body: workspace_budget.Change):
         if not budget_admin(request):
             raise HTTPException(403, "Ask a workspace admin to change the monthly budget.")
-        actor = request.state.principal["email"] or "operator-token"
-        summary = workspace_budget.save(inference.store, body, actor, managed=managed)
+        principal = request.state.principal
+
+        def authorize(db):
+            if principal["method"] != "operator_token":
+                directory.require_active_admin(
+                    db,
+                    HOME if home else settings.tenant,
+                    principal["email"],
+                    getattr(request.state, "workspace_member_id", None),
+                )
+
+        summary = workspace_budget.save(
+            inference.store,
+            body,
+            principal["email"] or "operator-token",
+            managed=managed,
+            authorize=authorize,
+        )
         if settings.archive_usd_per_gib_month:
             summary["suggested_archive_usd_per_gib_month"] = settings.archive_usd_per_gib_month
         return summary

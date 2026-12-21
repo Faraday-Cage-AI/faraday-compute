@@ -21,7 +21,7 @@ from ..learning_models import Contract, Digest
 from ..source_data import encode, sha
 from ..trace_redaction import redact
 from ..workspaces import AccessChange, Invitation, NewWorkspace, Role
-from . import compute, server
+from . import budget_controls, compute, server
 from .company_oauth import StudioOAuth
 from .operator import Operator, Page, Problem, fields, money
 
@@ -81,6 +81,11 @@ class Preview(Contract):
     change: Annotated[Create | Invite | Accept | Update | Remove, Field(discriminator="action")]
 
 
+class BudgetPreview(Contract):
+    workspace_id: Space
+    change: budget_controls.Edit
+
+
 class Apply(Contract):
     workspace_id: Space
     preview_id: UUID
@@ -99,6 +104,22 @@ DIRECTORY_TOOLS = {
     "list_workspace_members": (
         Members,
         "List workspace members and pending invitations. Requires administrator access.",
+    ),
+    "preview_workspace_budget": (
+        BudgetPreview,
+        (
+            "Preview an admin budget change in USD without saving. Include limit_usd for the "
+            "first cap. Omitted settings and project caps stay unchanged. Remove a project limit "
+            "with remove_projects or turn off automatic reserves with disable_archive_reserve. "
+            "Use decimal strings. Review the current and proposed balances with the user."
+        ),
+    ),
+    "apply_workspace_budget": (
+        Apply,
+        (
+            "Save the exact monthly cap and limits approved by the user for this workspace. "
+            "Never retry. Check list_budgets after a lost reply. No charges or jobs."
+        ),
     ),
     "preview_workspace_change": (
         Preview,
@@ -161,8 +182,9 @@ class StudioScope:
     # Discovery must be the same before and after company sign-in.
     targets = ("default",)
 
-    def __init__(self, read_only, admin):
+    def __init__(self, read_only, admin, budgets):
         self.admin = admin and not read_only
+        self.budgets = budgets and not read_only
         self.read_only = read_only
         self.allowed = (server.READS if read_only else server.TOOLS).keys() - (
             server.LOCAL_TOOLS | {"preview_media"}
@@ -178,6 +200,7 @@ class Account(StudioScope):
         email=None,
         max_hold=None,
         admin=False,
+        budgets=False,
         read_only=True,
         transport=None,
         oauth=False,
@@ -195,11 +218,16 @@ class Account(StudioScope):
         )
         self.home = self._make("home")
         self.clients = {"home": self.home}
-        super().__init__(read_only, admin)
+        super().__init__(read_only, admin, budgets)
 
     async def close(self):
         for op in self.clients.values():
             await op.http.aclose()
+
+    def client(self, space):
+        if space.id not in self.clients:
+            self.clients[space.id] = self._make(space.id)
+        return self.clients[space.id]
 
     async def directory(self):
         try:
@@ -323,11 +351,19 @@ class Account(StudioScope):
                 name in DIRECTORY_TOOLS and redact(encoded.decode())[1]
             ):
                 raise Problem("Do not supply credentials to Studio tools.")
-            args = (
-                DIRECTORY_TOOLS[name][0].model_validate(arguments)
-                if name in DIRECTORY_TOOLS
-                else None
-            )
+            try:
+                args = (
+                    DIRECTORY_TOOLS[name][0].model_validate(arguments)
+                    if name in DIRECTORY_TOOLS
+                    else None
+                )
+            except ValueError:
+                if name != "preview_workspace_budget":
+                    raise
+                raise Problem(
+                    "Check the workspace ID, USD amounts as decimal strings, reset day (1–31) "
+                    "and project names. Specify each project once and choose one archive option."
+                ) from None
             directory = await self.directory()
             if name == "list_workspaces":
                 return self.result(
@@ -335,6 +371,7 @@ class Account(StudioScope):
                         **directory.model_dump(exclude={"email"}),
                         "identity": "company" if self.home.email else "installation",
                         "directory_changes_enabled": self.admin,
+                        "budget_changes_enabled": self.budgets,
                         "read_only": self.read_only,
                         "max_hold_usd": str(self.home.max_hold)
                         if self.home.max_hold is not None
@@ -346,15 +383,25 @@ class Account(StudioScope):
             space = next((w for w in directory.workspaces if w.id == workspace), None)
             if not space:
                 raise Problem("Choose an explicit workspace_id from list_workspaces.")
+            if name in {"preview_workspace_budget", "apply_workspace_budget"}:
+                if space.invitation or space.role != "admin":
+                    raise Problem("Workspace administrator access required.")
+                if name == "apply_workspace_budget" and not self.budgets:
+                    raise Problem("Budget changes are disabled on this connection.")
+                op = self.client(space)
+                await op.check_session()
+                if isinstance(args, BudgetPreview):
+                    return self.result(
+                        await budget_controls.preview(op, space, args.change, self.budgets)
+                    )
+                return self.result(await budget_controls.apply(op, space, args))
             if args is not None:
                 return await self.manage(space, directory, args)
             if space.invitation:
                 raise Problem("Accept the invitation before using this workspace.")
             if space.role == "viewer" and name in server.WRITES:
                 raise Problem("Viewer access cannot change this workspace.")
-            if space.id not in self.clients:
-                self.clients[space.id] = self._make(space.id)
-            op = self.clients[space.id]
+            op = self.client(space)
             if name == "list_compute_targets":
                 await op.check_session()
             answer = await server.call(op, name, inputs)
@@ -376,7 +423,14 @@ class Account(StudioScope):
                     for k, v in data["workflows"].items()
                     if allowed.intersection(v)
                 }
-                data["requires_approval"] = sorted(allowed.intersection(server.WRITES))
+                required = allowed.intersection(server.WRITES)
+                if space.role == "admin":
+                    actions = ["preview_workspace_budget"]
+                    if self.budgets:
+                        actions.append("apply_workspace_budget")
+                        required = required | {"apply_workspace_budget"}
+                    data["workflows"].setdefault("budgets", []).extend(actions)
+                data["requires_approval"] = sorted(required)
             elif name == "next_step":
                 data["calls"] = [
                     {
@@ -402,8 +456,10 @@ class Account(StudioScope):
 class CompanyConnection(StudioScope):
     """Read the host login on discovery of workspaces. Never replay an RPC."""
 
-    def __init__(self, origin, email, binary, *, max_hold, read_only, admin, oauth=None):
-        super().__init__(read_only, admin)
+    def __init__(
+        self, origin, email, binary, *, max_hold, read_only, admin, budgets=False, oauth=None
+    ):
+        super().__init__(read_only, admin, budgets)
         self.origin = origin
         self.email = email
         self.binary = binary
@@ -476,6 +532,7 @@ class CompanyConnection(StudioScope):
                         max_hold=self.max_hold,
                         read_only=self.read_only,
                         admin=self.admin,
+                        budgets=self.budgets,
                     )
             account = self.account
             self.active += 1
@@ -491,16 +548,20 @@ class CompanyConnection(StudioScope):
 def create_server(account):
     async def listing(ctx, params):
         tools = []
+        writes = {
+            "apply_workspace_change": account.admin,
+            "apply_workspace_budget": account.budgets,
+        }
         for name, (model, description) in DIRECTORY_TOOLS.items():
-            if name != "apply_workspace_change" or account.admin:
+            if writes.get(name, True):
                 tools.append(
                     types.Tool(
                         name=name,
                         description=description,
                         input_schema=model.model_json_schema(),
                         annotations=types.ToolAnnotations(
-                            read_only_hint=name != "apply_workspace_change",
-                            destructive_hint=name == "apply_workspace_change",
+                            read_only_hint=name not in writes,
+                            destructive_hint=name in writes,
                             open_world_hint=True,
                         ),
                     )
@@ -549,6 +610,7 @@ def configured():
     opts = dict(
         max_hold=os.getenv("FARADAY_MCP_MAX_HOLD_USD"),
         admin=os.getenv("FARADAY_MCP_ALLOW_ADMIN") == "1",
+        budgets=os.getenv("FARADAY_MCP_ALLOW_BUDGETS") == "1",
         read_only=os.getenv("FARADAY_MCP_READ_ONLY", "1") != "0",
     )
     if method == "operator":
