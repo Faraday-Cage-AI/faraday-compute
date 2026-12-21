@@ -195,3 +195,95 @@ def test_import_keeps_budget_email_enrollment_marks_and_handoffs(
     with Store(settings, schema=CONTROL).connection() as db:
         copied = db.execute("SELECT * FROM budget_emails ORDER BY member").fetchall()
     assert [tuple(r) for r in copied] == rows
+
+
+def test_check_and_import_keep_each_workspaces_compute_holds(
+    installation, database_url, monkeypatch
+):
+    from typer.testing import CliRunner
+
+    from faraday_compute.db_cli import db_app
+
+    files = [installation / "state.sqlite3", installation / "workspaces" / SPACE / "state.sqlite3"]
+    for index, file in enumerate(files, 1):
+        with closing(sqlite3.connect(file)) as db:
+            db.execute("DELETE FROM managed_compute_holds")
+            db.executemany(
+                "INSERT INTO managed_compute_holds VALUES (?,?,?,?,?,?)",
+                [
+                    ("private-id", "training", 900000, 100000 * index, None, 1),
+                    ("private-id", "serving", 900000, 0, 4500 * index, 2),
+                ],
+            )
+            db.commit()
+    with monkeypatch.context() as env:
+        env.delenv("FARADAY_DATABASE_URL", raising=False)
+        env.delenv("FARADAY_DATABASE_URL_FILE", raising=False)
+        result = CliRunner().invoke(db_app, ["check-sqlite", "--data-dir", str(installation)])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {
+        "state_files": 2,
+        "tables": sum(len(counts(f)) for f in files),
+        "open_compute_holds": 2,
+    }
+    import_sqlite(migrated(database_url), installation)
+    with psycopg.connect(database_url) as conn:
+        for index, schema in enumerate(("home", "ws_0123456789abcdef"), 1):
+            rows = conn.execute(
+                f"SELECT stage, held_micro, charge_micro FROM {schema}.managed_compute_holds "
+                "ORDER BY stage"
+            ).fetchall()
+            assert rows == [("serving", 0, 4500 * index), ("training", 100000 * index, None)]
+
+
+@pytest.mark.parametrize("kind", ["hard_link", "file_link", "directory_link", "unregistered"])
+def test_check_and_import_reject_ambiguous_workspace_state(installation, database_url, kind):
+    from faraday_compute.sqlite_sources import inspect_sqlite
+
+    home = installation / "state.sqlite3"
+    folder = installation / "workspaces" / SPACE
+    file = folder / "state.sqlite3"
+    if kind == "directory_link":
+        folder.rename(installation / "backup")
+        folder.symlink_to(installation / "backup", target_is_directory=True)
+    elif kind == "unregistered":
+        with closing(sqlite3.connect(home)) as db:
+            db.execute("DELETE FROM workspaces WHERE id=?", (SPACE,))
+            db.commit()
+    else:
+        file.unlink()
+        if kind == "file_link":
+            file.symlink_to(home)
+        else:
+            file.hardlink_to(home)
+    url = migrated(database_url)
+    for action in (lambda: inspect_sqlite(installation), lambda: import_sqlite(url, installation)):
+        with pytest.raises(ValueError, match="regular|same state|symbolic|missing"):
+            action()
+    with psycopg.connect(url) as conn:
+        assert conn.execute("SELECT count(*) FROM home.plans").fetchone()[0] == 0
+
+
+def test_commit_to_wal_during_copy_aborts_the_entire_import(
+    installation, database_url, monkeypatch
+):
+    from faraday_compute import db_import
+
+    home = installation / "state.sqlite3"
+    with closing(sqlite3.connect(home)) as writer:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        copy_table = db_import._copy_table
+
+        def concurrent_change(source, conn, schema, table):
+            count = copy_table(source, conn, schema, table)
+            if schema == "home" and table == "managed_compute_holds":
+                writer.execute("UPDATE managed_compute_holds SET held_micro=0")
+                writer.commit()
+            return count
+
+        monkeypatch.setattr(db_import, "_copy_table", concurrent_change)
+        with pytest.raises(ValueError, match="changed during"):
+            import_sqlite(migrated(database_url), installation)
+    with psycopg.connect(database_url) as conn:
+        assert conn.execute("SELECT count(*) FROM home.managed_compute_holds").fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM control.workspaces").fetchone()[0] == 0
