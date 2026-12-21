@@ -17,6 +17,14 @@ def stage_amounts(training, serving, *, rate, overhead, cleanup, serving_only=Fa
     return {k: v.quantize(Decimal("0.000001"), rounding=ROUND_CEILING) for k, v in amounts.items()}
 
 
+def minimum_text_compute(*, rate, overhead, cleanup):
+    """Lower bound for a new guided LoRA text run, including both cleanup windows."""
+    amounts = stage_amounts(
+        MIN_STAGE_SECONDS, MIN_STAGE_SECONDS, rate=rate, overhead=overhead, cleanup=cleanup
+    )
+    return sum(amounts.values())
+
+
 def stage_budget(plan, blocks, *, rate, overhead, cleanup, training, serving, host_cap=None):
     """Find a shorter equal deadline for both stages, with no post-evaluation requests.
 
@@ -56,7 +64,7 @@ def stage_budget(plan, blocks, *, rate, overhead, cleanup, training, serving, ho
         return None
 
     low = MIN_STAGE_SECONDS
-    minimum = cost(low, low)
+    minimum = minimum_text_compute(rate=rate, overhead=overhead, cleanup=cleanup)
     result = {
         "minimum_compute_usd": format(minimum, ".6f"),
         "minimum_shortfall_usd": format(max(minimum - ceiling, Decimal(0)), ".6f"),

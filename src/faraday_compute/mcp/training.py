@@ -12,7 +12,7 @@ from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..development_samples import Plan, schedule
 from ..evaluator import valid_failure_counts
 from ..learning_models import Contract, Digest
-from ..managed_compute_budget import stage_budget
+from ..managed_compute_budget import minimum_text_compute, stage_budget
 from ..managed_meter import MeterRequest, TrainingMeter
 from ..managed_models import ManagedRunCreate, ManagedRunOptions
 from ..managed_recovery import CheckedStep, StepChoice, StepPage
@@ -192,6 +192,34 @@ async def training_catalog(op, args):
         catalog.get("compute_rate", {}),
         "instance_types hourly_usd run_overhead_usd cleanup_seconds scope gpu_rates",
     )
+    # Earlier operators advertise the rate but lack a pre-upload minimum. Recompute
+    # it from the same two-stage pricing used to verify a quote.
+    floor = {}
+    cleanup = rate.get("cleanup_seconds")
+    if (
+        catalog.get("execution") == "aws-sagemaker"
+        and catalog.get("save_after_evaluation") is True
+        and type(cleanup) is int
+        and 1800 <= cleanup <= 3600
+        and "hourly_usd" in rate
+        and "run_overhead_usd" in rate
+        and isinstance(catalog.get("training_options"), list)
+        and any(
+            isinstance(item, dict) and item.get("method") in ("sft", "dpo") and item.get("models")
+            for item in catalog["training_options"]
+        )
+    ):
+        minimum = minimum_text_compute(
+            rate=money(rate["hourly_usd"]),
+            overhead=money(rate["run_overhead_usd"]),
+            cleanup=cleanup,
+        )
+        if (
+            "minimum_text_compute_usd" in catalog
+            and money(catalog["minimum_text_compute_usd"]) != minimum
+        ):
+            raise Problem("Compute rates changed. Refresh the training catalog.")
+        floor = {"minimum_text_compute_usd": dollars(minimum)}
     instances = rate.get("instance_types", [])
     # The operator owns placement validation. MCP only accepts advertised opaque IDs.
     if (
@@ -217,6 +245,7 @@ async def training_catalog(op, args):
         "models": [fields(m, "name sha256 kind methods repository") for m in catalog["models"]],
         "compute_rate": rate,
         "instance_choices": ["auto", *instances],
+        **floor,
         **(
             {"compute": Compute.model_validate(catalog["compute"]).model_dump()}
             if "compute" in catalog

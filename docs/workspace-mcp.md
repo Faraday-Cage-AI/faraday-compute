@@ -102,7 +102,16 @@ allowance alone never approves a quote. Restarting discards pending approvals.
 
 `starts_enabled` reports whether the host has a positive spending ceiling.
 An explicit zero ceiling still permits approved free local trials. Check the target's
-`managed_training_available` and `customer_preflight` separately. For
+`managed_training_available` and `customer_preflight` separately. Before
+sending examples, check `minimum_text_compute_usd` for a guided AWS LoRA run.
+It covers the shortest training and evaluation windows, including cleanup.
+`minimum_compute_shortfall_usd` measures the gap in the shared allowance.
+`minimum_host_shortfall_usd` measures a shortfall in this connection's limit.
+Both limits apply to the same hold. Never add the two gaps. If present,
+`studio_path` opens the workspace budget review. A full quote may require
+more compute, storage or inference budget.
+
+For
 `quote_training` or a new session in `quote_serving`, check `host_limit`.
 It compares the **combined** compute and request hold to this connection's
 ceiling. A $2.25 hold on a $0.01 connection shows a $2.24 shortfall even

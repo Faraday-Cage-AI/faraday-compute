@@ -299,3 +299,79 @@ def test_stage_budget_treats_archive_and_request_costs_separately():
         stage_budget(plan, blocks, host_cap=Decimal("1.680000"), **args)["minimum_shortfall_usd"]
         == "0.015500"
     )
+
+
+def test_before_upload_mcp_and_api_show_same_minimum_as_real_quote(
+    settings, aws_managed, tmp_path, monkeypatch
+):
+    runs, _, cloud, source = aws_managed
+    settings = managed_operator_settings(settings, aws_managed, tmp_path, monkeypatch)
+    options = dict(dataset=source.source.id, name="floor", model="tiny", method="sft")
+    minimum = runs.prepare(
+        ManagedRunOptions(**options, stage_limit_seconds=60, serving_requests=0),
+        include_blocked=True,
+    )["compute_hold_usd"]
+    cap = str(Decimal(minimum) - Decimal(".000001"))
+
+    async def exercise(api):
+        catalog = api.get("/v1/managed-runs/catalog").json()
+        assert catalog["minimum_text_compute_usd"] == minimum
+        async with stdio(api, settings, max_hold=cap) as client:
+            reported = await tool(client, "training_catalog")
+            assert reported["minimum_text_compute_usd"] == minimum
+            target = (await tool(client, "list_compute_targets"))["targets"][0]
+            before = target["customer_preflight"]
+            assert not before["ready_for_training_quote"]
+            assert before["minimum_host_shortfall_usd"] == "0.000001"
+            assert "insufficient_text_host_limit" in before["blockers"]
+            assert "studio_path" not in before
+            assert before["minimum_compute_shortfall_usd"] == "0.000000"
+            assert not (await tool(client, "list_runs", kind="training"))["items"]
+        assert (
+            catalog["compute_allowance"]
+            == api.get("/v1/managed-runs/catalog").json()["compute_allowance"]
+        )
+
+    with operator(settings) as api:
+        asyncio.run(exercise(api))
+    assert not runs.list()["items"] and not cloud.calls
+
+
+def test_preflight_for_older_aws_operator_reports_both_limits_without_adding_them():
+    from faraday_compute.mcp import compute, training
+    from faraday_compute.mcp.operator import Problem
+
+    class Older:
+        async def request(self, path):
+            assert path == "managed-runs/catalog"
+            return catalog
+
+    catalog = dict(
+        execution="aws-sagemaker",
+        project="orders",
+        available=True,
+        models=[],
+        save_after_evaluation=True,
+        synthetic_only=False,
+        customer_uploads=True,
+        compute_allowance=dict(
+            active_runs=0, max_active_runs=1, history_full=False, available_usd="1.250000"
+        ),
+        training_options=[dict(method="sft", models=["tiny"])],
+        compute_rate=dict(hourly_usd="1.515", cleanup_seconds=1800, run_overhead_usd="0.1"),
+    )
+    fresh = asyncio.run(training.training_catalog(Older(), None))
+    assert fresh["minimum_text_compute_usd"] == "1.665500"
+    fresh["compute"] = dict(device="gpu", gpu_count=1)
+    check = compute.customer_preflight(fresh, Decimal("1.5"))
+    assert check["blockers"] == ["insufficient_text_compute", "insufficient_text_host_limit"]
+    assert check["minimum_compute_shortfall_usd"] == "0.415500"
+    assert check["minimum_host_shortfall_usd"] == "0.165500"
+    fresh["compute_allowance"]["available_usd"] = "1.665500"
+    assert compute.customer_preflight(fresh, Decimal("1.6655"))["ready_for_training_quote"]
+    assert compute.customer_preflight(fresh, None)["blockers"] == ["starts_disabled"]
+    catalog["minimum_text_compute_usd"] = "1.665499"
+    with pytest.raises(Problem, match="rates changed"):
+        asyncio.run(training.training_catalog(Older(), None))
+    catalog["training_options"] = [dict(method="reward", models=["tiny"])]
+    assert "minimum_text_compute_usd" not in asyncio.run(training.training_catalog(Older(), None))

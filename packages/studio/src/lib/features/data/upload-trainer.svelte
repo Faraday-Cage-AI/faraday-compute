@@ -29,6 +29,7 @@
     import { onDestroy, tick, untrack } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { Input } from "#lib/components/ui/input/index.js";
+    import TrainingMinimum from "#lib/features/training/training-minimum.svelte";
     import LaunchBlockers from "#lib/features/training/launch-blockers.svelte";
     import { useStudio } from "#lib/state/context.ts";
     import {
@@ -1202,6 +1203,9 @@
                       ? "Build an evaluation"
                       : "Train on your own examples"}
     </h2>
+    {#if !dataset && !draftTarget && !standalone && !local && !studio.managed.error && epoch === studio.epoch && method !== "reward" && !permission}
+        <TrainingMinimum {catalog} />
+    {/if}
     {#if report?.practice}
         <p class="mt-2 text-sm text-muted-foreground">
             Synthetic examples · Nothing saved · No GPU used

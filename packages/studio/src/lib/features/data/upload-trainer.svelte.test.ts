@@ -2,7 +2,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import { studioContext } from "#lib/state/context.ts";
-import { connectHarness, createHarness } from "#lib/test/studio-harness.ts";
+import {
+    companySession,
+    connectHarness,
+    createHarness,
+} from "#lib/test/studio-harness.ts";
 import {
     budgetReview,
     sagemakerCatalog,
@@ -285,6 +289,73 @@ const pick = () =>
     page
         .getByLabelText(/CSV, TSV/)
         .upload(new File([practiceOrders()], "private-account.csv"));
+
+it("shows an unfunded LoRA minimum before an upload without blocking data review", async () => {
+    const { h } = show();
+    const { studio } = h;
+    const original = studio.managed.catalog!;
+    studio.workspaceId = "ws-a1234567890abcde";
+    studio.workspace = { ...studio.workspace!, workspace_role: "admin" };
+    studio.session = { ...companySession(), tenant: studio.workspaceId };
+    studio.token = "";
+    const floor = {
+        ...original,
+        minimum_text_compute_usd: "1.665500",
+        compute_allowance: {
+            available_usd: "1.250000",
+            active_runs: 0,
+            max_active_runs: 1,
+        },
+        compute_holds: {
+            active_usd: "0",
+            finished: {
+                run_count: 2,
+                items: [],
+                training_usd: "1.000000",
+                serving_usd: "1.500000",
+                total_usd: "2.500000",
+            },
+        },
+    };
+    studio.managed.catalog = floor;
+    const info = page.getByRole("complementary", { name: "Training budget" });
+    await page.getByText("Training budget short by $0.42").click();
+    await expect.element(info).toHaveTextContent("$1.6655");
+    await expect.element(info).toHaveTextContent("$1.25 available");
+    const link = page.getByRole("link", { name: "Review holds in a new tab" });
+    await expect
+        .element(link)
+        .toHaveAttribute(
+            "href",
+            "/studio/budgets?workspace=ws-a1234567890abcde&review=compute",
+        );
+    await expect.element(link).toHaveAttribute("target", "_blank");
+    await pick();
+    await expect.element(page.getByLabelText("Dataset name")).toBeVisible();
+    studio.token = "t".repeat(64);
+    await expect.element(link).not.toBeInTheDocument();
+    studio.managed.catalog = {
+        ...floor,
+        compute_allowance: {
+            ...floor.compute_allowance,
+            available_usd: "1.665499",
+        },
+    };
+    await expect.element(info).toHaveTextContent("short by less than $0.01");
+    for (const value of ["1.665500", "1.7", "bad"]) {
+        studio.managed.catalog = {
+            ...floor,
+            compute_allowance: {
+                ...floor.compute_allowance,
+                available_usd: value,
+            },
+        };
+        await expect.element(info).not.toBeInTheDocument();
+    }
+    studio.managed.catalog = original;
+    await expect.element(info).not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
 
 it("can save draft data with a stopped controller while enforcing upload policy", async () => {
     const { h } = show(

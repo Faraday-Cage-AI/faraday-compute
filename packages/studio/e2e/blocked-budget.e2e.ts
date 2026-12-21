@@ -1,4 +1,7 @@
-import { managedRun } from "../src/lib/features/training/testing/fixtures.ts";
+import {
+    managedRun,
+    sagemakerCatalog,
+} from "../src/lib/features/training/testing/fixtures.ts";
 import { expect, test } from "./fixtures.ts";
 import { callApi, token, uniqueName, url } from "./helpers.ts";
 
@@ -27,7 +30,7 @@ test("a compute shortfall opens only the linked workspace's current profile and 
     };
     // Authenticate in the real secondary workspace. Only the two-stage receipt and
     // budget responses are synthetic. Never send the token off the local origin.
-    await page.route(origin + prefix + "/v1/**", async (route) => {
+    await page.context().route(origin + prefix + "/v1/**", async (route) => {
         const req = route.request();
         const u = new URL(req.url());
         const path = u.pathname.slice(prefix.length);
@@ -44,6 +47,32 @@ test("a compute shortfall opens only the linked workspace's current profile and 
                     role: "operator",
                     expires_at: Math.floor(Date.now() / 1000) + 3600,
                 },
+            });
+        if (path === "/v1/managed-runs/catalog")
+            return route.fulfill({
+                json: sagemakerCatalog({
+                    project: "orders",
+                    customer_uploads: true,
+                    synthetic_only: false,
+                    save_after_evaluation: true,
+                    training_options: [{ method: "sft", models: ["qwen"] }],
+                    minimum_text_compute_usd: "1.665500",
+                    compute_allowance: {
+                        available_usd: "0.5",
+                        active_runs: 0,
+                        max_active_runs: 1,
+                    },
+                    compute_holds: {
+                        active_usd: "0",
+                        finished: {
+                            run_count: 1,
+                            training_usd: "1.25",
+                            serving_usd: "1.25",
+                            total_usd: "2.5",
+                            items: [{ run_id: run.id, held_usd: "2.5" }],
+                        },
+                    },
+                }),
             });
         if (path === "/v1/workspace-budget")
             return route.fulfill({
@@ -124,6 +153,34 @@ test("a compute shortfall opens only the linked workspace's current profile and 
         section.getByRole("button", { name: "Review compute holds" }),
     ).toBeVisible();
     expect(profiles).toEqual([]);
+    // The originating tab remembers the workspace. A separate tab has no saved
+    // workspace and must resolve the link before loading any held balances.
+    await page.goto(url("/data"));
+    await page
+        .getByRole("button", { name: "Upload and train", exact: true })
+        .click();
+    const warning = page.getByRole("complementary", {
+        name: "Training budget",
+    });
+    await expect(warning).toContainText("short by $1.17");
+    const link = warning.getByRole("link", {
+        name: "Review holds in a new tab",
+    });
+    await expect(link).toHaveAttribute("href", target);
+    const next = page.context().waitForEvent("page");
+    await link.click();
+    const review = await next;
+    await expect(
+        review.getByRole("list", { name: "Held stages" }).getByRole("listitem"),
+    ).toHaveCount(2);
+    expect(await review.evaluate(() => window.opener === null)).toBe(true);
+    expect(
+        await review.evaluate(() =>
+            sessionStorage.getItem("faraday.studio.workspace"),
+        ),
+    ).toBe(space.id);
+    await review.close();
+    await expect(warning).toBeVisible();
     await page.goto(target + "&profile=previous");
     await expect(section.getByRole("combobox")).toHaveValue("@" + current);
     const rows = section.getByRole("list", { name: "Held stages" });

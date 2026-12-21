@@ -100,6 +100,8 @@ export interface ManagedCatalog {
     /** "aws-sagemaker", "kubernetes" or "local-qualification". */
     execution?: string;
     project?: string;
+    /** Both shortest guided text stages, including cleanup. Excludes storage and requests. */
+    minimum_text_compute_usd?: string;
     compute_rate?: ManagedComputeRate;
     time_limits?: { training_seconds?: number; serving_seconds?: number };
     compute_allowance?: ManagedComputeAllowance;

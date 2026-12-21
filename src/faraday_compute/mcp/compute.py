@@ -2,7 +2,7 @@
 
 import asyncio
 import os
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 
 import httpx
@@ -16,7 +16,7 @@ from ..models import Slug, StrictModel
 from . import training
 from .checkpoint_io import Store
 from .checkpoint_s3 import S3Store
-from .operator import Operator, Problem, fields
+from .operator import Operator, Problem, dollars, fields, money
 
 
 class Target(StrictModel):
@@ -110,8 +110,8 @@ def customer_preflight(catalog, cap):
     active = allowance.get("active_runs")
     limit = allowance.get("max_active_runs")
     try:
-        available = Decimal(str(allowance.get("available_usd", "0")))
-    except InvalidOperation:
+        available = money(allowance.get("available_usd", "0"))
+    except ValueError:
         available = Decimal(0)
     blocked = []
     if catalog.get("available") is not True:
@@ -130,8 +130,21 @@ def customer_preflight(catalog, cap):
         blocked.append("no_gpu_profile")
     if cap is None or cap <= 0:
         blocked.append("starts_disabled")
-    if not available.is_finite() or available <= 0:
+    text_cost = {}
+    if available == 0:
         blocked.append("no_compute_allowance")
+    if "minimum_text_compute_usd" in catalog:
+        minimum = money(catalog["minimum_text_compute_usd"])
+        text_cost = {
+            "minimum_text_compute_usd": dollars(minimum),
+            "compute_available_usd": dollars(available),
+            "minimum_compute_shortfall_usd": dollars(max(Decimal(0), minimum - available)),
+        }
+        if 0 < available < minimum:
+            blocked.append("insufficient_text_compute")
+        if cap is not None and 0 < cap < minimum:
+            blocked.append("insufficient_text_host_limit")
+            text_cost["minimum_host_shortfall_usd"] = dollars(minimum - cap)
     if (
         type(active) is not int
         or type(limit) is not int
@@ -143,6 +156,7 @@ def customer_preflight(catalog, cap):
     serving = inference.get("enabled") is True and type(remaining) is int and remaining > 0
     idle = catalog.get("idle_limit_seconds")
     return dict(
+        **text_cost,
         blockers=blocked,
         ready_for_training_quote=not blocked,
         inference_allowance_available=serving,
@@ -178,12 +192,17 @@ async def describe(op):
                     "built_in_example": catalog.get("local_lora") is True,
                     "check": "local_lora_status",
                 }
+            preflight = customer_preflight(catalog, op.max_hold)
+            if {"insufficient_text_compute", "no_compute_allowance"}.intersection(
+                preflight["blockers"]
+            ):
+                preflight["studio_path"] = op.budget_path + "&review=compute"
             return {
                 **base,
                 "connected": True,
                 "training_available": catalog["available"] is True or bool(local),
                 "managed_training_available": catalog["available"] is True,
-                "customer_preflight": customer_preflight(catalog, op.max_hold),
+                "customer_preflight": preflight,
                 **local,
                 **fields(
                     catalog,
@@ -200,6 +219,8 @@ async def describe(op):
 async def list_compute_targets(op, args):
     """List approved destinations, training methods and placement options. No model calls.
     Check customer_preflight before a customer upload. A successful check still requires a quote.
+    The text minimum covers training and evaluation for guided LoRA, excluding requests
+    and storage. Compute and host gaps overlap. Review studio_path for held compute.
     Choose one compute_target for each workflow. Discovery never copies data.
     Connection and catalog checks do not guarantee capacity.
     """
