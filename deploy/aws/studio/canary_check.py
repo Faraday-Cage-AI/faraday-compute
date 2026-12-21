@@ -50,8 +50,8 @@ def configuration():
         and profile.max_active_runs == 1,
         "synthetic profile",
     )
-    # Use the same session, identity and S3 safeguards as a real launch.
-    SageMakerBackend(SimpleNamespace(profile=profile, settings=settings)).preflight()
+    # Verify the real workload identity and storage without requiring provisioning.
+    SageMakerBackend(SimpleNamespace(profile=profile, settings=settings)).verify_workload_access()
     return settings.token, sha(encode(profile.model_dump(mode="json")))
 
 

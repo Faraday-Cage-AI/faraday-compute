@@ -154,14 +154,16 @@ budget and Cloudflare route unchanged. The stopped host from
 `verify-staged` alone cannot run this check.
 
 From the reviewed checkout on the host, set `CANARY_CONTAINER` to the
-replacement container name. Keep credentials in the container.
+replacement container name. Use a matching operator image that includes
+`SageMakerBackend.verify_workload_access`. Leave `FARADAY_APPLY_ENABLED=false`
+for these checks. Keep credentials in the container.
 
 ```sh
 docker exec -i "${CANARY_CONTAINER:?select a private test operator}" python -I - \
   < deploy/aws/studio/canary_check.py
 ```
 
-The check uses the training backend's identity and S3 preflight, then
+The check reads the workload identity and S3 settings, then
 compares the running profile digest with the mounted profile. Six clients
 exercise 360 loopback reads over at least 30 seconds, plus opening and closing
 budget checks. Expect 120 authorized responses and 240 refusals with HTTP 401.

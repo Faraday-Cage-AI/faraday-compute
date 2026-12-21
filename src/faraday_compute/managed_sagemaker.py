@@ -136,6 +136,10 @@ class SageMakerBackend:
         self._guard_checks.clear()
         if not self.runs.settings.apply_enabled:
             raise Conflict("Managed AWS provisioning is disabled on this host")
+        self.verify_workload_access()
+
+    def verify_workload_access(self):
+        """Read the caller and bucket safeguards without granting launch approval."""
         self.identity()
         s3 = self.client("s3")
         block = s3.get_public_access_block(Bucket=self.aws.bucket)["PublicAccessBlockConfiguration"]
