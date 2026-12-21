@@ -16,6 +16,21 @@ base-model choice can be left for later. Save, close the tab, and resume it from
 Training. **Edit choices** saves a new revision. The draft lives on the operator's
 persistent volume, shared by the UI, API and local CLI.
 
+### Add examples to an existing draft
+
+In **Training → Drafts**, resume a draft without data and choose **Add examples**.
+Upload a file or paste rows. Check the excluded rows and the split. For DPO
+or reward training, select both the approved and rejected answers. Approve
+the upload, then choose **Review draft** to see the exact dataset, method and
+model. Check **Maximum training steps** under advanced options.
+**Save learning draft** records a new revision. Closing the review keeps the
+saved dataset available in Data and leaves the draft unchanged.
+
+If the data is already saved, open it in **Data → Datasets**. Under
+**Use a saved draft**, choose a compatible draft without data and select
+**Review draft**. If a teammate edited the draft, reopen it to review the new
+choices. No compute starts or funds are reserved by these steps.
+
 Selecting data records its immutable artifact ID, training-file hash, partition
 counts, original data-use approvals and any trace-review provenance. The chosen
 method must have a compatible training file. Workflow methods require a workflow

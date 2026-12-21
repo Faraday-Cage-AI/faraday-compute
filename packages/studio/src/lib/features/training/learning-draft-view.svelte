@@ -9,6 +9,7 @@
     import { onMount } from "svelte";
     import InfoIcon from "@lucide/svelte/icons/info";
     import TriangleAlertIcon from "@lucide/svelte/icons/triangle-exclamation-point";
+    import { goto } from "$app/navigation";
     import { resolve } from "$app/paths";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import CodeBlock from "#lib/components/studio/code-block.svelte";
@@ -35,6 +36,7 @@
         draftEventLink,
         draftMethodName,
         draftRunsView,
+        needsDataset,
         type DraftEvent,
         type DraftReadiness,
         type DraftRecord,
@@ -125,6 +127,35 @@
             datasetId: record.spec.source?.id,
             previous: record,
         });
+    }
+
+    async function addExamples(saved: DraftRecord) {
+        const record = await fresh();
+        if (!record || studio.workspace?.workspace_role === "viewer") return;
+        if (record.digest !== saved.digest || !needsDataset(record)) {
+            await load();
+            return studio.notify(
+                "This draft changed. Review its latest revision before adding examples.",
+                true,
+            );
+        }
+        if (studio.page !== "training") await goto(resolve("/(app)/training"));
+        else studio.closeDetail();
+        if (
+            studio.epoch !== epoch ||
+            !studio.connected ||
+            studio.page !== "training" ||
+            studio.detail ||
+            studio.form
+        )
+            return;
+        studio.managed.draftUpload = {
+            epoch,
+            id: record.id,
+            digest: record.digest,
+            name: record.spec.name,
+            method: record.spec.method,
+        };
     }
 
     async function startRun() {
@@ -240,6 +271,29 @@
                 <dd class="font-medium">{d.spec.max_steps ?? "—"}</dd>
             </div>
         </dl>
+
+        {#if needsDataset(d) && studio.workspace?.workspace_role !== "viewer"}
+            <section
+                class="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/30 p-3"
+            >
+                <div class="min-w-0 flex-1 basis-56">
+                    <h3 class="text-sm font-medium">Add reviewed data</h3>
+                    <p class="text-sm text-muted-foreground">
+                        {#if d.spec.method === "dpo" || d.spec.method === "reward"}
+                            Include a preferred and a rejected answer for each
+                            input.
+                        {:else}
+                            Upload examples or select a saved dataset in Edit
+                            choices.
+                        {/if}
+                        Saving the draft costs nothing.
+                    </p>
+                </div>
+                <ActionButton action={() => addExamples(d)}>
+                    Add examples
+                </ActionButton>
+            </section>
+        {/if}
 
         {#if d.ready_for_setup}
             {#key d.digest}

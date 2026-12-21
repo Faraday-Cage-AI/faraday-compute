@@ -29,6 +29,7 @@
         sourceUseBlocked,
     } from "#lib/features/environments/source-permission.ts";
     import { openNewPlan } from "#lib/features/plans/new-plan.ts";
+    import AttachDataset from "#lib/features/training/attach-dataset.svelte";
     import { openNewLearningDraft } from "#lib/features/training/open.ts";
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
     import { useStudio } from "#lib/state/context.ts";
@@ -254,6 +255,12 @@
             {/if}
             {#if studio.managed.catalog?.local_dataset_lora && manifest.reviewed_upload && manifest.spec?.metric === "exact_match" && !manifest.files["train.dpo.jsonl"] && !manifest.trace_source && studio.workspace?.workspace_role !== "viewer" && !blocked && !reviewing}
                 {#key manifest.id}<LocalLora dataset={manifest.id} />{/key}
+            {/if}
+            {#if !blocked && !reviewing}
+                {#key ref.id}<AttachDataset
+                        datasetId={ref.id}
+                        disabled={withdrawing || confirming}
+                    />{/key}
             {/if}
             <DatasetComparison dataset={ref.id} disabled={blocked} />
             <div class="flex flex-col gap-2">

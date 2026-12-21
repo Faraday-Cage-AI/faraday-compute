@@ -41,6 +41,8 @@
         openManagedRun,
         openNewLearningDraft,
     } from "#lib/features/training/open.ts";
+    import AttachDataset from "#lib/features/training/attach-dataset.svelte";
+    import type { DraftTarget } from "#lib/features/training/drafts.ts";
     import RequestFitAction from "#lib/features/training/request-fit.svelte";
     import {
         guidedFit,
@@ -121,6 +123,7 @@
         idle_seconds?: number;
     }
     let {
+        draftTarget,
         initialFolder,
         close,
         generate = false,
@@ -131,6 +134,7 @@
         initialRepair,
         initialPaste = false,
     }: {
+        draftTarget?: DraftTarget;
         initialFolder?: FileSystemDirectoryEntry;
         close: () => void;
         generate?: boolean;
@@ -177,6 +181,7 @@
     let rights = $state("");
     let approvalScope = $state("");
     let heading: HTMLHeadingElement;
+    let reviewHeading = $state<HTMLHeadingElement>();
     let report = $state.raw<EvalCheck | null>(null);
     let approved = $state(false);
     let busy = $state(false);
@@ -392,6 +397,16 @@
             epoch === studio.epoch &&
             !catalog?.project,
     );
+    const needsPairs = $derived(
+        draftTarget?.method === "dpo" || draftTarget?.method === "reward",
+    );
+    const acceptsPairs = $derived(
+        allowPairs &&
+            (standalone ||
+                compatible("dpo").length > 0 ||
+                compatible("reward").length > 0),
+    );
+    const missingPairs = $derived(needsPairs && (!acceptsPairs || !paired));
     const evalOnly = $derived(
         standalone && (!sample || generated || saveSample),
     );
@@ -452,6 +467,8 @@
             !editing &&
             review.groups >= 3 &&
             !review.copies.length &&
+            !missingPairs &&
+            (!draftTarget || studio.workspace?.workspace_role !== "viewer") &&
             !!rights.trim() &&
             !!approver.trim() &&
             approved &&
@@ -576,19 +593,12 @@
                 mapping.prompt = "Item";
                 extras = ["Available", "Requested"];
             }
-            if (
-                !allowPairs ||
-                !(
-                    standalone ||
-                    compatible("dpo").length ||
-                    compatible("reward").length
-                )
-            )
+            if (!acceptsPairs || draftTarget?.method === "sft")
                 mapping.rejected = "";
             fileName = file;
             parsed = next;
             pasting = false;
-            if (coverage?.preferAnswers) mapping.rejected = "";
+            if (!needsPairs && coverage?.preferAnswers) mapping.rejected = "";
         } catch (err) {
             problem = message(err);
         }
@@ -751,6 +761,8 @@
                 (blocked && !practice && !evalOnly) ||
                 permission ||
                 scope !== target ||
+                (draftTarget &&
+                    studio.workspace?.workspace_role === "viewer") ||
                 !project ||
                 epoch !== studio.epoch ||
                 !approved
@@ -845,7 +857,9 @@
                 studio,
                 {
                     dataset: source,
-                    setup,
+                    // Standalone saves include a retained evaluation copy. Validate its
+                    // receipt even when this draft won't request a benchmark or a quote.
+                    setup: draftTarget && !evalOnly ? null : setup,
                 },
                 completed,
             );
@@ -853,7 +867,10 @@
             await studio.refresh();
             if (studio.epoch !== epoch || source.id !== dataset?.id) return;
             report = result;
-            if (studio.epoch === epoch && !evalOnly) await prepare();
+            if (draftTarget) {
+                await tick();
+                if (studio.epoch === epoch) reviewHeading?.focus();
+            } else if (studio.epoch === epoch && !evalOnly) await prepare();
         } catch (err) {
             if (studio.epoch === epoch) problem = message(err);
         } finally {
@@ -1113,7 +1130,14 @@
             Close
         </Button>
     </div>
+    {#if draftTarget && !checked}
+        <p class="mb-2 text-sm wrap-anywhere text-muted-foreground">
+            For {draftTarget.name}. Review the saved data before updating the
+            draft.
+        </p>
+    {/if}
     <h2
+        hidden={!!draftTarget && checked}
         class="studio-title scroll-mt-24 outline-none"
         tabindex="-1"
         bind:this={heading}
@@ -1340,7 +1364,7 @@
                                     Rejected answer <span
                                         class="max-sm:sr-only"
                                     >
-                                        · optional
+                                        · {needsPairs ? "required" : "optional"}
                                     </span>
                                     <select
                                         class="mt-1 block h-10 w-full min-w-0 truncate rounded-lg border bg-muted/50 px-2 text-sm font-normal focus-visible:ring-2 focus-visible:ring-ring sm:h-9"
@@ -1838,10 +1862,19 @@
                                 </label>
                             {/if}
                         </div>
-                        <BenchmarkSetupControl
-                            bind:setup
-                            disabled={busy || !!editing}
-                        />
+                        {#if !draftTarget}
+                            <BenchmarkSetupControl
+                                bind:setup
+                                disabled={busy || !!editing}
+                            />
+                        {/if}
+                    {/if}
+                    {#if missingPairs}
+                        <p role="status" class="mt-4 text-sm font-medium">
+                            {acceptsPairs
+                                ? "Select the rejected answer column. This draft needs both answers for each example."
+                                : "This workspace can't save preference pairs for this data. Choose a different dataset in Edit choices."}
+                        </p>
                     {/if}
                     <label class="mt-4 flex items-start gap-2 text-sm">
                         <input
@@ -1927,10 +1960,40 @@
                 </Button>
             {/if}
         {/if}
+    {:else if dataset && report && draftTarget}
+        <h2
+            class="studio-title scroll-mt-24 outline-none"
+            bind:this={reviewHeading}
+            tabindex="-1"
+        >
+            Review your draft
+        </h2>
+        <p class="mt-2 text-sm wrap-anywhere text-muted-foreground">
+            {dataset.name} saved · {dataset.counts?.train} training examples · Draft
+            unchanged
+        </p>
+        {#key dataset.id}
+            <AttachDataset
+                datasetId={dataset.id}
+                target={draftTarget}
+                disabled={busy || permission}
+                onopen={close}
+            />
+        {/key}
+        <EvalSummary {report} />
     {:else if dataset && report}
         <p class="mt-2 text-sm text-muted-foreground">
             {dataset.name} · Dataset saved
         </p>
+        {#if !reviewingVariants && !permission}
+            {#key dataset.id}
+                <AttachDataset
+                    datasetId={dataset.id}
+                    disabled={busy}
+                    onopen={close}
+                />
+            {/key}
+        {/if}
         {#if evalOnly && !reviewingVariants && !permission && studio.workspace?.workspace_role !== "viewer" && studio.workspace?.artifacts?.some((a) => a.kind === "datasets" && a.id === dataset?.id)}
             {@const saved = dataset.id}
             <Button

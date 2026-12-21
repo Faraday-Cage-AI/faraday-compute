@@ -356,6 +356,7 @@ export interface ManagedPending {
 }
 
 export interface ManagedState {
+    draftUpload?: import("./drafts.ts").DraftTarget & { epoch: number };
     catalog: ManagedCatalog | null;
     items: ManagedRun[];
     tab: "runs" | "recorded" | "drafts";

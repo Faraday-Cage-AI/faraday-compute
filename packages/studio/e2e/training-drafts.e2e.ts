@@ -1,5 +1,11 @@
 import type { Page } from "@playwright/test";
-import { connect, notice, openConnected, uniqueName } from "./helpers.ts";
+import {
+    callApi,
+    connect,
+    notice,
+    openConnected,
+    uniqueName,
+} from "./helpers.ts";
 import { expect, test } from "./fixtures.ts";
 
 async function openDrafts(page: Page) {
@@ -103,4 +109,256 @@ test("opens a draft for the exact uploaded data without submitting a run", async
     ).toBeVisible();
     expect(writes).toHaveLength(1);
     expect(writes[0]).toMatch(/\/v1\/training-drafts$/);
+});
+
+test("a saved draft takes a reviewed upload to a new revision without spending", async ({
+    page,
+    request,
+}) => {
+    const name = uniqueName("support");
+    const spec = {
+        name,
+        method: "sft",
+        max_steps: 42,
+        model_choice: "support-model@v2",
+        source: null,
+    };
+    const draft = await callApi<{ id: string; digest: string }>(
+        request,
+        "/v1/training-drafts",
+        { spec },
+    );
+    const route = "/v1/training-drafts/" + draft.id;
+    await openConnected(page, "/training");
+    await openDrafts(page);
+    const button = (name: string) =>
+        page.getByRole("button", { name, exact: true });
+    const writes: string[] = [];
+    page.on("request", (req) => {
+        if (req.method() !== "GET")
+            writes.push(req.method() + " " + new URL(req.url()).pathname);
+    });
+    await button("Resume " + name).click();
+    await button("Add examples").click();
+    const flow = page.getByRole("region", { name: "Upload and train" });
+    await expect(flow).toContainText(name);
+    const rows = [
+        "Order ID,Question,Approved answer",
+        ...Array.from(
+            { length: 60 },
+            (_, i) => `ref-${Math.floor(i / 2)},Check item ${i},Accept ${i}`,
+        ),
+        "ref-0,Check item 0,Accept 0",
+    ];
+    await page.locator("#training-export").setInputFiles({
+        name: "support.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from(rows.join("\r\n")),
+    });
+    await expect(flow).toContainText("1 excluded");
+    await page.getByLabel("Dataset name").fill(name);
+    await page.getByLabel("Reviewer").fill("reviewer");
+    await page.getByLabel("Approval reference").fill("Synthetic examples");
+    await expect(button("Save and build evals")).toBeDisabled();
+    await page
+        .getByRole("checkbox", { name: /I reviewed these examples/ })
+        .check();
+    const saving = page.waitForResponse((r) =>
+        r.url().endsWith("/v1/data/eval-suites"),
+    );
+    await button("Save and build evals").click();
+    const { dataset } = await (await saving).json();
+    await expect(flow).toContainText("Draft unchanged");
+    await expect(
+        flow.getByRole("heading", { name: "Review your draft" }),
+    ).toBeFocused();
+    await button("Review draft").click();
+    const form = page.getByRole("dialog", { name: "Edit learning draft" });
+    await expect(form.getByLabel("Reviewed data")).toHaveValue(
+        "datasets:" + dataset.id,
+    );
+    await expect(form.getByLabel("Base model")).toHaveValue(spec.model_choice);
+    expect(writes).toEqual(["POST /v1/data/eval-suites"]);
+    const patch = page.waitForResponse(
+        (r) => r.request().method() === "PATCH" && r.url().endsWith(route),
+    );
+    await button("Save learning draft").click();
+    const response = await patch;
+    expect(response.ok()).toBeTruthy();
+    expect(response.request().postDataJSON()).toEqual({
+        expected_digest: draft.digest,
+        spec: { ...spec, source: { kind: "datasets", id: dataset.id } },
+    });
+    const detail = page.getByRole("dialog", { name, exact: true });
+    await expect(detail.getByText("Revision 2")).toBeVisible();
+    expect(writes).toEqual(["POST /v1/data/eval-suites", "PATCH " + route]);
+    await page.reload();
+    await connect(page);
+    await openDrafts(page);
+    await button("Resume " + name).click();
+    await expect(detail.getByText("Revision 2")).toBeVisible();
+    await expect(detail).toContainText(spec.model_choice);
+    await expect(detail).toContainText(dataset.counts.train + " train");
+    await expect(button("Add examples")).toHaveCount(0);
+});
+
+test("a preference dataset offers only matching empty drafts and respects a concurrent edit", async ({
+    page,
+    request,
+}) => {
+    const name = uniqueName("pairs");
+    const { dataset } = await callApi<{ dataset: { id: string } }>(
+        request,
+        "/v1/data/eval-suites",
+        {
+            name,
+            project: "workspace",
+            approved_by: "reviewer",
+            rights_ref: "Synthetic test",
+            principals: ["test"],
+            evidence_kind: "synthetic",
+            approved_for_training_and_evaluation: true,
+            approve_retained_copy: true,
+            rows: Array.from({ length: 60 }, (_, i) => ({
+                row: i + 1,
+                group: (i + 1).toString(16).padStart(64, "0"),
+                prompt: "Review order " + i,
+                answer: "Ship " + i,
+                rejected: "Hold " + i,
+            })),
+        },
+    );
+    const spec = {
+        name,
+        method: "dpo",
+        max_steps: 72,
+        model_choice: "team-preference-v1",
+        source: null,
+    };
+    const draft = await callApi<{ id: string; digest: string }>(
+        request,
+        "/v1/training-drafts",
+        { spec },
+    );
+    const route = "/v1/training-drafts/" + draft.id;
+    const filled = await callApi<{ digest: string }>(
+        request,
+        "/v1/training-drafts",
+        { spec: { ...spec, source: { id: dataset.id, kind: "datasets" } } },
+    );
+    const workflow = await callApi<{ digest: string }>(
+        request,
+        "/v1/training-drafts",
+        { spec: { ...spec, method: "sft_env" } },
+    );
+    async function open() {
+        await openConnected(page, "/data");
+        await page.getByRole("tab", { name: /^Datasets/ }).click();
+        await page
+            .getByRole("button", { name: "Open " + name, exact: true })
+            .click();
+        const choices = page.getByLabel("Use a saved draft");
+        await expect(choices).toBeVisible();
+        for (const other of [filled, workflow])
+            await expect(
+                choices.locator('option[value="' + other.digest + '"]'),
+            ).toHaveCount(0);
+        return choices;
+    }
+    const choices = await open();
+    const review = page.getByRole("button", {
+        name: "Review draft",
+        exact: true,
+    });
+    await expect(review).toBeDisabled();
+    await expect(
+        choices.locator('option[value="' + draft.digest + '"]'),
+    ).toContainText(draft.id.slice(0, 8));
+    await choices.selectOption(draft.digest);
+    const changed = {
+        ...spec,
+        max_steps: 99,
+        model_choice: "team-preference-v2",
+    };
+    const current = await callApi<{ digest: string }>(
+        request,
+        route,
+        { expected_digest: draft.digest, spec: changed },
+        "PATCH",
+    );
+    await review.click();
+    await expect(notice(page, "This draft changed")).toBeVisible();
+    const form = page.getByRole("dialog", { name: "Edit learning draft" });
+    await expect(form).toHaveCount(0);
+    await (await open()).selectOption(current.digest);
+    await review.click();
+    await expect(form.getByLabel("Reviewed data")).toHaveValue(
+        "datasets:" + dataset.id,
+    );
+    await expect(form.getByLabel("Base model")).toHaveValue(
+        changed.model_choice,
+    );
+    const patch = page.waitForResponse(
+        (r) => r.request().method() === "PATCH" && r.url().endsWith(route),
+    );
+    await form.getByRole("button", { name: "Save learning draft" }).click();
+    expect((await (await patch).json()).spec).toEqual({
+        ...changed,
+        source: { kind: "datasets", id: dataset.id },
+    });
+    await expect(
+        page.getByRole("dialog", { name, exact: true }).getByText("Revision 3"),
+    ).toBeVisible();
+});
+
+test("a reward draft needs rejected answers and a fresh approval before storing any examples", async ({
+    page,
+    request,
+}) => {
+    const name = uniqueName("reward");
+    await callApi(request, "/v1/training-drafts", {
+        spec: { name, method: "reward" },
+    });
+    await openConnected(page, "/training");
+    await openDrafts(page);
+    const writes: string[] = [];
+    page.on("request", (r) => {
+        if (r.method() !== "GET") writes.push(r.method());
+    });
+    const button = (name: string) =>
+        page.getByRole("button", { name, exact: true });
+    await button("Resume " + name).click();
+    await button("Add examples").click();
+    const rows = [
+        "Order ID,Question,Approved answer,Alternate",
+        ...Array.from(
+            { length: 60 },
+            (_, i) => `ref-${i},Check item ${i},Accept ${i},Return ${i}`,
+        ),
+    ];
+    await page.locator("#training-export").setInputFiles({
+        name: "reward.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from(rows.join("\n")),
+    });
+    await page.getByLabel("Dataset name").fill(name);
+    await page.getByLabel("Reviewer").fill("reviewer");
+    await page.getByLabel("Approval reference").fill("Synthetic examples");
+    const approval = page.getByRole("checkbox", {
+        name: /I reviewed these examples/,
+    });
+    const rejected = page.getByRole("combobox", { name: /Rejected answer/ });
+    await rejected.selectOption("");
+    await expect(
+        page.getByText(/Select the rejected answer column/),
+    ).toBeVisible();
+    await approval.check();
+    const save = button("Save and build evals");
+    await expect(save).toBeDisabled();
+    await rejected.selectOption("Alternate");
+    await expect(approval).not.toBeChecked();
+    await expect(save).toBeDisabled();
+    await approval.check();
+    await expect(save).toBeEnabled();
+    expect(writes).toEqual([]);
 });
