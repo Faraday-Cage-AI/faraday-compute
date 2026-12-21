@@ -1,7 +1,7 @@
 <!--
     @component
     Under the run form's fields: the compute rate, the allowance the current time limits
-    need, the tenant's remaining allowance and, for a new run, the request check.
+    need, the tenant's remaining allowance and the request check.
 -->
 <script lang="ts">
     import type { FormValues } from "#lib/forms/index.ts";
@@ -10,6 +10,7 @@
     import ManagedAllowance from "./managed-allowance.svelte";
     import RunPreview from "./run-preview.svelte";
     import {
+        draftReadyKey,
         runFormContext,
         runFormBudget,
         runFormCost,
@@ -93,7 +94,7 @@
             <ManagedAllowance catalog={context.catalog} />
         {/if}
     </section>
-    {#if !context.draft}
+    {#if !context.draft || values[draftReadyKey] === "ready"}
         <RunPreview {values} {context} />
     {/if}
 {/if}

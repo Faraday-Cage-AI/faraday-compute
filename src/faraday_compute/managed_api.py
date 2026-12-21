@@ -23,6 +23,7 @@ from .managed_models import (
 )
 from .managed_recovery import CheckedStep, StepChoice, StepPage, list_steps, verified_checkpoint
 from .managed_serving import SavedServing
+from .managed_workflow import check_version
 from .model_snapshot import plain_path
 from .store import record_download
 
@@ -64,13 +65,17 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
         include_blocked: bool = False,
     ):
         """Check a compact LoRA recipe or a complete run. No reservation or GPU allocation."""
+        return review(request, body, compare_to, include_blocked)
+
+    def review(request, body, compare_to, include_blocked, **options):
         runs.check_profile(profile_header(request, launching=False))
-        # The serialized request contains a model name, not its underlying snapshot.
-        # Carry the host's exact model and placement revision alongside the quote.
-        return {
-            **call(runs.prepare, body, compare_to.hex if compare_to else None, include_blocked),
-            "profile_sha256": runs.profile_sha256(),
-        }
+        pin = workflow_header(request)
+        quote = call(
+            runs.prepare, body, compare_to.hex if compare_to else None, include_blocked, **options
+        )
+        check_version(pin, quote.get("workflow"))
+        # A model name alone cannot identify the reviewed weights and placement.
+        return {**quote, "profile_sha256": runs.profile_sha256()}
 
     @router.get("")
     def listing():
@@ -89,23 +94,37 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
             )
         return pinned[0]
 
-    @router.post("", status_code=202)
-    def create(body: ManagedRunCreate, request: Request):
+    def workflow_header(request: Request):
         versions = request.headers.getlist("X-Faraday-Workflow-SHA256")
         if versions and (len(versions) != 1 or not re.fullmatch(r"[0-9a-f]{64}", versions[0])):
             raise HTTPException(409, "Check the workflow version and review the run again.")
+        return versions[0] if versions else None
+
+    @router.post("", status_code=202)
+    def create(body: ManagedRunCreate, request: Request):
         return call(
             runs.submit,
             body,
             actor(request),
             profile_header(request),
-            versions[0] if versions else None,
+            workflow_header(request),
             submitted_by=submitter(request),
         )
 
     @router.get("/drafts/{identifier}")
     def draft(identifier: UUID):
         return call(runs.draft, str(identifier))
+
+    @router.post("/drafts/{identifier}/prepare")
+    def prepare_draft(
+        identifier: UUID,
+        body: ManagedDraftRunCreate,
+        request: Request,
+        compare_to: UUID | None = None,
+        include_blocked: bool = False,
+    ):
+        """Check a saved revision and its allowances without reserving compute."""
+        return review(request, body, compare_to, include_blocked, draft_id=str(identifier))
 
     @router.post("/drafts/{identifier}", status_code=202)
     def submit_draft(identifier: UUID, body: ManagedDraftRunCreate, request: Request):
@@ -115,6 +134,7 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
             body,
             actor(request),
             profile_header(request),
+            reviewed_workflow=workflow_header(request),
             submitted_by=submitter(request),
         )
 

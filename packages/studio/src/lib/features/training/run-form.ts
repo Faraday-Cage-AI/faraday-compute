@@ -20,6 +20,7 @@ import {
     trainingProfile,
     type ManagedMethod,
 } from "./managed.ts";
+import { runPath } from "./run-api.ts";
 import { gpuOptions } from "./gpu.ts";
 import { openManagedRun } from "./open.ts";
 import {
@@ -790,13 +791,10 @@ export function openManagedRunForm(
                 throw new Error("The connection changed. Reopen the run form.");
             if (review.values.blocked)
                 throw new Error("Check the run again before starting.");
-            const path = draft
-                ? `/v1/managed-runs/drafts/${encodeURIComponent(draft.id)}`
-                : "/v1/managed-runs";
             const run = await submitManagedRun(
                 studio,
                 managedRunRequest(submitted, id, draft),
-                path,
+                runPath(draft),
                 profile,
                 reviewedVersion,
             );
@@ -825,9 +823,7 @@ export function openManagedRunForm(
     if (!studio.openForm(request)) return false;
     if (draft) {
         studio
-            .api<DraftReadiness>(
-                `/v1/managed-runs/drafts/${encodeURIComponent(draft.id)}`,
-            )
+            .api<DraftReadiness>(runPath(draft))
             .then((readiness) => {
                 if (!current()) return;
                 values[draftReadyKey] =

@@ -239,6 +239,103 @@ it("shows the reviewed draft and starts its run only once the draft is confirmed
         expect(body).not.toHaveProperty(name);
 });
 
+it("hands off only a matching draft and invalidates both copies on edit", async () => {
+    const draft = savedDraft({ revision: 3 }) as unknown as LearningDraft;
+    const copied: string[] = [];
+    Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText: async (text: string) => void copied.push(text) },
+    });
+    const h = await host([]);
+    const path = `/v1/managed-runs/drafts/${draft.id}`;
+    const check = path + "/prepare?include_blocked=true";
+    const version = "c".repeat(64);
+    let revision = 2;
+    h.route = async (url, options) => {
+        if (url === path && !options.method)
+            return h.response(200, readyFor(draft));
+        if (url === path) return h.response(202, managedRun("queued"));
+        if (url !== check) return h.normal(url);
+        const body = JSON.parse(String(options.body));
+        return h.response(200, {
+            request: {
+                ...body,
+                name: draft.spec.name,
+                source: draft.spec.source,
+                model: draft.spec.model_choice,
+                recipe: {
+                    ...body.recipe,
+                    method: draft.spec.method,
+                    max_steps: draft.spec.max_steps,
+                },
+            },
+            learning_draft: { id: draft.id, digest: draft.digest, revision },
+            profile_sha256: pin,
+            reserved: false,
+            training_file: "train.sft.jsonl",
+            compute_hold_usd: "3",
+            inference_hold_usd: "0.05",
+            workflow: {
+                version_sha256: version,
+                stages: {},
+                limits_usd: {
+                    training: "2",
+                    evaluation_and_serving: "1",
+                    requests: "0.05",
+                    combined: "3.05",
+                },
+                serving_requests: 3,
+            },
+        });
+    };
+    expect(openManagedRunForm(h.studio, { draft })).toBe(true);
+    const dialog = form("Review training run");
+    const checkButton = dialog.getByRole("button", {
+        name: "Check run & view API request",
+    });
+    const start = dialog.getByRole("button", { name: "Start run" });
+    const copy = dialog.getByRole("button", { name: "Copy JSON" });
+    const terminal = dialog.getByText("Run from your terminal");
+    await checkButton.click();
+    await expect
+        .element(dialog.getByText(/draft no longer matches/))
+        .toBeVisible();
+    await expect.element(start).toBeDisabled();
+    await expect.element(copy).not.toBeInTheDocument();
+    await expect.element(terminal).not.toBeInTheDocument();
+    revision = 3;
+    await checkButton.click();
+    await copy.click();
+    await terminal.click();
+    await dialog.getByRole("button", { name: "Copy API commands" }).click();
+    await expect.poll(() => copied.length).toBe(2);
+    const body = JSON.parse(copied[0]);
+    expect(body).toEqual(bodies(h, check)[1]);
+    expect(body.expected_digest).toBe(draft.digest);
+    expect(body).not.toHaveProperty("source");
+    expect(body.recipe).not.toHaveProperty("max_steps");
+    expect(copied[1]).toContain(copied[0]);
+    expect(copied[1]).toContain(path);
+    expect(copied[1]).toContain(version);
+    expect(copied[1]).not.toContain("X-Faraday-CSRF");
+    expect(bodies(h, path)).toHaveLength(0);
+    await dialog.getByRole("spinbutton", { name: "LoRA rank" }).fill("8");
+    await expect.element(terminal).not.toBeInTheDocument();
+    await expect.element(copy).not.toBeInTheDocument();
+    await checkButton.click();
+    await expect.element(copy).toBeVisible();
+    await start.click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    const sent = writesOf(h.calls).at(-1)!;
+    expect(bodies(h, path)).toEqual([bodies(h, check)[2]]);
+    expect(
+        new Headers(sent.options.headers).get("X-Faraday-Workflow-SHA256"),
+    ).toBe(version);
+    expect(
+        new Headers(sent.options.headers).get("X-Faraday-Profile-SHA256"),
+    ).toBe(pin);
+});
+
 it("sends a person without prepared data to Data instead of opening the form", async () => {
     const h = await host([]);
     expect(openManagedRunForm(h.studio)).toBe(false);
