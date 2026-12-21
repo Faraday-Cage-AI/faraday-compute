@@ -57,6 +57,8 @@ automatic retries of writes or cross-installation transfers. The existing
 
 Install the MCP extra as below. Choose **one** host identity.
 
+- For Studio behind Cloudflare Access with browser cookie binding, use
+  [Managed OAuth](#sign-in-with-cloudflare-managed-oauth) if enabled for the app.
 - For company sign-in, set `FARADAY_URL` to the HTTPS Studio origin,
   `FARADAY_MCP_AUTH=cloudflare`, and `FARADAY_MCP_EMAIL` to your company email.
   Sign in outside chat with `cloudflared access login --quiet --app "$FARADAY_URL"`.
@@ -122,6 +124,63 @@ and `approved: true`. The preview expires in five minutes. Refresh the directory
 afterwards. If a response is lost, inspect membership before trying again.
 Approvals bind requests to previews. They do not authenticate a human.
 Enforce human confirmation for writes in the MCP client.
+
+## Sign in with Cloudflare Managed OAuth
+
+Use this mode on a trusted Mac or Linux host. The host signs in through the
+browser once per grant. The MCP server can refresh short-lived access tokens
+without seeing browser cookies or opening a browser from a tool call.
+
+The Access administrator must enable [Managed OAuth](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/)
+on the Studio application. Keep the existing identity policy.
+Allow the exact redirect URI `http://127.0.0.1:49363/callback` and leave
+unrestricted localhost, loopback and device registration off. Choose a short
+access-token lifetime and a grant within the organization's sign-in policy.
+Check for clients that rely on the previous unauthenticated redirect or a
+custom origin authentication challenge before enabling this option.
+
+Set the following environment on the host for both commands. Replace the
+example origin, team subdomain and email with your deployment values.
+
+```sh
+export FARADAY_URL=https://studio.example.com
+export FARADAY_ACCESS_TEAM=example-team
+export FARADAY_MCP_EMAIL=operator@example.com
+export FARADAY_MCP_AUTH=cloudflare-oauth
+export FARADAY_MCP_READ_ONLY=1
+faraday-studio-login
+```
+
+After sign-in, launch `faraday-studio-mcp` from the MCP client. Call
+`list_workspaces` and then `training_catalog` in the selected workspace.
+Discovery alone does not confirm access. If sign-in fails, first verify that
+your Access team advertises public client registration and the exact callback.
+Check the browser login separately. Never supply a login link or token in chat.
+
+The login command checks the protected resource and its Access team before
+registration. It also reads `/v1/workspaces` before saving a new session.
+If verification fails, it preserves the existing login and requests revocation
+of the new grant when the configured team advertises a revocation endpoint.
+For a failed login, identify which service returned the error.
+
+- A Cloudflare challenge with `resource_metadata` after token issuance means
+  Access rejected the request before Studio could verify it. Check Access
+  events and [binding cookie compatibility](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/#binding-cookie).
+  Keep browser protections in place unless the administrator approves a change.
+- If Studio rejects the identity, confirm the team, audience, email and origin.
+  Access must consume the OAuth bearer and deliver the signed
+  `Cf-Access-Jwt-Assertion` to Studio. If a proxy also sends the bearer to
+  Studio, Studio treats it as an explicit API credential and rejects it.
+  Preserve Studio's checks for explicit credentials.
+
+The login command listens only on IPv4 loopback during authorization, uses
+PKCE, verifies the Studio company email and writes the session to an owner-only
+file under `~/.local/state/faraday-compute/oauth/`. Protect this directory
+like a credential store. Each origin, team and email has a separate session.
+`list_workspaces` checks for expiry and refreshes when needed. A changed token
+discards previous approvals and previews. If the grant expires, run
+`faraday-studio-login` on the host and call `list_workspaces` again.
+Check existing runs before resubmitting any action.
 
 ## Connect to the open Private Studio on a Mac
 

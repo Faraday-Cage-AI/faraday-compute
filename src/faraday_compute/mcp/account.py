@@ -10,6 +10,7 @@ from contextlib import AsyncExitStack
 from typing import Annotated, Literal
 from uuid import UUID
 
+import httpx
 from mcp import stdio_server, types
 from mcp.server import Server
 from pydantic import Field, StrictBool, TypeAdapter
@@ -21,6 +22,7 @@ from ..source_data import encode, sha
 from ..trace_redaction import redact
 from ..workspaces import AccessChange, Invitation, NewWorkspace, Role
 from . import compute, server
+from .company_oauth import StudioOAuth
 from .operator import Operator, Page, Problem, fields, money
 
 Space = Annotated[str, Field(pattern=r"^(home|ws-[0-9a-f]{16})$")]
@@ -116,16 +118,22 @@ DIRECTORY_TOOLS = {
 
 
 class StudioOperator(Operator):
-    def __init__(self, origin, token, workspace, max_hold=None, *, email=None, transport=None):
+    def __init__(
+        self, origin, token, workspace, max_hold=None, *, email=None, transport=None, oauth=False
+    ):
         super().__init__(origin, token, workspace, max_hold, transport=transport)
         self.email = email
+        self.oauth = oauth
         if email is not None:
             if self.http.base_url.scheme != "https":
                 raise ValueError("Company sign-in requires HTTPS.")
-            del self.http.headers["Authorization"]
+            # OAuth tokens are Bearer credentials for Access. CLI app tokens go
+            # in their own header. Never try one credential in the other mode.
+            if not oauth:
+                del self.http.headers["Authorization"]
+                self.http.headers["Cf-Access-Token"] = token
             self.http.headers.update(
                 {
-                    "Cf-Access-Token": token,
                     "Origin": origin.rstrip("/"),
                     "X-Faraday-CSRF": "1",
                 }
@@ -172,9 +180,18 @@ class Account(StudioScope):
         admin=False,
         read_only=True,
         transport=None,
+        oauth=False,
     ):
+        if oauth and not email:
+            raise ValueError("Studio OAuth requires a company identity.")
         self._make = lambda space: StudioOperator(
-            origin, token, space, None if read_only else max_hold, email=email, transport=transport
+            origin,
+            token,
+            space,
+            None if read_only else max_hold,
+            email=email,
+            transport=transport,
+            oauth=oauth,
         )
         self.home = self._make("home")
         self.clients = {"home": self.home}
@@ -189,6 +206,11 @@ class Account(StudioScope):
             directory = Directory.model_validate(await self.home.request("workspaces"))
         except Problem as exc:
             if self.home.email and str(exc).startswith(("Operator HTTP 30", "Operator HTTP 401")):
+                if self.home.oauth:
+                    raise Problem(
+                        "Studio rejected the OAuth session. Call list_workspaces to refresh. "
+                        "If needed run faraday-studio-login on the host. No action replayed."
+                    ) from None
                 raise Problem(
                     "Studio rejected the company CLI session. Sign in with cloudflared access "
                     "login on the host, then call list_workspaces. If the redirect continues, "
@@ -380,11 +402,12 @@ class Account(StudioScope):
 class CompanyConnection(StudioScope):
     """Read the host login on discovery of workspaces. Never replay an RPC."""
 
-    def __init__(self, origin, email, binary, *, max_hold, read_only, admin):
+    def __init__(self, origin, email, binary, *, max_hold, read_only, admin, oauth=None):
         super().__init__(read_only, admin)
         self.origin = origin
         self.email = email
         self.binary = binary
+        self.oauth = oauth
         self.max_hold = money(max_hold) if max_hold is not None else None
         self.account = None
         self.lock = asyncio.Lock()
@@ -392,6 +415,8 @@ class CompanyConnection(StudioScope):
         self.needs_login = True
 
     def _cached_token(self):
+        if self.oauth is not None:
+            return self.oauth.token()
         # Use the CLI's cache only. Interactive sign-in belongs on the host,
         # outside stdio, and CLI output must never reach the MCP client.
         cmd = [self.binary, "access", "token", "--app", self.origin]
@@ -419,7 +444,19 @@ class CompanyConnection(StudioScope):
                 self.needs_login = True
                 try:
                     token = await asyncio.to_thread(self._cached_token)
-                except (OSError, ValueError, subprocess.SubprocessError):
+                except (
+                    OSError,
+                    ValueError,
+                    KeyError,
+                    TypeError,
+                    httpx.HTTPError,
+                    subprocess.SubprocessError,
+                ):
+                    if self.oauth is not None:
+                        return server.failure(
+                            "No usable Studio OAuth session. Run faraday-studio-login on the "
+                            "host, then call list_workspaces. Never paste tokens in chat."
+                        )
                     return server.failure(
                         "No usable company CLI session. On the host, run cloudflared access "
                         'login --quiet --app "$FARADAY_URL", then call list_workspaces. '
@@ -435,6 +472,7 @@ class CompanyConnection(StudioScope):
                         self.origin,
                         token,
                         email=self.email,
+                        oauth=self.oauth is not None,
                         max_hold=self.max_hold,
                         read_only=self.read_only,
                         admin=self.admin,
@@ -515,9 +553,14 @@ def configured():
     )
     if method == "operator":
         return Account(origin, Settings.from_env().token, **opts)
-    if method != "cloudflare" or not re.fullmatch(r"https://[a-zA-Z0-9.-]+", origin):
+    if method not in {"cloudflare", "cloudflare-oauth"} or not re.fullmatch(
+        r"https://[a-zA-Z0-9.-]+", origin
+    ):
         raise ValueError
     email = Invitation(email=os.environ["FARADAY_MCP_EMAIL"], role="viewer").email
+    if method == "cloudflare-oauth":
+        oauth = StudioOAuth(origin, os.environ["FARADAY_ACCESS_TEAM"], email)
+        return CompanyConnection(origin, email, None, oauth=oauth, **opts)
     return CompanyConnection(origin, email, os.getenv("FARADAY_CLOUDFLARED", "cloudflared"), **opts)
 
 
