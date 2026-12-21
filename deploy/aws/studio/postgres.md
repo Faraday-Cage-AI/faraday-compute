@@ -153,21 +153,44 @@ request accounting and a renewable workload role. Leave the normal launch
 budget and Cloudflare route unchanged. The stopped host from
 `verify-staged` alone cannot run this check.
 
-From the reviewed checkout on the host, set `CANARY_CONTAINER` to the
-replacement container name. Keep credentials in the container.
+Use the same revision for the operator image and the check. Mount
+`deploy/aws/studio/canary_check.py` at `/canary.py` read-only. Configure
+the disposable database and file copy, an operator token file, a
+read-only workload role, `FARADAY_CLOUD_ONLY=1` and
+`FARADAY_APPLY_ENABLED=false`. Keep ports unpublished and disable
+the image's standard health check for this temporary container.
+
+Replace the normal `faraday host run` entrypoint with this command.
 
 ```sh
-docker exec -i "${CANARY_CONTAINER:?select a private test operator}" python -I - \
-  < deploy/aws/studio/canary_check.py
+python -I /canary.py --serve-read-only
 ```
 
-The check uses the training backend's identity and S3 preflight, then
-compares the running profile digest with the mounted profile. Six clients
-exercise 360 loopback reads over at least 30 seconds, plus opening and closing
-budget checks. Expect 120 authorized responses and 240 refusals with HTTP 401.
-Redirects, unexpected access, an unavailable or busy worker, and changes in
-reported allowances or compute holds fail the check. Errors omit driver
-details and response bodies. Inspect private logs on failure.
+This mode binds only to loopback. It checks the workload identity and
+storage, refuses active runs, and leaves the run controller, comparison
+worker, retention and email workers off. Only the four GET routes used
+by the check are exposed. The normal operator still requires permission
+to provision the managed backend. Never point this check at the primary
+database or route production traffic here.
+
+Set `CANARY_CONTAINER` to the running test container name on the AWS host.
+Keep credentials inside the container.
+
+```sh
+docker exec "${CANARY_CONTAINER:?select a private test operator}" python -I /canary.py
+```
+
+The check verifies the workload identity, storage safeguards and matching
+profile digest. Expect `read_only` to be true, the catalog to report
+`available=false` and both workers to remain stopped. The response marker
+distinguishes a read-only check from a broken normal service. On a separately
+approved, provisioning-enabled synthetic operator the same client expects
+both workers to be ready and idle instead.
+
+Six clients exercise 360 loopback reads over at least 30 seconds, plus
+opening and closing budget checks. Expect 120 authorized responses and
+240 refusals with HTTP 401. Redirects, unexpected access, worker state
+mismatches or changes to allowances and holds fail the check.
 
 The latency figures cover authenticated catalog and worker reads only.
 The check makes no GPU reservation. Test company sign-in, workspace
