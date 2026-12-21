@@ -48,7 +48,9 @@ def test_parallel_role_creation_on_fresh_cluster(database_url, isolated_role):
     assert roles.fetchall() == [(False,)]
 
 
-@pytest.mark.parametrize("conflict", ["duplicate", "unrelated", "missing", "permission"])
+@pytest.mark.parametrize(
+    "conflict", ["duplicate", "unrelated", "missing", "permission", "login", "createdb"]
+)
 def test_only_a_concurrent_group_can_resolve_a_conflict(database_url, isolated_role, conflict):
     owner, role = isolated_role
 
@@ -57,7 +59,12 @@ def test_only_a_concurrent_group_can_resolve_a_conflict(database_url, isolated_r
             if query.startswith("CREATE ROLE "):
                 if conflict == "missing":
                     raise psycopg.errors.DuplicateObject()
-                owner.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(role)))
+                # Test the LOGIN flag without enabling connections to the test role.
+                attributes = {
+                    "login": sql.SQL("LOGIN CONNECTION LIMIT 0 PASSWORD NULL"),
+                    "createdb": sql.SQL("NOLOGIN CREATEDB"),
+                }.get(conflict, sql.SQL("NOLOGIN"))
+                owner.execute(sql.SQL("CREATE ROLE {} {}").format(sql.Identifier(role), attributes))
                 if conflict == "unrelated":
                     raise psycopg.errors.UniqueViolation()
                 if conflict == "permission":
@@ -71,6 +78,8 @@ def test_only_a_concurrent_group_can_resolve_a_conflict(database_url, isolated_r
             with pytest.raises(
                 {
                     "missing": psycopg.errors.DuplicateObject,
+                    "login": psycopg.errors.DuplicateObject,
+                    "createdb": psycopg.errors.DuplicateObject,
                     "unrelated": psycopg.errors.UniqueViolation,
                     "permission": psycopg.errors.InsufficientPrivilege,
                 }[conflict]
