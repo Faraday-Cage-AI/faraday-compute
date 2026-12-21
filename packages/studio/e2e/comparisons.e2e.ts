@@ -101,7 +101,11 @@ function report(
  * Answers the endpoint list, the preview, the submission and the report from the browser,
  * so no model is called. Returns the submissions the page made.
  */
-async function mockComparison(page: Page, environmentId: string) {
+async function mockComparison(
+    page: Page,
+    environmentId: string,
+    reply: "accepted" | "lost" | "existing" = "accepted",
+) {
     const submissions: { headers: Record<string, string>; body: unknown }[] =
         [];
     let runId = "";
@@ -124,6 +128,19 @@ async function mockComparison(page: Page, environmentId: string) {
             const headers = route.request().headers();
             runId = headers["idempotency-key"] ?? "";
             submissions.push({ headers, body: route.request().postDataJSON() });
+            if (reply === "lost") return route.abort("connectionreset");
+            if (reply === "existing") {
+                return route.fulfill({
+                    status: 409,
+                    json: {
+                        detail: "A comparison with this ID already exists.",
+                        comparison_admission: {
+                            run_id: runId,
+                            state: "existing",
+                        },
+                    },
+                });
+            }
             return route.fulfill({ status: 201, json: { id: runId } });
         },
     );
@@ -141,6 +158,84 @@ async function mockComparison(page: Page, environmentId: string) {
         },
     );
     return submissions;
+}
+
+async function reviewBaseline(page: Page, name: string) {
+    await openConnected(page, "/environments");
+    await page.getByRole("button", { name, exact: true }).first().click();
+    await page
+        .getByRole("dialog")
+        .getByRole("button", { name: "New comparison" })
+        .click();
+    const form = page.getByRole("dialog", { name: "Benchmark models" });
+    await form.getByRole("checkbox", { name: /baseline · local/ }).check();
+    await form.getByRole("button", { name: "Review budget" }).click();
+    return page.getByRole("dialog", { name: "Review comparison" });
+}
+
+for (const reply of ["lost", "existing"] as const) {
+    test(
+        "recover the original comparison without resubmitting when the reply is " +
+            reply,
+        async ({ page, request }) => {
+            const saved = await callApi<SavedEnvironment>(
+                request,
+                "/v1/environments/example",
+                {},
+            );
+            const submissions = await mockComparison(page, saved.id, reply);
+            const review = await reviewBaseline(
+                page,
+                saved.spec?.name ?? saved.name ?? "",
+            );
+            await review
+                .getByRole("checkbox", { name: /I approve these destinations/ })
+                .check();
+            const run = review.getByRole("button", { name: "Run comparison" });
+            await run.click();
+            const status =
+                reply === "lost" ? "Status unconfirmed" : "Comparison saved";
+            await expect(
+                review.getByText(status, { exact: true }),
+            ).toBeVisible();
+            await expect(review.getByText("Submitting comparison")).toHaveCount(
+                0,
+            );
+            await expect(run).toBeDisabled();
+            await expect(review.getByText("$10.00 available")).toHaveCount(0);
+            const recover = review.getByRole("button", {
+                name: "Check saved report",
+            });
+            await expect(recover).toBeInViewport();
+            await expect(
+                review.getByText(
+                    reply === "lost"
+                        ? /Submission outcome is unknown/
+                        : /This run was saved/,
+                ),
+            ).toBeInViewport();
+            expect(submissions).toHaveLength(1);
+            const id = submissions[0].headers["idempotency-key"];
+            expect(id).toMatch(/^[0-9a-f-]{36}$/);
+            await review.getByText("Run ID and details").click();
+            await expect(review.getByText(id, { exact: true })).toBeVisible();
+            const read = page.waitForRequest(
+                (req) =>
+                    req.method() === "GET" &&
+                    new URL(req.url()).pathname ===
+                        "/v1/environments/reports/" + id,
+            );
+            await recover.click();
+            await read;
+            const result = page.getByRole("dialog", {
+                name: "Workflow comparison",
+            });
+            await expect(
+                result.getByRole("group", { name: "Comparison actions" }),
+            ).toBeVisible();
+            expect(submissions).toHaveLength(1);
+        },
+    );
 }
 
 test("a lower project limit makes a rejected comparison visible and requires a new approval", async ({
@@ -179,16 +274,7 @@ test("a lower project limit makes a rejected comparison visible and requires a n
             },
         });
     });
-    await openConnected(page, "/environments");
-    await page.getByRole("button", { name, exact: true }).first().click();
-    await page
-        .getByRole("dialog")
-        .getByRole("button", { name: "New comparison" })
-        .click();
-    const form = page.getByRole("dialog", { name: "Benchmark models" });
-    await form.getByRole("checkbox", { name: /baseline · local/ }).check();
-    await form.getByRole("button", { name: "Review budget" }).click();
-    const review = page.getByRole("dialog", { name: "Review comparison" });
+    const review = await reviewBaseline(page, name);
     const consent = review.getByRole("checkbox", {
         name: /I approve these destinations/,
     });
@@ -221,18 +307,7 @@ test("a comparison is previewed, approved once and followed to its request evide
     const name = saved.spec?.name ?? saved.name ?? "";
     const submissions = await mockComparison(page, saved.id);
 
-    await openConnected(page, "/environments");
-    await page.getByRole("button", { name, exact: true }).first().click();
-    await page
-        .getByRole("dialog")
-        .getByRole("button", { name: "New comparison" })
-        .click();
-
-    const form = page.getByRole("dialog", { name: "Benchmark models" });
-    await form.getByRole("checkbox", { name: /baseline · local/ }).check();
-    await form.getByRole("button", { name: "Review budget" }).click();
-
-    const review = page.getByRole("dialog", { name: "Review comparison" });
+    const review = await reviewBaseline(page, name);
     await expect(review.getByText("No model calls made")).toBeVisible();
     await expect(
         review.getByRole("heading", { name: "Data goes to" }),

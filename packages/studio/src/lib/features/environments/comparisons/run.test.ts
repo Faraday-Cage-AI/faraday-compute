@@ -72,7 +72,9 @@ it("test_submission_recovery_never_blindly_retries_or_reuses_approval", async ()
         } else {
             expect(preview.started).toBe(true);
             expect(last?.kind).toBe(mode === "unknown" ? "unknown" : "saved");
-            expect(h.studio.detail?.label).toBe("Submitting comparison");
+            expect(h.studio.detail?.label).toBe(
+                mode === "unknown" ? "Status unconfirmed" : "Comparison saved",
+            );
         }
         // No outcome lets the same approval be sent again.
         await expect(

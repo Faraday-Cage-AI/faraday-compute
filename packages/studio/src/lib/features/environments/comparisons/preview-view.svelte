@@ -119,7 +119,7 @@
     );
     const keyInputs: Record<string, HTMLInputElement | null> = {};
 
-    function revealRejection(node: HTMLElement) {
+    function revealOutcome(node: HTMLElement) {
         node.focus({ preventScroll: true });
         node.scrollIntoView({ block: "start" });
     }
@@ -169,34 +169,43 @@
                     <summary class="cursor-pointer">Run ID</summary>
                     <code class="break-all select-all">{p.runId}</code>
                 </details>
-            {:else if submission.kind === "rejected"}
+            {:else if submission.kind !== "idle"}
                 <div
                     tabindex="-1"
                     class="flex flex-col gap-2"
-                    {@attach revealRejection}
+                    {@attach revealOutcome}
                 >
-                    <p class="text-muted-foreground">
-                        No run started. Edit the comparison or refresh the
-                        preview.
-                    </p>
-                    <Issues issues={submission.issues} />
-                </div>
-            {:else if submission.kind === "saved" || submission.kind === "unknown"}
-                <Alert.Root variant="destructive">
-                    <Alert.Title>
-                        {submission.kind === "saved"
-                            ? "This run was saved. Open its report; do not submit it again."
-                            : "Submission outcome is unknown. Check the saved report before starting another run."}
-                    </Alert.Title>
-                    <Alert.Description>{submission.message}</Alert.Description>
-                </Alert.Root>
-                <div>
-                    <Button
-                        variant="outline"
-                        onclick={() => openEnvironmentReport(studio, p.runId)}
-                    >
-                        Check saved report
-                    </Button>
+                    {#if submission.kind === "rejected"}
+                        <p class="text-muted-foreground">
+                            No run started. Edit the comparison or refresh the
+                            preview.
+                        </p>
+                        <Issues issues={submission.issues} />
+                    {:else}
+                        <Alert.Root variant="destructive">
+                            <Alert.Title>
+                                {submission.kind === "saved"
+                                    ? "This run was saved. Check the report for progress."
+                                    : "Submission outcome is unknown. Check the saved report before starting another run."}
+                            </Alert.Title>
+                        </Alert.Root>
+                        <div>
+                            <Button
+                                variant="outline"
+                                onclick={() =>
+                                    openEnvironmentReport(studio, p.runId)}
+                            >
+                                Check saved report
+                            </Button>
+                        </div>
+                        <details class="text-xs text-muted-foreground">
+                            <summary class="cursor-pointer">
+                                Run ID and details
+                            </summary>
+                            <code class="break-all select-all">{p.runId}</code>
+                            <p class="break-words">{submission.message}</p>
+                        </details>
+                    {/if}
                 </div>
             {/if}
         </div>
@@ -231,6 +240,10 @@
             {#if monthlyBlock}
                 <p class="text-muted-foreground">
                     No funds were reserved for this request.
+                </p>
+            {:else if p.started}
+                <p class="text-muted-foreground">
+                    Check the report for requests and holds.
                 </p>
             {:else}
                 {#each Object.entries(plan.budgets ?? {}) as [name, budget] (name)}
