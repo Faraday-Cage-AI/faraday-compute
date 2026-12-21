@@ -12,7 +12,7 @@ from .compute_policy import CLOUD_REQUIRED, cloud_only
 from .evaluator import load_cases
 from .inference import InferenceService
 from .inference_economics import inference_economics
-from .managed_compute_budget import stage_amounts, stage_budget
+from .managed_compute_budget import minimum_text_compute, stage_amounts, stage_budget
 from .managed_files import ManagedFiles
 from .managed_models import (
     ManagedDraftRunCreate,
@@ -221,8 +221,17 @@ class ManagedRuns:
             except KeyError:
                 budget = None
             requests = self._request_allowance(budget)
-        defaults = self.profile.compute.aws and self.profile.compute.aws.session_defaults
+        placement = self.profile.compute
+        defaults = placement.aws and placement.aws.session_defaults
+        minimum = None
+        if placement.aws and (self._models_for("sft") or self._models_for("dpo")):
+            minimum = minimum_text_compute(
+                rate=placement.full_hourly_usd,
+                overhead=placement.per_run_overhead_usd,
+                cleanup=placement.aws.cleanup_seconds,
+            )
         return {
+            **({"minimum_text_compute_usd": format(minimum, ".6f")} if minimum else {}),
             "available": bool(self.controller and self.controller.accepting()),
             "short_answers": bool(
                 self.profile.compute.aws and self.profile.compute.aws.enable_thinking is False

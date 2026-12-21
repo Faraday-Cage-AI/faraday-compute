@@ -13,6 +13,12 @@ Live tool execution, aliases and rollback remain separate work.
 
 ## Use Studio
 
+Before you upload examples, Studio checks the smallest compute hold for
+guided AWS LoRA training and evaluation. If the balance is too low, you can
+still prepare data. Workspace admins can review holds for finished runs.
+The minimum covers two 60-second stages plus cleanup. Review the exact
+quote before starting. Opening the form reserves nothing.
+
 Open **Training → New run**. Choose a prepared dataset, registered base model,
 method and separate training/serving compute allowances. Recipe, evaluation and
 time limits live in Advanced settings. SFT and DPO use LoRA; reward training records
