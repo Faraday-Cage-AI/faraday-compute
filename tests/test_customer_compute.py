@@ -214,7 +214,7 @@ def test_customer_workspace_does_not_lend_its_profile_to_home_or_neighbors(
             "31b5dc8e-f896-43d2-9512-89568b370830",
             "azure:///subscriptions/{}/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/1",
         ),
-        ("gcp", "project-27", "gce://{}/us-central1-b/worker"),
+        ("gcp", "customer-prod-a1", "gce://{}/us-central1-b/worker"),
         ("kubernetes", None, ""),
     ],
 )
@@ -275,10 +275,10 @@ def test_attest_both_pools_and_detect_recreated_storage(
     assert profile.synthetic_only(replace(trusted, context="stale"))
     if account:
         assert set(pools) == {"faraday.compute/pool=training", "faraday.compute/pool=inference"}
+        other = ("4" if provider == "azure" else "d") + account[1:]
+        assert other != account and other[-4:] == account[-4:]
         with pytest.raises(ClusterError):
-            cluster_binding(
-                probe, profile, "home", provider, account.replace("3", "4").replace("27", "33")
-            )
+            cluster_binding(probe, profile, "home", provider, other)
     assert not account or account not in str(profile.customer_cloud.summary())
     volume = uid()
     with pytest.raises(ClusterError, match="changed"):
@@ -387,7 +387,7 @@ def test_mcp_keeps_the_payer_for_rechecks_and_warm_cluster_sessions():
     with pytest.raises(Problem, match="destination"):
         asyncio.run(_recheck_plan(op, args))
     op.workspace = "home"
-    owner["provider"] = "gcp"
+    owner.update(provider="gcp", reference_suffix="d-a1")
     quote["execution"] = "kubernetes"
     with pytest.raises(Problem, match="destination"):
         asyncio.run(_recheck_plan(op, args))

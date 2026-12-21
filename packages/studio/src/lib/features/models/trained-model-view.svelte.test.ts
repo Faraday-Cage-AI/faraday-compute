@@ -146,7 +146,7 @@ it("reopens a verified cluster checkpoint and reviews its held-out tests without
         provider: "gcp",
         owner: "customer",
         workspace: "home",
-        reference_suffix: "3221",
+        reference_suffix: "d-a1",
     } as const;
     const destination = {
         execution: "kubernetes",
@@ -209,7 +209,7 @@ it("reopens a verified cluster checkpoint and reviews its held-out tests without
         .getByRole("button", { name: "Review checkpoint evaluation" })
         .click();
     await expect
-        .element(page.getByText("Google Cloud GKE · Project ending in 3221"))
+        .element(page.getByText("Google Cloud GKE · Project ending in d-a1"))
         .toBeVisible();
     await expect.element(page.getByText(/0.600000 maximum hold/)).toBeVisible();
     await expect
@@ -217,7 +217,9 @@ it("reopens a verified cluster checkpoint and reviews its held-out tests without
         .not.toBeInTheDocument();
     await page.getByRole("button", { name: "Cancel" }).click();
     await page.getByRole("button", { name: "Start inference" }).click();
-    await expect.element(page.getByText(/No training charge/)).toBeVisible();
+    await expect
+        .element(page.getByText(/Project ending in d-a1 .*No training charge/))
+        .toBeVisible();
     await expect
         .element(page.getByText("Use NVIDIA L4 only"))
         .not.toBeInTheDocument();
