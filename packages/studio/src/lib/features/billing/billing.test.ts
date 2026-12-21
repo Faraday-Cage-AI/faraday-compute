@@ -31,3 +31,20 @@ it("accepts only the expected Stripe host and document type", () => {
         expect(() => documentUrl("receipt", link)).toThrow();
     }
 });
+
+it("restricts hosted reviews to Stripe test invoices", () => {
+    const hosted =
+        "https://invoice.stripe.com/i/acct_example/test_current?s=em";
+    expect(documentUrl("hosted_invoice", hosted)).toBe(hosted);
+    for (const url of [
+        hosted.replace("test_", "live_"),
+        hosted.replace(".com/", ".com.other/"),
+        hosted.replace("/test_", "/../test_"),
+        hosted.replace("?", "/pdf?"),
+        hosted + "#other",
+        hosted + "\n",
+        hosted.replace("https:", "http:"),
+    ]) {
+        expect(() => documentUrl("hosted_invoice", url)).toThrow();
+    }
+});

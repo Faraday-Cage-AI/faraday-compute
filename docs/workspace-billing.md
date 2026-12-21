@@ -43,6 +43,26 @@ add `--extra billing` to the usual `uv sync --locked` command.
    a finalized invoice or successful charge. For older entries or missing
    links, open **Invoice details and receipts** for hosted history.
 
+### Review a balance after a decline
+
+In **Recent invoices**, choose **Show open**. Stripe filters by status before
+returning up to ten invoices, so recent paid invoices cannot hide an older
+open one. **Show recent** restores the original list. For more than ten open
+invoices, use **Invoice details and receipts**.
+
+Check the invoice number and amount due. An open invoice can show its due
+date or next scheduled payment attempt when [Stripe supplies that
+information](https://docs.stripe.com/api/invoices/object). Payment attempts
+are listed separately. A declined card can belong to a different invoice.
+
+Choose **Review on Stripe** to open the
+[hosted invoice page](https://docs.stripe.com/invoicing/hosted-invoice-page)
+in the sandbox. The button appears for open invoices with a positive balance
+and a supported test link. Opening the page does not submit a payment. If
+the balance, currency, schedule or invoice changes, Studio refreshes the
+list once. Review the updated invoice before opening it again. Return to
+Studio and use **Refresh** to check the result.
+
 The internal workspace contact and Stripe invoice email have separate purposes.
 Use a synthetic address for the latter. Studio sends only a random reference to
 create a customer. The browser receives a short-lived portal URL. Treat it as
@@ -61,7 +81,9 @@ return address. Responses are marked `no-store`.
 | `GET /v1/billing/contact` | Admin choices, selected member ID and revision |
 | `POST /v1/billing/contact` | Pass `member` and `expected_revision`. A null member clears it. Refresh after a conflict. |
 | `GET /v1/billing` | Disabled, unlinked or linked. Linked accounts show up to ten invoices and ten payment attempts. |
+| `GET /v1/billing?invoice_status=open` | Up to ten open invoices for the linked workspace. Payments keep their original order. |
 | `POST /v1/billing/document` | Pass `{"kind":"invoice","reference":"…"}` or use `receipt`. Take the reference from the row’s `document` field. Returns the requested Stripe link. |
+| `POST /v1/billing/document` for review | Use `{"kind":"hosted_invoice","reference":"…"}` with the row’s `review` reference. For the open list, include `"invoice_status":"open"` for both reviews and PDFs. |
 | `GET /v1/billing/revision` | Admin-only local change count for linked accounts with event updates enabled |
 | `POST /v1/billing/portal` | Pass `{"action":"manage"}` or `{"action":"payment_method"}` to request a hosted test session. |
 
@@ -136,6 +158,10 @@ the following against an actual Stripe sandbox.
   [Stripe test methods](https://docs.stripe.com/testing). Check the invoice email.
 - Use the sandbox dashboard to create test invoices, preauthorize, settle and
   refund a payment. Verify current amounts, PDF and receipt downloads.
+- Put a test invoice behind ten newer paid invoices. Verify **Show open**
+  finds it. Change the amount due and confirm the stale selection refreshes
+  without navigating. Check that Stripe opens the correct invoice after
+  another explicit selection. Verify the scheduled attempt or due date.
 - Switch workspaces and revoke an admin during setup. Confirm access is denied.
 
 Live payments and a production event destination require a separate release.

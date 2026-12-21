@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { ApiError } from "#lib/api/errors.ts";
     import { untrack } from "svelte";
     import { resolve } from "$app/paths";
     import RefreshIcon from "@lucide/svelte/icons/refresh-cw";
@@ -42,22 +43,54 @@
     let busy = $state.raw<Action | null>(null);
     let error = $state("");
     let ticket = 0;
+    let notice = $state("");
+    const attemptTime = new Intl.DateTimeFormat(undefined, {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        timeZoneName: "short",
+    });
+    const openOnly = $derived(
+        summary?.state === "linked" && summary.invoice_status === "open",
+    );
 
-    async function run(action: Action) {
+    async function readSummary(open: boolean) {
+        const result = await studio.api<Summary>(
+            open ? "/v1/billing?invoice_status=open" : "/v1/billing",
+        );
+        if (
+            result.state === "linked" &&
+            (result.invoice_status !== (open ? "open" : undefined) ||
+                (open &&
+                    result.invoices.some(
+                        (invoice) => invoice.status !== "open",
+                    )))
+        ) {
+            throw new Error("Invoice filter was not applied");
+        }
+        return result;
+    }
+
+    async function run(action: Action, open = openOnly) {
         if (!scope || busy) return;
         const id = ++ticket;
         const requestScope = scope;
         const current = () => id === ticket && scope === requestScope;
         busy = action;
         error = "";
+        notice = "";
         try {
             if (action === "refresh") {
-                const result = await studio.api<Summary>("/v1/billing");
+                const result = await readSummary(open);
                 if (current()) summary = result;
             } else if (typeof action === "object") {
                 const result = await studio.post<{ url: string }>(
                     "/v1/billing/document",
-                    action,
+                    open && action.kind !== "receipt"
+                        ? { ...action, invoice_status: "open" }
+                        : action,
                 );
                 if (current())
                     studio.env.assign(documentUrl(action.kind, result.url));
@@ -68,8 +101,29 @@
                 );
                 if (current()) studio.env.assign(portalUrl(result.url));
             }
-        } catch {
-            if (current()) {
+        } catch (e) {
+            if (
+                current() &&
+                typeof action === "object" &&
+                action.kind === "hosted_invoice" &&
+                e instanceof ApiError &&
+                e.status === 409
+            ) {
+                // Refresh the list once. Only another explicit click can open a changed invoice.
+                summary = undefined;
+                try {
+                    const refreshed = await readSummary(open);
+                    if (current()) {
+                        summary = refreshed;
+                        notice =
+                            "The invoice changed or left this list. Review the latest details.";
+                    }
+                } catch {
+                    if (current())
+                        error =
+                            "Couldn’t verify the invoice. Refresh to try again.";
+                }
+            } else if (current()) {
                 summary = undefined;
                 error =
                     action === "refresh"
@@ -89,6 +143,7 @@
             summary = undefined;
             busy = null;
             error = "";
+            notice = "";
             if (active) void run("refresh");
         });
         return () => {
@@ -152,7 +207,9 @@
             ? "Opening…"
             : kind === "invoice"
               ? "Invoice PDF"
-              : "Receipt"}
+              : kind === "hosted_invoice"
+                ? "Review on Stripe"
+                : "Receipt"}
     </Button>
 {/snippet}
 
@@ -274,56 +331,139 @@
             </section>
             {#if summary.state === "linked"}
                 <div class="grid min-w-0 items-start gap-5 lg:grid-cols-2">
-                    <Panel title="Recent invoices">
+                    <Panel
+                        title={openOnly ? "Open invoices" : "Recent invoices"}
+                    >
+                        {#snippet action()}
+                            {#if openOnly || (summary?.state === "linked" && (summary.more_invoices || summary.invoices.length))}
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={!!busy}
+                                    onclick={() => run("refresh", !openOnly)}
+                                >
+                                    {openOnly ? "Show recent" : "Show open"}
+                                </Button>
+                            {/if}
+                        {/snippet}
+                        {#if notice}
+                            <p
+                                role="status"
+                                class="text-sm text-muted-foreground"
+                            >
+                                {notice}
+                            </p>
+                        {/if}
                         <ul class="divide-y text-sm">
                             {#each summary.invoices as invoice (invoice)}
-                                <li
-                                    class="flex flex-wrap justify-between gap-2 py-3"
-                                >
-                                    <div class="min-w-0">
-                                        <p class="font-medium break-all">
-                                            {invoice.number || "Draft"}
-                                        </p>
-                                        <p class="text-muted-foreground">
-                                            {date(invoice.created)} · {invoice.status}
-                                        </p>
-                                        {#if invoice.document}
-                                            {@render documentButton(
-                                                "invoice",
-                                                invoice.document,
-                                                "Invoice PDF for " +
-                                                    (invoice.number ||
-                                                        date(invoice.created)),
-                                            )}
+                                {@const open = invoice.status === "open"}
+                                {@const review =
+                                    open &&
+                                    invoice.amount_remaining > 0 &&
+                                    invoice.review}
+                                {@const name =
+                                    invoice.number || date(invoice.created)}
+                                <li class="grid min-w-0 gap-1 py-3">
+                                    <div
+                                        class="flex flex-wrap justify-between gap-2"
+                                    >
+                                        <div class="min-w-0">
+                                            <p class="font-medium break-all">
+                                                {invoice.number ||
+                                                    (invoice.status === "draft"
+                                                        ? "Draft"
+                                                        : "Invoice")}
+                                            </p>
+                                            <p class="text-muted-foreground">
+                                                {date(invoice.created)} · {invoice.status}
+                                            </p>
+                                        </div>
+                                        <div
+                                            class="ml-auto text-end tabular-nums"
+                                        >
+                                            {#if open}
+                                                <p class="font-medium">
+                                                    {amount(
+                                                        invoice.amount_remaining,
+                                                        invoice.currency,
+                                                    )} due
+                                                </p>
+                                                {#if invoice.total !== invoice.amount_remaining}
+                                                    <p
+                                                        class="text-muted-foreground"
+                                                    >
+                                                        {amount(
+                                                            invoice.total,
+                                                            invoice.currency,
+                                                        )} total
+                                                    </p>
+                                                {/if}
+                                            {:else}
+                                                <p>
+                                                    {amount(
+                                                        invoice.total,
+                                                        invoice.currency,
+                                                    )}
+                                                </p>
+                                            {/if}
+                                        </div>
+                                    </div>
+                                    {#if open && invoice.amount_remaining > 0}
+                                        {#if invoice.next_payment_attempt}
+                                            <p class="text-muted-foreground">
+                                                Next attempt {attemptTime.format(
+                                                    invoice.next_payment_attempt *
+                                                        1000,
+                                                )}
+                                            </p>
+                                        {:else if invoice.due_date}
+                                            <p class="text-muted-foreground">
+                                                Due {date(invoice.due_date)}
+                                            </p>
                                         {/if}
-                                    </div>
-                                    <div class="text-end tabular-nums">
-                                        <p>
-                                            {amount(
-                                                invoice.total,
-                                                invoice.currency,
-                                            )}
-                                        </p>
-                                        {#if invoice.status === "open"}<p
-                                                class="text-muted-foreground"
-                                            >
-                                                {amount(
-                                                    invoice.amount_remaining,
-                                                    invoice.currency,
-                                                )} due
-                                            </p>{/if}
-                                    </div>
+                                    {/if}
+                                    {#if invoice.document || review}
+                                        <div
+                                            class="flex flex-wrap items-center justify-between gap-x-3"
+                                        >
+                                            {#if invoice.document}
+                                                {@render documentButton(
+                                                    "invoice",
+                                                    invoice.document,
+                                                    "Invoice PDF for " + name,
+                                                )}
+                                            {/if}
+                                            {#if review}
+                                                {@render documentButton(
+                                                    "hosted_invoice",
+                                                    review,
+                                                    "Review on Stripe for " +
+                                                        name +
+                                                        ", " +
+                                                        amount(
+                                                            invoice.amount_remaining,
+                                                            invoice.currency,
+                                                        ) +
+                                                        " due",
+                                                )}
+                                            {/if}
+                                        </div>
+                                    {/if}
                                 </li>
                             {:else}
                                 <li class="text-muted-foreground">
-                                    No invoices yet.
+                                    {openOnly
+                                        ? "No open invoices."
+                                        : "No invoices yet."}
                                 </li>
                             {/each}
                         </ul>
                         {#if summary.more_invoices}<p
                                 class="text-sm text-muted-foreground"
                             >
-                                Open Stripe for older invoices.
+                                {openOnly
+                                    ? "Showing the latest 10 open invoices. Open Stripe for older invoices."
+                                    : "Open Stripe for older invoices."}
                             </p>{/if}
                     </Panel>
                     <Panel title="Recent payments">
