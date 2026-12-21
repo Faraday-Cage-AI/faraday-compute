@@ -112,6 +112,7 @@
                   count,
                   seed,
                   ...(variedWording ? { varied_wording: true as const } : {}),
+                  ...(feedback && pairs ? { pairs: true as const } : {}),
               }
             : config,
     );
@@ -475,12 +476,17 @@
                         </p>
                     {/if}
                 {/if}
-                {#if feedback && !matched}<label
-                        class="flex items-center gap-2"
-                    >
+                {#if feedback}<label class="flex items-center gap-2">
                         <input type="checkbox" bind:checked={pairs} /> Include a rejected
                         answer for each example
-                    </label>{/if}
+                    </label>
+                    {#if matched && pairs}
+                        <p class="text-xs text-muted-foreground">
+                            Each order gets both decisions. The stock and QA
+                            rules pick the correct one for DPO.
+                        </p>
+                    {/if}
+                {/if}
                 {#if !result}
                     <div class="flex flex-wrap items-center gap-3">
                         <Button
