@@ -11,6 +11,16 @@ from .sqlite_sources import snapshot, sources
 
 # These two indexes can be built from legacy artifacts during import.
 _BACKFILLED = {"comparison_trace_sources", "environment_dataset_runs"}
+_DAILY_TRIGGERS = {
+    "daily_requests_apply",
+    "daily_requests_capture",
+    "daily_reservations_apply",
+    "daily_reservations_capture",
+    "daily_events_apply",
+    "daily_events_capture_insert",
+    "daily_events_capture_update",
+    "daily_events_capture_delete",
+}
 
 
 def _check_runtime(conn):
@@ -25,6 +35,10 @@ def _check_runtime(conn):
         (db.RUNTIME_ROLE,),
     ).fetchone()[0]:
         raise ValueError("Use the restricted Studio runtime login for verification")
+    if conn.execute(
+        "SELECT pg_is_in_recovery() OR current_setting('default_transaction_read_only') = 'on'"
+    ).fetchone()[0]:
+        raise ValueError("Studio needs a writable Postgres primary")
     versions = {
         version for (version,) in conn.execute("SELECT version FROM control.schema_migrations")
     }
@@ -55,6 +69,21 @@ def _check_schemas(conn, schemas):
 
 
 def _check_daily(conn, schema):
+    # A restored index can match perfectly yet stop updating on the very next request.
+    enabled = {
+        name
+        for (name,) in conn.execute(
+            """
+        SELECT t.tgname FROM pg_trigger t
+        JOIN pg_class c ON c.oid = t.tgrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = %s AND c.relname::text = ANY(%s::text[]) AND t.tgenabled IN ('O','A')
+    """,
+            (schema, list(inference_daily.TABLES)),
+        )
+    }
+    if _DAILY_TRIGGERS - enabled:
+        raise ValueError("Missing or disabled inference accounting triggers")
     totals = sql.SQL(", ").join(
         sql.SQL("SUM({})").format(sql.Identifier(f)) for f in inference_daily.FIELDS
     )
@@ -75,20 +104,25 @@ def _check_daily(conn, schema):
         raise ValueError("Inference totals differ from the restored receipts")
 
 
-def _check_unexpected_rows(conn, schema, copied):
+def _check_tables(conn, schema, copied):
     # A registered workspace without a state file must still be empty. Never let an
     # old database contribute extra credentials, holds or grants to the new host.
-    tables = {
-        name
-        for (name,) in conn.execute(
-            "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON c.relnamespace=n.oid "
-            "WHERE n.nspname=%s AND c.relkind IN ('r','p')",
-            (schema,),
-        )
-    }
-    if schema == db.CONTROL:
-        tables &= CONTROL_TABLES
-    elif copied:
+    tables = set()
+    for name, writable in conn.execute(
+        """
+        SELECT c.relname, has_table_privilege(c.oid, 'INSERT')
+            AND has_table_privilege(c.oid, 'UPDATE') AND has_table_privilege(c.oid, 'DELETE')
+        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname=%s AND c.relkind IN ('r','p')
+    """,
+        (schema,),
+    ):
+        if schema == db.CONTROL and name not in CONTROL_TABLES:
+            continue
+        if not writable:
+            raise ValueError("Missing runtime write privileges on restored tables")
+        tables.add(name)
+    if schema != db.CONTROL and copied:
         tables -= DERIVED_TABLES | _BACKFILLED
     for table in sorted(tables - copied):
         query = sql.SQL("SELECT 1 FROM {} LIMIT 1").format(sql.Identifier(schema, table))
@@ -128,9 +162,9 @@ def verify_import(url: str, data_dir: Path) -> dict[str, int]:
                         rows += _verify_table(source, conn, target, table, query, readback)
                         copied.setdefault(target, set()).add(table)
             _check_schemas(conn, schemas)
-            _check_unexpected_rows(conn, db.CONTROL, copied[db.CONTROL])
+            _check_tables(conn, db.CONTROL, copied[db.CONTROL])
             for schema in sorted(schemas):
-                _check_unexpected_rows(conn, schema, copied.get(schema, set()))
+                _check_tables(conn, schema, copied.get(schema, set()))
                 _check_daily(conn, schema)
                 holds += conn.execute(
                     sql.SQL("SELECT count(*) FROM {} WHERE held_micro > 0").format(

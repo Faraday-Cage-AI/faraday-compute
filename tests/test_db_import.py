@@ -346,6 +346,8 @@ def test_verify_import_uses_runtime_login_before_first_write(
         ("UPDATE home.traces SET body='changed'", "checksum"),
         ("UPDATE control.workspace_members SET role='operator'", "checksum"),
         ("UPDATE home.inference_budget_days SET held_fraction=held_fraction+1", "totals"),
+        ("ALTER TABLE home.inference_requests DISABLE TRIGGER daily_requests_apply", "triggers"),
+        ("REVOKE UPDATE ON home.managed_compute_holds FROM faraday_runtime", "write privileges"),
         ("DELETE FROM control.workspace_schema_versions WHERE schema_name='home'", "migrations"),
         ("CREATE SCHEMA ws_aaaaaaaaaaaaaaaa", "schemas"),
     ],
@@ -358,6 +360,16 @@ def test_verify_import_rejects_drift(installation, database_url, restricted_url,
         owner.execute(change)
     with pytest.raises(ValueError, match=failure):
         verify_import(restricted_url, installation)
+
+
+def test_verify_import_rejects_read_only_target(installation, database_url, restricted_url):
+    from faraday_compute.db_verify import verify_import
+
+    import_sqlite(database_url, installation)
+    separator = "&" if "?" in restricted_url else "?"
+    read_only = restricted_url + separator + "options=-c%20default_transaction_read_only%3Don"
+    with pytest.raises(ValueError, match="writable Postgres primary"):
+        verify_import(read_only, installation)
 
 
 def test_verify_import_checks_workspaces_without_a_legacy_file(

@@ -162,8 +162,8 @@ cannot freeze changes to another workspace or to artifacts.
    stopped, switch the secret to the **runtime login** and run
    `faraday db verify-import --data-dir <same data dir>`. Use a clean process
    with no owner credentials. The command reads one read-only Postgres snapshot,
-   checks migrations and workspace access, compares the copied tables with
-   SQLite again and checks daily inference totals against receipts. Compare
+   checks the primary, runtime grants and accounting triggers, compares the
+   copied tables with SQLite, and checks daily totals against receipts. Compare
    `open_compute_holds` with `check-sqlite`. Stop on any error or mismatch.
    This is a pre-write check. It cannot compare the original backup to a
    database that has since accepted new records. Check artifact files separately.
