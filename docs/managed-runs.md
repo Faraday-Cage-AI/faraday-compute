@@ -27,10 +27,16 @@ the existing inference client with streaming off; it does not send a request.
 Model files are verified before download. Large weights use an authenticated
 download command so the browser does not buffer gigabytes in memory.
 
-An interrupted submission retains its exact request and UUID in the current tab.
-**Check status** reads the saved run; **Retry same request** replays only those choices.
-Nothing automatically retries a write. Reloading clears the unsaved recovery state;
-recorded runs remain in the run list. Stop disables inference immediately, with
+If a start response is interrupted, Studio checks the original run ID once.
+When the run exists, Studio opens it. Otherwise, **Upload and train** shows
+the ID, model and approved limit. Choose **Check status** to look again
+without reserving anything. The same controls are available in **Training**.
+
+Only **Retry same request** resends the approved request. It keeps the same
+ID, settings and review hashes. If the first request never arrived, a retry
+can start the run and reserve its budget. Status checks and retries run one
+at a time. Reloading clears the saved request in this tab. Check the
+run list before starting over. Stop disables inference immediately, with
 worker cleanup and unreconciled compute holds shown separately.
 
 Drafts and advanced job plans remain accessible below the run list. If managed

@@ -1,7 +1,6 @@
 import {
     filtered,
     labelStatus,
-    short,
     timestamp,
     type StatusTone,
 } from "#lib/format/index.ts";
@@ -173,11 +172,11 @@ export function managedPendingNotice(
     managed: ManagedState,
 ): { title: string; message: string; hint: string } | null {
     const pending = managed.pending;
-    if (!pending) return null;
+    if (!pending || pending.operation === "submitting") return null;
     return {
         title: "Check your last submission",
-        message: `The response was interrupted. Run ${short(pending.id)} may already exist.`,
-        hint: "Retries keep the same run ID and choices.",
+        message: "Studio could not confirm whether this run started.",
+        hint: "Retry can start the run and reserve its budget. It keeps the same ID and settings.",
     };
 }
 
@@ -942,7 +941,14 @@ export function trainingProfile(
     return pin;
 }
 
-function confirmSubmission(studio: Studio, run: ManagedRun) {
+function confirmSubmission(
+    studio: Studio,
+    pending: ManagedPending,
+    run: ManagedRun | null,
+) {
+    if (!currentSubmission(studio, pending)) return null;
+    if (run?.id !== runIdentity(pending.id))
+        throw new Error("Run identity was not confirmed.");
     upsertManagedRun(studio.managed, run);
     studio.managed.pending = null;
     if (run.request?.weights_from && !run.serving_from) {
@@ -950,6 +956,35 @@ function confirmSubmission(studio: Studio, run: ManagedRun) {
         if (!inventory.awaiting.includes(run.id))
             inventory.awaiting.push(run.id);
     }
+    return run;
+}
+
+function currentSubmission(studio: Studio, pending: ManagedPending) {
+    return (
+        studio.connected &&
+        studio.epoch === pending.epoch &&
+        studio.managed.pending === pending
+    );
+}
+
+/** Read only the client-selected run. A missing reply is never permission to start again. */
+async function lookupSubmission(studio: Studio, pending: ManagedPending) {
+    let run: ManagedRun | null;
+    try {
+        run = await studio.api<ManagedRun | null>(
+            "/v1/managed-runs/" + encodeURIComponent(pending.id),
+            pending.operation === "checking" ? {} : { timeoutMs: 5000 },
+        );
+    } catch (error) {
+        if (!currentSubmission(studio, pending)) return null;
+        throw new Error(
+            statusOf(error) === 404
+                ? "No run is recorded yet. Retry the same request to keep its ID and avoid a duplicate."
+                : "Could not confirm this run. Keep its ID and check again.",
+            { cause: error },
+        );
+    }
+    return confirmSubmission(studio, pending, run);
 }
 
 async function send(
@@ -960,26 +995,23 @@ async function send(
     profile?: string,
     workflow?: string,
 ): Promise<ManagedRun | null> {
-    const epoch = studio.epoch;
-    const pending: ManagedPending | null = retry
-        ? studio.managed.pending
-        : body
-          ? {
-                id: body.id,
-                body: JSON.stringify(body),
-                path,
-                epoch,
-                profile,
-                workflow,
-            }
-          : null;
-    if (
-        !pending ||
-        pending.epoch !== epoch ||
-        (studio.managed.pending && !retry)
-    )
+    if (!studio.connected || (studio.managed.pending && !retry))
         throw new Error("Check the previous submission first.");
-    studio.managed.pending = pending;
+    if (!retry && body) {
+        studio.managed.pending = {
+            id: body.id,
+            body: JSON.stringify(body),
+            path,
+            epoch: studio.epoch,
+            profile,
+            workflow,
+        };
+    }
+    // Read back the reactive object so late responses cannot clear a newer submission.
+    const pending = studio.managed.pending;
+    if (!pending || pending.epoch !== studio.epoch || pending.operation)
+        throw new Error("Check the previous submission first.");
+    pending.operation = retry ? "retrying" : "submitting";
     try {
         const run = await studio.api<ManagedRun | null>(pending.path, {
             method: "POST",
@@ -1000,13 +1032,9 @@ async function send(
                   }
                 : {}),
         });
-        if (epoch !== studio.epoch || !studio.connected) return null;
-        if (run?.id !== runIdentity(pending.id))
-            throw new Error("Run identity was not confirmed.");
-        confirmSubmission(studio, run);
-        return run;
+        return confirmSubmission(studio, pending, run);
     } catch (error) {
-        if (epoch !== studio.epoch) return null;
+        if (!currentSubmission(studio, pending)) return null;
         // A rejected first submission can be edited. An uncertain attempt keeps its
         // exact serialized body, even when a later retry is rejected.
         const status = statusOf(error);
@@ -1020,16 +1048,22 @@ async function send(
             studio.managed.pending = null;
             throw error;
         }
-        return null;
+        // The worker can have accepted the write even if the reply never reached us.
+        // Make one bounded GET. Keep the exact reviewed request if the read also fails.
+        try {
+            return await lookupSubmission(studio, pending);
+        } catch {
+            return null;
+        }
+    } finally {
+        delete pending.operation;
     }
 }
 
 /**
- * Submits a new run or serving session to `path`, keeping its exact request as
- * `studio.managed.pending` until the response confirms the run. Resolves to the run, or
- * to null when the outcome is uncertain: the request stays pending, nothing is retried
- * automatically and another submission is refused until it is checked. Rejects, clearing
- * it, when the server refused the request (a 4xx other than 408).
+ * Keep the original request until a reply or one read by run ID confirms it.
+ * An uncertain outcome returns null and blocks a new submission. Only the user can
+ * retry the write. A definitive first rejection (4xx except 408) clears the request.
  */
 export function submitManagedRun(
     studio: Studio,
@@ -1067,29 +1101,17 @@ export async function recoverManagedRun(
     studio: Studio,
 ): Promise<ManagedRun | null> {
     const pending = studio.managed.pending;
-    const epoch = studio.epoch;
-    if (!pending || pending.epoch !== epoch) return null;
-    let run: ManagedRun | null;
-    try {
-        run = await studio.api<ManagedRun | null>(
-            `/v1/managed-runs/${encodeURIComponent(pending.id)}`,
-        );
-    } catch (error) {
-        if (epoch !== studio.epoch) return null;
-        throw new Error(
-            statusOf(error) === 404
-                ? "No run is recorded yet. Retry the same request to keep its ID and avoid a duplicate."
-                : "Could not confirm this run. Keep its ID and check again.",
-            { cause: error },
-        );
-    }
-    if (epoch !== studio.epoch || studio.managed.pending !== pending)
+    if (!pending || pending.operation || !currentSubmission(studio, pending))
         return null;
-    if (run?.id !== runIdentity(pending.id))
-        throw new Error("Run identity was not confirmed.");
-    confirmSubmission(studio, run);
-    studio.openDetail(managedRunDetail(run));
-    return run;
+    pending.operation = "checking";
+    try {
+        const run = await lookupSubmission(studio, pending);
+        if (run && studio.connected && pending.epoch === studio.epoch)
+            studio.openDetail(managedRunDetail(run));
+        return run;
+    } finally {
+        delete pending.operation;
+    }
 }
 
 /** Asks the run to stop and loads the stopping run. Null when the connection changed. */
@@ -1237,15 +1259,19 @@ export async function loadManagedActivity(
  * Sends the pending submission again and opens its run once confirmed. Otherwise says
  * the outcome is still unconfirmed.
  */
-export async function retryPendingManagedRun(studio: Studio): Promise<void> {
+export async function retryPendingManagedRun(
+    studio: Studio,
+): Promise<ManagedRun | null> {
+    const epoch = studio.epoch;
     const run = await retryManagedRun(studio);
-    if (!studio.connected) return;
+    if (!studio.connected || studio.epoch !== epoch) return null;
     if (run) studio.openDetail(managedRunDetail(run));
     else
         studio.notify(
             "The outcome is still unconfirmed. Check status before starting another run.",
             true,
         );
+    return run;
 }
 
 /** Reads the run list and catalog again. Does nothing when the connection changed. */

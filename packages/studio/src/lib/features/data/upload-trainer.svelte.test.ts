@@ -1484,3 +1484,94 @@ it.each([
         });
     },
 );
+
+it.each(["found", "check", "retry"] as const)(
+    "recovers an interrupted training start inside the upload (%s)",
+    async (mode) => {
+        const { h, close, detail } = show(true);
+        const route = h.route;
+        const path = "/v1/managed-runs";
+        const workflow = budgetReview(32, 32).workflow;
+        let id = "";
+        let checks = 0;
+        let attempts = 0;
+        const recorded = () =>
+            h.response(200, {
+                ...managedRun("queued"),
+                id: id.replaceAll("-", ""),
+            });
+        h.route = async (url, options) => {
+            if (url === path && options.method === "POST") {
+                attempts++;
+                if (attempts > 1) return recorded();
+                id = JSON.parse(String(options.body)).id;
+                throw new Error("lost start response");
+            }
+            if (id && url === path + "/" + id) {
+                checks++;
+                return mode === "found" || checks > 1
+                    ? recorded()
+                    : h.response(404, { detail: "not yet" });
+            }
+            const reply = await route(url, options);
+            if (url === path + "/prepare?include_blocked=true")
+                return h.response(200, { ...(await reply.json()), workflow });
+            return reply;
+        };
+        await button("Try a messy sample").click();
+        await page.getByRole("checkbox").click();
+        await button("Save and check evals").click();
+        await button("Start training on AWS").click();
+        expect(id).not.toBe("");
+        await expect.poll(() => checks).toBe(1);
+        if (mode !== "found") {
+            await expect
+                .element(page.getByText(id, { exact: true }))
+                .toBeVisible();
+            await expect
+                .element(page.getByText(/Approved limit/))
+                .toHaveTextContent("qwen · Approved limit $2.69");
+            await expect.element(button("Check status")).toBeEnabled();
+            await expect.element(button("Retry same request")).toBeEnabled();
+            expect(detail).not.toHaveBeenCalled();
+            expect(close).not.toHaveBeenCalled();
+            expect(attempts).toBe(1);
+            await button(
+                mode === "check" ? "Check status" : "Retry same request",
+            ).click();
+        }
+        await expect.poll(() => close.mock.calls.length).toBe(1);
+        expect(detail).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+                view: "managed-run",
+                params: { id: id.replaceAll("-", "") },
+            }),
+        );
+        expect(h.studio.managed.pending).toBeNull();
+        expect(checks).toBe(mode === "check" ? 2 : 1);
+        const posts = writesOf(h.calls);
+        expect(
+            posts.filter((x) => x.path === "/v1/data/reviewed-uploads"),
+        ).toHaveLength(1);
+        expect(
+            posts.filter((x) => x.path.endsWith("/eval-check")),
+        ).toHaveLength(1);
+        expect(
+            posts.filter(
+                (x) => x.path === path + "/prepare?include_blocked=true",
+            ),
+        ).toHaveLength(1);
+        const starts = posts.filter((x) => x.path === path);
+        expect(starts).toHaveLength(mode === "retry" ? 2 : 1);
+        for (const start of starts) {
+            expect(start.options.body).toBe(starts[0].options.body);
+            const headers = new Headers(start.options.headers);
+            expect(headers.get("X-Faraday-Profile-SHA256")).toBe(
+                "c".repeat(64),
+            );
+            expect(headers.get("X-Faraday-Workflow-SHA256")).toBe(
+                workflow.version_sha256,
+            );
+        }
+    },
+);

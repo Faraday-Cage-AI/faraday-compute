@@ -29,6 +29,7 @@
     import { openNewLearningDraft } from "#lib/features/training/draft-form.ts";
     import DraftsPanel from "#lib/features/training/drafts-panel.svelte";
     import LocalLora from "#lib/features/training/local-lora.svelte";
+    import PendingSubmission from "#lib/features/training/pending-submission.svelte";
     import ManagedAllowance from "#lib/features/training/managed-allowance.svelte";
     import {
         clearManagedFilters,
@@ -36,11 +37,8 @@
         managedCheckedTime,
         managedListSummary,
         managedModelChoices,
-        managedPendingNotice,
         matchingManagedRuns,
-        recoverManagedRun,
         refreshManagedRuns,
-        retryPendingManagedRun,
         startManagedListPolling,
     } from "#lib/features/training/managed.ts";
     import { trainingMethodOptions } from "#lib/features/training/methods.ts";
@@ -105,7 +103,6 @@
                 item.improvement_target === "aws",
         ),
     );
-    const pending = $derived(managedPendingNotice(managed));
     const models = $derived(managedModelChoices(managed));
     const trainingPlans = $derived(plansOf(studio.plans, "training"));
     const createRun = $derived(
@@ -244,34 +241,6 @@
     {/if}
 {/snippet}
 
-{#snippet pendingNotice()}
-    {#if pending}
-        <Alert.Root>
-            <TriangleAlertIcon />
-            <Alert.Title>{pending.title}</Alert.Title>
-            <Alert.Description>
-                <p>{pending.message}</p>
-                <div class="mt-2 flex flex-wrap gap-2">
-                    <ActionButton
-                        size="sm"
-                        action={() => recoverManagedRun(studio)}
-                    >
-                        Check status
-                    </ActionButton>
-                    <ActionButton
-                        variant="outline"
-                        size="sm"
-                        action={() => retryPendingManagedRun(studio)}
-                    >
-                        Retry same request
-                    </ActionButton>
-                </div>
-                <small class="text-xs">{pending.hint}</small>
-            </Alert.Description>
-        </Alert.Root>
-    {/if}
-{/snippet}
-
 {#if uploading && editor}
     <h1 class="sr-only">Training</h1>
     <div bind:this={editorRoot} tabindex="-1" class="outline-none">
@@ -344,7 +313,7 @@
                     </ActionButton>
                 </div>
             </div>
-            {@render pendingNotice()}
+            {#if !uploading}<PendingSubmission />{/if}
             {#if showFilters}
                 <div class="flex flex-wrap items-center gap-2">
                     <div
@@ -387,7 +356,7 @@
                     </div>
                 </div>{/if}
             {#if !showFilters}
-                {#if managed.catalog?.local_lora && !managed.error && !pending}
+                {#if managed.catalog?.local_lora && !managed.error && !managed.pending}
                     <div
                         class="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-4 text-sm"
                     >
@@ -405,7 +374,7 @@
                             </Button>
                         {/if}
                     </div>
-                {:else if !managed.error && !pending}
+                {:else if !managed.error && !managed.pending}
                     <section
                         aria-labelledby="no-runs"
                         class="mx-auto flex w-full max-w-lg flex-col items-center gap-2 py-10 text-center sm:py-16"
@@ -472,6 +441,7 @@
         </Tabs.Content>
 
         <Tabs.Content value="recorded">
+            {#if !uploading}<PendingSubmission />{/if}
             <RecordsPanel />
         </Tabs.Content>
 
@@ -479,7 +449,7 @@
             {#if !hasTrialDrafts || availability.kind !== "setup"}
                 {@render availabilityNotice()}
             {/if}
-            {@render pendingNotice()}
+            {#if !uploading}<PendingSubmission />{/if}
             <div class="w-full sm:w-64">
                 <FilterInput placeholder="Search drafts" />
             </div>
