@@ -9,7 +9,7 @@
     import { openManagedRun } from "#lib/features/training/open.ts";
     import {
         displayAccount,
-        sameOwner,
+        sameServingOwner,
         type CustomerCompute,
     } from "#lib/features/training/customer-compute.ts";
     import { modelChoice } from "./identity.ts";
@@ -19,6 +19,8 @@
     type Target = "base" | "checkpoint";
     type Quote = {
         customer_compute?: CustomerCompute;
+        profile_sha256?: string;
+        execution?: string;
         run_id: string;
         target: Target;
         artifact_sha256: string;
@@ -88,7 +90,7 @@
             const valid = (s: string) => /^[0-9a-f]{64}$/.test(s);
             if (
                 q?.run_id !== model.id ||
-                !sameOwner(catalog, q) ||
+                !sameServingOwner(catalog, q) ||
                 q.target !== target ||
                 q.serving_seconds !== seconds ||
                 q.serving_requests !== 0 ||
@@ -124,7 +126,7 @@
 
     async function start(q: Quote) {
         if (!current() || busy || quote !== q || !available?.[q.target]) return;
-        if (!sameOwner(catalog, q)) {
+        if (!sameServingOwner(catalog, q)) {
             quote = null;
             error = "The compute account changed. Review the estimate again.";
             return;
@@ -205,7 +207,7 @@
     {:else if !canServeTrainedModel(model, catalog) || !model.evaluation?.dataset_sha256}
         <p>
             A new check needs a stopped, passing checkpoint with a recorded test
-            file and connected SageMaker compute.
+            file and connected compute.
         </p>
     {:else if !available?.base && !scored}
         <p>
@@ -229,9 +231,11 @@
                 Up to {q.max_samples} test cases.
             {/if}
             The GPU stops after grading or {sessionDuration(q.serving_seconds)},
-            whichever comes first. The hold covers an extra {sessionDuration(
-                q.cleanup_seconds,
-            )} for cleanup.
+            whichever comes first.
+            {#if q.cleanup_seconds > 0}
+                The hold covers an extra {sessionDuration(q.cleanup_seconds)} for
+                cleanup.
+            {/if}
         </p>
         <div class="flex flex-wrap gap-2">
             <Button size="sm" disabled={busy} onclick={() => start(q)}>
@@ -274,7 +278,7 @@
                     disabled={busy}
                     onclick={() => review("checkpoint")}
                 >
-                    Review checkpoint recheck
+                    Review checkpoint evaluation
                 </Button>
             {/if}
         </div>

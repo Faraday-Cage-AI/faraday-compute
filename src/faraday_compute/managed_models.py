@@ -434,6 +434,23 @@ class ManagedProfile(StrictModel):
         default=None, strict=True, gt=0, le=1, allow_inf_nan=False, exclude_if=lambda v: v is None
     )
 
+    @property
+    def customer_cluster(self) -> bool:
+        return self.customer_cloud is not None and self.compute.backend == "kubernetes"
+
+    @property
+    def serve_saved(self) -> bool:
+        return self.compute.aws is not None or self.customer_cluster
+
+    @property
+    def idle_ceiling(self) -> int:
+        return self.compute.aws.idle_ceiling if self.compute.aws else 300
+
+    def session_idle(self, seconds: int) -> int:
+        if self.compute.aws:
+            return self.compute.aws.session_idle(seconds)
+        return min(self.idle_ceiling, seconds - 1) if self.customer_cluster and seconds > 10 else 0
+
     def synthetic_only(self, settings) -> bool:
         # An attachment never expands the operator's approved data policy.
         if self.customer_cloud:

@@ -198,6 +198,20 @@ def compute_owner(op, catalog):
     return owner
 
 
+def _known_cleanup(record, cleanup):
+    if type(cleanup) is not int:
+        return False
+    if record.get("execution") == "aws-sagemaker":
+        return 1800 <= cleanup <= 3600
+    return (
+        record.get("execution") == "kubernetes"
+        and record.get("customer_compute") is not None
+        and isinstance(record.get("compute"), dict)
+        and record["compute"].get("serve_saved") is True
+        and cleanup == 0
+    )
+
+
 async def training_catalog(op, args):
     """Discover managed methods, compatible base/reward models, GPU choices, rates and limits."""
     catalog = await op.request("managed-runs/catalog")
@@ -215,10 +229,8 @@ async def training_catalog(op, args):
     floor = {}
     cleanup = rate.get("cleanup_seconds")
     if (
-        catalog.get("execution") == "aws-sagemaker"
-        and catalog.get("save_after_evaluation") is True
-        and type(cleanup) is int
-        and 1800 <= cleanup <= 3600
+        catalog.get("save_after_evaluation") is True
+        and _known_cleanup(catalog, cleanup)
         and "hourly_usd" in rate
         and "run_overhead_usd" in rate
         and isinstance(catalog.get("training_options"), list)
@@ -259,7 +271,7 @@ async def training_catalog(op, args):
             "time_limits compute_allowance "
             "compute_holds inference_allowance short_answers auto_recipe session_defaults "
             "idle_limit_seconds "
-            "save_after_evaluation local_lora local_dataset_lora",
+            "save_after_evaluation evaluation_only local_lora local_dataset_lora",
         ),
         "models": [fields(m, "name sha256 kind methods repository") for m in catalog["models"]],
         "compute_rate": rate,
@@ -484,7 +496,10 @@ async def quote_training(op, args):
     fit = timing = None
     if (
         quote.get("inspect_only")
-        and quote.get("execution") == "aws-sagemaker"
+        and (
+            quote.get("execution") == "aws-sagemaker"
+            or _known_cleanup(quote, quote.get("compute_rate", {}).get("cleanup_seconds"))
+        )
         and quote.get("workflow")
         and limit["status"] != "starts_disabled"
         and ("launch_blocked" not in quote or "launch_blockers" in quote)
@@ -499,8 +514,7 @@ async def quote_training(op, args):
         if (
             not fit
             and not args.start_from
-            and type(cleanup) is int
-            and 1800 <= cleanup <= 3600
+            and _known_cleanup(quote, cleanup)
             and "hourly_usd" in rates
             and "run_overhead_usd" in rates
         ):

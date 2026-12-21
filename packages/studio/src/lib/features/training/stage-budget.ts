@@ -1,3 +1,4 @@
+import { supportsSavedServing } from "./customer-compute.ts";
 import { managedCost, managedMicros } from "./managed.ts";
 import type { GuidedReview } from "./request-fit.ts";
 import type { ManagedCatalog } from "./types.ts";
@@ -36,12 +37,13 @@ export function guidedTime(
         !quote.launch_blocked ||
         quote.launch_blocked.reason !== checks[0].reason ||
         !catalog?.save_after_evaluation ||
-        catalog.execution !== "aws-sagemaker" ||
+        !supportsSavedServing(catalog) ||
         !rate ||
+        typeof cleanup !== "number" ||
         !Number.isSafeInteger(cleanup) ||
-        !cleanup ||
-        cleanup < 1800 ||
-        cleanup > 3600 ||
+        (catalog.execution === "kubernetes"
+            ? cleanup !== 0
+            : cleanup < 1800 || cleanup > 3600) ||
         plan.serving_requests !== quote.request.serving_requests ||
         quote.request_fit
     )

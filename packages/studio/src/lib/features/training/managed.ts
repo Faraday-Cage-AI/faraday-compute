@@ -1,4 +1,8 @@
-import { sameOwner, type CustomerCompute } from "./customer-compute.ts";
+import {
+    sameOwner,
+    supportsSavedServing,
+    type CustomerCompute,
+} from "./customer-compute.ts";
 import {
     filtered,
     labelStatus,
@@ -533,7 +537,7 @@ export function managedServing(run: Partial<ManagedRun>): boolean {
 
 /**
  * Whether the stopped run's saved weights can be served again: a training run, not a
- * session, whose evaluation passed, with chat weights, on connected SageMaker compute.
+ * session, whose evaluation passed, with chat weights, on a connected worker that supports restart.
  */
 export function canServeManagedRun(
     run: Partial<ManagedRun>,
@@ -545,8 +549,7 @@ export function canServeManagedRun(
         run.phase === "stopped" &&
         progress?.evaluation?.gate_passed &&
         progress.artifact?.kind === "causal-lm" &&
-        catalog?.available &&
-        catalog.execution === "aws-sagemaker",
+        supportsSavedServing(catalog),
     );
 }
 

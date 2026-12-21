@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from pydantic import Field, StrictBool, TypeAdapter
 
 from ..checkpoint_comparison import MAX_CANDIDATES, BaseCheck, Comparison, ComparisonTable
+from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..development_samples import MAX_PROMPTS, MAX_ROUNDS, MAX_TOKENS, Plan
 from ..learning_models import Contract, Digest
 from ..managed_models import EvaluateSavedModel, ServeSavedModel
@@ -179,17 +180,19 @@ async def compare_base(op, args):
 
 def _destination(op, quote, *, warm=False):
     if "customer_compute" not in quote:
+        if quote.get("execution", "aws-sagemaker") != "aws-sagemaker":
+            raise Problem("The quote is missing its customer destination.")
         return {}
     owner = CustomerCompute.model_validate(quote["customer_compute"])
     expected = "aws-sagemaker" if owner.provider == "aws" else "kubernetes"
-    # Starting a saved session and rechecking weights require SageMaker.
-    # A warm quote can also describe an existing Kubernetes worker.
     if (
         owner.workspace != op.workspace
         or quote.get("execution", "aws-sagemaker") != expected
-        or (not warm and owner.provider != "aws")
+        or (expected == "kubernetes" and quote.get("target") == "base")
     ):
         raise Problem("This quote belongs to another destination.")
+    if expected == "kubernetes" and not warm and cloud_only():
+        raise Problem(CLOUD_REQUIRED)
     return {"customer_compute": owner.model_dump()}
 
 

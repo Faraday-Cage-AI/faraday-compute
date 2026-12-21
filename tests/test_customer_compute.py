@@ -388,7 +388,12 @@ def test_mcp_keeps_the_payer_for_rechecks_and_warm_cluster_sessions():
         asyncio.run(_recheck_plan(op, args))
     op.workspace = "home"
     owner["provider"] = "gcp"
-    quote.update(action="reuse", execution="kubernetes", serving={"available": True})
+    quote["execution"] = "kubernetes"
+    with pytest.raises(Problem, match="destination"):
+        asyncio.run(_recheck_plan(op, args))
+    # A warm session has no evaluation-only target.
+    quote.pop("target")
+    quote.update(action="reuse", serving={"available": True})
     warm = asyncio.run(serving_plan(op, Serving(run_id=identifier)))
     assert warm["customer_compute"] == owner and warm["action"] == "reuse"
     assert "approval_digest" not in warm

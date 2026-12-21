@@ -37,6 +37,7 @@
     import { validateInventoryModel } from "./inventory.ts";
     import { openModelComparison } from "./comparison.ts";
     import FromWeights from "./from-weights.svelte";
+    import Recheck from "./recheck.svelte";
     import ModelBadge from "./model-badge.svelte";
     import AdapterExport from "./adapter-export.svelte";
     import { canExportAdapter } from "./adapter.ts";
@@ -213,6 +214,9 @@
         {/if}
         {#if exporting && canExportAdapter(m)}
             <AdapterExport model={m} {current} />
+        {/if}
+        {#if canServe && catalog?.execution === "kubernetes" && catalog.evaluation_only?.checkpoint && m.evaluation?.dataset_sha256}
+            <Recheck model={m} scored={true} />
         {/if}
         {#if newRun && canTrain}
             <FromWeights model={m} close={() => (newRun = false)} />

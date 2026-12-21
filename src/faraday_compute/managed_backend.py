@@ -142,7 +142,11 @@ class KubernetesBackend(ManagedKubernetes):
 
     def contracts(self, run, role, deadline, token):
         folder = self.runs.files.folder(run["id"])
-        config = {"binding.json": run["result"]["training_input"]["binding"]}
+        if "serving_from" in run:
+            binding = run["result"]["checkpoint_binding"]
+        else:
+            binding = run["result"]["training_input"]["binding"]
+        config = {"binding.json": binding}
         config["training.json" if role == "training" else "limits.json"] = json.loads(
             read_file(
                 folder / "control" / ("training.json" if role == "training" else "limits.json")

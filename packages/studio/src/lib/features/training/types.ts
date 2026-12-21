@@ -79,7 +79,11 @@ export interface ManagedComputeRate {
 
 export interface ManagedCatalog {
     customer_compute?: CustomerCompute;
-    compute?: { profile_sha256?: string; [key: string]: unknown };
+    compute?: {
+        profile_sha256?: string;
+        serve_saved?: boolean;
+        [key: string]: unknown;
+    };
     local_lora?: boolean;
     local_dataset_lora?: boolean;
     save_after_evaluation?: boolean;
@@ -385,6 +389,8 @@ export interface ManagedSubmission {
 
 /** The cost review of serving saved weights again, valid for these exact limits. */
 export interface ManagedServeQuote extends WarmSchedule {
+    execution?: string;
+    profile_sha256?: string;
     customer_compute?: CustomerCompute;
     action: "start";
     run_id: string;
@@ -408,6 +414,8 @@ export type ManagedServeOffer =
     | ManagedServeQuote
     | {
           action: "reuse" | "wait";
+          execution?: string;
+          profile_sha256?: string;
           customer_compute?: CustomerCompute;
           artifact_sha256?: string;
           run_id: string;

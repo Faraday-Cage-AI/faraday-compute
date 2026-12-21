@@ -365,6 +365,27 @@ it.each([
     },
 );
 
+it("saves and stops on a customer GPU pool without silently adding requests", async () => {
+    const { h } = connectedCluster("azure");
+    const catalog = h.studio.managed.catalog!;
+    catalog.save_after_evaluation = true;
+    catalog.compute = { ...catalog.compute, serve_saved: true };
+    const approval = await reviewClusterFile();
+    await approval.click();
+    await button("Save and check evals").click();
+    const choice = page.getByLabelText("After evaluation");
+    await choice.selectOptions("0");
+    await expect.element(page.getByText(/No inference hold/)).toBeVisible();
+    await expect.element(choice).toHaveValue("0");
+    await page.getByLabelText("Time limit per stage").selectOptions("600");
+    await expect.element(button("Start training on Azure AKS")).toBeEnabled();
+    const posts = writesOf(h.calls);
+    expect(JSON.parse(String(posts.at(-1)?.options.body))).toMatchObject({
+        stage_limit_seconds: 600,
+        serving_requests: 0,
+    });
+    expect(posts.filter((c) => c.path === "/v1/managed-runs")).toHaveLength(0);
+});
 it("requires a permitted connected cluster in this workspace before sending company rows", async () => {
     const { h } = connectedCluster("azure");
     const catalog = h.studio.managed.catalog!;

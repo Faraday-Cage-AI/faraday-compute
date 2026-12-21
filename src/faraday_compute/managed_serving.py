@@ -1,10 +1,10 @@
-"""Start a fresh serving lease for an already evaluated SageMaker artifact."""
+"""Start a bounded inference or evaluation session for verified saved weights."""
 
 import math
 import os
 import time
 from datetime import datetime
-from decimal import ROUND_CEILING, Decimal
+from decimal import Decimal
 
 from .managed_models import EvaluateSavedModel, ManagedRunCreate, ServeSavedModel
 from .managed_request_fit import serving_fit
@@ -120,16 +120,18 @@ class SavedServing:
         profile = runs.profile
         if (
             not profile
-            or not profile.compute.aws
+            or not profile.serve_saved
+            or runs.placement_blocked()
             or not runs.controller
             or not runs.controller.accepting()
         ):
-            raise Conflict("Connect a managed SageMaker worker before starting inference")
+            raise Conflict("Connect a compatible managed worker before starting inference")
         result, request = parent["result"], parent["request"]
         previous, check = approved_export(runs, parent, db)
         aws = profile.compute.aws
         if (
-            aws.customer_preferences
+            aws
+            and aws.customer_preferences
             and parent["source"]["evidence_kind"] == "customer"
             and request["recipe"]["method"] == "grpo"
         ):
@@ -137,10 +139,12 @@ class SavedServing:
             model = next(m for m in profile.models if m.name == training.model)
             runs.reward_binding(db, training, parent["source"], model)
         if (
-            seconds > aws.max_serving_seconds
+            seconds > (aws.max_serving_seconds if aws else 86400)
             or requests + request["evaluation"]["max_samples"] > 10000
         ):
             raise Conflict("Choose a shorter session or fewer requests")
+        if profile.customer_cluster and (ready_at is not None or l4_only):
+            raise Conflict("Start now using the connected cluster's inference pool")
         if target:
             if target not in {"base", "checkpoint"} or requests or idle or ready_at or l4_only:
                 raise Conflict("Evaluation leases cannot serve traffic")
@@ -156,12 +160,16 @@ class SavedServing:
                 raise Conflict("This checkpoint already has the original weights")
         if idle and not 10 <= idle < seconds:
             raise Conflict("Choose at least 10 idle seconds and less than the session limit")
-        if idle > aws.idle_ceiling:
-            raise Conflict(f"Choose an idle limit of at most {aws.idle_ceiling} seconds")
+        if idle > profile.idle_ceiling:
+            raise Conflict(f"Choose an idle limit of at most {profile.idle_ceiling} seconds")
         if not target and not idle and ready_at is None:
-            idle = aws.session_idle(seconds)
+            idle = profile.session_idle(seconds)
         if selected := request.get("instance_type"):
-            if selected not in aws.instance_types or (l4_only and selected not in L4_TYPES):
+            if (
+                not aws
+                or selected not in aws.instance_types
+                or (l4_only and selected not in L4_TYPES)
+            ):
                 raise Conflict("The saved model's GPU selection conflicts with this session")
         if l4_only and not L4_TYPES.intersection(aws.instance_types):
             raise Conflict("This workspace has no approved L4 instance")
@@ -169,7 +177,7 @@ class SavedServing:
             raise Conflict(
                 "This model already has a serving session. Open its run to check progress"
             )
-        archive = serving_archive_receipt(runs.journal, db, parent, previous, aws)
+        archive = serving_archive_receipt(runs.journal, db, parent, previous, aws) if aws else None
         budget = runs.inference.budgets.summary(db, profile.inference_budget)
         per_request = Decimal(budget["config"]["reserve_per_request_usd"])
         if budget["config"]["project"] != profile.project or not budget["enabled"]:
@@ -179,10 +187,7 @@ class SavedServing:
         if not budget["can_dispatch"] and (not include_blocked or not requests):
             raise Conflict("The inference budget cannot cover this request count")
         rate = profile.compute.full_hourly_usd
-        amount = (
-            Decimal(seconds + aws.cleanup_seconds) * rate / 3600
-            + profile.compute.per_run_overhead_usd
-        ).quantize(Decimal("0.000001"), rounding=ROUND_CEILING)
+        amount = runs._amounts(0, seconds, serving_from=True)["serving"]
         # Check the full request allowance and GPU time against each monthly
         # limit once. Evaluation-only sessions still require compute.
         blocked = runs.review_capacity(
@@ -200,16 +205,20 @@ class SavedServing:
             "hourly_usd": str(rate),
             "max_concurrency": aws.inference_width(
                 {"request": {**request, "serving_requests": requests}}
-            ),
+            )
+            if aws
+            else 1,
             **({"instance_type": selected} if selected else {}),
             "original_startup_ms": result.get("endpoint_startup_ms"),
             **({"serving_digest": runs.serving_digest} if runs.serving_digest else {}),
             **({"gpu_rates": runs.rates} if runs.rates else {}),
-            "cleanup_seconds": aws.cleanup_seconds,
+            "cleanup_seconds": aws.cleanup_seconds if aws else 0,
             "inference_reserve_per_request_usd": str(per_request),
         }
         if profile.customer_cloud:
             review["customer_compute"] = profile.customer_cloud.summary()
+            review["execution"] = profile.compute.backend
+            review["profile_sha256"] = runs.profile_sha256()
         if target:
             review.update(
                 target=target,
@@ -290,7 +299,7 @@ class SavedServing:
         """Suggest one verified model in the preview snapshot. Never mint a start token."""
         from .model_inventory import ModelInventory
 
-        if not self.runs.profile.compute.aws or "evaluation" not in plan["stages"]:
+        if not self.runs.profile.serve_saved or "evaluation" not in plan["stages"]:
             return {}
         if check and check.minimum is None:
             return {}
@@ -329,6 +338,10 @@ class SavedServing:
                     or (check and not check.passes(receipt))
                 ):
                     continue
+                if parent.get("customer_compute") or self.runs.profile.customer_cloud:
+                    original = self.runs.journal.saved_profile(db, parent)
+                    if original.customer_cloud != self.runs.profile.customer_cloud:
+                        continue
                 info = inventory.describe(parent, db)
                 if info["kind"] != "causal-lm" or not info["access"]["allowed"]:
                     continue
@@ -399,6 +412,14 @@ class SavedServing:
                             raise Conflict("The serving account changed. Check the saved run.")
                         warm["customer_compute"] = parent["customer_compute"]
                         warm["execution"] = profile.compute.backend
+                        session = self.runs.journal.get(warm["serving"]["session_id"], db)
+                        if (
+                            self.runs.profile is None
+                            or profile.customer_cloud != self.runs.profile.customer_cloud
+                            or session["profile_digest"] != self.runs.profile_sha256()
+                        ):
+                            raise Conflict("The serving account changed. Check the active session.")
+                        warm["profile_sha256"] = session["profile_digest"]
                     return warm
             quote = self._review(
                 db,
@@ -473,8 +494,6 @@ class SavedServing:
             "run_id": identifier,
             "parent_digest": parent["digest"],
             "submission_sha256": digest,
-            "archive_sha256": archive["sha256"],
-            "archive_bytes": archive["bytes"],
             **warm_options(quote),
         }
         if share is not None:
@@ -483,8 +502,12 @@ class SavedServing:
             link["evaluation_only"] = target
         if quote.get("idle_seconds"):
             link["idle_seconds"] = quote["idle_seconds"]
-        if "output_etag" in archive:
-            link["output_etag"] = archive["output_etag"]
+        if archive is None:
+            link["artifact_sha256"] = quote["artifact_sha256"]
+        else:
+            link.update(archive_sha256=archive["sha256"], archive_bytes=archive["bytes"])
+            if "output_etag" in archive:
+                link["output_etag"] = archive["output_etag"]
         run = runs._admit(db, request, actor, serving_from=link)
         if run["source"] != parent["source"]:
             raise Conflict("The saved model's source changed")
@@ -505,7 +528,15 @@ class SavedServing:
         if target:
             if run["request"]["serving_requests"] or run["model"] != parent["model"]:
                 raise Conflict("The evaluation target changed")
-        if target != "base":
+        staged = {}
+        if runs.profile.customer_cluster:
+            if (
+                target == "base"
+                or link.get("artifact_sha256") != parent["result"]["artifact"]["sha256"]
+            ):
+                raise Conflict("The approved cluster checkpoint changed")
+            staged["checkpoint_binding"] = runs.files.stage_checkpoint(run, parent)
+        elif target != "base":
             backend.storage.check_saved_archive(run)
         runs.controller.check(run["id"])
         plain_path(runs.files.folder(run["id"]) / "control").mkdir(
@@ -513,6 +544,7 @@ class SavedServing:
         )
         return {
             "artifact": base_identity(parent) if target == "base" else parent["result"]["artifact"],
+            **staged,
             "candidate_url": backend.candidate_url(run),
             "lease_expires_at": int(time.time()) + run["request"]["serving_seconds"],
         }
