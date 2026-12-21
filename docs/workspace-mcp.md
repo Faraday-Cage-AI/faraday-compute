@@ -112,6 +112,20 @@ target, review the limit with the operator, then get a fresh quote. Never
 increase limits or switch accounts automatically. `within_limit` still
 requires workspace capacity and explicit approval of the exact quote.
 
+Before upload, `list_compute_targets` reports
+`customer_preflight.minimum_training_hold` when the managed SageMaker
+catalog includes rates. This is the compute reservation for a new text run
+with a 60-second limit on each stage, no serving requests and the full
+cleanup reserve. Archive and request costs are separate. It is a lower
+bound. Training can time out at those limits. A missing value means the
+floor is unknown.
+
+`insufficient_compute_allowance` means Studio cannot cover that minimum.
+`insufficient_host_limit` means the current connection cannot cover it.
+Compare each shortfall to its own limit. They cover the same dollars.
+With starts disabled the host shortfall stays unset. Get an inspection
+quote for the actual recipe before requesting approval.
+
 For directory changes the host must additionally set `FARADAY_MCP_ALLOW_ADMIN=1`.
 Use `list_workspace_members` to get an existing member ID as an administrator.
 Call `preview_workspace_change` with the workspace ID and one change, for example

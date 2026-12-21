@@ -390,6 +390,21 @@ def test_read_only_mcp_quotes_keep_both_allowances(settings, aws_managed, tmp_pa
             budget = catalog["compute_allowance"]
             serving = catalog["inference_allowance"]
             assert budget["active_runs"] == 0 and serving["remaining_requests"] >= 5
+            floor = target["customer_preflight"]["minimum_training_hold"]
+            check = await tool(
+                client,
+                "quote_training",
+                **dest,
+                name="verify-minimum",
+                dataset=order.source.id,
+                method="sft",
+                max_steps=12,
+                serving_requests=0,
+                stage_limit_seconds=floor["stage_seconds"],
+                inspect_only=True,
+            )
+            assert Decimal(check["compute_hold_usd"]) == Decimal(floor["compute_usd"]) > 0
+            assert check["reserved"] is False and "approval_digest" not in check
             for inspect in (True, False):
                 quote = await tool(
                     client,

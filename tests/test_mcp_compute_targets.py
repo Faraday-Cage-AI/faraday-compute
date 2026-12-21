@@ -268,3 +268,52 @@ def test_customer_preflight_separates_catalog_upload_capacity_and_permission():
         result = customer_preflight(dict(catalog, **changes), cap)
         assert result["blockers"] and not result["ready_for_training_quote"]
     assert customer_preflight(catalog, None)["blockers"] == ["starts_disabled"]
+
+
+def test_preflight_checks_compute_and_host_before_upload():
+    from decimal import Decimal
+
+    from faraday_compute.mcp.compute import customer_preflight
+
+    catalog = dict(
+        available=True,
+        execution="aws-sagemaker",
+        synthetic_only=False,
+        customer_uploads=True,
+        compute=dict(device="gpu", gpu_count=1),
+        compute_allowance=dict(
+            active_runs=0, max_active_runs=1, available_usd="1.145502", history_full=False
+        ),
+        compute_rate=dict(hourly_usd="1.515", run_overhead_usd="0.10", cleanup_seconds=1800),
+    )
+    r = customer_preflight(catalog, None)
+    assert not r["ready_for_training_quote"]
+    assert r["blockers"] == ["starts_disabled", "insufficient_compute_allowance"]
+    assert r["minimum_training_hold"] == dict(
+        compute_usd="1.665500",
+        stage_seconds=60,
+        serving_requests=0,
+        host_shortfall_usd=None,
+        compute_shortfall_usd="0.519998",
+    )
+    r = customer_preflight(catalog, Decimal("0.01"))
+    assert r["blockers"] == ["insufficient_compute_allowance", "insufficient_host_limit"]
+    assert r["minimum_training_hold"]["host_shortfall_usd"] == "1.655500"
+    catalog["compute_allowance"]["available_usd"] = "1.665500"
+    r = customer_preflight(catalog, Decimal("1.665499"))
+    assert r["blockers"] == ["insufficient_host_limit"]
+    assert r["minimum_training_hold"]["host_shortfall_usd"] == "0.000001"
+    assert r["minimum_training_hold"]["compute_shortfall_usd"] == "0.000000"
+    r = customer_preflight(catalog, Decimal("1.665500"))
+    assert r["ready_for_training_quote"] and r["approval_required"]
+    # Round each stage up independently, just as the live reservation does.
+    catalog["compute_rate"].update(hourly_usd="1", run_overhead_usd="0")
+    r = customer_preflight(catalog, Decimal("1.033333"))
+    assert r["minimum_training_hold"]["compute_usd"] == "1.033334"
+    assert r["blockers"] == ["insufficient_host_limit"]
+    for change in (dict(hourly_usd="NaN"), dict(cleanup_seconds=0), dict(run_overhead_usd=-1)):
+        malformed = dict(catalog, compute_rate=dict(catalog["compute_rate"], **change))
+        r = customer_preflight(malformed, Decimal("15"))
+        assert r["blockers"] == ["invalid_compute_rate"] and r["minimum_training_hold"] is None
+    for legacy in (dict(catalog, compute_rate={}), dict(catalog, execution="kubernetes")):
+        assert customer_preflight(legacy, Decimal("15"))["minimum_training_hold"] is None
