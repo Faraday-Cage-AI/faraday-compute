@@ -11,7 +11,6 @@
         amountPattern,
         archiveMicros,
         checkDraft,
-        decimal,
         dateLabel,
         projectBalance,
         warningLabel,
@@ -20,7 +19,14 @@
         type Summary,
         type Policy,
     } from "./budget.ts";
-    import { untrack } from "svelte";
+    import { onDestroy, untrack } from "svelte";
+    import { ApiError } from "#lib/api/errors.ts";
+    import {
+        compareBudget,
+        editableBudget,
+        type Difference,
+    } from "./confirmation.ts";
+    import BudgetConflict from "./budget-conflict.svelte";
 
     let {
         initial,
@@ -30,38 +36,29 @@
     }: {
         initial: Summary;
         addProject?: string;
-        done: (summary: Summary) => void;
-        cancel: () => void;
+        done: (summary: Summary, verified: boolean) => void;
+        cancel: (refresh: boolean) => void;
     } = $props();
     const studio = useStudio();
-    const original = untrack(() => initial);
+    const seed = untrack(() => initial);
+    let original = $state.raw(seed);
     const requested = untrack(() => addProject);
     const listId = $props.id();
-    let draft = $state<Policy>({
-        limit_usd:
-            original.limit_usd === undefined ? "" : decimal(original.limit_usd),
-        reset_day: original.reset_day,
-        storage_reserve_usd: decimal(original.storage_reserve_usd),
-        archive_usd_per_gib_month:
-            original.archive_usd_per_gib_month ?? undefined,
-        projects: original.projects.map(({ project, limit_usd }) => ({
-            project,
-            limit_usd: decimal(limit_usd),
-        })),
-    });
+    const firstDraft = editableBudget(seed);
     if (
         requested &&
-        original.projects.length < 32 &&
-        !original.projects.some((p) => p.project === requested)
+        seed.projects.length < 32 &&
+        !seed.projects.some((p) => p.project === requested)
     )
-        draft.projects.push({ project: requested, limit_usd: "" });
+        firstDraft.projects.push({ project: requested, limit_usd: "" });
+    let draft = $state<Policy>(firstDraft);
     const choices = $derived(
         (original.project_usage ?? []).map((p) => p.project).sort(),
     );
     // A missing rate preserves compatibility with older workspaces. Clearing a
     // previously saved rate is an explicit opt-out.
-    const suggestion = original.suggested_archive_usd_per_gib_month;
-    let rate = $state(original.archive_usd_per_gib_month ?? "");
+    const suggestion = $derived(original.suggested_archive_usd_per_gib_month);
+    let rate = $state(seed.archive_usd_per_gib_month ?? "");
     const policy = $derived({
         ...draft,
         archive_usd_per_gib_month:
@@ -136,55 +133,136 @@
         });
         return () => controller.abort();
     });
+    const workspaceId = untrack(() => studio.workspaceId);
+    const lifetime = new AbortController();
+    onDestroy(() => lifetime.abort());
+    function active() {
+        return (
+            !lifetime.signal.aborted &&
+            workspace === studio.epoch &&
+            workspaceId === studio.workspaceId &&
+            studio.connected &&
+            studio.workspace?.workspace_role === "admin"
+        );
+    }
+
+    let checking = $state(false);
+    let conflict = $state.raw<{ saved: Summary; changes: Difference[] }>();
+    let submitted = $state.raw<Policy>();
+    let unchanged = $state(false);
+
+    function finish(summary: Summary, verified: boolean) {
+        done(summary, verified);
+        if (studio.endpoints.length || studio.inferenceAliases?.items.length)
+            refreshInference(studio).catch(() => {});
+    }
+
+    // A dropped response can follow a committed transaction. Check the
+    // current policy without ever repeating the write on the admin's behalf.
+    async function checkSaved() {
+        if (!submitted || checking || !active()) return;
+        checking = true;
+        try {
+            const latest = await studio.api<Summary>(
+                "/v1/workspace-budget" +
+                    (original.history ? "?history=true" : ""),
+                { signal: lifetime.signal },
+            );
+            if (!active()) return;
+            if (latest.revision === original.revision) {
+                unchanged = true;
+                error = "No newer budget was found. Your draft is still here.";
+                return;
+            }
+            const changes = compareBudget(original.revision, submitted, latest);
+            if (changes.length) {
+                conflict = { saved: latest, changes };
+                return;
+            }
+            finish(latest, true);
+        } catch {
+            if (active())
+                error =
+                    "Couldn’t check the saved budget. Check again or close and refresh.";
+        } finally {
+            checking = false;
+        }
+    }
+
+    function review(next: Policy) {
+        if (!active() || !conflict) return;
+        original = conflict.saved;
+        draft = next;
+        rate = next.archive_usd_per_gib_month ?? "";
+        submitted = undefined;
+        error = "";
+        preview = undefined;
+        conflict = undefined;
+    }
+
+    function closeEditor() {
+        if (!sending && !checking)
+            cancel(
+                Boolean(
+                    error || submitted || original.revision !== seed.revision,
+                ),
+            );
+    }
+
     async function save(event: SubmitEvent) {
         event.preventDefault();
-        if (
-            sending ||
-            invalid ||
-            !period ||
-            error ||
-            workspace !== studio.epoch ||
-            studio.workspace?.workspace_role !== "admin"
-        )
+        if (sending || checking || invalid || !period || error || !active())
             return;
+        const change = $state.snapshot(policy);
+        submitted = change;
         sending = true;
         try {
             const updated = await studio.post<Summary>("/v1/workspace-budget", {
-                ...policy,
+                ...change,
                 expected_revision: original.revision,
             });
-            if (
-                workspace !== studio.epoch ||
-                studio.workspace?.workspace_role !== "admin"
-            )
+            if (!active()) return;
+            if (!compareBudget(original.revision, change, updated).length) {
+                finish(updated, false);
                 return;
-            if (updated.revision !== original.revision + 1) throw new Error();
-            done(updated);
+            }
+        } catch (cause) {
+            if (!active()) return;
             if (
-                studio.endpoints.length ||
-                studio.inferenceAliases?.items.length
-            )
-                refreshInference(studio).catch(() => {});
-        } catch {
-            error =
-                "Couldn’t confirm this change. Close and refresh Budgets to see the current limit before trying again.";
+                cause instanceof ApiError &&
+                (cause.status === 401 || cause.status === 403)
+            ) {
+                submitted = undefined;
+                error =
+                    "Check your workspace access before editing this budget.";
+                return;
+            }
         } finally {
             sending = false;
         }
+        await checkSaved();
     }
 </script>
 
 <Dialog.Root
     open
     onOpenChange={(open) => {
-        if (!open && !sending) cancel();
+        if (!open) closeEditor();
     }}
 >
+    {#if conflict}
+        <BudgetConflict {...conflict} {review} close={closeEditor} />
+    {:else}
+        {@render fields()}
+    {/if}
+</Dialog.Root>
+
+{#snippet fields()}
     <Dialog.Content
         class="max-h-[90dvh] scroll-pb-36 overflow-y-auto pb-0 sm:max-w-lg"
-        showCloseButton={!sending}
-        escapeKeydownBehavior={sending ? "ignore" : "close"}
-        interactOutsideBehavior={sending ? "ignore" : "close"}
+        showCloseButton={!sending && !checking}
+        escapeKeydownBehavior={sending || checking ? "ignore" : "close"}
+        interactOutsideBehavior={sending || checking ? "ignore" : "close"}
     >
         <Dialog.Header>
             <Dialog.Title>
@@ -200,7 +278,7 @@
         <form onsubmit={save}>
             <fieldset
                 class="grid min-w-0 gap-5"
-                disabled={sending || Boolean(error)}
+                disabled={sending || checking || Boolean(error)}
             >
                 <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <label class="grid gap-2 font-medium">
@@ -437,13 +515,10 @@
                     {/if}
                 </div>
             </fieldset>
-            {#if error}<p role="alert" class="mt-3 text-destructive">
-                    {error}
-                </p>{/if}
             <div
                 class="bottom-0 mt-4 border-t bg-popover pt-3 pb-4 [@media(min-height:480px)]:sticky"
             >
-                {#if left !== null && !error}
+                {#if left !== null && !error && !checking}
                     <div
                         class="mb-3 [overflow-wrap:anywhere]"
                         aria-live="polite"
@@ -462,23 +537,50 @@
                         {/if}
                     </div>
                 {/if}
+                {#if error && !checking}
+                    <p role="alert" class="mb-2 text-sm text-destructive">
+                        {error}
+                    </p>
+                {/if}
                 <Dialog.Footer class="grid grid-cols-2 sm:flex">
                     <Button
                         type="button"
                         variant="outline"
-                        disabled={sending}
-                        onclick={cancel}
+                        disabled={sending || checking}
+                        onclick={closeEditor}
                     >
                         Cancel
                     </Button>
-                    <Button
-                        type="submit"
-                        disabled={sending || !!error || !!invalid || !period}
-                    >
-                        {sending ? "Saving…" : "Save budget"}
-                    </Button>
+                    {#if checking}
+                        <Button type="button" disabled>Checking…</Button>
+                    {:else if unchanged}
+                        <Button
+                            type="button"
+                            onclick={() => {
+                                unchanged = false;
+                                submitted = undefined;
+                                error = "";
+                            }}
+                        >
+                            Keep editing
+                        </Button>
+                    {:else if error && submitted}
+                        <Button type="button" onclick={checkSaved}>
+                            Check again
+                        </Button>
+                    {:else}
+                        <Button
+                            type="submit"
+                            disabled={sending ||
+                                !!error ||
+                                !!invalid ||
+                                !period}
+                        >
+                            {sending ? "Saving…" : "Save budget"}
+                        </Button>
+                    {/if}
                 </Dialog.Footer>
             </div>
         </form>
     </Dialog.Content>
-</Dialog.Root>
+{/snippet}

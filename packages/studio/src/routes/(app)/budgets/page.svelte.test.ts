@@ -269,10 +269,215 @@ it("applies a cap with a storage reserve and a project limit once", async () => 
         storage_reserve_usd: "5",
         projects: [{ project: "ops", limit_usd: "2" }],
     });
-    pending.resolve(response(200, { ...active, revision: 1 }));
+    pending.resolve(
+        response(200, {
+            ...active,
+            revision: 1,
+            projects: [
+                {
+                    project: "ops",
+                    limit_usd: "2.000000",
+                    available_usd: "2",
+                    status: "ok",
+                },
+            ],
+        }),
+    );
     await expect.element(button("Edit budget")).toBeVisible();
     await expect.element(page.getByText(/At least 80%/)).toBeVisible();
     expect(h.studio.workspace?.budget_alert?.status).toBe("near");
+});
+
+it("checks a lost response without replaying the write, even if revisions skip", async () => {
+    const h = show("admin", { ...active, history: [] });
+    await button("Edit budget").click();
+    await page.getByLabelText("Monthly limit (USD)").fill("0012.00");
+    const pending = deferred<Response>();
+    h.route = (path, opts) => {
+        if (opts.method === "POST") throw new TypeError("connection lost");
+        expect(path).toBe("/v1/workspace-budget?history=true");
+        return pending.wait();
+    };
+    await button("Save budget").click();
+    await expect.element(button("Checking…")).toBeDisabled();
+    pending.resolve(
+        response(200, {
+            ...active,
+            revision: 9,
+            limit_usd: "12.000000",
+            available_usd: "4",
+        }),
+    );
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    await expect.element(button("Edit budget")).toBeVisible();
+    expect(h.calls.filter((c) => c.options.method === "POST")).toHaveLength(1);
+    expect(h.studio.polls.has("budget.summary")).toBe(true);
+});
+
+it("shows every conflicting limit without allowing an overwrite from an old draft", async () => {
+    await page.viewport(360, 780);
+    const h = show("admin", active);
+    await button("Edit budget").click();
+    const d = page.getByRole("dialog");
+    await d.getByLabelText("Monthly limit (USD)").fill("15");
+    await button("Add project").click();
+    await d.getByLabelText("Project name 1").fill("parts");
+    await d.getByLabelText("Project limit in USD 1").fill("0");
+    const updated = {
+        ...active,
+        revision: 6,
+        limit_usd: "14.999999",
+        archive_usd_per_gib_month: "0.00000001",
+        projects: [
+            {
+                project: "ops",
+                limit_usd: "1",
+                status: "ok",
+                available_usd: "1",
+            },
+        ],
+    };
+    h.route = (_, opts) =>
+        opts.method === "POST" ? response(409, {}) : response(200, updated);
+    await button("Save budget").click();
+    const table = d.getByRole("table", { name: "Budget differences" });
+    await expect.element(table).toBeVisible();
+    await expect.element(table.getByText("$0.00000001")).toBeVisible();
+    await expect.element(table.getByText("$14.999999")).toBeVisible();
+    await expect.element(table.getByText("Project · parts")).toBeVisible();
+    await expect.element(table.getByText("Project · ops")).toBeVisible();
+    await expect.element(button("Review edits")).toBeDisabled();
+    await expect.element(button("Save budget")).not.toBeInTheDocument();
+    expect(d.element().scrollWidth).toBeLessThanOrEqual(
+        d.element().clientWidth,
+    );
+    await button("View saved budget").click();
+    await button("Edit budget").click();
+    await expect
+        .element(page.getByLabelText("Monthly limit (USD)"))
+        .toHaveValue("14.999999");
+    expect(h.calls.filter((c) => c.options.method === "POST")).toHaveLength(1);
+});
+
+it("applies only selected settings to the latest revision and waits for Save", async () => {
+    const h = show("admin", active);
+    const d = page.getByRole("dialog");
+    await button("Edit budget").click();
+    await d.getByLabelText("Monthly limit (USD)").fill("18");
+    await button("Add project").click();
+    await d.getByLabelText("Project name 1").fill("parts");
+    await d.getByLabelText("Project limit in USD 1").fill("8");
+    const updated = {
+        ...active,
+        revision: 7,
+        limit_usd: "25",
+        reset_day: 5,
+        archive_usd_per_gib_month: "0.025",
+        projects: [
+            {
+                project: "ops",
+                limit_usd: "2",
+                available_usd: "2",
+                status: "ok",
+            },
+        ],
+    };
+    h.route = (_, opts) =>
+        opts.method === "POST" ? response(409, {}) : response(200, updated);
+    const writes = () => h.calls.filter((c) => c.options.method === "POST");
+    await button("Save budget").click();
+    await d
+        .getByRole("checkbox", { name: /Use draft for Project · parts/ })
+        .click();
+    await button("Review edits").click();
+    await expect
+        .element(d.getByLabelText("Monthly limit (USD)"))
+        .toHaveValue("25");
+    await expect.element(d.getByLabelText("Reset day (UTC)")).toHaveValue(5);
+    await expect.element(d.getByLabelText("Project name 1")).toHaveValue("ops");
+    await expect
+        .element(d.getByLabelText("Project limit in USD 2"))
+        .toHaveValue("8");
+    expect(writes()).toHaveLength(1);
+    h.route = () =>
+        response(200, {
+            ...updated,
+            revision: 10,
+            projects: [
+                ...updated.projects,
+                {
+                    project: "parts",
+                    limit_usd: "8.000000",
+                    available_usd: "8",
+                    status: "ok",
+                },
+            ],
+        });
+    await button("Save budget").click();
+    await expect.element(d).not.toBeInTheDocument();
+    expect(writes()).toHaveLength(2);
+    expect(JSON.parse(String(writes()[1].options.body))).toEqual({
+        expected_revision: 7,
+        limit_usd: "25",
+        storage_reserve_usd: "5",
+        archive_usd_per_gib_month: "0.025",
+        reset_day: 5,
+        projects: [
+            { project: "ops", limit_usd: "2" },
+            { project: "parts", limit_usd: "8" },
+        ],
+    });
+});
+
+it("checks again after a failed confirmation without posting a second time", async () => {
+    const h = show("admin", active);
+    await button("Edit budget").click();
+    await page.getByLabelText("Monthly limit (USD)").fill("13");
+    h.route = () => response(503, {});
+    await button("Save budget").click();
+    await expect.element(button("Check again")).toBeEnabled();
+    h.route = () =>
+        response(200, { ...active, revision: 6, limit_usd: "13.000000" });
+    await button("Check again").click();
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    expect(h.calls.filter((c) => c.options.method === "POST")).toHaveLength(1);
+});
+
+it("requires an explicit edit before retrying a write that never reached the ledger", async () => {
+    const h = show("admin", active);
+    await button("Edit budget").click();
+    await page.getByLabelText("Monthly limit (USD)").fill("19");
+    h.route = (_, opts) =>
+        opts.method === "POST" ? response(503, {}) : response(200, active);
+    await button("Save budget").click();
+    await expect.element(button("Keep editing")).toBeVisible();
+    await expect.element(button("Save budget")).not.toBeInTheDocument();
+    await button("Keep editing").click();
+    await expect
+        .element(page.getByLabelText("Monthly limit (USD)"))
+        .toHaveValue("19");
+    await expect.element(button("Save budget")).toBeEnabled();
+    expect(h.calls.filter((c) => c.options.method === "POST")).toHaveLength(1);
+});
+
+it("discards an outstanding confirmation after the admin loses access", async () => {
+    const h = show("admin", active);
+    await button("Edit budget").click();
+    await page.getByLabelText("Monthly limit (USD)").fill("12");
+    const pending = deferred<Response>();
+    h.route = (_, opts) =>
+        opts.method === "POST" ? response(200, "malformed") : pending.wait();
+    await button("Save budget").click();
+    await expect.element(button("Checking…")).toBeVisible();
+    h.route = () => response(200, empty);
+    h.studio.workspace!.workspace_role = "viewer";
+    await tick();
+    pending.resolve(
+        response(200, { ...active, revision: 8, limit_usd: "12.000000" }),
+    );
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    await expect.element(button("Edit budget")).not.toBeInTheDocument();
+    expect(h.calls.filter((c) => c.options.method === "POST")).toHaveLength(1);
 });
 
 it("preserves the submitted revision and prevents retrying an unconfirmed save", async () => {
@@ -288,15 +493,17 @@ it("preserves the submitted revision and prevents retrying an unconfirmed save",
     await button("Save budget").click();
     await expect
         .element(d.getByRole("alert"))
-        .toHaveTextContent("Close and refresh");
-    await expect.element(button("Save budget")).toBeDisabled();
-    expect(JSON.parse(String(h.calls.at(-1)?.options.body))).toMatchObject({
+        .toHaveTextContent("Couldn’t check the saved budget");
+    await expect.element(button("Save budget")).not.toBeInTheDocument();
+    await button("Check again").click();
+    const posts = h.calls.filter((c) => c.options.method === "POST");
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(String(posts[0].options.body))).toMatchObject({
         expected_revision: 4,
         limit_usd: "0",
     });
-    await button("Cancel").click();
     h.route = async () => response(503, {});
-    await button("Refresh").click();
+    await button("Cancel").click();
     await expect
         .element(page.getByRole("alert"))
         .toHaveTextContent("Couldn’t load");
@@ -440,6 +647,7 @@ it("previews priced and pending archive bytes, then distinguishes the fixed rese
             ...initial,
             revision: 2,
             limit_usd: "10",
+            storage_reserve_usd: "1",
             available_usd: "6",
         });
     await button("Save budget").click();
