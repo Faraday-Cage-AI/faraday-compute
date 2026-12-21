@@ -10,6 +10,11 @@
     const available = $derived(catalog?.compute_allowance?.available_usd);
     const money = (amount: unknown): amount is string =>
         typeof amount === "string" && /^\d{1,16}(?:\.\d{1,6})?$/.test(amount);
+    const gap = $derived(
+        money(minimum) && money(available)
+            ? managedMicros(minimum) - managedMicros(available)
+            : 0n,
+    );
     const canReview = $derived(
         studio.workspace?.workspace_role === "admin" &&
             studio.session &&
@@ -18,18 +23,27 @@
     );
 </script>
 
-{#if studio.connected && catalog?.available && catalog.execution === "aws-sagemaker" && catalog.project && money(minimum) && money(available) && managedMicros(available) < managedMicros(minimum)}
+{#if studio.connected && catalog?.available && catalog.execution === "aws-sagemaker" && catalog.project && gap > 0n}
     <aside
         aria-label="Training budget"
-        class="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border bg-muted/30 px-4 py-3 text-sm"
+        class="my-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border bg-muted/30 px-4 py-3 text-sm"
     >
         <div class="min-w-0">
-            <p class="font-medium tabular-nums">
-                Training and evaluation need a minimum hold of {managedMoney(
-                    minimum,
-                )}.
-                {managedMoney(available)} available.
-            </p>
+            <details>
+                <summary class="cursor-pointer font-medium tabular-nums">
+                    {#if gap < 10000n}
+                        Training budget short by less than $0.01
+                    {:else}
+                        Training budget short by ${(
+                            Number(gap) / 1_000_000
+                        ).toFixed(2)}
+                    {/if}
+                </summary>
+                <p class="mt-1 text-xs tabular-nums">
+                    Minimum training and evaluation hold {managedMoney(minimum)}
+                    · {managedMoney(available)} available
+                </p>
+            </details>
             <p class="mt-0.5 text-xs text-muted-foreground">
                 You can still prepare data and build evaluations.
             </p>

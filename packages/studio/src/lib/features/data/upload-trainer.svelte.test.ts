@@ -319,6 +319,7 @@ it("shows an unfunded LoRA minimum before an upload without blocking data review
     };
     studio.managed.catalog = floor;
     const info = page.getByRole("complementary", { name: "Training budget" });
+    await page.getByText("Training budget short by $0.42").click();
     await expect.element(info).toHaveTextContent("$1.6655");
     await expect.element(info).toHaveTextContent("$1.25 available");
     const link = page.getByRole("link", { name: "Review holds in a new tab" });
@@ -333,6 +334,14 @@ it("shows an unfunded LoRA minimum before an upload without blocking data review
     await expect.element(page.getByLabelText("Dataset name")).toBeVisible();
     studio.token = "t".repeat(64);
     await expect.element(link).not.toBeInTheDocument();
+    studio.managed.catalog = {
+        ...floor,
+        compute_allowance: {
+            ...floor.compute_allowance,
+            available_usd: "1.665499",
+        },
+    };
+    await expect.element(info).toHaveTextContent("short by less than $0.01");
     for (const value of ["1.665500", "1.7", "bad"]) {
         studio.managed.catalog = {
             ...floor,
