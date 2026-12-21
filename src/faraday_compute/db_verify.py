@@ -44,6 +44,13 @@ def _check_runtime(conn):
     }
     if versions != {v for v, _ in db._migrations(db.CONTROL)}:
         raise ValueError("Control migrations do not match this release")
+    # Inspect privileges without creating or resetting a workspace in the stopped target.
+    if not conn.execute("""
+        SELECT has_function_privilege('control.provision_workspace(text)', 'EXECUTE')
+           AND has_function_privilege('control.reset_scratch(text)', 'EXECUTE')
+           AND has_function_privilege('control.drop_scratch(text)', 'EXECUTE')
+    """).fetchone()[0]:
+        raise ValueError("Missing runtime function grants for workspaces and dataset checks")
 
 
 def _check_schemas(conn, schemas):
@@ -64,6 +71,17 @@ def _check_schemas(conn, schemas):
         raise ValueError("Unexpected or missing workspace schemas")
     if any(not usable or writable for _, usable, writable in access):
         raise ValueError("Incorrect runtime schema privileges")
+    if conn.execute(
+        """
+        SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE c.relkind = 'S' AND n.nspname::text = ANY(%s::text[])
+          AND NOT (has_sequence_privilege(c.oid, 'USAGE')
+               AND has_sequence_privilege(c.oid, 'SELECT'))
+        LIMIT 1
+    """,
+        (sorted(schemas | {db.CONTROL}),),
+    ).fetchone():
+        raise ValueError("Missing runtime sequence grants")
 
 
 def _check_daily(conn, schema):

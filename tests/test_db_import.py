@@ -348,6 +348,7 @@ def test_verify_import_uses_runtime_login_before_first_write(
         ("UPDATE home.inference_budget_days SET held_fraction=held_fraction+1", "totals"),
         ("ALTER TABLE home.inference_requests DISABLE TRIGGER daily_requests_apply", "triggers"),
         ("REVOKE UPDATE ON home.managed_compute_holds FROM faraday_runtime", "write privileges"),
+        ("REVOKE USAGE ON SEQUENCE home.plans_rowid_seq FROM faraday_runtime", "sequence grants"),
         ("GRANT CREATE ON SCHEMA home TO faraday_runtime", "schema privileges"),
         ("DELETE FROM control.workspace_schema_versions WHERE schema_name='home'", "migrations"),
         ("CREATE SCHEMA ws_aaaaaaaaaaaaaaaa", "schemas"),
@@ -360,6 +361,25 @@ def test_verify_import_rejects_drift(installation, database_url, restricted_url,
     with psycopg.connect(database_url) as owner:
         owner.execute(change)
     with pytest.raises(ValueError, match=failure):
+        verify_import(restricted_url, installation)
+
+
+@pytest.mark.parametrize("function", ["provision_workspace", "reset_scratch", "drop_scratch"])
+def test_verify_import_checks_workspace_functions(
+    installation, database_url, restricted_url, function
+):
+    from psycopg import sql
+
+    from faraday_compute.db_verify import verify_import
+
+    import_sqlite(database_url, installation)
+    with psycopg.connect(database_url) as owner:
+        owner.execute(
+            sql.SQL("REVOKE EXECUTE ON FUNCTION {}(text) FROM faraday_runtime").format(
+                sql.Identifier("control", function)
+            )
+        )
+    with pytest.raises(ValueError, match="function grants"):
         verify_import(restricted_url, installation)
 
 
