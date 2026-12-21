@@ -1,4 +1,4 @@
-"""Compare two immutable exports using existing evaluation receipts. No provider calls."""
+"""Compare immutable exports using existing evaluation receipts. No provider calls."""
 
 import json
 from decimal import Decimal
@@ -16,6 +16,7 @@ from .source_data import encode, sha
 from .store import Conflict, now
 from .trained_serving import ServingLimits
 
+MAX_CANDIDATES = 9
 RunID = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 
 
@@ -35,6 +36,10 @@ class Scores(Contract):
             not self.passed and self.estimated_usd_per_correct is not None
         ):
             raise ValueError("Inconsistent evaluation totals")
+        if any(t is not None and _duration(t) is None for t in (self.p50_ms, self.p95_ms)) or (
+            self.p50_ms is not None and self.p95_ms is not None and self.p50_ms > self.p95_ms
+        ):
+            raise ValueError("Inconsistent evaluation latency")
         return self
 
 
@@ -60,19 +65,15 @@ class Differences(Contract):
     estimated_usd_per_correct: str | None
 
 
-class Comparison(Contract):
-    baseline: Observation
+class ComparisonRow(Contract):
     candidate: Observation
-    latest: StrictBool
     reasons: list[str]
     difference: Differences | None
-    checked_at: str
 
-    @model_validator(mode="after")
-    def consistent(self):
-        a, b = self.baseline, self.candidate
+    def check_against(self, a, latest):
+        b = self.candidate
         if a.run_id == b.run_id or any(
-            (side.evaluation_run_id != side.run_id) != (self.latest and side.has_recheck)
+            (side.evaluation_run_id != side.run_id) != (latest and side.has_recheck)
             for side in (a, b)
         ):
             raise ValueError("Invalid evaluation selection")
@@ -80,6 +81,37 @@ class Comparison(Contract):
         expected = None if reasons else _difference(a.scores, b.scores)
         if self.reasons != reasons or self.difference != expected:
             raise ValueError("Inconsistent comparison evidence")
+
+
+class Comparison(ComparisonRow):
+    baseline: Observation
+    latest: StrictBool
+    checked_at: str
+
+    @model_validator(mode="after")
+    def consistent(self):
+        self.check_against(self.baseline, self.latest)
+        return self
+
+
+class ComparisonTable(Contract):
+    """A single baseline, with each result checked independently against it."""
+
+    baseline: Observation
+    rows: list[ComparisonRow] = Field(min_length=2, max_length=MAX_CANDIDATES)
+    latest: StrictBool
+    checked_at: str
+
+    @model_validator(mode="after")
+    def consistent(self):
+        sides = [self.baseline, *(r.candidate for r in self.rows)]
+        runs = {s.run_id for s in sides}
+        if len(runs) != len(sides) or len({s.evaluation_run_id for s in sides}) != len(sides):
+            raise ValueError("Repeated model or evaluation")
+        if any(s.evaluation_run_id != s.run_id and s.evaluation_run_id in runs for s in sides):
+            raise ValueError("Recheck must belong to a separate session")
+        for row in self.rows:
+            row.check_against(self.baseline, self.latest)
         return self
 
 
@@ -369,16 +401,32 @@ def compare_models(runs, baseline, candidate, latest=False):
         return _compare(a, b, latest).model_dump(mode="json")
 
 
-def _compare(a, b, latest):
+def _row(a, b):
     reasons = list(_reasons(a, b))
-    return Comparison(
-        baseline=a,
+    return dict(
         candidate=b,
-        latest=latest,
         reasons=reasons,
         difference=None if reasons else _difference(a.scores, b.scores),
-        checked_at=now(),
     )
+
+
+def _compare(a, b, latest):
+    return Comparison(baseline=a, latest=latest, checked_at=now(), **_row(a, b))
+
+
+def compare_many(runs, baseline, candidates, latest=False):
+    """Resolve every authorized run once, in request order, in one database snapshot."""
+    if not 2 <= len(candidates) <= MAX_CANDIDATES:
+        raise ValueError(f"Choose 2 to {MAX_CANDIDATES} candidates")
+    if len({baseline, *candidates}) != len(candidates) + 1:
+        raise ValueError("Choose distinct saved models")
+    with runs.store.connection() as db:
+        db.execute("BEGIN")
+        original = _observe(runs, db, baseline, latest)
+        rows = [_row(original, _observe(runs, db, key, latest)) for key in candidates]
+        return ComparisonTable(
+            baseline=original, rows=rows, latest=latest, checked_at=now()
+        ).model_dump(mode="json")
 
 
 def compare_base(runs, identifier, latest=False):

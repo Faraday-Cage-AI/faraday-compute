@@ -1304,6 +1304,14 @@ totals and explain `reasons`. Never infer a zero cost from missing evidence.
 See [saved model comparisons](model-inventory.md#compare-two-saved-language-models)
 for latency units, receipt checks and the scope of the cost estimate.
 
+For a table, keep `baseline` and `candidate` and pass one to eight more
+training run IDs in `additional_candidates`. Each ID must be distinct. The
+tool reads the whole selection in one snapshot. `rows` starts with `candidate`
+and follows the supplied order. Each row compares one model to the shared
+baseline. Rank only rows with a `difference`. List the `reasons` for excluded
+rows. If access to any checkpoint is lost, refresh the selection and retry.
+Omit `additional_candidates` to keep the original two-model response.
+
 ## Serve or reuse a saved model
 
 - `training_metrics` reads the operator's bounded numeric history. Inspect

@@ -15,20 +15,18 @@ from test_managed_sagemaker import (
 from test_managed_sagemaker import (
     stopped_model as stopped_model,
 )
-from test_workspace_mcp import operator, stdio, tool
+from test_workspace_mcp import operator, refused, stdio, tool
 
 from faraday_compute.checkpoint_comparison import compare_models
 from faraday_compute.managed_serving import SavedServing
 from faraday_compute.store import Conflict
 
 
-def second(aws_managed, monkeypatch, *, passing=True):
+def second(aws_managed, monkeypatch, *, passing=True, name="candidate"):
     runs, backend, cloud, request = aws_managed
-    other = request.model_copy(update={"id": uuid4(), "name": "candidate"})
+    other = request.model_copy(update={"id": uuid4(), "name": name})
     fixture = (runs, backend, cloud, other)
-    run, _ = evaluating(
-        fixture, monkeypatch, passing, prepared=exported(fixture, weights="candidate")
-    )
+    run, _ = evaluating(fixture, monkeypatch, passing, prepared=exported(fixture, weights=name))
     runs.controller.tick(run["id"])
     cloud.calls.clear()
     return run["id"]
@@ -311,4 +309,150 @@ def test_damaged_worker_journal_is_an_integrity_error(stopped_model, aws_managed
         )
     with pytest.raises(Conflict, match="integrity"):
         compare_models(runs, a, b)
+    assert not cloud.calls
+
+
+@pytest.fixture
+def three_checkpoints(aws_managed, stopped_model, monkeypatch):
+    from decimal import Decimal
+
+    runs, cloud, a = stopped_model
+    # Fit three synthetic exports under the test profile's $10 reservation limit.
+    compact = (
+        *aws_managed[:3],
+        aws_managed[3].model_copy(
+            update={"max_training_usd": Decimal("1.50"), "max_serving_usd": Decimal("1.50")}
+        ),
+    )
+    b = second(compact, monkeypatch)
+    runs.stop(b, "tester")
+    runs.controller.tick(b)
+    cloud.objects.pop(next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "endpoint"))
+    for _ in range(5):
+        runs.controller.tick(b)
+    c = second(compact, monkeypatch, passing=False, name="alternate")
+    return runs, cloud, a, b, c
+
+
+def test_checkpoint_table(three_checkpoints, monkeypatch, settings):
+    """The HTTP, CLI and MCP reports agree with the original pairs without new dispatch."""
+    import json
+    from uuid import UUID
+
+    from typer.testing import CliRunner
+
+    from faraday_compute.cli import app
+
+    runs, cloud, a, b, c = three_checkpoints
+    before = runs.list()
+    path = f"/v1/trained-models/{a}/comparisons"
+    with operator(settings) as api:
+        policy = {
+            "expected_revision": 0,
+            "limit_usd": "20",
+            "reset_day": 1,
+            "storage_reserve_usd": "0",
+            "projects": [],
+        }
+        assert api.post("/v1/workspace-budget", json=policy).status_code == 200
+        balance = api.get("/v1/workspace-budget").json()
+        for ids in ([b], [a, b], [b, str(UUID(b))], [uuid4().hex for _ in range(10)]):
+            assert api.get(path, params={"candidate": ids}).status_code == 422
+        missing = api.get(path, params={"candidate": [b, uuid4().hex]})
+        assert missing.status_code == 404 and "scores" not in missing.text
+        page = api.get(path, params={"candidate": [c, b], "latest": True})
+        assert page.status_code == 200, page.text
+        table = page.json()
+        assert table["latest"] and table["baseline"]["run_id"] == a
+        assert [r["candidate"]["run_id"] for r in table["rows"]] == [c, b]
+        assert [r["difference"]["accuracy_points"] for r in table["rows"]] == [-100, 0]
+        assert "approved" not in page.text
+        assert table["rows"][0]["candidate"]["gate_passed"] is False
+        for row, key in zip(table["rows"], [c, b], strict=True):
+            pair = compare_models(runs, a, key, latest=True)
+            assert (
+                all(pair[k] == v for k, v in row.items()) and pair["baseline"] == table["baseline"]
+            )
+
+        async def check():
+            async with stdio(api, settings) as client:
+                inputs = dict(baseline=a, candidate=c, latest=True)
+                got = await tool(client, "compare_models", additional_candidates=[b], **inputs)
+                assert got["rows"] == table["rows"] and got["baseline"] == table["baseline"]
+                for extra in ([a], [c], [uuid4().hex], [uuid4().hex for _ in range(9)]):
+                    await refused(client, "compare_models", additional_candidates=extra, **inputs)
+
+        asyncio.run(check())
+        monkeypatch.setenv("FARADAY_DATA_DIR", str(settings.data_dir))
+        monkeypatch.setenv("FARADAY_TENANT", settings.tenant)
+        args = ["managed", "compare-models", a, c, "--also", b, "--latest"]
+        result = CliRunner().invoke(app, args)
+        assert result.exit_code == 0, (result.output, result.exception)
+        assert json.loads(result.stdout)["rows"] == table["rows"]
+        again = api.get("/v1/workspace-budget").json()
+        for k in ("revision", "recorded_usd", "available_usd", "held_usd"):
+            assert again[k] == balance[k]
+        assert runs.list() == before and not cloud.calls
+
+
+def test_checkpoint_table_rejects_modified_cost_latency_order_or_identity(three_checkpoints):
+    from copy import deepcopy
+
+    from faraday_compute.checkpoint_comparison import ComparisonTable, compare_many
+    from faraday_compute.mcp import serving
+    from faraday_compute.mcp.operator import Problem
+
+    runs, _, a, b, c = three_checkpoints
+    table = compare_many(runs, a, [c, b], latest=True)
+    for target in ("p50_ms", "estimated_usd_per_correct", "accuracy_points"):
+        bad = deepcopy(table)
+        bad["rows"][1]["difference"][target] = "999"
+        with pytest.raises(ValueError):
+            ComparisonTable.model_validate(bad)
+    tampered = deepcopy(table)
+    tampered["rows"][0]["candidate"]["scores"]["p95_ms"] = -1
+    with pytest.raises(ValueError):
+        ComparisonTable.model_validate(tampered)
+    with pytest.raises(ValueError, match="Repeated model"):
+        ComparisonTable.model_validate({**table, "rows": [table["rows"][0]] * 2})
+
+    class WrongOrder:
+        async def request(self, path):
+            return {**table, "rows": table["rows"][::-1]}
+
+    with pytest.raises(Problem, match="mismatch"):
+        asyncio.run(
+            serving.compare_models(
+                WrongOrder(),
+                serving.Compare(baseline=a, candidate=c, latest=True, additional_candidates=[b]),
+            )
+        )
+
+
+def test_checkpoint_table_excludes_unmatched_scores_and_refuses_denied_models(
+    three_checkpoints, monkeypatch
+):
+    from faraday_compute.checkpoint_comparison import compare_many
+    from faraday_compute.source_eligibility import SourceBlocked
+
+    runs, cloud, a, b, c = three_checkpoints
+    update_record(runs, c, lambda body: body.pop("workflow"))
+    matching, unmatched = compare_many(runs, a, [b, c])["rows"]
+    assert matching["difference"] and not matching["reasons"]
+    assert unmatched["difference"] is None and unmatched["reasons"] == ["missing_grader"]
+    assert unmatched["candidate"]["scores"]["passed"] == 0
+
+    original_access = runs.artifact_access
+    seen = []
+
+    def access(run, **kwargs):
+        seen.append(run["id"])
+        if run["id"] == c:
+            raise SourceBlocked("Consent withdrawn")
+        return original_access(run, **kwargs)
+
+    monkeypatch.setattr(runs, "artifact_access", access)
+    with pytest.raises(SourceBlocked):
+        compare_many(runs, a, [b, c])
+    assert seen == [a, b, c]
     assert not cloud.calls

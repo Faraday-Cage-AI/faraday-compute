@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 from pydantic import Field, StrictBool, TypeAdapter
 
-from ..checkpoint_comparison import BaseCheck, Comparison
+from ..checkpoint_comparison import MAX_CANDIDATES, BaseCheck, Comparison, ComparisonTable
 from ..development_samples import MAX_PROMPTS, MAX_ROUNDS, MAX_TOKENS, Plan
 from ..learning_models import Contract, Digest
 from ..managed_models import EvaluateSavedModel, ServeSavedModel
@@ -37,6 +37,9 @@ class Inventory(ModelFilters):
 class Compare(Contract):
     baseline: UUID
     candidate: UUID
+    additional_candidates: list[UUID] | None = Field(
+        None, min_length=1, max_length=MAX_CANDIDATES - 1
+    )
     latest: StrictBool = False
 
 
@@ -124,9 +127,25 @@ async def model_status(op, args):
 
 
 async def compare_models(op, args):
-    """Compare two saved training run IDs without new compute. Set latest to include rechecks.
+    """Compare saved training runs without new compute. Set latest for graded rechecks.
+    Add 1–8 additional_candidates for a table. Each row compares to the same baseline.
     Only report changes when difference is present. Costs estimate timed evaluation only.
     """
+    if args.additional_candidates:
+        candidates = [args.candidate, *args.additional_candidates]
+        if len({args.baseline, *candidates}) != len(candidates) + 1:
+            raise Problem("Choose distinct saved models.")
+        query = urlencode({"candidate": candidates, "latest": str(args.latest).lower()}, doseq=True)
+        table = ComparisonTable.model_validate(
+            await op.request(f"trained-models/{args.baseline}/comparisons?{query}")
+        )
+        if (
+            table.baseline.run_id != args.baseline.hex
+            or table.latest != args.latest
+            or [row.candidate.run_id for row in table.rows] != [c.hex for c in candidates]
+        ):
+            raise Problem("Saved model comparison mismatch. Check the workspace.")
+        return table.model_dump(mode="json")
     if args.baseline == args.candidate:
         raise Problem("Choose two different saved models.")
     response = Comparison.model_validate(

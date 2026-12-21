@@ -12,9 +12,11 @@
     import { openManagedRun } from "#lib/features/training/open.ts";
     import { openSavedServing } from "#lib/features/training/serving.ts";
     import Recheck from "./recheck.svelte";
+    import CheckpointTable from "./checkpoint-table.svelte";
     import { canServeTrainedModel } from "./status.ts";
     import {
         accuracy,
+        maxCandidates,
         ms,
         points,
         price,
@@ -50,6 +52,7 @@
     let choices = $state<TrainedModel[]>([]);
     const qualifiers = $derived(distinguish(choices, modelName));
     let before = $state<number | null>(null);
+    let many = $state(false);
     let baseline = $state("");
     let candidate = $state("");
     const baseId = "base";
@@ -77,8 +80,18 @@
         void load();
     });
 
+    function openTable() {
+        request++;
+        pending = false;
+        error = "";
+        checking = null;
+        result = null;
+        many = true;
+    }
+
     function clearChoices() {
         request++;
+        many = false;
         choices = [];
         before = null;
         skipped = 0;
@@ -139,7 +152,10 @@
             else if (dataset && !before && !page.cursor && !page.errors) {
                 // Newest first. Only preselect when the whole set fits on this page.
                 const [newest, older] = choices;
-                if (choices.length === 2) void compare(older.id, newest.id);
+                if (choices.length > 2 && choices.length <= maxCandidates + 1)
+                    openTable();
+                else if (choices.length === 2)
+                    void compare(older.id, newest.id);
                 else if (choices.length === 1 && newest.base_sha256)
                     void compare(baseId, newest.id);
             }
@@ -154,6 +170,7 @@
 
     async function compare(left: string, right: string, useLatest = false) {
         const sequence = ++request;
+        many = false;
         checking = null;
         baseline = left;
         candidate = right;
@@ -287,7 +304,7 @@
             Showing matches from Models.
         </p>
     {/if}
-    {#if choices.some((m) => m.base_sha256)}
+    {#if choices.some((m) => m.base_sha256) || choices.length >= 3}
         <div
             class="flex flex-wrap gap-1"
             role="group"
@@ -295,59 +312,93 @@
         >
             <Button
                 size="sm"
-                variant={againstBase ? "ghost" : "secondary"}
-                aria-pressed={!againstBase}
+                variant={many || againstBase ? "ghost" : "secondary"}
+                class="max-sm:px-2"
+                aria-pressed={!many && !againstBase}
                 onclick={() => {
                     if (againstBase) void compare(candidate, "");
+                    else if (many) void compare(baseline, candidate, latest);
                 }}
             >
-                Two checkpoints
+                <span>Two <span class="max-sm:sr-only">checkpoints</span></span>
             </Button>
-            <Button
-                size="sm"
-                variant={againstBase ? "secondary" : "ghost"}
-                aria-pressed={againstBase}
-                onclick={() => {
-                    if (!againstBase)
-                        void compare(
-                            baseId,
-                            candidate ||
-                                baseline ||
-                                choices.find((m) => m.base_sha256)?.id ||
-                                "",
-                            true,
-                        );
-                }}
-            >
-                Original base
-            </Button>
+            {#if choices.length >= 3}
+                <Button
+                    size="sm"
+                    variant={many ? "secondary" : "ghost"}
+                    class="max-sm:px-2"
+                    aria-pressed={many}
+                    disabled={loading}
+                    onclick={() => {
+                        if (!many) openTable();
+                    }}
+                >
+                    <span>
+                        Several <span class="max-sm:sr-only">checkpoints</span>
+                    </span>
+                </Button>
+            {/if}
+            {#if choices.some((m) => m.base_sha256)}
+                <Button
+                    size="sm"
+                    variant={!many && againstBase ? "secondary" : "ghost"}
+                    class="max-sm:px-2"
+                    aria-pressed={!many && againstBase}
+                    onclick={() => {
+                        if (many || !againstBase)
+                            void compare(
+                                baseId,
+                                candidate ||
+                                    baseline ||
+                                    choices.find((m) => m.base_sha256)?.id ||
+                                    "",
+                                true,
+                            );
+                    }}
+                >
+                    Original base
+                </Button>
+            {/if}
         </div>
     {/if}
-    <div class="flex flex-col gap-2 sm:flex-row sm:items-end">
-        {#if againstBase}
-            {@render selector("Checkpoint", false)}
-            <div class="grid flex-1 gap-1.5 text-sm">
-                <span class="font-medium">Original base</span>
-                <span class="min-h-9 py-2 break-all text-muted-foreground">
-                    {find(candidate)?.base_model ?? "Choose a checkpoint"}
-                </span>
-            </div>
-        {:else}
-            {@render selector("Baseline", true)}
-            <Button
-                aria-label="Swap models"
-                title="Swap models"
-                variant="outline"
-                size="icon"
-                class="self-center max-sm:rotate-90 sm:self-end"
-                disabled={!baseline || !candidate}
-                onclick={() => compare(candidate, baseline, latest)}
-            >
-                <ArrowLeftRight />
-            </Button>
-            {@render selector("Candidate", false)}
-        {/if}
-    </div>
+    {#if many}
+        <CheckpointTable
+            {choices}
+            initial={againstBase ? candidate : baseline}
+            initialCandidate={candidate}
+            complete={!before && !skipped}
+            useLatest={latest}
+            {current}
+            unavailable={clearChoices}
+            pair={compare}
+        />
+    {:else}
+        <div class="flex flex-col gap-2 sm:flex-row sm:items-end">
+            {#if againstBase}
+                {@render selector("Checkpoint", false)}
+                <div class="grid flex-1 gap-1.5 text-sm">
+                    <span class="font-medium">Original base</span>
+                    <span class="min-h-9 py-2 break-all text-muted-foreground">
+                        {find(candidate)?.base_model ?? "Choose a checkpoint"}
+                    </span>
+                </div>
+            {:else}
+                {@render selector("Baseline", true)}
+                <Button
+                    aria-label="Swap models"
+                    title="Swap models"
+                    variant="outline"
+                    size="icon"
+                    class="self-center max-sm:rotate-90 sm:self-end"
+                    disabled={!baseline || !candidate}
+                    onclick={() => compare(candidate, baseline, latest)}
+                >
+                    <ArrowLeftRight />
+                </Button>
+                {@render selector("Candidate", false)}
+            {/if}
+        </div>
+    {/if}
     {#if loading}
         <span role="status" class="text-sm text-muted-foreground">
             Loading saved models…
@@ -638,13 +689,13 @@
                 </div>
             {/if}
         {/if}
-    {:else if !loading && !listError && choices.length >= 2}
+    {:else if !many && !loading && !listError && choices.length >= 2}
         <p class="text-sm text-muted-foreground">
             Choose two models to check accuracy, latency and cost. Reading saved
             results uses no compute budget.
         </p>
     {/if}
-    {#if againstBase && find(candidate) && !pending && !error}
+    {#if !many && againstBase && find(candidate) && !pending && !error}
         {#key candidate}
             <Recheck model={find(candidate)!} scored={!!result} />
         {/key}

@@ -589,3 +589,223 @@ it("reads the original base comparison for a single checkpoint without buying an
     expect(h.calls.map((c) => c.path)).toEqual([byDataset, path]);
     expect(writesOf(h.calls)).toHaveLength(0);
 });
+
+const multiPath = `${root}/${a.id}/comparisons?candidate=${c.id}&candidate=${b.id}&latest=false`;
+function three(latest = false) {
+    const first = report();
+    first.baseline.has_recheck = true;
+    if (latest) first.baseline.evaluation_run_id = "1".repeat(32);
+    const other = report().candidate;
+    other.run_id = other.evaluation_run_id = c.id;
+    other.model_sha256 = c.model_sha256!;
+    other.scores = {
+        passed: 2,
+        total: 4,
+        errors: 0,
+        p50_ms: 10,
+        p95_ms: 35,
+        estimated_usd_per_correct: "0.00004199999",
+    };
+    return {
+        baseline: first.baseline,
+        latest,
+        rows: [
+            {
+                candidate: other,
+                reasons: [] as string[],
+                difference: {
+                    accuracy_points: -50,
+                    p50_ms: -10,
+                    p95_ms: -55,
+                    estimated_usd_per_correct: "-0.00000000001",
+                } as Comparison["difference"],
+            },
+            {
+                candidate: first.candidate,
+                reasons: first.reasons,
+                difference: first.difference,
+            },
+        ],
+    };
+}
+const group = () => filtered([c, b, a].map((m) => ({ ...m, source })));
+const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+it("compares the complete dataset once, sorts matched scores, and opens one pair", async () => {
+    await page.viewport(320, 760);
+    const h = show((url) => {
+        if (url === byDataset) return group();
+        if (url === multiPath) return response(200, three());
+        if (url === multiPath.replace("false", "true"))
+            return response(200, three(true));
+        if (url === bPath) return response(200, report());
+    }, dataset);
+    const t = page.getByRole("table");
+    const first = t.getByRole("row").nth(2);
+    await expect.element(first).toHaveTextContent("owned-b");
+    expect(h.calls.map((x) => x.path)).toEqual([byDataset, multiPath]);
+    await expect.element(t).toHaveTextContent("$0.00004199999");
+    await expect.element(t).toHaveTextContent("-50 pp");
+    for (const field of ["estimated_usd_per_correct", "p95_ms", "p50_ms"]) {
+        await page
+            .getByRole("combobox", { name: "Sort by" })
+            .selectOptions(field);
+        await expect.element(first).toHaveTextContent("owned-c");
+    }
+    expect(h.calls.length).toBe(2);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
+        innerWidth,
+    );
+    await button("Use latest rechecks").click();
+    await expect.element(t).toHaveTextContent("Recheck");
+    await button("Show originals").click();
+    await expect.element(t).not.toHaveTextContent("Recheck");
+    await button("View pair for owned-b · tiny").click();
+    await expect.element(page.getByText("-25 pp")).toBeVisible();
+    expect(h.calls.at(-1)?.path).toBe(bPath);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("keeps unverifiable rows out of the table and clears the whole list on withdrawal", async () => {
+    const data = three(),
+        other = data.rows[0];
+    other.candidate.grader_sha256 = null;
+    other.reasons = ["missing_grader"];
+    other.difference = null;
+    let reads = 0;
+    const h = show((url) => {
+        if (url === byDataset) return group();
+        if (url === multiPath)
+            return ++reads === 1
+                ? response(200, data)
+                : response(409, { detail: "withdrawn" });
+    }, dataset);
+    await expect
+        .element(page.getByText("A grader version was never recorded."))
+        .toBeVisible();
+    await expect
+        .element(page.getByRole("table"))
+        .not.toHaveTextContent("owned-c");
+    await button("Refresh results").click();
+    await expect.element(page.getByRole("alert")).toBeVisible();
+    await expect.element(page.getByRole("table")).not.toBeInTheDocument();
+    await expect.element(page.getByText(/owned-c/)).not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it.each(["price", "time", "duplicate", "order", "missing", "zero", "outlier"])(
+    "refuses a partial or inconsistent checkpoint table (%s)",
+    async (issue) => {
+        const data = three();
+        const r = data.rows[0];
+        if (issue === "price") r.difference!.estimated_usd_per_correct = "0";
+        if (issue === "time") r.difference!.p95_ms = null;
+        if (issue === "duplicate") data.rows[1] = r;
+        if (issue === "order") data.rows.reverse();
+        if (issue === "missing") data.rows.pop();
+        if (issue === "zero") r.candidate.scores!.passed = 0;
+        if (issue === "outlier") r.candidate.scores!.p95_ms = -5;
+        show(
+            (url) =>
+                url === byDataset
+                    ? group()
+                    : url === multiPath
+                      ? response(200, data)
+                      : undefined,
+            dataset,
+        );
+        await expect
+            .element(page.getByRole("alert"))
+            .toHaveTextContent("Couldn’t verify");
+        await expect.element(page.getByRole("table")).not.toBeInTheDocument();
+    },
+);
+
+it("changing the reference cancels a stale response even while rechecking", async () => {
+    const waiting = deferred<Response>();
+    const h = show((url) => {
+        if (url === byDataset) return group();
+        if (url === multiPath) return waiting.wait();
+        if (url.includes("/comparisons?")) return response(503, {});
+    }, dataset);
+    await expect.poll(() => waiting.requested).toBe(true);
+    await page.getByRole("combobox", { name: "Baseline" }).selectOptions(c.id);
+    await expect.element(button("Retry comparison")).toBeVisible();
+    waiting.resolve(response(200, three()));
+    await expect.element(button("Retry comparison")).toBeVisible();
+    expect(h.calls.at(-1)?.path).toBe(
+        `${root}/${c.id}/comparisons?candidate=${a.id}&candidate=${b.id}&latest=false`,
+    );
+    await expect.element(page.getByRole("table")).not.toBeInTheDocument();
+});
+
+it("requires a selection when more than ten models match, with no silent truncation", async () => {
+    const items = "0123456789ab"
+        .split("")
+        .map((id) => ({ ...trainedModel(id), source }));
+    const h = show(
+        (url) => (url === byDataset ? filtered(items) : undefined),
+        dataset,
+    );
+    await button("Several checkpoints").click();
+    const compare = button("Compare selected");
+    await expect.element(compare).toBeDisabled();
+    const options = page.getByRole("checkbox");
+    for (let i = 0; i < 9; i++) await options.nth(i).click();
+    await expect.element(options.nth(9)).toBeDisabled();
+    await expect.element(compare).toBeEnabled();
+    await options.nth(0).click();
+    await expect.element(options.nth(9)).toBeEnabled();
+    expect(h.calls.map((x) => x.path)).toEqual([byDataset]);
+});
+
+it("drops the original base quote when switching to several checkpoints", async () => {
+    const h = show((url) => {
+        if (url === root + "?kind=causal-lm&limit=50")
+            return response(200, {
+                items: [checkpoint, c, b],
+                errors: [],
+                filters: { kind: "causal-lm" },
+                next_cursor: null,
+            });
+        if (url === basePath) return response(200, baseReply(false));
+        if (url === multiPath.replace("false", "true"))
+            return response(200, three(true));
+    });
+    h.studio.managed.catalog = sagemakerCatalog({
+        evaluation_only: { base: true, checkpoint: true },
+    });
+    await selectBase();
+    await expect.element(checkButton).toBeVisible();
+    await button("Several checkpoints").click();
+    await expect.element(page.getByRole("table")).toHaveTextContent("owned-c");
+    await expect
+        .element(page.getByText("No base score yet"))
+        .not.toBeInTheDocument();
+    await expect.element(checkButton).not.toBeInTheDocument();
+    await expect
+        .element(page.getByText(/Choose two models/))
+        .not.toBeInTheDocument();
+    expect(h.calls.some((x) => x.path.includes("/recheck"))).toBe(false);
+    expect(writesOf(h.calls)).toEqual([]);
+});
+
+it("rejects a comparison against another test file even if all result hashes agree", async () => {
+    const other = {
+        ...checkpoint,
+        evaluation: {
+            ...checkpoint.evaluation,
+            dataset_sha256: "6".repeat(64),
+        },
+    };
+    const h = show((url) => {
+        if (url === byDataset)
+            return filtered([c, b, other].map((m) => ({ ...m, source })));
+        if (url === multiPath) return response(200, three());
+    }, dataset);
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("Couldn’t verify");
+    await expect.element(page.getByRole("table")).not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toEqual([]);
+});

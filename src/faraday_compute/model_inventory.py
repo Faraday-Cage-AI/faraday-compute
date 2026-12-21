@@ -11,7 +11,15 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import Field, TypeAdapter
 
-from .checkpoint_comparison import BaseCheck, Comparison, compare_base, compare_models
+from .checkpoint_comparison import (
+    MAX_CANDIDATES,
+    BaseCheck,
+    Comparison,
+    ComparisonTable,
+    compare_base,
+    compare_many,
+    compare_models,
+)
 from .db import DatabaseError
 from .inference_funding import FundingPreview
 from .learning_models import Contract, Digest, Name
@@ -468,6 +476,15 @@ def model_inventory_router(runs):
     @router.get("/{identifier}")
     def detail(request: Request, identifier: UUID):
         return read(inventory(request).get, identifier.hex)
+
+    @router.get("/{identifier}/comparisons", response_model=ComparisonTable)
+    def comparisons(
+        identifier: UUID,
+        candidate: Annotated[list[UUID], Query(min_length=2, max_length=MAX_CANDIDATES)],
+        latest: bool = False,
+    ):
+        """Repeat candidate for each saved checkpoint. Reads all scores in one snapshot."""
+        return read(compare_many, runs, identifier.hex, [item.hex for item in candidate], latest)
 
     @router.get("/{identifier}/compare/base", response_model=BaseCheck)
     def base_check(identifier: UUID, latest: bool = False):

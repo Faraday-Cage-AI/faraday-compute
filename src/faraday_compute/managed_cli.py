@@ -9,7 +9,7 @@ import typer
 import yaml
 
 from . import compute_holds, request_holds, workspace_budget, workspace_storage
-from .checkpoint_comparison import compare_base, compare_models
+from .checkpoint_comparison import compare_base, compare_many, compare_models
 from .cli_support import handled, output
 from .config import Settings
 from .managed_models import ManagedProfile
@@ -235,9 +235,22 @@ def base_comparison(identifier: UUID, latest: bool = False):
 
 @managed.command("compare-models")
 @handled
-def comparison(baseline: UUID, candidate: UUID, latest: bool = False):
-    """Read saved scores. Use --latest to include the newest completed inference rechecks."""
-    output(compare_models(ManagedRuns(Settings.from_env()), baseline.hex, candidate.hex, latest))
+def comparison(
+    baseline: UUID,
+    candidate: UUID,
+    latest: bool = False,
+    also: Annotated[
+        list[UUID] | None, typer.Option(help="Additional candidate. Repeat up to eight times.")
+    ] = None,
+):
+    """Compare saved scores. Use --latest to include the newest graded rechecks."""
+    runs = ManagedRuns(Settings.from_env())
+    if also:
+        output(
+            compare_many(runs, baseline.hex, [candidate.hex, *(item.hex for item in also)], latest)
+        )
+    else:
+        output(compare_models(runs, baseline.hex, candidate.hex, latest))
 
 
 @managed.command()

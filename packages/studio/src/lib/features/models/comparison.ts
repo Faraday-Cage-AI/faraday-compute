@@ -129,6 +129,27 @@ export async function readModel(studio: Studio, id: string) {
     return m;
 }
 
+// The operator reports USD per 1,000 correct to eight decimal places.
+// Scale cost per correct to integers so sub-cent changes stay exact.
+function costUnits(value: string, signed = false) {
+    if (
+        typeof value !== "string" ||
+        value.length > 64 ||
+        (!signed && value.startsWith("-")) ||
+        !/^-?\d+(?:\.\d{1,11})?$/.test(value)
+    )
+        throw new Error("Invalid serving cost");
+    const [whole, fraction = ""] = value.split(".");
+    return BigInt(whole + fraction.padEnd(11, "0"));
+}
+
+function duration(value: number | null) {
+    return (
+        value === null ||
+        (Number.isFinite(value) && value >= 0 && value <= 1e12)
+    );
+}
+
 function validateSide(side: Observation, model: TrainedModel, latest: boolean) {
     const s = side?.scores;
     return (
@@ -136,8 +157,10 @@ function validateSide(side: Observation, model: TrainedModel, latest: boolean) {
         typeof side.receipt_verified === "boolean" &&
         typeof side.has_recheck === "boolean" &&
         (side.gate_passed === null || typeof side.gate_passed === "boolean") &&
-        model.model_sha256 &&
+        /^[a-f0-9]{64}$/.test(model.model_sha256 ?? "") &&
         side.model_sha256 === model.model_sha256 &&
+        (model.evaluation?.dataset_sha256 == null ||
+            side.test_sha256 === model.evaluation.dataset_sha256) &&
         /^[a-f0-9]{32}$/.test(side.evaluation_run_id) &&
         (side.evaluation_run_id !== model.id) ===
             (latest && side.has_recheck) &&
@@ -146,6 +169,15 @@ function validateSide(side: Observation, model: TrainedModel, latest: boolean) {
                 Number.isSafeInteger(s?.total) &&
                 Number.isSafeInteger(s?.errors) &&
                 s.total > 0 &&
+                s.total <= 1000 &&
+                duration(s.p50_ms) &&
+                duration(s.p95_ms) &&
+                (s.p50_ms === null ||
+                    s.p95_ms === null ||
+                    s.p50_ms <= s.p95_ms) &&
+                (s.estimated_usd_per_correct === null ||
+                    (s.passed > 0 &&
+                        costUnits(s.estimated_usd_per_correct) >= 0n)) &&
                 s.passed >= 0 &&
                 s.errors >= 0 &&
                 s.passed + s.errors <= s.total))
@@ -166,8 +198,27 @@ function verifiedChange({
         b.receipt_verified &&
         a.gate_passed !== null &&
         b.gate_passed !== null &&
+        !!a.metric &&
         a.metric === b.metric &&
+        ["case", "model_request"].includes(a.latency_unit) &&
         a.latency_unit === b.latency_unit &&
+        (["p50_ms", "p95_ms"] as const).every((k) => {
+            const from = a.scores![k],
+                to = b.scores![k],
+                change = d[k];
+            return from === null || to === null
+                ? change === null
+                : change !== null &&
+                      Number.isFinite(change) &&
+                      Math.abs(change - (to - from)) <= 0.000001;
+        }) &&
+        (a.scores.estimated_usd_per_correct === null ||
+        b.scores.estimated_usd_per_correct === null
+            ? d.estimated_usd_per_correct === null
+            : d.estimated_usd_per_correct !== null &&
+              costUnits(d.estimated_usd_per_correct, true) ===
+                  costUnits(b.scores.estimated_usd_per_correct) -
+                      costUnits(a.scores.estimated_usd_per_correct)) &&
         (["test_sha256", "grader_sha256", "settings_sha256"] as const).every(
             (k) => a[k] === b[k] && /^[a-f0-9]{64}$/.test(a[k] ?? ""),
         ) &&
@@ -208,6 +259,74 @@ function checkedComparison(
             "Comparison response does not match the selected models.",
         );
     return result;
+}
+
+export const maxCandidates = 9;
+
+export async function readTable(
+    studio: Studio,
+    baseline: TrainedModel,
+    candidates: TrainedModel[],
+    latest: boolean,
+    signal: AbortSignal,
+) {
+    const query = new URLSearchParams();
+    for (const m of candidates) query.append("candidate", m.id);
+    query.set("latest", String(latest));
+    const ids = new Set([baseline.id, ...candidates.map((m) => m.id)]);
+    if (
+        ids.size !== candidates.length + 1 ||
+        candidates.length < 2 ||
+        candidates.length > maxCandidates
+    )
+        throw new Error("Select distinct checkpoints.");
+    const reply = await studio.api<{
+        baseline: Observation;
+        latest: boolean;
+        rows: Pick<Comparison, "candidate" | "reasons" | "difference">[];
+    }>(`/v1/trained-models/${baseline.id}/comparisons?${query}`, { signal });
+    if (!Array.isArray(reply?.rows) || reply.rows.length !== candidates.length)
+        throw new Error("Incomplete checkpoint comparison.");
+    const used = new Set([reply.baseline.evaluation_run_id]);
+    const overlaps = (s: Observation) =>
+        s.run_id !== s.evaluation_run_id && ids.has(s.evaluation_run_id);
+    if (overlaps(reply.baseline))
+        throw new Error("Unexpected baseline recheck.");
+    return reply.rows.map((row, index) => {
+        if (
+            used.has(row.candidate.evaluation_run_id) ||
+            overlaps(row.candidate)
+        )
+            throw new Error("Duplicate evaluation.");
+        used.add(row.candidate.evaluation_run_id);
+        return checkedComparison(
+            { ...row, baseline: reply.baseline, latest: reply.latest },
+            baseline,
+            candidates[index],
+            latest,
+        );
+    });
+}
+
+export type CheckpointOrder =
+    "accuracy" | "p50_ms" | "p95_ms" | "estimated_usd_per_correct";
+
+export function matchedRows(rows: Comparison[], order: CheckpointOrder) {
+    return rows
+        .filter((row) => row.difference)
+        .sort((x, y) => {
+            const a = x.candidate.scores!,
+                b = y.candidate.scores!;
+            // Matched scores always have the same denominator.
+            if (order === "accuracy") return b.passed - a.passed;
+            const left = a[order],
+                right = b[order];
+            if (left === null || right === null)
+                return Number(left === null) - Number(right === null);
+            if (typeof left === "string" && typeof right === "string")
+                return Number(costUnits(left) - costUnits(right));
+            return Number(left) - Number(right);
+        });
 }
 
 export async function readBase(
