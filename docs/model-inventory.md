@@ -51,6 +51,58 @@ source and evaluation, current permission and the retained merged export.
 Faraday verifies the merged files before starting compute. It never substitutes
 the catalog weights, trains on the test split or loads private optimizer files.
 
+## Move a LoRA adapter
+
+In **Models**, select an evaluated synthetic language model, then **Export LoRA**.
+The check reads the adapter and the original base's tensor headers. It skips
+the merged weights. Review the base, number of layers, rank, file sizes and
+SHA-256 checksums. Save both files in a new folder on the receiving machine.
+For a large file Studio shows a download command. Use a trusted operator URL
+and keep the token out of the command history.
+
+The export covers only `adapter_config.json` and `adapter_model.safetensors`.
+It excludes the dataset, model card, base weights and optimizer state.
+Use the copy for evaluation against the same base snapshot. If training started
+from another checkpoint, use that exact starting snapshot. This flow grants
+no new rights to the base or data. It starts no compute and reserves no budget.
+
+An operator can get the same review with
+`faraday managed adapter-review RUN_ID` or
+`GET /v1/managed-runs/{run_id}/adapter-review`. The optional
+`include_manifest=true` query parameter includes the verified artifact manifest.
+A missing or incompatible base blocks the review. This check supports Faraday's
+dense causal LoRA recipe with paired A and B matrices, a fixed rank and
+FP16, BF16 or FP32 tensors. Unsupported configurations require separate review.
+[Transfer through MCP](workspace-mcp.md#transfer-a-lora-checkpoint) to move the
+pair to an approved SFTP or S3 destination.
+
+### Check the receiving machine
+
+Take `checkpoint_sha256` directly from the trusted Studio, operator or MCP
+review. A digest bundled with a downloaded file cannot establish its origin.
+Use the existing private base snapshot, the directory holding only the two
+files and an existing private destination directory owned by the operator.
+For S3, verify the completed transfer and stage only the two files from the
+committed adapter prefix.
+
+```sh
+# Set BASE, ADAPTER and DEST to absolute paths and CHECKPOINT to the reviewed digest.
+faraday managed import-adapter --base "$BASE" --source "$ADAPTER" \
+  --into "$DEST" --checkpoint-sha256 "$CHECKPOINT"
+```
+
+The command hashes the complete base snapshot, checks the pair and previews
+the destination `$DEST/$CHECKPOINT`. Review that directory and both hashes.
+To copy, repeat the command with `--approve` followed by the returned
+`approval_digest`. A change to the paths or files calls for a fresh review.
+Publication follows a second check on the staged bytes. An identical copy
+returns `verified`. A different copy stays untouched.
+
+This offline check cannot see a later withdrawal. Confirm current authorization
+before moving or using the files. Keep the imported directory private. Load it
+with the matching base in the approved evaluation runtime. Importing leaves
+the model inactive, records no training progress and does not resume training.
+
 ## Estimate archive storage
 
 To reserve funds for model archives automatically, set a rate in

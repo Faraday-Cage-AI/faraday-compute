@@ -37,6 +37,8 @@
     import { openModelComparison } from "./comparison.ts";
     import FromWeights from "./from-weights.svelte";
     import ModelBadge from "./model-badge.svelte";
+    import AdapterExport from "./adapter-export.svelte";
+    import { canExportAdapter } from "./adapter.ts";
     import ModelFiles from "./model-files.svelte";
     import {
         canServeTrainedModel,
@@ -56,6 +58,7 @@
     let model = $state<TrainedModel | null>(null);
     let failure = $state("");
     let newRun = $state(false);
+    let exporting = $state(false);
     let files = $state<ManagedFiles | null>(null);
 
     const id = $derived(detail.params?.id ?? "");
@@ -166,6 +169,17 @@
             >
                 Model files
             </ActionButton>
+            {#if canExportAdapter(m)}
+                <Button
+                    variant="outline"
+                    aria-expanded={exporting}
+                    onclick={() => {
+                        exporting = !exporting;
+                    }}
+                >
+                    {exporting ? "Hide LoRA export" : "Export LoRA"}
+                </Button>
+            {/if}
             {#if m.kind === "causal-lm" && m.access.allowed && !m.serving_from}
                 <Button
                     variant="outline"
@@ -191,6 +205,9 @@
                 View training run
             </Button>
         </div>
+        {#if exporting && canExportAdapter(m)}
+            <AdapterExport model={m} {current} />
+        {/if}
         {#if newRun && canTrain}
             <FromWeights model={m} close={() => (newRun = false)} />
         {/if}

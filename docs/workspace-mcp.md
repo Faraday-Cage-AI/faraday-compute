@@ -589,6 +589,15 @@ during the transfer. Activating a model on the receiving host is a separate step
    corresponding transfer has ended. A loader should use the verified directory
    with the matching base and ignore temporary directories.
 
+A new transfer checks the PEFT config and both LoRA matrices for every targeted
+base layer. The quote includes rank, layer count, allowed use, destination,
+base digest, per-file sizes and SHA-256 hashes. The source operator needs
+the original base snapshot for this check. Existing copies can still be checked
+by digest with `checkpoint_status` after the base is retired.
+[Check the destination base and import](model-inventory.md#check-the-receiving-machine)
+using the approved `checkpoint_sha256`. The receiving operator controls publication
+on that host. Import and evaluation are separate actions.
+
 ### Stage the adapter in Amazon S3
 
 Add an S3 entry to the same `checkpoint_stores` object to return a checkpoint

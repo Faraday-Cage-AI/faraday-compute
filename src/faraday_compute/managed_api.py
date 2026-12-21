@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
 from .db import DatabaseError
+from .lora_transfer import AdapterReview, review_adapter
 from .managed_meter import MeterRequest, TrainingMeter, verify_training_meter
 from .managed_models import (
     EvaluateSavedModel,
@@ -226,6 +227,11 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     @router.get("/{identifier}/artifact")
     def artifact(identifier: UUID):
         return call(runs.artifact, identifier.hex)
+
+    @router.get("/{identifier}/adapter-review", response_model=AdapterReview)
+    def adapter_review(identifier: UUID, include_manifest: bool = False):
+        """Review LoRA and optionally return the same manifest for independent checks."""
+        return call(review_adapter, runs, identifier.hex, include_manifest=include_manifest)
 
     @router.get("/{identifier}/adapter")
     def adapter(identifier: UUID):

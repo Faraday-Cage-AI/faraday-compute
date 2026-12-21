@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import StrictBool
 
 from ..learning_models import Contract, Digest, Name
+from ..lora_transfer import AdapterReview
 from ..source_data import encode, sha
 from .checkpoint_io import BLOCK, FILES, Checkpoint, transfer
 from .checkpoint_s3 import S3Store, transfer_s3
@@ -36,12 +37,25 @@ async def _source_digest(op, args):
     return info["artifact_sha256"]
 
 
-async def _inspect(op, args):
+async def _inspect(op, args, *, for_copy=False):
     store = op.checkpoint_stores.get(args.destination)
     if store is None or store.source != op.target:
         raise Problem("Choose a checkpoint destination listed for this source target.")
     expected = await _source_digest(op, args)
-    artifact = await op.request(f"managed-runs/{args.run_id}/adapter")
+    path = f"managed-runs/{args.run_id}/adapter"
+    review = None
+    if for_copy:
+        # Include the manifest in this response so the operator hashes each
+        # adapter file only once. Keep verifying it against the model inventory.
+        review = AdapterReview.model_validate(
+            await op.request(path + "-review?include_manifest=true")
+        )
+        if not review.manifest:
+            raise Problem("Missing reviewed adapter manifest.")
+        artifact = dict(review.manifest)
+    else:
+        # Checking an existing remote copy still works after the base is retired.
+        artifact = await op.request(path)
     digest = artifact.pop("sha256")
     binding = artifact["binding"]
     if (
@@ -73,21 +87,36 @@ async def _inspect(op, args):
         "evidence_kind": "synthetic",
         "starts_compute": False,
     }
+    if review is not None:
+        if (
+            review.run_id != args.run_id.hex
+            or review.tenant != op.tenant
+            or review.artifact_sha256 != digest
+            or review.checkpoint != checkpoint
+        ):
+            raise Problem("The LoRA review no longer matches this transfer.")
+        receipt.update(
+            format=review.format,
+            rank=review.rank,
+            layers=review.layers,
+            permitted_use=review.permitted_use,
+            file_details=checkpoint.model_dump()["files"],
+        )
     return store, checkpoint, receipt
 
 
 async def quote_checkpoint_transfer(op, args):
-    """Preview an evaluated synthetic LoRA copy. Review source, destination, base and bytes.
+    """Check synthetic LoRA layers. Review the base, file hashes, use and destination.
     Remote storage and network fees may apply. No dataset or base weights are included.
     """
-    _, _, receipt = await _inspect(op, args)
+    _, _, receipt = await _inspect(op, args, for_copy=True)
     digest = sha(encode(receipt))
     preview = op.remember("checkpoint", (args, digest))
     return {**receipt, "preview_id": preview, "approval_digest": digest}
 
 
 async def _copy(op, args, approved_digest=None):
-    store, checkpoint, receipt = await _inspect(op, args)
+    store, checkpoint, receipt = await _inspect(op, args, for_copy=approved_digest is not None)
     if approved_digest is not None and sha(encode(receipt)) != approved_digest:
         raise Problem("The checkpoint changed. Request a new preview.")
 

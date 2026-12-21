@@ -192,6 +192,32 @@ def model(identifier: UUID):
     output(ModelInventory(ManagedRuns(Settings.from_env())).get(identifier.hex))
 
 
+@managed.command("adapter-review")
+@handled
+def adapter_review(identifier: UUID):
+    """Review synthetic LoRA files, base identity and layer shapes without copying."""
+    from .lora_transfer import review_adapter
+
+    output(review_adapter(ManagedRuns(Settings.from_env()), identifier.hex).model_dump())
+
+
+@managed.command("import-adapter")
+@handled
+def adapter_import(
+    source: Annotated[Path, typer.Option(help="Directory with the two approved PEFT files.")],
+    base: Annotated[Path, typer.Option(help="Exact offline base snapshot.")],
+    into: Annotated[Path, typer.Option(help="Existing private import directory.")],
+    checkpoint_sha256: Annotated[
+        str, typer.Option(help="Trusted Studio or MCP checkpoint digest.")
+    ],
+    approve: Annotated[str | None, typer.Option(help="Exact approval_digest from preview.")] = None,
+):
+    """Check the files and preview a local import. Only --approve copies the pair."""
+    from .lora_import import import_adapter
+
+    output(import_adapter(source, base, into, checkpoint_sha256, approve))
+
+
 @managed.command("compare-base")
 @handled
 def base_comparison(identifier: UUID, latest: bool = False):

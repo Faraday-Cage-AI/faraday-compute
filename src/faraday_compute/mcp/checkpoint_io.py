@@ -10,10 +10,10 @@ import asyncssh
 from pydantic import Field, model_validator
 
 from ..learning_models import Contract, Digest, Name
-from ..source_data import encode, sha
+from ..lora_layout import FILES
+from ..lora_transfer import BLOCK, Checkpoint
+from ..lora_transfer import File as File
 
-FILES = ("adapter_config.json", "adapter_model.safetensors")
-BLOCK = 1024 * 1024
 Reader = Callable[[str], AsyncIterator[bytes]]
 
 
@@ -33,34 +33,6 @@ class Store(Contract):
         if not self.key_file.is_absolute() or not self.known_hosts.is_absolute():
             raise ValueError("Set absolute host paths for the SSH identity and host keys")
         return self
-
-
-class File(Contract):
-    sha256: Digest
-    bytes: int = Field(strict=True, gt=0)
-
-
-class Checkpoint(Contract):
-    base_sha256: Digest
-    files: dict[str, File]
-
-    @model_validator(mode="after")
-    def pair(self):
-        if set(self.files) != set(FILES) or self.files[FILES[0]].bytes > BLOCK:
-            raise ValueError("Require a LoRA config and safetensors pair")
-        return self
-
-    @property
-    def digest(self):
-        return sha(encode(self.model_dump()))
-
-    @property
-    def size(self):
-        return sum(file.bytes for file in self.files.values())
-
-    def check(self, store):
-        if self.base_sha256 not in store.bases or self.size > store.max_bytes:
-            raise ValueError("Base or size outside the checkpoint destination policy")
 
 
 async def _verified(blocks, expected, writer=None):
