@@ -23,6 +23,7 @@
     import TrainingVariants from "./training-variants.svelte";
     import LocalLora from "../training/local-lora.svelte";
     import DatasetComparison from "./dataset-comparison.svelte";
+    import { benchmarkRestriction } from "./eval-check.ts";
     import DatasetHistory from "./dataset-history.svelte";
     import {
         sourceBlockedReason,
@@ -262,35 +263,44 @@
                         disabled={withdrawing || confirming}
                     />{/key}
             {/if}
-            <DatasetComparison dataset={ref.id} disabled={blocked} />
-            <div class="flex flex-col gap-2">
-                <div class="flex flex-wrap gap-2">
-                    <ActionButton
-                        disabled={blocked}
-                        title={blockedTitle}
-                        action={() =>
-                            openNewPlan(studio, {
-                                kind: "evaluation",
-                                datasetId: ref.id,
-                            })}
-                    >
-                        Evaluate this dataset
-                    </ActionButton>
-                    <ActionButton
-                        variant="outline"
-                        disabled={blocked}
-                        title={blockedTitle}
-                        action={() =>
-                            openNewLearningDraft(studio, { datasetId: ref.id })}
-                    >
-                        Train with these examples
-                    </ActionButton>
+            {#if studio.workspace?.workspace_role !== "viewer"}
+                {@const reason = benchmarkRestriction(manifest)}
+                {#if reason && !blocked}
+                    <p class="text-sm text-muted-foreground">{reason}</p>
+                {:else}
+                    <DatasetComparison dataset={ref.id} disabled={blocked} />
+                {/if}
+                <div class="flex flex-col gap-2">
+                    <div class="flex flex-wrap gap-2">
+                        <ActionButton
+                            disabled={blocked}
+                            title={blockedTitle}
+                            action={() =>
+                                openNewPlan(studio, {
+                                    kind: "evaluation",
+                                    datasetId: ref.id,
+                                })}
+                        >
+                            Evaluate this dataset
+                        </ActionButton>
+                        <ActionButton
+                            variant="outline"
+                            disabled={blocked}
+                            title={blockedTitle}
+                            action={() =>
+                                openNewLearningDraft(studio, {
+                                    datasetId: ref.id,
+                                })}
+                        >
+                            Train with these examples
+                        </ActionButton>
+                    </div>
+                    <p class="text-xs text-muted-foreground">
+                        Compare the base model first. Training can wait if it
+                        already passes.
+                    </p>
                 </div>
-                <p class="text-xs text-muted-foreground">
-                    Compare the base model first. Training can wait if it
-                    already passes.
-                </p>
-            </div>
+            {/if}
             <section class="flex flex-col gap-2">
                 <h3 class="text-sm font-medium">Lineage</h3>
                 <ul class="flex flex-col gap-1 text-sm">

@@ -318,7 +318,7 @@
         >
             {#if picker}
                 <span
-                    class="mr-auto min-w-0 flex-1 text-xs text-muted-foreground max-sm:hidden"
+                    class="mr-auto min-w-0 basis-full text-xs text-muted-foreground sm:flex-1"
                 >
                     {picker.note}
                 </span>

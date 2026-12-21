@@ -310,6 +310,25 @@ it("says when the artifact fails verification", async () => {
     expect(h.studio.detail?.title).toBe("Artifact");
 });
 
+it("keeps dataset history readable after losing permission to run benchmarks", async () => {
+    const h = await show();
+    const button = (name: string) =>
+        page.getByRole("button", { name, exact: true });
+    await expect.element(button("Check evals")).toBeVisible();
+    h.studio.workspace!.workspace_role = "viewer";
+    for (const name of [
+        "Check evals",
+        "Compare models",
+        "Evaluate this dataset",
+        "Train with these examples",
+    ]) {
+        await expect.element(button(name)).not.toBeInTheDocument();
+    }
+    await expect
+        .element(page.getByRole("region", { name: "Model results" }))
+        .toBeVisible();
+});
+
 it("renders untrusted names, approvals and files as text", async () => {
     const h = await show({
         manifest: datasetManifest({

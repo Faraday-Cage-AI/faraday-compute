@@ -1,7 +1,19 @@
 import type { Studio } from "#lib/state/studio.svelte.ts";
-import type { DataArtifact } from "./types.ts";
+import type { ArtifactManifest, DataArtifact } from "./types.ts";
 import { benchmarkRequest } from "../environments/comparisons/benchmark-form.ts";
 import type { ComparisonPlan } from "../environments/comparisons/types.ts";
+
+/** Mirrors prepare_dataset. Existing results remain readable for these sources. */
+export function benchmarkRestriction(version: ArtifactManifest) {
+    if (version.trace_source || version.sources?.length !== 1)
+        return "For a new comparison, use one approved source or build a workflow from reviewed traces.";
+    if (
+        Object.values(version.counts ?? {}).reduce((n, value) => n + value, 0) >
+        1000
+    )
+        return "For a new comparison, choose up to 1,000 examples.";
+    return "";
+}
 
 export interface BenchmarkSetup {
     model: string;
