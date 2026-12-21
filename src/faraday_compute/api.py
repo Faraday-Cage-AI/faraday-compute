@@ -96,6 +96,7 @@ def create_app(
     _directory=None,
     _draining=None,
     _placement=None,
+    _read_only_canary=False,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     enable_private_mcp = _directory is None and settings.private_mcp
@@ -116,6 +117,19 @@ def create_app(
         if settings.managed_profile
         else None
     )
+    if _read_only_canary and (
+        _directory is not None
+        or _placement is not None
+        or service is not None
+        or not cloud_only()
+        or settings.apply_enabled
+        or not managed_profile
+        or managed_profile.customer_cloud
+        or managed_profile.compute.backend != "aws-sagemaker"
+        or not managed_profile.compute.aws.synthetic_only
+        or managed_profile.max_active_runs != 1
+    ):
+        raise ValueError("Canary requires an isolated, plan-only synthetic SageMaker profile")
     placement = None
     managed_settings = settings
     if _placement:
@@ -207,6 +221,17 @@ def create_app(
     emails = BudgetEmails(directory, HOME if home else settings.tenant, inference.store, draining)
 
     @asynccontextmanager
+    async def canary_lifespan(app):
+        # This private copy must not replay jobs, recover comparisons, or send email.
+        try:
+            if await run_in_threadpool(managed.journal.list, active=True):
+                raise Conflict("Canary requires a copy without active runs")
+            await run_in_threadpool(controller.backend.verify_destination)
+            yield
+        finally:
+            await run_in_threadpool(inference.close)
+
+    @asynccontextmanager
     async def lifespan(app):
         await run_in_threadpool(comparisons.start)
         try:
@@ -274,7 +299,7 @@ def create_app(
         version="0.1.0",
         description="Customer-owned model training, serving and evaluation. Trusted operator API.",
         dependencies=[Depends(authenticate)],
-        lifespan=lifespan,
+        lifespan=canary_lifespan if _read_only_canary else lifespan,
     )
     api.add_middleware(InferenceBodyLimit)
     api.state.private_mcp = enable_private_mcp
@@ -386,6 +411,23 @@ def create_app(
     studio = StudioFiles(STUDIO_DIRECTORY)
 
     api.add_middleware(StudioHeaders, studio=studio)
+
+    if _read_only_canary:
+        # Do not expose workspace mounts, controller actions, docs or Studio writes.
+        reads = {
+            "/v1/managed-runs/catalog",
+            "/v1/environments/worker",
+            "/v1/inference/requests",
+            "/v1/session",
+        }
+
+        @api.middleware("http")
+        async def canary_reads(request: Request, call_next):
+            if request.method != "GET" or request.scope["path"] not in reads:
+                return Response(status_code=404)
+            result = await call_next(request)
+            result.headers["X-Faraday-Canary"] = "read-only"
+            return result
 
     @api.exception_handler(Conflict)
     def conflict(_, exc):

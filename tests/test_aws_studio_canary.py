@@ -49,9 +49,11 @@ def replies(monkeypatch):
                     body = state["catalog"]()
                 else:
                     assert self.path == probe.WORKER
-                    body = dict(running=True, accepting=True, active=state["busy"], queued=0)
+                    running = not state.get("read_only", False)
+                    body = dict(running=running, accepting=running, active=state["busy"], queued=0)
             response = io.BytesIO(json.dumps(body).encode())
             response.status = code
+            response.getheader = lambda name: state.get("marker")
             return response
 
         def close(self):
@@ -126,3 +128,14 @@ def test_errors_do_not_print_credentials_or_driver_text(monkeypatch, capsys):
         probe.main()
     assert "private configuration" not in str(result.value)
     assert capsys.readouterr() == ("", "")
+
+
+def test_read_only_startup_requires_marker_and_stopped_workers(replies):
+    replies.update(read_only=True, catalog=lambda: catalog() | {"available": False})
+    with pytest.raises(probe.Rejected, match="canary mode"):
+        probe.exercise("accepted", "reviewed", read_only=True)
+    replies.update(marker="read-only")
+    assert probe.exercise("accepted", "reviewed", read_only=True)["read_only"]
+    replies["read_only"] = False
+    with pytest.raises(probe.Rejected, match="worker readiness"):
+        probe.exercise("accepted", "reviewed", read_only=True)

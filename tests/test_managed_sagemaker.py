@@ -736,10 +736,11 @@ def test_canary_reads_identity_and_bucket_with_provisioning_disabled(
     session = Session(cloud)
     monkeypatch.setattr(botocore.session, "Session", lambda: session)
     script = Path(__file__).resolve().parents[1] / "deploy/aws/studio/canary_check.py"
-    check = runpy.run_path(str(script))["configuration"]
+    canary = runpy.run_path(str(script))
+    check = canary["configuration"]
     cloud.calls.clear()
-    token, digest = check()
-    assert token == settings.token and len(digest) == 64
+    token, digest, read_only = check()
+    assert token == settings.token and len(digest) == 64 and read_only
     assert [op for op, _ in cloud.calls] == [
         "get_caller_identity",
         "get_public_access_block",
@@ -751,6 +752,37 @@ def test_canary_reads_identity_and_bucket_with_provisioning_disabled(
     with pytest.raises(Conflict, match="provisioning is disabled"):
         backend.preflight()
     assert not cloud.calls
+    from faraday_compute.api import create_app
+
+    with pytest.raises(ValueError, match="plan-only"):
+        create_app(replace(settings, apply_enabled=True), _read_only_canary=True)
+    with pytest.raises(Conflict, match="provisioning is disabled"):
+        with TestClient(create_app(settings)):
+            pytest.fail("Normal startup must retain the provisioning guard")
+
+    app = create_app(settings, _read_only_canary=True)
+    headers = {"Authorization": f"Bearer {token}"}
+    with TestClient(app) as client:
+        assert not app.state.managed_runs.controller.accepting()
+        opening = client.get(canary["CATALOG"], headers=headers)
+        assert opening.status_code == 200
+        assert opening.headers["X-Faraday-Canary"] == "read-only"
+        canary["snapshot"](opening.json(), digest, read_only=True)
+        assert opening.json()["available"] is False
+        worker = client.get(canary["WORKER"], headers=headers).json()
+        assert not worker["running"] and not worker["accepting"]
+        for route in (canary["CATALOG"], canary["REQUESTS"], "/v1/session"):
+            assert client.get(route).status_code == 401
+        assert client.post("/v1/managed-runs", headers=headers, json={}).status_code == 404
+        assert client.get("/w/home/v1/session", headers=headers).status_code == 404
+        assert client.get("/docs", headers=headers).status_code == 404
+    assert [op for op, _ in cloud.calls] == [
+        "get_caller_identity",
+        "get_public_access_block",
+        "get_bucket_encryption",
+        "get_bucket_location",
+    ]
+    cloud.calls.clear()
     session.method = "env"
     with pytest.raises(Conflict, match="workload credentials"):
         check()
