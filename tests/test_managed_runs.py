@@ -600,14 +600,49 @@ def test_actual_managed_api_training_eval_serving_restart_and_stop(
         # Reuse the successful CPU run for an actual transfer, without training twice.
         from test_mcp_checkpoints import copy_trained_adapter
 
-        adapter = copy_trained_adapter(
+        adapter, checkpoint_sha256 = copy_trained_adapter(
             replace(settings, managed_profile=None), identifier, digest, manifest.json()["sha256"]
         )
         output = registered.compute.shared_root / "runs" / identifier / "output"
-        check_portable_adapter(adapter, base, output)
+        from multiprocessing import get_context
+
+        from faraday_compute.lora_import import import_adapter
+
+        destination = settings.data_dir / "evaluation-worker"
+        destination.mkdir(mode=0o700)
+        review = import_adapter(adapter, base, destination, checkpoint_sha256)
+        assert review["state"] == "preview" and not list(destination.iterdir())
+        verified = import_adapter(
+            adapter, base, destination, checkpoint_sha256, review["approval_digest"]
+        )
+        assert verified["state"] == "imported"
+        assert {p.name for p in (destination / checkpoint_sha256).iterdir()} == {
+            "adapter_config.json",
+            "adapter_model.safetensors",
+        }
+        # A separate process must be able to load the copy from disk. The held-out
+        # prompts stay in the test harness, never in the SFTP or import directories.
+        cases = (
+            app.state.managed_runs.files.sources._folder("datasets", dataset.json()["id"])
+            / "test.eval.jsonl"
+        )
+        probes = [json.loads(row)["input"] for row in cases.read_text().splitlines()[:4]]
+        assert len(probes) == 4
+        worker = get_context("spawn").Process(
+            target=check_portable_adapter,
+            args=(destination / checkpoint_sha256, base, output, probes),
+        )
+        worker.start()
+        try:
+            worker.join(90)
+            assert worker.exitcode == 0
+        finally:
+            if worker.is_alive():
+                worker.kill()
+                worker.join()
 
 
-def check_portable_adapter(adapter, base, output):
+def check_portable_adapter(adapter, base, output, probes):
     import torch
     from peft import PeftModel
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -622,8 +657,9 @@ def check_portable_adapter(adapter, base, output):
     fresh = AutoModelForCausalLM.from_pretrained(base, **options)
     merged = AutoModelForCausalLM.from_pretrained(output / "merged", **options)
     tokenizer = AutoTokenizer.from_pretrained(base, local_files_only=True)
-    probes = ["record 70 result", "good record result", "bad record result", "record good bad"]
-    tokens = tokenizer(probes, return_tensors="pt")
+    # Keep the original probes as well as the actual held-out requests.
+    extras = ["record 70 result", "good record result", "bad record result", "record good bad"]
+    tokens = tokenizer(probes + extras, return_tensors="pt")
     with torch.no_grad():
         initial = fresh.eval()(**tokens).logits
         restored = PeftModel.from_pretrained(fresh, adapter, local_files_only=True)

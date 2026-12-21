@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 import asyncssh
 import pytest
 from mcp import Client, StdioServerParameters
+from test_lora_transfer import layout
 from test_managed_runs import managed as managed
 from test_model_inventory import saved_model
 from test_training_artifact import output as output
@@ -90,12 +91,13 @@ def copy_trained_adapter(settings, identifier, base, manifest):
                 quote = await tool(client, "quote_checkpoint_transfer", **route)
                 assert quote["base_sha256"] == base and quote["artifact_sha256"] == manifest
                 assert quote["starts_compute"] is False
+                assert quote["layers"] > 0 and quote["rank"] == 4
                 receipt = await tool(client, "transfer_checkpoint", **approval(quote))
                 assert receipt["state"] == "copied"
                 assert (await tool(client, "checkpoint_status", **route))["state"] == "verified"
                 folder = root / "models" / receipt["checkpoint_sha256"]
                 assert {p.name for p in folder.iterdir()} == set(FILES)
-                return folder
+                return folder, quote["checkpoint_sha256"]
 
     with operator(settings) as api:
         return asyncio.run(exercise())
@@ -104,6 +106,8 @@ def copy_trained_adapter(settings, identifier, base, manifest):
 def test_real_mcp_copy_readback_and_reapproval(managed, output, tmp_path):
     runs, _ = managed
     settings = runs.settings
+    # Byte-only fixtures cannot pass an actual LoRA layout check.
+    layout(runs.files.model_folder({"sha256": "a" * 64}), output[0] / "adapter")
     identifier, manifest, directory = saved_model(managed, output)
     base = manifest["binding"]["base_model_sha256"]
     route = {"run_id": identifier, "destination": "other"}
@@ -121,11 +125,25 @@ def test_real_mcp_copy_readback_and_reapproval(managed, output, tmp_path):
                 assert status["state"] == "missing"
                 preview = await tool(c, "quote_checkpoint_transfer", **route)
                 assert preview["artifact_sha256"] == manifest["sha256"]
+                assert preview["rank"] == 16 and preview["layers"] == 1
+                assert preview["file_details"] == manifest["adapter"]["files"]
+                assert preview["permitted_use"] == "copy_for_evaluation"
+                assert preview["format"] == "peft-safetensors"
                 assert preview["base_sha256"] == base and preview["starts_compute"] is False
                 ok = approval(preview)
                 for bad in ({"approved": False}, {"approval_digest": "e" * 64}):
                     await refused(c, "transfer_checkpoint", **(ok | bad))
                 assert not list(root.iterdir())
+                # A base layout change after quoting must block publication even
+                # though both adapter checksums still match the original manifest.
+                snapshot = runs.files.model_folder({"sha256": base}) / "model.safetensors"
+                original = snapshot.read_bytes()
+                snapshot.write_bytes(b"changed")
+                await refused(c, "transfer_checkpoint", **ok)
+                await refused(c, "quote_checkpoint_transfer", **route)
+                assert not list(root.iterdir())
+                snapshot.write_bytes(original)
+                ok = approval(await tool(c, "quote_checkpoint_transfer", **route))
                 receipt = await tool(c, "transfer_checkpoint", **ok)
                 assert receipt["state"] == "copied"
                 await refused(c, "transfer_checkpoint", **ok)
@@ -145,6 +163,7 @@ def test_real_mcp_copy_readback_and_reapproval(managed, output, tmp_path):
                 await refused(c, "transfer_checkpoint", **approval(quote))
                 assert (final / FILES[0]).read_bytes() == b"[]"
                 quote = await tool(c, "quote_checkpoint_transfer", **route)
+                # Corruption after a quote blocks the next approval.
                 (directory / "adapter" / FILES[0]).unlink()
                 await refused(c, "transfer_checkpoint", **approval(quote))
 

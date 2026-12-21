@@ -1,3 +1,4 @@
+import { workspacePath } from "#lib/api/fetch.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
 
 /** Files above this size get a download command instead of a browser download. */
@@ -148,11 +149,12 @@ export function managedFilePath(
 export function managedDownloadCommand(
     runId: string,
     file: Pick<ManagedFile, "path" | "sha256">,
+    workspaceId: string,
 ): string {
-    return `curl --fail --header "Authorization: Bearer $FARADAY_API_TOKEN" "$FARADAY_URL${managedFilePath(runId, file)}" --output model-file\n# SHA-256: ${file.sha256}`;
+    return `curl --fail --header "Authorization: Bearer $FARADAY_API_TOKEN" "$FARADAY_URL${workspacePath(workspaceId, managedFilePath(runId, file))}" --output model-file\n# SHA-256: ${file.sha256}`;
 }
 
-async function sha256(blob: Blob): Promise<string> {
+export async function sha256(blob: Blob): Promise<string> {
     const digest = await crypto.subtle.digest(
         "SHA-256",
         await blob.arrayBuffer(),

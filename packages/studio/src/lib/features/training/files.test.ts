@@ -122,7 +122,16 @@ describe("managed model files", () => {
             ["LoRA adapter", ["adapter/adapter_config.json"]],
         ]);
         const large = groups[0].files[0];
-        expect(managedDownloadCommand(runId, large)).toBe(
+        const space = "ws-d0c0d0c0d0c0d0c0";
+        expect(managedDownloadCommand(runId, large, space)).toContain(
+            "$FARADAY_URL/w/" +
+                space +
+                "/v1/managed-runs/" +
+                runId +
+                "/files/merged/model-00001.safetensors",
+        );
+        expect(() => managedDownloadCommand(runId, large, "../bad")).toThrow();
+        expect(managedDownloadCommand(runId, large, "home")).toBe(
             `curl --fail --header "Authorization: Bearer $FARADAY_API_TOKEN" "$FARADAY_URL/v1/managed-runs/${runId}/files/merged/model-00001.safetensors" --output model-file\n# SHA-256: ${sha}`,
         );
         const reads = h.calls.length;

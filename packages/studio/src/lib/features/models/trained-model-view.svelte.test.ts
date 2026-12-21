@@ -550,3 +550,129 @@ it("shows the shortfall on saved weights without enabling training or reserving 
     await expect.element(chooseButton("Check again")).toBeEnabled();
     expect(writesOf(h.calls).map((c) => c.path)).toEqual([reviewPath]);
 });
+
+const exportPath = "/v1/managed-runs/" + id + "/adapter-review";
+const filePath = "/v1/managed-runs/" + id + "/adapter/";
+const exportModel = { ...trainedModel(), base_sha256: "1".repeat(64) };
+async function adapterReport(bytes = 3) {
+    const { sha256 } = await import("#lib/features/training/files.ts");
+    const checkpoint = {
+        base_sha256: exportModel.base_sha256,
+        files: {
+            "adapter_config.json": {
+                bytes: 2,
+                sha256: await sha256(new Blob(["{}"])),
+            },
+            "adapter_model.safetensors": {
+                bytes,
+                sha256: await sha256(new Blob(["ABC"])),
+            },
+        },
+    };
+    return {
+        run_id: id,
+        artifact_sha256: exportModel.artifact_sha256,
+        checkpoint,
+        checkpoint_sha256: await sha256(new Blob([JSON.stringify(checkpoint)])),
+        format: "peft-safetensors",
+        permitted_use: "copy_for_evaluation",
+        starts_compute: false,
+        evidence_kind: "synthetic",
+        rank: 16,
+        layers: 28,
+    };
+}
+
+it("checks only the LoRA pair, verifies a download and drops a changed file", async () => {
+    const report = await adapterReport();
+    const { h } = await show({
+        record: exportModel,
+        route(url) {
+            if (url === exportPath) return response(200, report);
+            if (url.startsWith(filePath))
+                return new Response(url.endsWith("json") ? "{}" : "XBC");
+        },
+    });
+    expect(h.calls.some((c) => c.path === exportPath)).toBe(false);
+    await page.getByRole("button", { name: "Export LoRA" }).click();
+    await expect
+        .element(page.getByRole("region", { name: "LoRA export" }))
+        .toHaveTextContent(/28\s+layers checked/);
+    await page.getByText("SHA-256 checksums").click();
+    await expect
+        .element(page.getByText(report.checkpoint_sha256, { exact: true }))
+        .toBeVisible();
+    await page.getByText("Import on another machine").click();
+    await expect
+        .element(page.getByText(/faraday managed import-adapter/))
+        .toBeVisible();
+    await page
+        .getByRole("button", { name: "Download adapter_config.json" })
+        .click();
+    await expect
+        .poll(() => h.downloads.map((d) => d.filename))
+        .toEqual(["adapter_config.json"]);
+    await page
+        .getByRole("button", { name: "Download adapter_model.safetensors" })
+        .click();
+    await expect
+        .element(page.getByRole("button", { name: "Check again" }))
+        .toBeVisible();
+    expect(h.downloads).toHaveLength(1);
+    expect(h.calls.some((c) => c.path.endsWith("/artifact"))).toBe(false);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("blocks a mismatched approval and offers a command for large LoRA files", async () => {
+    const report = await adapterReport(64 * 1024 ** 2);
+    const workspaceId = "ws-c0dec0dec0dec0de";
+    const prefix = "/w/" + workspaceId;
+    let changed = true;
+    const { h } = await show({
+        record: exportModel,
+        setup(h) {
+            h.studio.workspaceId = workspaceId;
+        },
+        route(url) {
+            if (url === prefix + path) return response(200, exportModel);
+            if (url === prefix + exportPath)
+                return response(
+                    200,
+                    changed
+                        ? { ...report, checkpoint_sha256: "f".repeat(64) }
+                        : report,
+                );
+        },
+    });
+    await page.getByRole("button", { name: "Export LoRA" }).click();
+    await expect
+        .element(page.getByText(/Couldn’t verify this adapter/))
+        .toBeVisible();
+    changed = false;
+    await page.getByRole("button", { name: "Check again" }).click();
+    await page
+        .getByRole("button", {
+            name: "Download command adapter_model.safetensors",
+        })
+        .click();
+    await expect
+        .element(page.getByText(/curl --fail --no-clobber/))
+        .toBeVisible();
+    await expect
+        .element(page.getByText(/curl --fail --no-clobber/))
+        .toHaveTextContent(
+            "$FARADAY_URL" + prefix + filePath + "adapter_model.safetensors",
+        );
+    expect(h.calls.some((c) => c.path.includes(filePath))).toBe(false);
+    expect(h.downloads).toHaveLength(0);
+});
+
+it("keeps customer data out of the synthetic adapter transfer flow", async () => {
+    const { h } = await show({
+        record: { ...exportModel, source: { evidence_kind: "customer" } },
+    });
+    expect(
+        page.getByRole("button", { name: "Export LoRA" }).elements(),
+    ).toHaveLength(0);
+    expect(h.calls.some((c) => c.path === exportPath)).toBe(false);
+});

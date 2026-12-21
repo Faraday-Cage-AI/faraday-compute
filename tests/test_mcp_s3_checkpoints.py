@@ -162,7 +162,8 @@ def test_s3_operator_routing_and_denials(storage, monkeypatch):
     with pytest.raises(ValueError):
         asyncio.run(transfer_s3(store.model_copy(update={"max_bytes": 1}), CHECKPOINT, read, allow))
 
-    async def inspect(op, args):
+    async def inspect(op, args, *, for_copy):
+        assert not for_copy
         return store, CHECKPOINT, {"artifact_sha256": "b" * 64}
 
     class Op:
