@@ -70,9 +70,11 @@
         </div>
     {:else if record}
         <div class="grid min-w-0 gap-3">
-            <div class="flex min-w-0 flex-wrap items-center gap-2">
+            <div
+                class="flex min-w-0 flex-wrap items-center gap-2 max-[440px]:flex-col max-[440px]:items-stretch"
+            >
                 <select
-                    class="h-9 max-w-full min-w-0 flex-1 truncate rounded-md border bg-background px-2 text-sm shadow-xs sm:max-w-sm"
+                    class="h-9 max-w-full min-w-0 flex-1 truncate rounded-md border bg-background px-2 text-sm shadow-xs max-[440px]:flex-none sm:max-w-sm"
                     aria-label="Billing contact"
                     disabled={saving}
                     bind:value={chosen}

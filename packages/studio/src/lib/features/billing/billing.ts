@@ -4,7 +4,7 @@ export interface Contact {
     revision: number;
 }
 
-export type DocumentKind = "invoice" | "receipt";
+export type DocumentKind = "invoice" | "receipt" | "hosted_invoice";
 interface RecordBase {
     document?: string;
     created: number;
@@ -12,6 +12,9 @@ interface RecordBase {
     currency: string;
 }
 interface Invoice extends RecordBase {
+    review?: string;
+    due_date?: number;
+    next_payment_attempt?: number;
     number: string | null;
     total: number;
     amount_remaining: number;
@@ -33,6 +36,7 @@ export type Summary =
           has_contact: boolean;
           credits: Record<string, number>;
           invoices: Invoice[];
+          invoice_status?: "open";
           more_invoices: boolean;
           payments: Payment[];
           more_payments: boolean;
@@ -96,6 +100,8 @@ export function portalUrl(value: string) {
 }
 
 const documents = {
+    hosted_invoice:
+        /^https:\/\/invoice\.stripe\.com\/i\/acct_[a-zA-Z0-9]+\/test_[a-zA-Z0-9_=-]+(?:\?[a-zA-Z0-9_=&%-]+)?$/,
     invoice:
         /^https:\/\/(?:pay\.stripe\.com\/invoice|invoice\.stripe\.com\/i)\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_=-]+\/pdf(?:\?[a-zA-Z0-9_=&%-]+)?$/,
     receipt:

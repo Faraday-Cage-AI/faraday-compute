@@ -17,6 +17,7 @@ from faraday_compute.store import Store
 BILLING = "/v1/billing"
 PORTAL = BILLING + "/portal"
 DOCUMENT = BILLING + "/document"
+HOSTED = "https://invoice.stripe.com/i/acct_sample/test_current?s=em"
 PDF = "https://pay.stripe.com/invoice/acct_test/test_example/pdf?s=ap"
 RECEIPT = "https://pay.stripe.com/receipts/payment/test_example"
 SETUP = {"action": "payment_method"}
@@ -99,7 +100,11 @@ class Processor:
         elif route in ("/v1/payment_intents", "/v1/invoices"):
             assert args["customer"][0].removeprefix("cus_") in self.customers
             rows = self.invoices if route == "/v1/invoices" else self.payments
-            result = {"object": "list", "data": rows, "has_more": False, "url": route}
+            assert method.lower() == "get" and args["limit"] == ["10"]
+            if "status" in args:
+                assert route == "/v1/invoices" and args["status"] == ["open"]
+                rows = [v for v in rows if v["status"] == "open"]
+            result = {"object": "list", "data": rows[:10], "has_more": len(rows) > 10, "url": route}
             if self.before_return:
                 self.before_return()
         else:
@@ -521,7 +526,8 @@ def test_draft_unpaid_and_invalid_links_have_no_document(access, processor):
         assert api.post(DOCUMENT, headers=owner, json=data).status_code == 502
 
 
-def test_billing_document_rechecks_admin_and_workspace_ownership(access, processor):
+@pytest.mark.parametrize(("kind", "key"), [("invoice", "document"), ("hosted_invoice", "review")])
+def test_billing_document_rechecks_admin_and_workspace_ownership(access, processor, kind, key):
     owner, guest = login(access), login(access, "guest@example.com")
     with TestClient(create_app(access[0])) as api:
         space = api.post("/v1/workspaces", headers=owner, json={"name": "Other"}).json()["id"]
@@ -530,8 +536,9 @@ def test_billing_document_rechecks_admin_and_workspace_ownership(access, process
             api.post(prefix + PORTAL, headers=owner, json=SETUP).raise_for_status()
         customers = list(processor.customers.values())
         invoice, _ = _documents(processor, customers[0]["id"])
-        ref = api.get(BILLING, headers=owner).json()["invoices"][0]["document"]
-        data = {"kind": "invoice", "reference": ref}
+        invoice.update(status="open", amount_remaining=650, hosted_invoice_url=HOSTED)
+        ref = api.get(BILLING, headers=owner).json()["invoices"][0][key]
+        data = {"kind": kind, "reference": ref}
         assert api.post(DOCUMENT, json=data).status_code == 401
         assert (
             api.post(
@@ -550,6 +557,7 @@ def test_billing_document_rechecks_admin_and_workspace_ownership(access, process
         # Provider rows belonging to a different customer must fail verification.
         assert api.post(other + DOCUMENT, headers=owner, json=data).status_code == 502
         invoice, _ = _documents(processor, customers[1]["id"])
+        invoice.update(status="open", amount_remaining=650, hosted_invoice_url=HOSTED)
         assert api.post(other + DOCUMENT, headers=owner, json=data).status_code == 409
         people = "/v1/workspaces/" + space
         invite = api.post(
@@ -558,9 +566,7 @@ def test_billing_document_rechecks_admin_and_workspace_ownership(access, process
             json={"role": "admin", "email": "guest@example.com"},
         ).json()["id"]
         api.post(people + "/invitations/" + invite + "/accept", headers=guest).raise_for_status()
-        data["reference"] = api.get(other + BILLING, headers=guest).json()["invoices"][0][
-            "document"
-        ]
+        data["reference"] = api.get(other + BILLING, headers=guest).json()["invoices"][0][key]
 
         def revoke():
             api.patch(
@@ -569,7 +575,118 @@ def test_billing_document_rechecks_admin_and_workspace_ownership(access, process
 
         processor.before_return = revoke
         denied = api.post(other + DOCUMENT, headers=guest, json=data)
-        assert denied.status_code == 403 and PDF not in denied.text
+        assert denied.status_code == 403 and PDF not in denied.text and HOSTED not in denied.text
         processor.calls.clear()
         assert api.post(other + DOCUMENT, headers=guest, json=data).status_code == 403
         assert not processor.calls
+
+
+def test_open_balance_behind_more_recent_invoices_and_recovery(access, processor):
+    owner = login(access)
+    with TestClient(create_app(access[0])) as api:
+        api.post(PORTAL, headers=owner, json=SETUP).raise_for_status()
+        customer = next(iter(processor.customers.values()))["id"]
+        invoice, _ = _documents(processor, customer)
+        paid = [dict(invoice, id=f"in_paid{i}", number=f"PAID-{i}") for i in range(10)]
+        invoice.update(
+            status="open",
+            amount_remaining=499,
+            hosted_invoice_url=HOSTED,
+            next_payment_attempt=1798399100,
+        )
+        processor.invoices = [*paid, invoice]
+        processor.calls.clear()
+
+        assert api.get(BILLING + "?invoice_status=other", headers=owner).status_code == 422
+        recent = api.get(BILLING, headers=owner).json()
+        assert recent["more_invoices"] and len(recent["invoices"]) == 10
+        assert not any("review" in row for row in recent["invoices"])
+        url = BILLING + "?invoice_status=open"
+        listing = api.get(url, headers=owner)
+        assert not any(v in listing.text for v in (customer, invoice["id"], HOSTED, PDF))
+        assert listing.json()["invoice_status"] == "open"
+        assert listing.json()["more_invoices"] is False
+        (row,) = listing.json()["invoices"]
+        assert row["next_payment_attempt"] == 1798399100 and "due_date" not in row
+        assert row["amount_remaining"] == 499 and row["review"] != row["document"]
+        review = {"kind": "hosted_invoice", "reference": row["review"], "invoice_status": "open"}
+
+        def open_link(**overrides):
+            return api.post(DOCUMENT, headers=owner, json={**review, **overrides})
+
+        assert open_link(customer=customer).status_code == 422
+        assert open_link(url=HOSTED).status_code == 422
+        assert open_link(invoice_status=None).status_code == 409
+        assert open_link(kind="invoice").status_code == 409
+        assert open_link(reference=row["document"]).status_code == 409
+        assert open_link(kind="invoice", reference=row["document"]).json() == {"url": PDF}
+        invoice["hosted_invoice_url"] = HOSTED.replace("test_current", "test_renewed")
+        response = open_link()
+        assert response.json() == {"url": invoice["hosted_invoice_url"]}
+        assert response.headers["cache-control"] == "no-store"
+
+        for changed in (
+            dict(currency="cad"),
+            dict(next_payment_attempt=1798399101),
+            dict(next_payment_attempt=None, due_date=1798399100),
+            dict(total=800),
+            dict(amount_remaining=199),
+            dict(id="in_replaced"),
+        ):
+            processor.invoices = [{**invoice, **changed}]
+            assert open_link().status_code == 409
+        for changed in (
+            dict(amount_remaining=0),
+            dict(status="paid"),
+            dict(status="void"),
+            dict(status="draft"),
+            dict(status="uncollectible"),
+        ):
+            processor.invoices = [{**invoice, **changed}]
+            assert open_link().status_code == 409
+            assert "review" not in api.get(BILLING, headers=owner).json()["invoices"][0]
+        assert api.get(url, headers=owner).json()["invoices"] == []
+        assert all(
+            route not in ("/v1/customers", "/v1/billing_portal/sessions")
+            for route, _ in processor.calls
+        )
+        assert all(
+            args.get("customer") == [customer]
+            for route, args in processor.calls
+            if route == "/v1/invoices"
+        )
+
+
+def test_hosted_invoice_is_test_only_and_requires_the_exact_target(access, processor):
+    owner = login(access)
+    with TestClient(create_app(access[0])) as api:
+        api.post(PORTAL, headers=owner, json=SETUP).raise_for_status()
+        invoice, _ = _documents(processor, next(iter(processor.customers.values()))["id"])
+        invoice.update(
+            status="open",
+            amount_remaining=650,
+            hosted_invoice_url=HOSTED,
+            invoice_pdf=None,
+            due_date=1798399100,
+        )
+        row = api.get(BILLING, headers=owner).json()["invoices"][0]
+        assert "document" not in row
+        assert row["due_date"] == 1798399100 and "next_payment_attempt" not in row
+        data = {"kind": "hosted_invoice", "reference": row["review"]}
+        for unsafe in (
+            PDF,
+            RECEIPT,
+            None,
+            HOSTED.replace("test_", "live_"),
+            HOSTED.replace(".com/", ".com.example.org/"),
+            HOSTED.replace("https:", "http:"),
+            HOSTED + "#fragment",
+            HOSTED + "\n",
+            HOSTED.replace("/test_", "/../test_"),
+        ):
+            invoice["hosted_invoice_url"] = unsafe
+            assert "review" not in api.get(BILLING, headers=owner).json()["invoices"][0]
+            assert api.post(DOCUMENT, headers=owner, json=data).status_code == 409
+        invoice.update(livemode=True, hosted_invoice_url=HOSTED)
+        denied = api.post(DOCUMENT, headers=owner, json=data)
+        assert denied.status_code == 502 and HOSTED not in denied.text

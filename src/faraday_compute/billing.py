@@ -28,12 +28,17 @@ class PortalRequest(Contract):
 
 
 class DocumentRequest(Contract):
-    kind: Literal["invoice", "receipt"]
+    kind: Literal["invoice", "receipt", "hosted_invoice"]
+    invoice_status: Literal["open"] | None = None
     reference: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 # Stripe URLs grant access to the document. Only expose one on explicit request.
 _DOCUMENTS = {
+    "hosted_invoice": re.compile(
+        r"https://invoice\.stripe\.com/i/acct_[a-zA-Z0-9]+/test_[a-zA-Z0-9_=-]+"
+        r"(?:\?[a-zA-Z0-9_=&%-]+)?"
+    ),
     "invoice": re.compile(
         r"https://(?:pay\.stripe\.com/invoice|invoice\.stripe\.com/i)/"
         r"[a-zA-Z0-9_-]+/[a-zA-Z0-9_=-]+/pdf(?:\?[a-zA-Z0-9_=&%-]+)?"
@@ -172,11 +177,30 @@ def _portal(client, configuration, customer, action, return_url):
     return {"url": session.url}
 
 
-def _activity(client, customer, kind):
+def _attach_document(row, documents, customer, source, kind, link):
+    if not isinstance(link, str) or not _DOCUMENTS[kind].fullmatch(link):
+        return
+    _check(source.id and source.object == ("charge" if kind == "receipt" else "invoice"))
+    # Bind to an exact invoice or charge, never a position or an expiring URL.
+    # Changes to the balance or payment schedule invalidate the review selection.
+    identity = f"{kind}:{customer}:{source.id}"
+    if kind == "hosted_invoice":
+        identity += f":{source.currency}:{source.total}:{source.amount_remaining}"
+        identity += f":{row.get('due_date')}:{row.get('next_payment_attempt')}"
+    reference = hashlib.sha256(identity.encode()).hexdigest()
+    _check((kind, reference) not in documents)
+    row["review" if kind == "hosted_invoice" else "document"] = reference
+    documents[kind, reference] = link
+
+
+def _activity(client, customer, kind, invoice_status=None):
     # Restrict every read to the linked customer. Never look up a Stripe object
     # using an identifier supplied by the browser.
     if kind == "invoice":
-        page = client.invoices.list({"customer": customer, "limit": 10})
+        params = {"customer": customer, "limit": 10}
+        if invoice_status:
+            params["status"] = invoice_status
+        page = client.invoices.list(params)
         fields = ("number", "created", "status", "currency", "total", "amount_remaining")
     else:
         page = client.payment_intents.list(
@@ -190,8 +214,25 @@ def _activity(client, customer, kind):
         link = None
         source = obj
         if kind == "invoice":
+            _check(not invoice_status or obj.status == invoice_status)
             if obj.status in {"open", "paid", "void", "uncollectible"}:
-                link = obj.to_dict().get("invoice_pdf")
+                details = obj.to_dict()
+                link = details.get("invoice_pdf")
+                if obj.status == "open" and obj.amount_remaining > 0:
+                    # Keep invoice timing separate from unrelated payment attempts.
+                    for field in ("due_date", "next_payment_attempt"):
+                        when = details.get(field)
+                        if when is not None:
+                            _check(type(when) is int and 0 < when <= 253402300799)
+                            row[field] = when
+                    _attach_document(
+                        row,
+                        documents,
+                        customer,
+                        obj,
+                        "hosted_invoice",
+                        details.get("hosted_invoice_url"),
+                    )
         else:
             if obj.status == "requires_payment_method":
                 error = obj.to_dict().get("last_payment_error") or {}
@@ -210,26 +251,19 @@ def _activity(client, customer, kind):
                     link = details.get("receipt_url")
                     source = charge
             row["amount_refunded"] = charge.amount_refunded if charge else 0
-        if isinstance(link, str) and _DOCUMENTS[kind].fullmatch(link):
-            # Match the invoice or the specific charge, never its position or a
-            # URL that can change between listing and opening a document.
-            _check(source.id and source.object == ("invoice" if kind == "invoice" else "charge"))
-            reference = hashlib.sha256(f"{kind}:{customer}:{source.id}".encode()).hexdigest()
-            _check(reference not in documents)
-            row["document"] = reference
-            documents[reference] = link
+        _attach_document(row, documents, customer, source, kind, link)
         rows.append(row)
     return rows, page.has_more, documents
 
 
-def _summary(client, account):
+def _summary(client, account, invoice_status):
     # Always read the provider's current state. No local payment ledger, webhook
     # replay or summing of invoices with payments for those same invoices.
     customer = client.customers.retrieve(
         account["customer"], {"expand": ["invoice_credit_balance"]}
     )
     cid = _verify(customer, account)
-    invoices, more_invoices, _ = _activity(client, cid, "invoice")
+    invoices, more_invoices, _ = _activity(client, cid, "invoice", invoice_status)
     payments, more_payments, _ = _activity(client, cid, "receipt")
     balances = customer.to_dict()["invoice_credit_balance"]
     return {
@@ -238,6 +272,7 @@ def _summary(client, account):
         "has_payment_method": bool(customer.invoice_settings.default_payment_method),
         "credits": {code: -value for code, value in balances.items() if value < 0},
         "invoices": invoices,
+        **({"invoice_status": invoice_status} if invoice_status else {}),
         "payments": payments,
         "more_invoices": more_invoices,
         "more_payments": more_payments,
@@ -285,7 +320,7 @@ def billing_router(directory: WorkspaceDirectory, space: str):
         return directory.billing_contact(space, request.state.principal["email"], body)
 
     @router.get("")
-    def status(request: Request):
+    def status(request: Request, invoice_status: Literal["open"] | None = None):
         if not enabled(request):
             return {"state": "disabled"}
         account = _account(directory, space)
@@ -299,7 +334,7 @@ def billing_router(directory: WorkspaceDirectory, space: str):
         with _provider() as (client, configuration):
             _check_configuration(client, configuration)
             summary = (
-                _summary(client, account)
+                _summary(client, account, invoice_status)
                 if account and account["customer"]
                 else {"state": "unlinked"}
             )
@@ -318,11 +353,13 @@ def billing_router(directory: WorkspaceDirectory, space: str):
         with _provider() as (client, configuration):
             _check_configuration(client, configuration)
             cid = _verify(client.customers.retrieve(account["customer"]), account)
-            _, _, documents = _activity(client, cid, body.kind)
+            category = "receipt" if body.kind == "receipt" else "invoice"
+            _, _, documents = _activity(client, cid, category, body.invoice_status)
         require_admin(request)
-        if body.reference not in documents:
+        link = documents.get((body.kind, body.reference))
+        if not link:
             raise HTTPException(409, "Refresh Billing to check the latest documents.")
-        return {"url": documents[body.reference]}
+        return {"url": link}
 
     @router.post("/portal")
     def portal(request: Request, body: PortalRequest):

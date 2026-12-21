@@ -477,3 +477,141 @@ it("keeps the budget usable if Stripe is unavailable and drops a draft on demoti
     expect(h.calls.every((c) => !c.options.method)).toBe(true);
     expect(h.studio.polls.has("budget.summary")).toBe(false);
 });
+
+const hosted = "https://invoice.stripe.com/i/acct_example/test_reissued?s=em";
+const due = {
+    ...documents.invoices[0],
+    status: "open",
+    amount_remaining: 1250,
+    next_payment_attempt: 1798399100,
+    review: "c".repeat(64),
+};
+const onlyOpen = "/v1/billing?invoice_status=open";
+const review = () => button("Review on Stripe for FC-27, $12.50 due");
+
+it("finds older outstanding invoices and opens the exact hosted review only on request", async () => {
+    await page.viewport(320, 690);
+    const h = show("admin", { ...watching, more_invoices: true });
+    await expect.element(button("Show open")).toBeVisible();
+    h.route = async (url) =>
+        url === onlyOpen
+            ? response(200, {
+                  ...documents,
+                  invoice_status: "open",
+                  invoices: [due],
+              })
+            : view(url, documents);
+    await button("Show open").click();
+    await expect.element(review()).toBeVisible();
+    await expect.element(button("Show recent")).toBeVisible();
+    await expect.element(page.getByText(/Next attempt/)).toBeVisible();
+    await button("Refresh").click();
+    await until(() => h.calls.filter((c) => c.path === onlyOpen).length === 2);
+    await expect.element(review()).toBeEnabled();
+    expect(h.calls.every((c) => !c.options.method)).toBe(true);
+    expect(h.assigned).toEqual([]);
+    expect(document.querySelector("a[href*='stripe.com']")).toBeNull();
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(320);
+    const pending = deferred<Response>();
+    h.route = () => pending.wait();
+    await review().click();
+    await until(() => pending.requested);
+    await expect.element(button("Show recent")).toBeDisabled();
+    const write = h.calls.at(-1)!;
+    expect(write.path).toBe("/v1/billing/document");
+    expect(JSON.parse(String(write.options.body))).toEqual({
+        kind: "hosted_invoice",
+        reference: due.review,
+        invoice_status: "open",
+    });
+    pending.resolve(response(200, { url: hosted }));
+    await until(() => h.assigned.length === 1);
+    expect(h.assigned).toEqual([hosted]);
+    // Browser Back must re-read this filter. A paid invoice should disappear.
+    h.route = async (url) =>
+        url === onlyOpen
+            ? response(200, { ...watching, invoice_status: "open" })
+            : view(url, documents);
+    window.dispatchEvent(
+        new PageTransitionEvent("pageshow", { persisted: true }),
+    );
+    await expect.element(page.getByText("No open invoices.")).toBeVisible();
+    await button("Show recent").click();
+    await expect.element(button("Invoice PDF for FC-27")).toBeVisible();
+    expect(h.calls.at(-1)?.path).toBe("/v1/billing");
+    expect(h.calls.filter((c) => c.options.method === "POST")).toHaveLength(1);
+});
+
+it("refreshes a changed invoice once without opening or retrying the old selection", async () => {
+    const h = show("admin", { ...documents, invoices: [due] });
+    await expect.element(review()).toBeVisible();
+    const before = h.calls.length;
+    h.route = async (path) =>
+        path.endsWith("/document")
+            ? response(409, { detail: "Balance has changed" })
+            : response(200, {
+                  ...documents,
+                  invoices: [
+                      {
+                          ...due,
+                          amount_remaining: 175,
+                          review: "d".repeat(64),
+                          next_payment_attempt: undefined,
+                          due_date: 1798399100,
+                      },
+                  ],
+              });
+    await review().click();
+    await expect.element(page.getByText(/invoice changed/)).toBeVisible();
+    await expect.element(review()).not.toBeInTheDocument();
+    await expect.element(page.getByText(/^Due /)).toBeVisible();
+    await expect
+        .element(page.getByText("$20.00 total", { exact: true }))
+        .toBeVisible();
+    await expect
+        .element(page.getByText(/Next attempt/))
+        .not.toBeInTheDocument();
+    await expect
+        .element(button("Review on Stripe for FC-27, $1.75 due"))
+        .toBeVisible();
+    expect(h.calls.slice(before).map((c) => c.path)).toEqual([
+        "/v1/billing/document",
+        "/v1/billing",
+    ]);
+    expect(h.assigned).toEqual([]);
+});
+
+it("rejects an unconfirmed filter and never offers review on closed invoices", async () => {
+    const h = show("admin", {
+        ...documents,
+        invoices: [
+            { ...due, status: "paid" },
+            { ...due, amount_remaining: 0 },
+        ],
+    });
+    await expect.element(button("Show open")).toBeVisible();
+    await expect
+        .element(page.getByRole("button", { name: /Review on Stripe/ }))
+        .not.toBeInTheDocument();
+    await button("Show open").click();
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("Couldn’t load billing");
+    expect(h.assigned).toEqual([]);
+});
+
+it("discards a hosted review link when the admin switches workspaces", async () => {
+    const h = show("admin", { ...documents, invoices: [due] });
+    await expect.element(review()).toBeVisible();
+    const pending = deferred<Response>();
+    h.route = () => pending.wait();
+    await review().click();
+    await until(() => pending.requested);
+    h.route = async (path) => view(path, { state: "disabled" });
+    h.studio.workspaceId = "ws-abcdabcdabcdabcd";
+    h.studio.epoch++;
+    await tick();
+    pending.resolve(response(200, { url: hosted }));
+    await expect.element(page.getByText(/Online billing is off/)).toBeVisible();
+    expect(h.assigned).toEqual([]);
+});
