@@ -41,6 +41,11 @@
         openManagedRun,
         openNewLearningDraft,
     } from "#lib/features/training/open.ts";
+    import AttachDataset from "#lib/features/training/attach-dataset.svelte";
+    import {
+        draftMethodName,
+        type DraftTarget,
+    } from "#lib/features/training/drafts.ts";
     import RequestFitAction from "#lib/features/training/request-fit.svelte";
     import {
         guidedFit,
@@ -121,6 +126,7 @@
         idle_seconds?: number;
     }
     let {
+        draftTarget,
         initialFolder,
         close,
         generate = false,
@@ -131,6 +137,7 @@
         initialRepair,
         initialPaste = false,
     }: {
+        draftTarget?: DraftTarget;
         initialFolder?: FileSystemDirectoryEntry;
         close: () => void;
         generate?: boolean;
@@ -177,6 +184,7 @@
     let rights = $state("");
     let approvalScope = $state("");
     let heading: HTMLHeadingElement;
+    let reviewHeading = $state<HTMLHeadingElement>();
     let report = $state.raw<EvalCheck | null>(null);
     let approved = $state(false);
     let busy = $state(false);
@@ -392,6 +400,16 @@
             epoch === studio.epoch &&
             !catalog?.project,
     );
+    const needsPairs = $derived(
+        draftTarget?.method === "dpo" || draftTarget?.method === "reward",
+    );
+    const acceptsPairs = $derived(
+        allowPairs &&
+            (standalone ||
+                compatible("dpo").length > 0 ||
+                compatible("reward").length > 0),
+    );
+    const missingPairs = $derived(needsPairs && (!acceptsPairs || !paired));
     const evalOnly = $derived(
         standalone && (!sample || generated || saveSample),
     );
@@ -408,8 +426,10 @@
             studio.workspace?.workspace_role !== "viewer",
     );
     const local = $derived(catalog?.execution === "local-qualification");
+    // The draft editor only collects data. Keep compute actions unavailable.
     const blocked = $derived(
-        !studio.connected ||
+        !!draftTarget ||
+            !studio.connected ||
             studio.epoch !== epoch ||
             !!studio.managed.error ||
             !catalog?.available ||
@@ -440,6 +460,22 @@
               ? "practice"
               : "save/" + catalog?.project,
     );
+    // A reviewed upload needs a permitted project and a matching training file.
+    // A paused controller or an unselected GPU only matters when preparing a run.
+    const saveBlocked = $derived(
+        draftTarget
+            ? !studio.connected ||
+                  studio.epoch !== epoch ||
+                  studio.workspace?.workspace_role === "viewer" ||
+                  !!studio.managed.error ||
+                  (!evalOnly &&
+                      !practice &&
+                      (!catalog?.project ||
+                          (origin === "customer" &&
+                              catalog.customer_uploads !== true) ||
+                          (paired ? !acceptsPairs : !compatible("sft").length)))
+            : blocked && !practice && !evalOnly,
+    );
     const checked = $derived(
         !!dataset &&
             !!report &&
@@ -452,12 +488,13 @@
             !editing &&
             review.groups >= 3 &&
             !review.copies.length &&
+            !missingPairs &&
             !!rights.trim() &&
             !!approver.trim() &&
             approved &&
             approvalScope === scope &&
             !permission &&
-            (!blocked || practice || evalOnly) &&
+            !saveBlocked &&
             !busy,
     );
     // The upload, paste and generation controls are inline, outside FormDialog.
@@ -576,19 +613,12 @@
                 mapping.prompt = "Item";
                 extras = ["Available", "Requested"];
             }
-            if (
-                !allowPairs ||
-                !(
-                    standalone ||
-                    compatible("dpo").length ||
-                    compatible("reward").length
-                )
-            )
+            if (!acceptsPairs || draftTarget?.method === "sft")
                 mapping.rejected = "";
             fileName = file;
             parsed = next;
             pasting = false;
-            if (coverage?.preferAnswers) mapping.rejected = "";
+            if (!needsPairs && coverage?.preferAnswers) mapping.rejected = "";
         } catch (err) {
             problem = message(err);
         }
@@ -748,7 +778,7 @@
                 );
             }
             if (
-                (blocked && !practice && !evalOnly) ||
+                saveBlocked ||
                 permission ||
                 scope !== target ||
                 !project ||
@@ -845,7 +875,9 @@
                 studio,
                 {
                     dataset: source,
-                    setup,
+                    // Standalone saves include a retained evaluation copy. Validate its
+                    // receipt even when this draft won't request a benchmark or a quote.
+                    setup: draftTarget && !evalOnly ? null : setup,
                 },
                 completed,
             );
@@ -853,7 +885,10 @@
             await studio.refresh();
             if (studio.epoch !== epoch || source.id !== dataset?.id) return;
             report = result;
-            if (studio.epoch === epoch && !evalOnly) await prepare();
+            if (draftTarget) {
+                await tick();
+                if (studio.epoch === epoch) reviewHeading?.focus();
+            } else if (studio.epoch === epoch && !evalOnly) await prepare();
         } catch (err) {
             if (studio.epoch === epoch) problem = message(err);
         } finally {
@@ -1078,7 +1113,7 @@
             class="flex items-center gap-2 text-xs font-medium sm:gap-3 sm:text-sm"
             aria-label="Training steps"
         >
-            {#each [generate ? "Generate" : pasting ? "Paste" : "Upload", "Clean", localLabels || (catalog?.local_dataset_lora && !paired && standalone) ? "Compare" : practice || evalOnly || standalone ? "Evals" : "Evals & cost"] as label, i (i)}
+            {#each [generate ? "Generate" : pasting ? "Paste" : "Upload", "Clean", draftTarget ? "Evals" : localLabels || (catalog?.local_dataset_lora && !paired && standalone) ? "Compare" : practice || evalOnly || standalone ? "Evals" : "Evals & cost"] as label, i (i)}
                 <li
                     class={[
                         "flex items-center gap-1.5 sm:gap-2",
@@ -1113,7 +1148,14 @@
             Close
         </Button>
     </div>
+    {#if draftTarget && !checked}
+        <p class="mb-2 text-sm wrap-anywhere text-muted-foreground">
+            For {draftTarget.name}. Review the saved data before updating the
+            draft.
+        </p>
+    {/if}
     <h2
+        hidden={!!draftTarget && checked}
         class="studio-title scroll-mt-24 outline-none"
         tabindex="-1"
         bind:this={heading}
@@ -1340,7 +1382,7 @@
                                     Rejected answer <span
                                         class="max-sm:sr-only"
                                     >
-                                        · optional
+                                        · {needsPairs ? "required" : "optional"}
                                     </span>
                                     <select
                                         class="mt-1 block h-10 w-full min-w-0 truncate rounded-lg border bg-muted/50 px-2 text-sm font-normal focus-visible:ring-2 focus-visible:ring-ring sm:h-9"
@@ -1486,7 +1528,9 @@
                         </strong><span>
                             {review.groups} groups
                         </span>
-                        {#if (practice || blocked) && review.groups >= 3 && !review.copies.length}
+                        {#if draftTarget}
+                            <span>{draftMethodName(draftTarget.method)}</span>
+                        {:else if (practice || blocked) && review.groups >= 3 && !review.copies.length}
                             <span>Suggested · {methodLabel[recommended]}</span>
                         {/if}
                         {#if review.skipped.length}<span class="font-medium">
@@ -1843,6 +1887,13 @@
                             disabled={busy || !!editing}
                         />
                     {/if}
+                    {#if missingPairs}
+                        <p role="status" class="mt-4 text-sm font-medium">
+                            {acceptsPairs
+                                ? "Select the rejected answer column. This draft needs both answers for each example."
+                                : "This workspace can't save preference pairs for this data. Choose a different dataset in Edit choices."}
+                        </p>
+                    {/if}
                     <label class="mt-4 flex items-start gap-2 text-sm">
                         <input
                             class="mt-0.5 size-4 shrink-0 accent-primary"
@@ -1855,7 +1906,7 @@
                             disabled={busy ||
                                 !!review.copies.length ||
                                 permission ||
-                                (blocked && !practice && !evalOnly) ||
+                                saveBlocked ||
                                 !!editing}
                         />
                         {#if practice}
@@ -1927,10 +1978,40 @@
                 </Button>
             {/if}
         {/if}
+    {:else if dataset && report && draftTarget}
+        <h2
+            class="studio-title scroll-mt-24 outline-none"
+            bind:this={reviewHeading}
+            tabindex="-1"
+        >
+            Review your draft
+        </h2>
+        <p class="mt-2 text-sm wrap-anywhere text-muted-foreground">
+            {dataset.name} saved · {dataset.counts?.train} training examples · Draft
+            unchanged
+        </p>
+        {#key dataset.id}
+            <AttachDataset
+                datasetId={dataset.id}
+                target={draftTarget}
+                disabled={busy || permission}
+                onopen={close}
+            />
+        {/key}
+        <EvalSummary {report} />
     {:else if dataset && report}
         <p class="mt-2 text-sm text-muted-foreground">
             {dataset.name} · Dataset saved
         </p>
+        {#if !reviewingVariants && !permission}
+            {#key dataset.id}
+                <AttachDataset
+                    datasetId={dataset.id}
+                    disabled={busy}
+                    onopen={close}
+                />
+            {/key}
+        {/if}
         {#if evalOnly && !reviewingVariants && !permission && studio.workspace?.workspace_role !== "viewer" && studio.workspace?.artifacts?.some((a) => a.kind === "datasets" && a.id === dataset?.id)}
             {@const saved = dataset.id}
             <Button
@@ -2365,7 +2446,12 @@
             This workspace is limited to synthetic examples. Your company file
             stays in your browser.
         </p>
-    {:else if blocked && !practice && !report?.practice && !evalOnly}<p
+    {:else if draftTarget && saveBlocked && !missingPairs && parsed}
+        <p class="mt-3 text-sm" role="status">
+            This workspace can’t save these examples. Check upload permissions
+            and the supported training methods.
+        </p>
+    {:else if !draftTarget && blocked && !practice && !report?.practice && !evalOnly}<p
             class="mt-5 text-xs text-muted-foreground"
             role="status"
         >

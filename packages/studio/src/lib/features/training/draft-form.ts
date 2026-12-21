@@ -16,6 +16,7 @@ import {
     type LocalDraftModel,
 } from "./draft-models.ts";
 import {
+    acceptsDataset,
     preparedFits,
     preparedLabel,
     preparedSources,
@@ -43,6 +44,8 @@ export interface LearningDraftFormOptions {
     datasetId?: string;
     /** Edits this draft, saving a new revision of it. */
     previous?: LearningDraft | null;
+    /** Propose an exact reviewed dataset for a saved draft without replacing a source. */
+    attachDataset?: string;
 }
 
 // Loaded on use: open.ts re-exports this module, and its unit tests run without SvelteKit.
@@ -213,12 +216,22 @@ export function openNewLearningDraft(
     const epoch = studio.epoch;
     const id = previous?.id || crypto.randomUUID();
     const sources = preparedSources(studio, datasetId);
-    const spec = startingSpec(
+    let spec = startingSpec(
         previous as DraftRecord | null,
         sources,
         datasetId,
         method,
     );
+    if (options.attachDataset !== undefined) {
+        const source = sources.find(
+            (s) => s.kind === "datasets" && s.id === options.attachDataset,
+        );
+        if (!source || !previous || !acceptsDataset(previous, source))
+            throw new Error(
+                "Reopen this dataset and check the draft's training method.",
+            );
+        spec = { ...spec, source: { kind: "datasets", id: source.id } };
+    }
     const models = draftModels(studio);
     const state = new FormState();
     const current = () =>
@@ -305,9 +318,11 @@ export function openNewLearningDraft(
 
     const request: FormRequest = {
         title: previous ? "Edit learning draft" : "New learning draft",
-        description: previous?.plan_id
-            ? "Save a new revision. The existing job plan and its approval stay unchanged."
-            : "Choose a method. You can add data and compute later.",
+        description: options.attachDataset
+            ? "Review the data and choices. Saving updates this draft without starting training or reserving funds."
+            : previous?.plan_id
+              ? "Save a new revision. The existing job plan and its approval stay unchanged."
+              : "Choose a method. You can add data and compute later.",
         fields: learningDraftFields(spec, sources, models),
         state,
         update: learningDraftFieldUpdate(sources, models),

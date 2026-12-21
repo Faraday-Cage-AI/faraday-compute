@@ -1,4 +1,4 @@
-import type { ManagedCatalog, ManagedRun } from "./types.ts";
+import type { LearningDraft, ManagedCatalog, ManagedRun } from "./types.ts";
 import {
     isTrainingMethod,
     isWorkflowMethod,
@@ -235,6 +235,36 @@ export function preparedFits(s: PreparedSource, method: unknown): boolean {
     return (
         Boolean(s.files[trainingMethod(method).file]) &&
         (!isWorkflowMethod(method) || s.kind === "environments")
+    );
+}
+
+/** A one-shot request to collect data for an exact, still-empty draft revision. */
+export interface DraftTarget {
+    id: string;
+    digest: string;
+    name: string;
+    method: string;
+}
+
+export function needsDataset(
+    draft: Pick<LearningDraft, "source" | "spec">,
+): boolean {
+    return (
+        draft.spec.source === null &&
+        !draft.source &&
+        isTrainingMethod(draft.spec.method) &&
+        !isWorkflowMethod(draft.spec.method)
+    );
+}
+
+export function acceptsDataset(
+    draft: Pick<LearningDraft, "source" | "spec">,
+    source: PreparedSource,
+): boolean {
+    return (
+        source.kind === "datasets" &&
+        needsDataset(draft) &&
+        preparedFits(source, draft.spec.method)
     );
 }
 

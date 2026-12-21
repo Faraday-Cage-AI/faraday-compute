@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import { managedRun } from "./testing/fixtures.ts";
 import { readyFor, savedDraft } from "./testing/draft-fixtures.ts";
 import {
+    acceptsDataset,
     draftCommands,
+    needsDataset,
     draftEventLink,
     draftFilterText,
     draftMethodName,
@@ -35,6 +37,39 @@ const inputs = {
 };
 
 describe("learning drafts", () => {
+    it("matches only empty drafts to a compatible dataset file", () => {
+        const [data, env] = preparedSources(inputs);
+        const empty = (method: string) =>
+            savedDraft({
+                source: null,
+                spec: { name: "support", method, source: null },
+            });
+        for (const method of ["sft", "dpo", "reward"]) {
+            const d = empty(method);
+            expect(needsDataset(d)).toBe(true);
+            expect(acceptsDataset(d, data)).toBe(true);
+            expect(acceptsDataset(d, env)).toBe(false);
+        }
+        expect(acceptsDataset(empty("grpo"), data)).toBe(false);
+        expect(
+            acceptsDataset(empty("grpo"), {
+                ...data,
+                files: { "train.rl.jsonl": "sha" },
+            }),
+        ).toBe(true);
+        for (const method of ["sft_env", "grpo_env", "unknown"]) {
+            expect(needsDataset(empty(method))).toBe(false);
+        }
+        expect(needsDataset(savedDraft())).toBe(false);
+        expect(needsDataset(savedDraft({ source: null }))).toBe(false);
+        expect(
+            acceptsDataset(empty("dpo"), {
+                ...data,
+                files: { "train.sft.jsonl": "sha" },
+            }),
+        ).toBe(false);
+    });
+
     it("lists runs from earlier revisions and enables a run only when ready, current and not pending", () => {
         const d = savedDraft();
         const run = {

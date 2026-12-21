@@ -26,6 +26,7 @@ function show(
     rawOrderMinimum?: number | null,
     plan?: ManagedWorkflow,
     practiceSet?: PracticeSet,
+    forDraft = false,
 ) {
     const h = connectHarness(createHarness());
     const close = vi.fn();
@@ -262,7 +263,18 @@ function show(
         return h.normal(url);
     };
     render(UploadTrainer, {
-        props: { close, practiceSet },
+        props: {
+            close,
+            practiceSet,
+            draftTarget: forDraft
+                ? {
+                      name: "order-routing",
+                      method: "sft",
+                      id: "draft-1",
+                      digest: "a".repeat(64),
+                  }
+                : undefined,
+        },
         context: studioContext(h.studio),
     });
     return { h, detail, close };
@@ -273,6 +285,43 @@ const pick = () =>
     page
         .getByLabelText(/CSV, TSV/)
         .upload(new File([practiceOrders()], "private-account.csv"));
+
+it("can save draft data with a stopped controller while enforcing upload policy", async () => {
+    const { h } = show(
+        false,
+        false,
+        false,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        true,
+    );
+    const catalog = h.studio.managed.catalog;
+    if (!catalog) throw new Error("Missing project");
+    catalog.available = false;
+    catalog.customer_uploads = false;
+    await pick();
+    await page.getByLabelText("Reviewer").fill("Reviewer");
+    await page.getByLabelText("Approval reference").fill("Test data");
+    const approve = page.getByRole("checkbox");
+    await expect.element(approve).toBeDisabled();
+    catalog.customer_uploads = true;
+    await expect.element(approve).toBeEnabled();
+    await approve.click();
+    const save = button("Save and check evals");
+    await expect.element(save).toBeEnabled();
+    catalog.customer_uploads = false;
+    await expect.element(save).toBeDisabled();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    catalog.customer_uploads = true;
+    await save.click();
+    await expect.element(page.getByText("Review your draft")).toBeVisible();
+    expect(writesOf(h.calls).map((c) => c.path)).toEqual([
+        "/v1/data/reviewed-uploads",
+        "/v1/data/datasets/" + "d".repeat(64) + "/eval-check",
+    ]);
+});
 
 it("reviews stock balance separately before submitting the selected order recipe", async () => {
     const { h, detail } = show(false, true, false, false, 0.95);

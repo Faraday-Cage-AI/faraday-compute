@@ -52,7 +52,11 @@
     import { cn } from "#lib/utils.js";
 
     const studio = useStudio();
-    let editor = $state<{ epoch: number; sample: boolean }>();
+    let editor = $state<{
+        epoch: number;
+        sample: boolean;
+        draft?: ManagedState["draftUpload"];
+    }>();
     let editorRoot = $state<HTMLElement>();
     let opener: HTMLElement | undefined;
     const uploading = $derived(editor?.epoch === studio.epoch);
@@ -71,6 +75,25 @@
     }
 
     const managed = $derived(studio.managed);
+    // Hand off the selected draft once. No names or dataset IDs enter the URL.
+    $effect(() => {
+        const target = managed.draftUpload;
+        if (!target) return;
+        managed.draftUpload = undefined;
+        if (
+            studio.connected &&
+            studio.epoch === target.epoch &&
+            studio.workspace?.workspace_role !== "viewer" &&
+            !editor &&
+            !studio.form &&
+            !studio.detail
+        ) {
+            opener = undefined;
+            managed.tab = "drafts";
+            editor = { epoch: target.epoch, sample: false, draft: target };
+            void tick().then(() => editorRoot?.focus());
+        }
+    });
     const runs = $derived(matchingManagedRuns(managed, studio.filter));
     const summary = $derived(managedListSummary(managed, studio.filter));
     const showFilters = $derived(managed.items.length > 0 || summary.filtered);
@@ -252,7 +275,11 @@
 {#if uploading && editor}
     <h1 class="sr-only">Training</h1>
     <div bind:this={editorRoot} tabindex="-1" class="outline-none">
-        <UploadTrainer initialOrders={editor.sample} close={closeUpload} />
+        <UploadTrainer
+            draftTarget={editor.draft}
+            initialOrders={editor.sample}
+            close={closeUpload}
+        />
     </div>
 {/if}
 <div class={uploading ? "hidden" : "flex flex-col gap-4"}>
