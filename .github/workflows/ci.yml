@@ -209,6 +209,10 @@ jobs:
           assert len(cases) - len(prefix) - len(fixed) - len(inference) >= 12, "Missing training integration cases"
           assert not report.findall(".//skipped"), "Training integration checks cannot be skipped"
           print(f"Verified {len(cases)} training integration cases with no skips")
+          measurements = report.findall(".//property[@name='decoder-isolation']")
+          assert len(measurements) == 2, "Expected both independent CPU workers"
+          for row in measurements:
+              print("Tiny CPU decoder", row.get("value"))
           PY
   studio-e2e:
     runs-on: ubuntu-latest
