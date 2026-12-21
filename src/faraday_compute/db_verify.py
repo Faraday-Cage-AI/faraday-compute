@@ -56,16 +56,14 @@ def _check_schemas(conn, schemas):
     expected = {(s, v) for v, _ in db._migrations("workspace") for s in schemas}
     if actual != expected:
         raise ValueError("Workspace migrations do not match the source and release")
-    allowed = set()
-    for name, usable, writable in conn.execute("""
+    access = conn.execute("""
         SELECT nspname, has_schema_privilege(oid, 'USAGE'), has_schema_privilege(oid, 'CREATE')
         FROM pg_namespace WHERE nspname IN ('control','home') OR nspname ~ '^ws_[0-9a-f]{16}$'
-    """):
-        if not usable or writable:
-            raise ValueError("Incorrect runtime schema privileges")
-        allowed.add(name)
-    if allowed != schemas | {db.CONTROL}:
+    """).fetchall()
+    if {name for name, _, _ in access} != schemas | {db.CONTROL}:
         raise ValueError("Unexpected or missing workspace schemas")
+    if any(not usable or writable for _, usable, writable in access):
+        raise ValueError("Incorrect runtime schema privileges")
 
 
 def _check_daily(conn, schema):

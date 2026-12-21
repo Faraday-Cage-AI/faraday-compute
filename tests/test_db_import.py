@@ -348,6 +348,7 @@ def test_verify_import_uses_runtime_login_before_first_write(
         ("UPDATE home.inference_budget_days SET held_fraction=held_fraction+1", "totals"),
         ("ALTER TABLE home.inference_requests DISABLE TRIGGER daily_requests_apply", "triggers"),
         ("REVOKE UPDATE ON home.managed_compute_holds FROM faraday_runtime", "write privileges"),
+        ("GRANT CREATE ON SCHEMA home TO faraday_runtime", "schema privileges"),
         ("DELETE FROM control.workspace_schema_versions WHERE schema_name='home'", "migrations"),
         ("CREATE SCHEMA ws_aaaaaaaaaaaaaaaa", "schemas"),
     ],
