@@ -42,7 +42,10 @@
         openNewLearningDraft,
     } from "#lib/features/training/open.ts";
     import AttachDataset from "#lib/features/training/attach-dataset.svelte";
-    import type { DraftTarget } from "#lib/features/training/drafts.ts";
+    import {
+        draftMethodName,
+        type DraftTarget,
+    } from "#lib/features/training/drafts.ts";
     import RequestFitAction from "#lib/features/training/request-fit.svelte";
     import {
         guidedFit,
@@ -423,8 +426,10 @@
             studio.workspace?.workspace_role !== "viewer",
     );
     const local = $derived(catalog?.execution === "local-qualification");
+    // The draft editor only collects data. Keep compute actions unavailable.
     const blocked = $derived(
-        !studio.connected ||
+        !!draftTarget ||
+            !studio.connected ||
             studio.epoch !== epoch ||
             !!studio.managed.error ||
             !catalog?.available ||
@@ -455,6 +460,22 @@
               ? "practice"
               : "save/" + catalog?.project,
     );
+    // A reviewed upload needs a permitted project and a matching training file.
+    // A paused controller or an unselected GPU only matters when preparing a run.
+    const saveBlocked = $derived(
+        draftTarget
+            ? !studio.connected ||
+                  studio.epoch !== epoch ||
+                  studio.workspace?.workspace_role === "viewer" ||
+                  !!studio.managed.error ||
+                  (!evalOnly &&
+                      !practice &&
+                      (!catalog?.project ||
+                          (origin === "customer" &&
+                              catalog.customer_uploads !== true) ||
+                          (paired ? !acceptsPairs : !compatible("sft").length)))
+            : blocked && !practice && !evalOnly,
+    );
     const checked = $derived(
         !!dataset &&
             !!report &&
@@ -468,13 +489,12 @@
             review.groups >= 3 &&
             !review.copies.length &&
             !missingPairs &&
-            (!draftTarget || studio.workspace?.workspace_role !== "viewer") &&
             !!rights.trim() &&
             !!approver.trim() &&
             approved &&
             approvalScope === scope &&
             !permission &&
-            (!blocked || practice || evalOnly) &&
+            !saveBlocked &&
             !busy,
     );
     // The upload, paste and generation controls are inline, outside FormDialog.
@@ -758,11 +778,9 @@
                 );
             }
             if (
-                (blocked && !practice && !evalOnly) ||
+                saveBlocked ||
                 permission ||
                 scope !== target ||
-                (draftTarget &&
-                    studio.workspace?.workspace_role === "viewer") ||
                 !project ||
                 epoch !== studio.epoch ||
                 !approved
@@ -1095,7 +1113,7 @@
             class="flex items-center gap-2 text-xs font-medium sm:gap-3 sm:text-sm"
             aria-label="Training steps"
         >
-            {#each [generate ? "Generate" : pasting ? "Paste" : "Upload", "Clean", localLabels || (catalog?.local_dataset_lora && !paired && standalone) ? "Compare" : practice || evalOnly || standalone ? "Evals" : "Evals & cost"] as label, i (i)}
+            {#each [generate ? "Generate" : pasting ? "Paste" : "Upload", "Clean", draftTarget ? "Evals" : localLabels || (catalog?.local_dataset_lora && !paired && standalone) ? "Compare" : practice || evalOnly || standalone ? "Evals" : "Evals & cost"] as label, i (i)}
                 <li
                     class={[
                         "flex items-center gap-1.5 sm:gap-2",
@@ -1510,7 +1528,9 @@
                         </strong><span>
                             {review.groups} groups
                         </span>
-                        {#if (practice || blocked) && review.groups >= 3 && !review.copies.length}
+                        {#if draftTarget}
+                            <span>{draftMethodName(draftTarget.method)}</span>
+                        {:else if (practice || blocked) && review.groups >= 3 && !review.copies.length}
                             <span>Suggested · {methodLabel[recommended]}</span>
                         {/if}
                         {#if review.skipped.length}<span class="font-medium">
@@ -1862,12 +1882,10 @@
                                 </label>
                             {/if}
                         </div>
-                        {#if !draftTarget}
-                            <BenchmarkSetupControl
-                                bind:setup
-                                disabled={busy || !!editing}
-                            />
-                        {/if}
+                        <BenchmarkSetupControl
+                            bind:setup
+                            disabled={busy || !!editing}
+                        />
                     {/if}
                     {#if missingPairs}
                         <p role="status" class="mt-4 text-sm font-medium">
@@ -1888,7 +1906,7 @@
                             disabled={busy ||
                                 !!review.copies.length ||
                                 permission ||
-                                (blocked && !practice && !evalOnly) ||
+                                saveBlocked ||
                                 !!editing}
                         />
                         {#if practice}
@@ -2428,7 +2446,12 @@
             This workspace is limited to synthetic examples. Your company file
             stays in your browser.
         </p>
-    {:else if blocked && !practice && !report?.practice && !evalOnly}<p
+    {:else if draftTarget && saveBlocked && !missingPairs && parsed}
+        <p class="mt-3 text-sm" role="status">
+            This workspace can’t save these examples. Check upload permissions
+            and the supported training methods.
+        </p>
+    {:else if !draftTarget && blocked && !practice && !report?.practice && !evalOnly}<p
             class="mt-5 text-xs text-muted-foreground"
             role="status"
         >

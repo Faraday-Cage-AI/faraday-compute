@@ -56,3 +56,29 @@ it.each(["viewer", "workspace", "page"])(
         expect(onopen).not.toHaveBeenCalled();
     },
 );
+
+it("explains a partial list even when none of the recent drafts match", async () => {
+    const h = connectHarness(createHarness(), {
+        artifacts: [
+            {
+                kind: "datasets",
+                id: "approved",
+                files: { "train.sft.jsonl": "sha" },
+            },
+        ],
+        workspace_role: "operator",
+    });
+    h.studio.trainingDrafts.truncated = true;
+    render(AttachDataset, {
+        props: { datasetId: "approved" },
+        context: studioContext(h.studio),
+    });
+    await expect.element(page.getByText(/latest 200 drafts/)).toBeVisible();
+    await expect
+        .element(page.getByLabelText("Use a saved draft"))
+        .not.toBeInTheDocument();
+    h.studio.trainingDrafts.truncated = false;
+    await expect
+        .element(page.getByText(/latest 200 drafts/))
+        .not.toBeInTheDocument();
+});

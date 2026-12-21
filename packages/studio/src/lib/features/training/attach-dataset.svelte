@@ -87,6 +87,12 @@
     }
 </script>
 
+{#if active && !target && dataset && studio.trainingDrafts.truncated}
+    <p class="my-2 text-sm text-muted-foreground">
+        Matches cover the latest 200 drafts. Open older drafts by ID with the
+        CLI.
+    </p>
+{/if}
 {#if active && (target || eligible.length)}
     <div class="my-3 flex min-w-0 flex-wrap items-end gap-2">
         {#if target}
