@@ -1,6 +1,7 @@
 """Explicit release approvals for one immutable pair of managed inference endpoints."""
 
 import json
+import time
 from typing import Literal
 from uuid import UUID
 
@@ -20,6 +21,10 @@ class Criteria(Contract):
     min_score: float = Field(strict=True, gt=0, le=1, allow_inf_nan=False)
     max_error_rate: float = Field(strict=True, ge=0, lt=1, allow_inf_nan=False)
     max_p95_ms: int = Field(strict=True, ge=1, le=3600000)
+    # Omitting the new gate must keep existing approval digests and retries stable.
+    max_service_p95_ms: int | None = Field(
+        default=None, strict=True, ge=1, le=3600000, exclude_if=lambda value: value is None
+    )
 
 
 class Proposal(Contract):
@@ -316,6 +321,7 @@ class Rollouts:
         )
 
     def shadow(self, name, body, actor):
+        service_started = time.perf_counter()
         with self.store.connection() as db:
             db.execute("BEGIN")
             self._authority(db, actor)
@@ -332,6 +338,7 @@ class Rollouts:
             prompt,
             request_id=str(body.id),
             expected_alias_digest=body.expected_digest,
+            service_started=service_started,
             shadow_review=rollout_health.ShadowReview(stage["stage_id"], body.expected, actor),
         )
 

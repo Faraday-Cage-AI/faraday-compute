@@ -526,6 +526,7 @@ class InferenceCredentials:
                 "usage",
                 "estimated_token_cost_usd",
                 "elapsed_ms",
+                "service_ms",
                 "streaming",
                 "time_to_first_token_ms",
                 "finish_reason",

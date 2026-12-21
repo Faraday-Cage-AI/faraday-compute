@@ -30,6 +30,15 @@ from .store import Conflict, now
 from .workspace_budget import BudgetExceeded, require_funds
 
 
+def _timings(started, service_started):
+    # Take one reading for both durations, up to settlement (not client delivery).
+    finish = time.perf_counter()
+    measured = {"elapsed_ms": round((finish - started) * 1000, 3)}
+    if service_started is not None:
+        measured["service_ms"] = round((finish - service_started) * 1000, 3)
+    return measured
+
+
 class InferenceService:
     def __init__(self, settings: Settings):
         self.learning = LearningService(settings)  # Existing tenant-owner boundary.
@@ -423,7 +432,10 @@ class InferenceService:
         admission_check=None,
         provider_key=None,
         shadow_review: rollout_health.ShadowReview | None = None,
+        service_started: float | None = None,
     ) -> dict:
+        if service_started is None:
+            service_started = time.perf_counter()
         if request.stream:
             raise InferenceError(422, "Use the streaming response path for this request")
         request_id = str(uuid.UUID(request_id)) if request_id else str(uuid.uuid4())
@@ -445,6 +457,7 @@ class InferenceService:
                     admission_check,
                     provider_key,
                     shadow_review,
+                    service_started if alias and alias.get("rollout") else None,
                 )
         except RunnerActive:
             raise InferenceError(
@@ -467,13 +480,21 @@ class InferenceService:
         admission_check=None,
         provider_key=None,
         shadow_review=None,
+        service_started=None,
     ):
         endpoint, complete, expected = self._prepare(
             request, request_id, application, alias, admission_check, provider_key
         )
         with self.traces.capture(endpoint, request, request_id, parent=parent) as trace:
             return self._dispatch(
-                endpoint, request, request_id, complete, trace, expected, shadow_review
+                endpoint,
+                request,
+                request_id,
+                complete,
+                trace,
+                expected,
+                shadow_review,
+                service_started,
             )
 
     def _prepare(
@@ -527,7 +548,15 @@ class InferenceService:
         return endpoint, complete, decisions[0]
 
     def _dispatch(
-        self, endpoint, request, request_id, complete, trace, expected=None, shadow_review=None
+        self,
+        endpoint,
+        request,
+        request_id,
+        complete,
+        trace,
+        expected,
+        shadow_review,
+        service_started,
     ):
         started = time.perf_counter()
         try:
@@ -554,7 +583,7 @@ class InferenceService:
                 status="failed",
                 error=type(exc).__name__,
                 failure_code=failure_code,
-                elapsed_ms=round((time.perf_counter() - started) * 1000, 3),
+                **_timings(started, service_started),
             )
             raise InferenceError(
                 502,
@@ -574,11 +603,27 @@ class InferenceService:
             passed = (response.text or "").strip() == shadow_review.expected.strip()
             with self.store.connection() as db:
                 inference_daily.begin_write(db)
-                self._finish(endpoint, request_id, response, trace, started, transaction=db)
+                self._finish(
+                    endpoint,
+                    request_id,
+                    response,
+                    trace,
+                    started,
+                    transaction=db,
+                    service_started=service_started,
+                )
                 return rollout_health.record_grade(
                     db, shadow_review.stage_id, request_id, "shadow", passed, shadow_review.actor
                 )
-        result = self._finish(endpoint, request_id, response, trace, started, withheld=withheld)
+        result = self._finish(
+            endpoint,
+            request_id,
+            response,
+            trace,
+            started,
+            withheld=withheld,
+            service_started=service_started,
+        )
         if withheld:
             raise order_review_error(request_id)
         return result
@@ -593,6 +638,7 @@ class InferenceService:
         *,
         transaction=None,
         withheld=False,
+        service_started=None,
         **extra,
     ):
         if withheld:
@@ -642,7 +688,7 @@ class InferenceService:
             estimated_cost=cost,
             estimated_token_cost_usd=float(cost) if cost is not None else None,
             token_cost_basis=cost_basis,
-            elapsed_ms=round((time.perf_counter() - started) * 1000, 3),
+            **_timings(started, service_started),
             finish_reason=response.finish_reason,
             provider_request_id=response.request_id,
             response_model=response.response_model,
