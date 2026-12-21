@@ -93,9 +93,11 @@ branch) keeps the pre-restore state as a branch for comparison.
 
 **Self-hosted Postgres.** Take logical backups with
 `pg_dump --format=custom --no-owner` from the owner role and restore into an
-empty database with `pg_restore --no-owner`, then rerun
+empty database with `pg_restore --single-transaction --no-owner`, then rerun
 `faraday db migrate --runtime-role ...` to restore grants. Use WAL archiving
-(for example pgBackRest) when you need point-in-time recovery.
+(for example pgBackRest) when you need point-in-time recovery. When restoring to
+another cluster, prepare the same restricted roles first. Keep access controls
+in the dump, including the restrictions on the workspace provisioning functions.
 
 **Artifact files.** `faraday host backup` copies `FARADAY_DATA_DIR` while the
 operator is stopped (see [hosting](hosting.md#back-up-and-recover)). Take it at
@@ -155,9 +157,16 @@ cannot freeze changes to another workspace or to artifacts.
    in-flight requests, then stop the operator and every CLI writer.
 4. **Back up.** Take `faraday host backup` of the stopped data directory. This is
    the rollback point.
-5. **Import.** Run
-   `faraday db import-sqlite --data-dir <data dir> --database-url <owner URL>`.
-   Every table must report as verified.
+5. **Import and verify.** Point `FARADAY_DATABASE_URL_FILE` at the owner secret
+   and run `faraday db import-sqlite --data-dir <data dir>`. With writers still
+   stopped, switch the secret to the **runtime login** and run
+   `faraday db verify-import --data-dir <same data dir>`. Use a clean process
+   with no owner credentials. The command reads one read-only Postgres snapshot,
+   checks the primary, runtime grants and accounting triggers, compares the
+   copied tables with SQLite, and checks daily totals against receipts. Compare
+   `open_compute_holds` with `check-sqlite`. Stop on any error or mismatch.
+   This is a pre-write check. It cannot compare the original backup to a
+   database that has since accepted new records. Check artifact files separately.
 6. **Switch.** Start the new release with the runtime role's URL. Verify
    authenticated health, workspaces, budgets, pending inference requests and
    recent audit events. Then reopen traffic.
