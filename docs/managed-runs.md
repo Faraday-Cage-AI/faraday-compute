@@ -516,6 +516,67 @@ storage, shared infrastructure and provider billing must be accounted for separa
 Inference continues to use the existing request-budget ledger and has no automatic
 retry. The current portable worker supports bounded non-streaming text completions.
 
+### Check AWS billing for one hold
+
+In **Budgets → Review compute holds**, open the training or serving row and
+expand **Check AWS billing**. Admins can copy a command for each finished
+SageMaker stage with a hold and a runtime estimate. On the operator host,
+select the workspace database, data directory and tenant. The command
+rechecks the open hold, cleanup and saved AWS receipt. It prints a private
+query with the exact resource ARN. Both Faraday commands are read-only and
+make no AWS calls.
+
+```sh
+umask 077
+# Use a fresh private directory per hold. Substitute training or serving.
+faraday managed aws-billing "$RUN_ID" serving >request.json
+```
+
+On the trusted payer workstation, inspect the account, region, resource and
+UTC dates in the request. Check that
+[daily resource data](https://docs.aws.amazon.com/cost-management/latest/userguide/ce-resource-daily.html)
+is enabled for SageMaker. The
+[resource query](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_GetCostAndUsageWithResources.html)
+covers at most the past 14 days. The end date is exclusive. For older runs
+use an archived response for the identical period or a separate billing
+export. If the resource is unavailable, keep the hold.
+
+Only run the following **billable** step with approval. Check
+[AWS pricing](https://aws.amazon.com/aws-cost-management/aws-cost-explorer/pricing/).
+This requests one page with no automatic retries. Keep payer credentials
+off Studio and the operator host.
+
+```sh
+umask 077
+AWS_MAX_ATTEMPTS=1 aws ce get-cost-and-usage-with-resources \
+  --profile "$BILLING_PROFILE" --region us-east-1 \
+  --cli-input-json file://request.json --no-paginate --output json >response.json
+```
+
+Return the original response to the operator host privately. Run the same
+command with the response file.
+
+```sh
+faraday managed aws-billing "$RUN_ID" serving --response response.json
+```
+
+The report totals positive, unblended on-demand GPU usage in USD for one
+stage. Credits, discounts, tax, requests and storage are outside this check.
+Keep the original query and response with their digests. A file cannot
+authenticate the payer or prove which filters were used.
+
+- **missing** or **partial** means usage was absent or some serving days
+  had no matching usage. Never infer a zero charge.
+- **usage_mismatch** means training hours disagree with billable seconds or
+  serving time exceeds the endpoint window.
+- **estimated** includes any current UTC day or AWS estimate.
+- **review** requires a human to confirm the final payer record, original
+  request, entire lifecycle, rate and attribution before settlement.
+
+Pagination, a changed receipt, unrecognized usage or a mismatched result
+require investigation. No status releases a hold. Recheck the stage and
+revision before using the separate reconciliation command above.
+
 ### Evaluate a late SageMaker upload
 
 If a synthetic dataset SFT run reached its training deadline during upload, check

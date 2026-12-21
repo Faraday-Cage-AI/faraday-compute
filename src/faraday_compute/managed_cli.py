@@ -222,6 +222,21 @@ def review_charges(
     output(review_holds(Settings.from_env(), profile))
 
 
+@managed.command("aws-billing")
+@handled
+def aws_billing(
+    identifier: UUID,
+    stage: Literal["training", "serving"],
+    response: Annotated[
+        Path | None, typer.Option(help="Review a private Cost Explorer JSON response.")
+    ] = None,
+):
+    """Print an exact AWS query or review its result offline. No AWS calls or ledger writes."""
+    from .managed_aws_billing import billing_review
+
+    output(billing_review(Settings.from_env(), identifier.hex, stage, response))
+
+
 @managed.command("reconcile-charge")
 @handled
 def reconcile_charge(

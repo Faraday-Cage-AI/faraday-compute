@@ -1,4 +1,5 @@
 <script lang="ts">
+    import AwsBilling from "./aws-billing.svelte";
     import { untrack } from "svelte";
     import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
     import RawDetails from "#lib/components/studio/raw-details.svelte";
@@ -158,6 +159,7 @@
                     : "Checks runtime and cleanup. No GPU starts or billing changes."}
             </p>
         {/if}
+        <AwsBilling {run} />
         <RawDetails value={run.request} title="Run configuration" />
         <details class="text-xs">
             <summary class="cursor-pointer py-1.5">Run reference</summary>

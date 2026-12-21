@@ -1,5 +1,9 @@
 # Match serving costs to managed runs
 
+For a single observed endpoint or training job with resource-level data, use the
+[private billing query](../../docs/managed-runs.md#check-aws-billing-for-one-hold).
+The workflow below uses activated tags for a group of endpoints.
+
 Studio already tags managed SageMaker endpoints with `faraday.compute/managed-run`.
 Before relying on the tag, compare the **full** run ID with the original
 CreateEndpoint event. The payer must activate that key for cost allocation.

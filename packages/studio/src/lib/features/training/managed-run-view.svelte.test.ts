@@ -921,3 +921,67 @@ it("discards AWS usage for a different receipt and keeps the hold", async () => 
         .not.toBeInTheDocument();
     expect(writesOf(h.calls)).toHaveLength(1);
 });
+
+it("hands off a private billing command per outstanding AWS stage without a network write", async () => {
+    const h = connectHarness(createHarness(), { workspace_role: "admin" });
+    const run = heldRun();
+    run.compute?.push({
+        stage: "serving",
+        held_usd: "2.00",
+        recorded_charge_usd: null,
+    });
+    run.compute_estimates = {
+        ...run.compute_estimates,
+        serving: { instance: "ml.g6.xlarge", seconds: 320.25 },
+    };
+    const view = await show(h, runId, { [runId]: run });
+    await view
+        .getByRole("button", { name: "Compute and request details" })
+        .click();
+    await view.getByText("Check AWS billing").click();
+    const clipboard = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText: clipboard } });
+    for (const stage of ["training", "serving"]) {
+        const command = `faraday managed aws-billing ${runId} ${stage}`;
+        await expect.element(view.getByText(command)).toBeVisible();
+        await view
+            .getByRole("button", { name: `Copy ${stage} command` })
+            .click();
+        expect(clipboard).toHaveBeenLastCalledWith(command);
+    }
+    expect(writesOf(h.calls)).toHaveLength(0);
+    if (!h.studio.workspace) throw new Error("Missing test workspace");
+    h.studio.workspace.workspace_role = "operator";
+    await expect
+        .element(view.getByText("Check AWS billing"))
+        .not.toBeInTheDocument();
+    await expect
+        .element(view.getByText(/faraday managed aws-billing/))
+        .not.toBeInTheDocument();
+});
+
+it.each(["active", "settled", "unknown", "unmetered", "non-AWS"])(
+    "withholds command for %s usage",
+    async (reason) => {
+        const h = connectHarness(createHarness(), { workspace_role: "admin" });
+        const run = heldRun();
+        if (!run.compute || !run.compute_estimates)
+            throw new Error("Missing test receipt");
+        if (reason === "active") run.phase = "training";
+        if (reason === "settled") run.compute[0].recorded_charge_usd = "0.00";
+        if (reason === "unknown") run.compute[0].stage = "training --help";
+        if (reason === "unmetered") run.compute_estimates.training.seconds = 0;
+        if (reason === "non-AWS")
+            run.compute_estimates.training.instance = "local";
+        const view = await show(h, runId, { [runId]: run });
+        await view
+            .getByRole("button", { name: "Compute and request details" })
+            .click();
+        await expect
+            .element(view.getByRole("table", { name: "Compute charges" }))
+            .toBeVisible();
+        await expect
+            .element(view.getByText("Check AWS billing"))
+            .not.toBeInTheDocument();
+    },
+);
