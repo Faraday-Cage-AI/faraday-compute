@@ -12,6 +12,9 @@ export interface ComparisonIssue {
     next_step?: string;
     endpoint?: string;
     budget?: string;
+    /** Monthly limit diagnostics returned only to budget administrators. */
+    available_usd?: string;
+    required_usd?: string;
 }
 
 /** The comparison choices the benchmark form sends. */

@@ -143,6 +143,72 @@ async function mockComparison(page: Page, environmentId: string) {
     return submissions;
 }
 
+test("a lower project limit makes a rejected comparison visible and requires a new approval", async ({
+    page,
+    request,
+}) => {
+    const saved = await callApi<SavedEnvironment>(
+        request,
+        "/v1/environments/example",
+        {},
+    );
+    const name = saved.spec?.name ?? saved.name ?? "";
+    await mockComparison(page, saved.id);
+    let attempts = 0;
+    await page.route("**/v1/environments/" + saved.id + "/runs", (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        attempts++;
+        const detail = "The monthly budget cannot cover these requests.";
+        return route.fulfill({
+            status: 409,
+            json: {
+                detail,
+                comparison_admission: {
+                    run_id: route.request().headers()["idempotency-key"],
+                    state: "rejected",
+                    issues: [
+                        {
+                            code: "monthly_budget",
+                            message: detail,
+                            budget: "project",
+                            required_usd: "0.500000",
+                            available_usd: "0.100000",
+                        },
+                    ],
+                },
+            },
+        });
+    });
+    await openConnected(page, "/environments");
+    await page.getByRole("button", { name, exact: true }).first().click();
+    await page
+        .getByRole("dialog")
+        .getByRole("button", { name: "New comparison" })
+        .click();
+    const form = page.getByRole("dialog", { name: "Benchmark models" });
+    await form.getByRole("checkbox", { name: /baseline · local/ }).check();
+    await form.getByRole("button", { name: "Review budget" }).click();
+    const review = page.getByRole("dialog", { name: "Review comparison" });
+    const consent = review.getByRole("checkbox", {
+        name: /I approve these destinations/,
+    });
+    const run = review.getByRole("button", { name: "Run comparison" });
+    await expect(review.getByText("$10.00 available")).toBeVisible();
+    await consent.check();
+    await run.click();
+    await expect(
+        review.getByText("$0.50 needed · $0.10 available"),
+    ).toBeInViewport();
+    await expect(review.getByText(/Monthly project limit/)).toBeInViewport();
+    await expect(review.getByText("$10.00 available")).toHaveCount(0);
+    await expect(run).toBeDisabled();
+    await review.getByRole("button", { name: "Refresh preview" }).click();
+    await expect(review.getByText("$10.00 available")).toBeVisible();
+    await expect(consent).not.toBeChecked();
+    await expect(run).toBeDisabled();
+    expect(attempts).toBe(1);
+});
+
 test("a comparison is previewed, approved once and followed to its request evidence", async ({
     page,
     request,

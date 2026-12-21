@@ -112,7 +112,17 @@
     let keys = $state<Record<string, string>>({});
     let keysUsed = $state(false);
     let submission = $state<SubmissionStatus>({ kind: "idle" });
+    const monthlyBlock = $derived(
+        (submission.kind === "rejected" ? submission.issues : issues).some(
+            (issue) => issue.code === "monthly_budget",
+        ),
+    );
     const keyInputs: Record<string, HTMLInputElement | null> = {};
+
+    function revealRejection(node: HTMLElement) {
+        node.focus({ preventScroll: true });
+        node.scrollIntoView({ block: "start" });
+    }
 
     async function run() {
         const current = preview;
@@ -160,11 +170,17 @@
                     <code class="break-all select-all">{p.runId}</code>
                 </details>
             {:else if submission.kind === "rejected"}
-                <p class="text-muted-foreground">
-                    This attempt did not submit a run. Refresh the preview after
-                    resolving the checks below.
-                </p>
-                <Issues issues={submission.issues} />
+                <div
+                    tabindex="-1"
+                    class="flex flex-col gap-2"
+                    {@attach revealRejection}
+                >
+                    <p class="text-muted-foreground">
+                        No run started. Edit the comparison or refresh the
+                        preview.
+                    </p>
+                    <Issues issues={submission.issues} />
+                </div>
             {:else if submission.kind === "saved" || submission.kind === "unknown"}
                 <Alert.Root variant="destructive">
                     <Alert.Title>
@@ -212,26 +228,32 @@
                     {/if}{plan.maximum_model_requests ?? "–"} requests max
                 </span>
             </div>
-            {#each Object.entries(plan.budgets ?? {}) as [name, budget] (name)}
-                <div
-                    class="flex flex-wrap items-baseline justify-between gap-1 border-t pt-2"
-                >
-                    <span class="text-lg font-medium tabular-nums">
-                        Up to {budgetMoney(budget.reserved_usd)} held
-                    </span>
-                    <span class="text-xs text-muted-foreground">
-                        {name} · {budgetMoney(budget.available_usd)} available
-                    </span>
-                </div>
+            {#if monthlyBlock}
+                <p class="text-muted-foreground">
+                    No funds were reserved for this request.
+                </p>
             {:else}
-                <span class="text-muted-foreground">
-                    No workspace hold listed. Check provider charges before
-                    running.
-                </span>
-            {/each}
-            <p class="text-xs text-muted-foreground">
-                A hold reserves budget. See Inference for actual charges.
-            </p>
+                {#each Object.entries(plan.budgets ?? {}) as [name, budget] (name)}
+                    <div
+                        class="flex flex-wrap items-baseline justify-between gap-1 border-t pt-2"
+                    >
+                        <span class="text-lg font-medium tabular-nums">
+                            Up to {budgetMoney(budget.reserved_usd)} held
+                        </span>
+                        <span class="text-xs text-muted-foreground">
+                            {name} · {budgetMoney(budget.available_usd)} available
+                        </span>
+                    </div>
+                {:else}
+                    <span class="text-muted-foreground">
+                        No workspace hold listed. Check provider charges before
+                        running.
+                    </span>
+                {/each}
+                <p class="text-xs text-muted-foreground">
+                    A hold reserves budget. See Inference for actual charges.
+                </p>
+            {/if}
         </section>
         {#if !accepting}
             <ReadinessCard worker={plan.worker} />
