@@ -297,3 +297,61 @@ def test_company_members_must_be_admin_to_open_sample_text(aws_managed):
             assert response.status_code == (200 if role == "admin" else 403)
             assert ("private answer" in response.text) == (role == "admin")
     assert not cloud.calls
+
+
+def test_check_stops_on_model_end_of_turn_even_if_tokenizer_differs(monkeypatch):
+    from faraday_compute.sample_worker import _answer
+
+    class Logits:
+        def __getitem__(self, key):
+            return self
+
+        def argmax(self, dim):
+            return SimpleNamespace(item=lambda: 7)
+
+    class OneToken:
+        device = "cpu"
+        generation_config = SimpleNamespace(eos_token_id=[3, 7])
+        calls = 0
+
+        def __call__(self, **kwargs):
+            self.calls += 1
+            return SimpleNamespace(logits=Logits())
+
+    model = OneToken()
+    tokenizer = SimpleNamespace(eos_token_id=3, decode=lambda ids, **kw: str(ids))
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(tensor=lambda *a, **kw: [], long=int))
+    answer = _answer(model, tokenizer, [1], 4, lambda: True)
+    assert model.calls == 1 and answer.tokens == 1 and not answer.at_limit
+    assert answer.text == "[7]"
+
+
+def test_generation_failure_reports_interruption_with_prior_answers(aws_managed, monkeypatch):
+    from faraday_compute import sample_worker
+
+    run, folder = start(aws_managed)
+    data, report = record(run, folder)
+    binding = TrainingBinding.model_validate(run["result"]["training_input"]["binding"])
+    monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(TrainerCallback=object))
+    callback = sample_worker.sample_callback(
+        object(), data, dict(output_path=str(folder / "output")), binding
+    )
+    callback.report = report
+    attempts = []
+
+    def fail(model, step):
+        attempts.append(step)
+        raise RuntimeError("private generation error")
+
+    monkeypatch.setattr(callback, "sample", fail)
+    for step in [50, 75]:
+        callback.on_step_end(
+            SimpleNamespace(world_size=1),
+            SimpleNamespace(global_step=step, is_world_process_zero=True),
+            SimpleNamespace(should_training_stop=False),
+        )
+    response = samples.results(aws_managed[0], run["id"])
+    assert attempts == [50]
+    assert response["state"] == "interrupted"
+    assert [r["step"] for r in response["rounds"]] == [25]
+    assert "private" not in json.dumps(response)

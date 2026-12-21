@@ -44,6 +44,9 @@ def _answer(model, tokenizer, ids, limit, allowed):
     import torch
 
     tokens = torch.tensor([ids], device=model.device, dtype=torch.long)
+    # Mirror the serving model, including additional end-of-turn tokens.
+    eos = model.generation_config.eos_token_id
+    stop = eos if isinstance(eos, list) else [eos]
     generated = []
     for _ in range(limit):
         if not allowed():
@@ -52,13 +55,13 @@ def _answer(model, tokenizer, ids, limit, allowed):
         token = logits[:, -1].argmax(dim=-1)
         del logits
         generated.append(token.item())
-        if generated[-1] == tokenizer.eos_token_id:
+        if generated[-1] in stop:
             break
         tokens = torch.cat((tokens, token[:, None]), dim=1)
     return Answer(
         text=tokenizer.decode(generated, skip_special_tokens=True),
         tokens=len(generated),
-        at_limit=generated[-1] != tokenizer.eos_token_id,
+        at_limit=generated[-1] not in stop,
     )
 
 
@@ -81,21 +84,15 @@ def sample_callback(tokenizer, data, config, binding):
                 and not (self.output.parent / "training.stop").exists()
             )
 
-        def write(self, state):
-            self.report.state = state
-            _publish(self.output, self.cipher, self.report)
-
         def sample(self, model, step):
             if not self.allowed():
-                self.write("expired")
-                return
+                return "expired"
             import torch
 
             limit = data.plan.max_new_tokens
             inputs = _tokens(tokenizer, data, config)
             if any(not ids or len(ids) + limit > config["max_length"] for ids in inputs):
-                self.write("context_limit")
-                return
+                return "context_limit"
             modes = [(module, module.training) for module in model.modules()]
             try:
                 with (
@@ -109,14 +106,13 @@ def sample_callback(tokenizer, data, config, binding):
                     for ids in inputs:
                         value = _answer(model, tokenizer, ids, limit, self.allowed)
                         if value is None or not self.allowed():
-                            self.write("expired")
-                            return
+                            return "expired"
                         answers.append(value)
             finally:
                 for module, training in modes:
                     module.training = training
             self.report.rounds.append(Round(step=step, answers=answers))
-            self.write("complete" if step == data.plan.steps[-1] else "running")
+            return "complete" if step == data.plan.steps[-1] else "running"
 
         def on_step_end(self, args, state, control, model=None, **kwargs):
             step = state.global_step
@@ -127,13 +123,26 @@ def sample_callback(tokenizer, data, config, binding):
                 or state.is_world_process_zero is False
             ):
                 return
-            if step != data.plan.steps[len(self.report.rounds)] or args.world_size != 1:
-                self.report.state = "interrupted"
-                return
+            # Keep the last complete rounds on a failed check. Attempt exactly one
+            # publication, even if generation or the output store is unavailable.
+            status = "interrupted"
+            if step == data.plan.steps[len(self.report.rounds)] and args.world_size == 1:
+                try:
+                    status = self.sample(model, step)
+                except (
+                    OSError,
+                    ValueError,
+                    RuntimeError,
+                    TypeError,
+                    OverflowError,
+                    LookupError,
+                    AttributeError,
+                ):
+                    pass
+            self.report.state = status
             try:
-                self.sample(model, step)
+                _publish(self.output, self.cipher, self.report)
             except (OSError, ValueError, RuntimeError, TypeError, OverflowError):
-                # A failed check is optional. Never retry it, log the prompt or relaunch the worker.
                 self.report.state = "interrupted"
 
     return Sample()

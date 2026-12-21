@@ -601,12 +601,17 @@ def test_actual_managed_api_training_eval_serving_restart_and_stop(
                     )
                 assert raw["result"]["cleanup_complete"]
                 assert not (target / "test.eval.jsonl").exists()
-                assert (
-                    list(
-                        (registered.compute.shared_root / "runs" / identifier / "inputs").iterdir()
-                    )[0].name
-                    == "train.jsonl"
-                )
+                worker_inputs = registered.compute.shared_root / "runs" / identifier / "inputs"
+                assert {p.name for p in worker_inputs.iterdir()} == {
+                    "train.jsonl",
+                    "development.json",
+                }
+                sidecar = json.loads((worker_inputs / "development.json").read_bytes())
+                assert sidecar["prompts"] == dev[:3]
+                assert set(sidecar) == {"run_id", "plan", "prompts", "key", "expires_at"}
+                denied = client.get(url + "?include_text=true")
+                assert denied.status_code == 409
+                assert sidecar["key"] not in denied.text
             finally:
                 resumed.close()
         finally:
