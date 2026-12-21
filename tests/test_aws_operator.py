@@ -410,3 +410,22 @@ def test_private_stage_is_distinct_from_live_and_rechecks_network(tmp_path, monk
     with pytest.raises(ValueError, match="provisioning"):
         host.verify_staged(args)
     assert len(verified) == 1
+
+
+def test_private_backup_pairs_files_and_never_activates_a_stopped_writer():
+    import subprocess
+
+    for private in [False, True]:
+        machine = host.render_template(private=private)["Resources"]["Host"]["Properties"]
+        body = machine["UserData"]["Fn::Base64"]["Fn::Sub"]
+        backup = body.split("<<'BACKUP'\n")[1].split("\nBACKUP\n")[0]
+        subprocess.run(["bash", "-n"], input=backup, text=True, check=True)
+        assert (
+            backup.index("systemctl is-active --quiet")
+            < backup.index("systemctl stop")
+            < backup.index("trap 'systemctl start")
+        )
+        assert backup.index("trap - EXIT") < backup.index("aws s3 cp")
+        assert ("host backup --pair-postgres" in backup) == private
+        assert ("database-url:/run/database-url:ro" in backup) == private
+        assert ("rds:/etc/faraday/rds:ro" in backup) == private

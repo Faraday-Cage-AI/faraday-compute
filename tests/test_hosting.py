@@ -173,3 +173,73 @@ def test_interrupted_restore_keeps_startup_blocked(tmp_path, monkeypatch):
         restore_backup(backup, data)
     with pytest.raises(ValueError, match="incomplete restore"):
         check_storage(data)
+
+
+def test_paired_backups_reject_drift_and_restores_stay_blocked_on_late_change(
+    tmp_path, monkeypatch
+):
+    from datetime import UTC, datetime, timedelta
+
+    from faraday_compute import host_recovery
+    from faraday_compute.host_backup import MANIFEST
+
+    start = datetime(2026, 1, 1, 0, 0, 0, 900000, tzinfo=UTC)
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "report").write_text("v1")
+    backup = tmp_path / "backup"
+    a = {"rows": 1, "sha256": "a" * 64}
+    b = {"rows": 1, "sha256": "b" * 64}
+    end = start + timedelta(seconds=1)
+    snapshots = iter(
+        [(start, a), (end, b), (start, a), (start, a), (start, a), (end, a), (end, a), (end, b)]
+    )
+    monkeypatch.setattr(host_recovery, "snapshot", lambda url: next(snapshots))
+    monkeypatch.setattr("faraday_compute.host_backup.time.sleep", lambda _: None)
+    for _ in range(2):
+        with pytest.raises(ValueError, match="changed or clock"):
+            create_backup(data, backup, postgres_url="fixture")
+        assert not backup.exists()
+    point = create_backup(data, backup, postgres_url="fixture")
+    assert point["restore_at"] == "2026-01-01T00:00:01+00:00"
+    path = backup / MANIFEST
+    clean = path.read_text()
+    path.write_text(clean.replace("00:00:01", "00:00:00"))
+    with pytest.raises(ValueError, match="manifest changed"):
+        verify_backup(backup, database_url="fixture")
+    path.write_text(clean)
+    (data / "report").unlink()
+    with pytest.raises(ValueError, match="records differ"):
+        restore_backup(backup, data, database_url="fixture")
+    with pytest.raises(ValueError, match="incomplete restore"):
+        check_storage(data)
+
+
+def test_pairing_is_mandatory_when_requested_and_invalid_connections_stay_private(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    backup = tmp_path / "backup"
+    create_backup(data, backup)
+    with pytest.raises(ValueError, match="paired PostgreSQL"):
+        restore_backup(backup, data, require_postgres=True)
+    with pytest.raises(ValueError, match="direct PostgreSQL") as exc:
+        create_backup(data, tmp_path / "next", postgres_url="bad://hidden")
+    assert "hidden" not in str(exc.value) and not (tmp_path / "next").exists()
+
+
+def test_backup_rejects_a_file_changing_while_copied(tmp_path, monkeypatch):
+    import faraday_compute.host_backup as recovery
+
+    directory = tmp_path / "operator"
+    directory.mkdir()
+    (directory / "record").write_text("one")
+    copy = recovery.shutil.copyfile
+
+    def update(source, target):
+        copy(source, target)
+        source.write_text("two")
+
+    monkeypatch.setattr(recovery.shutil, "copyfile", update)
+    with pytest.raises(ValueError, match="files changed"):
+        create_backup(directory, tmp_path / "backup")
+    assert not (tmp_path / "backup").exists()

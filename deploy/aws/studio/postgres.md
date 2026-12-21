@@ -128,3 +128,18 @@ runbook. Verify the paired artifacts, runtime data checksums and outstanding
 holds before starting the new service. Verify private gateway authentication
 and human access separately before changing traffic. Keep the backup timer
 disabled until the replacement has been accepted.
+
+## Backups after cutover
+
+Once enabled, the private operator's backup timer requires a running service.
+It stops the writer, runs [paired backup](../../../docs/database.md) with the
+runtime login and the regional CA bundle, restarts the service and uploads
+the archive. Stop other writers separately. Check the timer result and the
+uploaded object after the first backup. A failed upload leaves a local copy.
+
+Before relying on the archive, confirm its `postgres.restore_at` falls between
+the earliest and latest times in the [RDS recovery window](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_PIT.html).
+The latest time can lag. Keep the database recovery window aligned with
+artifact retention. Rehearse a restore on an isolated RDS instance using
+`host verify-backup` and `host restore --require-postgres`. Review restored
+access and outstanding holds before any writer starts.

@@ -269,6 +269,16 @@ def private_runtime(body):
     script = script.replace("# RDS_PREFLIGHT", preflight).replace(
         start, "/usr/local/sbin/faraday-check-runtime"
     )
+    backup = "'faraday-compute:${SourceCommit}' host backup "
+    if script.count(backup) != 1:
+        raise ValueError("Review the private backup command before preparing this host")
+    script = script.replace(
+        backup,
+        "-e AWS_EC2_METADATA_DISABLED=true "
+        "-e FARADAY_DATABASE_URL_FILE=/run/database-url "
+        "-v /etc/faraday-compute/database-url:/run/database-url:ro "
+        "-v /etc/faraday-compute/rds:/etc/faraday/rds:ro " + backup + "--pair-postgres ",
+    )
     instance["UserData"] = {"Fn::Base64": sub(script)}
 
 

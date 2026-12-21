@@ -107,6 +107,37 @@ the same stop as a database restore point, and record both together. Restoring
 records without their files, or files without their records, leaves references
 to missing artifacts.
 
+For a PostgreSQL operator with point-in-time recovery, use the restricted
+runtime connection and stop **every** writer. Keep the operator stopped until
+the backup finishes.
+
+```sh
+faraday host backup /backups/stopped-operator --pair-postgres
+```
+
+The v2 manifest records a whole UTC second from the database clock and a
+digest of application records in control and registered workspace tables.
+The backup reads those tables twice and checks the artifact copy. Allow
+time for two full scans. It fails on changes between the checks. This is
+a consistency check. Keep the original archive protected against replacement,
+and retain a separate database backup covering the recorded time.
+
+Recover the database separately into an isolated instance at
+`postgres.restore_at`. Configure the runtime connection for the recovered
+instance. With all writers still stopped, check the extracted backup and
+restore into an empty directory at the original absolute path.
+
+```sh
+faraday host verify-backup /backups/stopped-operator
+faraday host restore /backups/stopped-operator --require-postgres
+```
+
+A failed check after copying leaves `.restore-in-progress` in place to block
+startup. Investigate the mismatch and retry with a clean destination. For a
+legacy v1 file backup, follow the original manual procedure without the flag
+and verify the matching database independently. Paired backups always check
+the database on restore.
+
 Restoring any older state can bring back revoked credentials, withdrawn traces
 and released budget holds. Reapply revocations and reconcile provider billing
 before accepting traffic. See [application access](application-access.md).
