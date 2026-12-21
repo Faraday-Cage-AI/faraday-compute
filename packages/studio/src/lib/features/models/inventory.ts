@@ -45,7 +45,7 @@ const scope = [
     "starting_point",
 ] as const;
 export const isScoped = (filters: ModelFilters) =>
-    scope.some((k) => filters[k]);
+    !!filters.dataset_id || scope.some((k) => filters[k]);
 
 function validMetadata(m: CheckpointMetadata) {
     return (
@@ -62,6 +62,14 @@ function validMetadata(m: CheckpointMetadata) {
 }
 
 export function inScope(model: TrainedModel, filters: ModelFilters) {
+    if (
+        filters.dataset_id &&
+        (model.access.allowed !== true ||
+            model.serving_from ||
+            model.source.kind !== "datasets" ||
+            model.source.id !== filters.dataset_id)
+    )
+        return false;
     return scope.every(
         (key) =>
             !filters[key] ||

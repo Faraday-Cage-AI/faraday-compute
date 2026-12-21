@@ -32,13 +32,16 @@
     const studio = useStudio();
     const epoch = studio.epoch;
     const key = $props.id();
+    const dataset = untrack(() => detail.params?.dataset);
     const inventory = untrack(() =>
-        detail.params?.inventory
-            ? {
-                  query: studio.modelInventory.query,
-                  filters: { ...studio.modelInventory.filters },
-              }
-            : undefined,
+        dataset !== undefined
+            ? { query: "", filters: { dataset_id: dataset } }
+            : detail.params?.inventory
+              ? {
+                    query: studio.modelInventory.query,
+                    filters: { ...studio.modelInventory.filters },
+                }
+              : undefined,
     );
     const filtered = !!(
         inventory &&
@@ -83,7 +86,7 @@
         baseline = candidate = "";
         pending = false;
         checking = null;
-        if (inventory) {
+        if (detail.params?.inventory) {
             const list = studio.modelInventory;
             const selected = [
                 detail.params?.id,
@@ -99,6 +102,8 @@
         loading = true;
         listError = "";
         try {
+            if (dataset !== undefined && !/^[a-f0-9]{64}$/.test(dataset))
+                throw new Error("Invalid dataset version.");
             const page = await readChoices(studio, before, inventory);
             if (!current()) return;
             const fixed = detail.params?.id;
@@ -131,6 +136,13 @@
             if (!before && fixed && right) void compare(fixed, right);
             else if (!before && fixed && detail.params?.base === "true")
                 void compare(baseId, fixed, true);
+            else if (dataset && !before && !page.cursor && !page.errors) {
+                // Newest first. Only preselect when the whole set fits on this page.
+                const [newest, older] = choices;
+                if (choices.length === 2) void compare(older.id, newest.id);
+                else if (choices.length === 1 && newest.base_sha256)
+                    void compare(baseId, newest.id);
+            }
             before = page.cursor;
             skipped += page.errors;
         } catch {
@@ -179,6 +191,10 @@
         const seq = request;
         const m = await readModel(studio, side.run_id);
         if (!current() || seq !== request) return;
+        if (inventory && !inScope(m, inventory.filters)) {
+            clearChoices();
+            return;
+        }
         if (m.model_sha256 !== side.model_sha256)
             throw new Error("The saved weights changed. Refresh the model.");
         const session = m.serving_session || m.serving.session_id;
@@ -257,7 +273,16 @@
 {/snippet}
 
 <div class="flex min-w-0 flex-col gap-4">
-    {#if filtered}
+    {#if dataset}
+        <p class="text-sm text-muted-foreground">
+            {#if choices[0]?.source.name}
+                <span class="font-medium break-all text-foreground">
+                    {choices[0].source.name}
+                </span> ·
+            {/if}
+            Only checkpoints trained on this version.
+        </p>
+    {:else if filtered}
         <p class="text-xs text-muted-foreground">
             Showing matches from Models.
         </p>
@@ -338,6 +363,11 @@
         <Button class="self-start" size="sm" variant="outline" onclick={load}>
             Load more models
         </Button>
+    {:else if dataset && !choices.length}
+        <p class="text-sm text-muted-foreground">
+            No language model checkpoints are available for this dataset
+            version.
+        </p>
     {:else if choices.length < 2 && !againstBase}
         <p class="text-sm text-muted-foreground">
             {choices[0]?.base_sha256

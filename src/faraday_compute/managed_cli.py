@@ -152,6 +152,7 @@ def models(
     query: Annotated[str, typer.Option()] = "",
     limit: Annotated[int, typer.Option(min=1, max=100)] = 50,
     before: Annotated[int | None, typer.Option(min=1)] = None,
+    dataset_id: Annotated[str | None, typer.Option(help="Exact training dataset ID.")] = None,
     base_model: Annotated[str | None, typer.Option(help="Exact base model name.")] = None,
     method: Annotated[str | None, typer.Option(help="Training method, e.g. sft or dpo.")] = None,
     kind: Annotated[str | None, typer.Option(help="causal-lm or reward-model.")] = None,
@@ -169,6 +170,7 @@ def models(
             limit=limit,
             before=before,
             filters=ModelFilters(
+                dataset_id=dataset_id,
                 base_model=base_model,
                 method=method,
                 kind=kind,

@@ -32,6 +32,7 @@ DIGEST = TypeAdapter(Digest)
 class ModelFilters(Contract):
     """Exact constraints. Membership and project come from the operator."""
 
+    dataset_id: Digest | None = None
     base_model: Name | None = None
     kind: Literal["causal-lm", "reward-model"] | None = None
     method: TrainingMethod | None = None
@@ -77,6 +78,17 @@ def _metadata(run, profile, member_id):
 
 
 _SCOPED = {"owner", "project", "lora_rank", "evidence_kind", "starting_point"}
+
+
+def matches_dataset(item, dataset_id):
+    """A dataset comparison may only use an authorized export from this exact version."""
+    source = item["source"]
+    return (
+        item["access"].get("allowed") is True
+        and not item.get("serving_from")
+        and source.get("kind") == "datasets"
+        and source.get("id") == dataset_id
+    )
 
 
 # Only these fixed expressions are interpolated. All user input is bound separately.
@@ -343,8 +355,13 @@ class ModelInventory:
             where += " AND rowid<?"
             parameters.append(before)
         scoped = {k: v for k, v in selected.items() if k in _SCOPED}
+        dataset_id = selected.get("dataset_id")
         for name, value in selected.items():
-            if name == "owner":
+            if name == "dataset_id":
+                conditions.append("json_extract(body, '$.source.kind')='datasets'")
+                conditions.append("json_extract(body, '$.source.id')=?")
+                parameters.append(value)
+            elif name == "owner":
                 if value == "unknown":
                     conditions.append("json_type(body, '$.submitted_by') IS NULL")
                 else:
@@ -384,12 +401,14 @@ class ModelInventory:
                 for row in rows:
                     try:
                         item = self.describe(self.runs.journal.get(row["id"], db), db, funding)
+                        if dataset_id and not matches_dataset(item, dataset_id):
+                            continue
                         if scoped and any(
                             item.get("metadata", {}).get(k) != v for k, v in scoped.items()
                         ):
                             continue
                     except (Conflict, ValueError, KeyError, TypeError, OSError):
-                        if scoped:
+                        if scoped or dataset_id:
                             continue
                         item = None
                     if len(items) + len(errors) == limit:

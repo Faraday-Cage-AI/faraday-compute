@@ -11,7 +11,7 @@ from ..checkpoint_comparison import BaseCheck, Comparison
 from ..learning_models import Contract, Digest
 from ..managed_models import EvaluateSavedModel, ServeSavedModel
 from ..managed_request_fit import serving_fit
-from ..model_inventory import CheckpointMetadata, ModelFilters
+from ..model_inventory import CheckpointMetadata, ModelFilters, matches_dataset
 from ..source_data import encode, sha
 from ..training_metrics import MetricsSnapshot
 from .operator import Problem, dollars, fields, host_limit, money
@@ -87,6 +87,7 @@ def model_info(info):
 
 async def list_models(op, args):
     """Find saved weights by run, name, dataset or digest. Combine exact filters across pages.
+    Use dataset_id for checkpoints trained directly on one dataset version. Keep its full ID.
     Use project, lora_rank, evidence_kind and starting_point for approved checkpoints.
     owner=mine requires personal Studio sign-in. Shared API submissions use owner=operator.
     Keep the same filters with before=next_cursor. A passed evaluation does not imply current
@@ -101,6 +102,8 @@ async def list_models(op, args):
         raise Problem("The compute target did not confirm these filters. Refresh the operator.")
     items = [model_info(m) for m in result["items"]]
     for item in items:
+        if args.dataset_id and not matches_dataset(item, args.dataset_id):
+            raise Problem("Checkpoint dataset changed. Refresh the model list.")
         for key in wanted.keys() & CheckpointMetadata.model_fields.keys():
             if item.get("metadata", {}).get(key) != wanted[key]:
                 raise Problem("Checkpoint metadata changed. Refresh the model list.")

@@ -433,6 +433,32 @@ it("groups matching runs, keeps partial scores separate and opens the exact miss
     });
 });
 
+it("clears revoked scores and opens only the current dataset after a fresh read", async () => {
+    const h = await show({ scores: [run] });
+    const open = page.getByRole("button", { name: "Compare checkpoints" });
+    await expect.element(page.getByText("97.3%")).toBeVisible();
+    const route = h.route;
+    h.route = async (path, options) =>
+        path.includes("/benchmarks?")
+            ? h.response(403, { detail: "Access changed" })
+            : route(path, options);
+    await page.getByRole("button", { name: "Refresh results" }).click();
+    await expect
+        .element(page.getByText(/Couldn’t load the latest results/))
+        .toBeVisible();
+    await expect.element(page.getByText("97.3%")).not.toBeInTheDocument();
+    await expect.element(open).not.toBeInTheDocument();
+    h.route = route;
+    await page.getByRole("button", { name: "Retry", exact: true }).click();
+    await expect.element(page.getByText("97.3%")).toBeVisible();
+    await open.click();
+    expect(h.studio.detail).toMatchObject({
+        view: "compare-models",
+        params: { dataset: datasetId },
+    });
+    expect(h.calls.some((c) => c.options.method === "POST")).toBe(false);
+});
+
 it("removes saved scores when the workspace changes", async () => {
     const h = await show({ scores: [run] });
     await expect.element(page.getByText("97.3%")).toBeVisible();

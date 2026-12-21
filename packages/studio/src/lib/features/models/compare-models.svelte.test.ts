@@ -14,7 +14,11 @@ import {
     response,
 } from "#lib/test/studio-harness.ts";
 import CompareModels from "./compare-models.svelte";
-import { openModelComparison, type Comparison } from "./comparison.ts";
+import {
+    openModelComparison,
+    openDatasetCheckpoints,
+    type Comparison,
+} from "./comparison.ts";
 import { trainedModel } from "./testing/fixtures.ts";
 
 const a = trainedModel("a");
@@ -64,6 +68,7 @@ function report(verified = true): Comparison {
 
 function show(
     route: (url: string) => Response | Promise<Response> | undefined,
+    dataset?: string,
 ) {
     const h = connectHarness(createHarness());
     h.studio.managed.catalog = sagemakerCatalog();
@@ -80,7 +85,11 @@ function show(
         if (url === root + "/" + a.id) return response(200, a);
         return h.normal(url);
     };
-    openModelComparison(h.studio, a.id);
+    if (dataset) {
+        h.studio.modelInventory.query = "unrelated";
+        h.studio.modelInventory.filters = { owner: "mine" };
+        openDatasetCheckpoints(h.studio, dataset);
+    } else openModelComparison(h.studio, a.id);
     render(CompareModels, {
         props: { detail: h.studio.detail as Detail },
         context: studioContext(h.studio),
@@ -475,5 +484,108 @@ it("keeps latest scores selected when changing the checkpoint against its base",
         .selectOptions(other.id);
     await expect.element(page.getByText("No base score yet")).toBeVisible();
     expect(h.calls.at(-1)?.path).toBe(next);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+const dataset = "5".repeat(64);
+const byDataset = root + "?dataset_id=" + dataset + "&kind=causal-lm&limit=50";
+const source = { kind: "datasets", id: dataset, name: "orders" };
+function filtered(items: unknown[], cursor: number | null = null) {
+    return response(200, {
+        items,
+        errors: [],
+        next_cursor: cursor,
+        filters: { dataset_id: dataset, kind: "causal-lm" },
+    });
+}
+
+it("opens the two saved checkpoints for one version with the older one as baseline", async () => {
+    const h = show((url) => {
+        if (url === byDataset)
+            return filtered([
+                { ...b, source },
+                { ...a, source },
+            ]);
+        if (url === bPath) return response(200, report());
+    }, dataset);
+    await expect.element(page.getByText("-25 pp")).toBeVisible();
+    await expect
+        .element(page.getByRole("combobox", { name: "Baseline" }))
+        .toHaveValue(a.id);
+    await expect.element(choose).toHaveValue(b.id);
+    expect(h.studio.modelInventory.query).toBe("unrelated");
+    expect(h.studio.modelInventory.filters).toEqual({ owner: "mine" });
+    expect(h.calls.map((c) => c.path)).toEqual([byDataset, bPath]);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("keeps the selected dataset when paging and never guesses a pair on a partial page", async () => {
+    const h = show((url) => {
+        if (url === byDataset)
+            return filtered(
+                [
+                    { ...b, source },
+                    { ...c, source },
+                ],
+                6,
+            );
+        if (url === byDataset + "&before=6")
+            return filtered([{ ...a, source }]);
+        if (url === bPath) return response(200, report(false));
+    }, dataset);
+    await page.getByRole("button", { name: "Load more models" }).click();
+    await page.getByRole("combobox", { name: "Baseline" }).selectOptions(a.id);
+    expect(h.calls.some((c) => c.path.includes("/compare/"))).toBe(false);
+    await choose.selectOptions(b.id);
+    await expect
+        .element(page.getByText("A grader version was never recorded."))
+        .toBeVisible();
+    await expect
+        .element(page.getByText("Change", { exact: true }))
+        .not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it.each([
+    "wrong version",
+    "wrong kind",
+    "no access",
+    "old operator",
+    "session",
+])("clears the checkpoint list for %s", async (failure) => {
+    const item = { ...a, source };
+    const h = show((url) => {
+        if (url !== byDataset) return;
+        if (failure === "old operator")
+            return response(200, {
+                items: [item],
+                errors: [],
+                next_cursor: null,
+                filters: { kind: "causal-lm" },
+            });
+        if (failure === "wrong version")
+            item.source = { ...source, id: "b".repeat(64) };
+        if (failure === "wrong kind")
+            item.source = { ...source, kind: "environments" };
+        if (failure === "no access") item.access = { allowed: false };
+        if (failure === "session") item.serving_from = b.id;
+        return filtered([item, { ...b, source }]);
+    }, dataset);
+    await expect.element(page.getByRole("alert")).toBeVisible();
+    await expect.element(choose).toBeDisabled();
+    expect(h.calls.map((c) => c.path)).toEqual([byDataset]);
+});
+
+it("reads the original base comparison for a single checkpoint without buying an evaluation", async () => {
+    const path = prefix + "base?latest=false";
+    const h = show((url) => {
+        if (url === byDataset) return filtered([{ ...checkpoint, source }]);
+        if (url === path)
+            return response(200, { ...baseReply(false), latest: false });
+    }, dataset);
+    await expect
+        .element(page.getByText(/Original checkpoint · 4/))
+        .toBeVisible();
+    expect(h.calls.map((c) => c.path)).toEqual([byDataset, path]);
     expect(writesOf(h.calls)).toHaveLength(0);
 });
