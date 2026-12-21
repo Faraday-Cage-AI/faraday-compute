@@ -60,7 +60,7 @@ def shade_quote(item, cloud, catalog):
             row["cloud"] != cloud
             or row["shade_instance_type"] != item["sku"]
             or row.get("deployment_type") != "container"
-            or row.get("num_gpus") != 1
+            or targets.single_nvidia_gpu(row) != item["sku"]
         ):
             continue
         for offer in row["availability"] or []:
@@ -71,11 +71,7 @@ def shade_quote(item, cloud, catalog):
             ):
                 cents = row["hourly_price"]
                 # Do not use spot pricing or an ambiguous regional rate.
-                if (
-                    type(cents) is not int
-                    or cents <= 0
-                    or (offer.get("hourly_price") and Decimal(offer["hourly_price"]) != cents)
-                ):
+                if not targets.verified_price(cents, offer):
                     raise ValueError("Verify regional rate")
                 rates.append(Decimal(cents) / 100)
     if len(rates) != 1 or rates[0] != number(item["hourly_usd"]):

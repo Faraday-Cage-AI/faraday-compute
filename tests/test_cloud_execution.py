@@ -277,6 +277,7 @@ def test_shadeform_authenticated_rate_lifecycle(env, monkeypatch):
         deployment_type="container",
         hourly_price=100,
         num_gpus=1,
+        configuration=dict(gpu_type="A10", gpu_manufacturer="NVIDIA", num_gpus=1),
         availability=[offer],
     )
 
@@ -305,6 +306,13 @@ def test_shadeform_authenticated_rate_lifecycle(env, monkeypatch):
     item["hourly_price"] = 101
     assert "error" in submit()
     item["hourly_price"] = 100
+    for price in [False, 0, "100", 100.0]:
+        offer["hourly_price"] = price
+        assert "error" in submit()
+    del offer["hourly_price"]
+    item["configuration"]["gpu_type"] = "L4"
+    assert "error" in submit()
+    item["configuration"]["gpu_type"] = "A10"
     assert not calls
     job = submit()["job"]
     path, data = calls[0]
@@ -945,12 +953,19 @@ def test_fleet_provider_boundaries(routed):
     item = dict(
         cloud="massedcompute",
         deployment_type="vm",
-        configuration=dict(num_gpus=1, memory_in_gb=80, storage_in_gb=300, gpu_type="L40S"),
+        configuration=dict(
+            num_gpus=1,
+            memory_in_gb=80,
+            storage_in_gb=300,
+            gpu_type="L40S",
+            gpu_manufacturer="NVIDIA",
+        ),
         availability=[dict(region=route["region"], available=True, rental_type="on_demand")],
         shade_instance_type="L40S",
         hourly_price=98,
     )
     assert controller.available(dict(instance_types=[item]), route)
+    assert not controller.available(dict(instance_types=[dict(item, num_gpus=2)]), route)
     item["hourly_price"] = 99
     assert not controller.available(dict(instance_types=[item]), route)
     resources = {}
