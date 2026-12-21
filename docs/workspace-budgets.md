@@ -70,6 +70,14 @@ together or add them to the monthly balance a second time.
 
 ## Why a larger budget can still block a run
 
+If a SageMaker training run is short on funds, Studio checks how many
+inference requests still fit. For example, if $0.029999 remains after
+compute and storage and each request costs $0.01, choose **Use 2 requests
+and recheck**. If none fit, **Recheck without serving** keeps training and
+evaluation in place and saves the model for later use. Neither action starts
+a job or changes a budget. If the GPU cost alone exceeds a limit, reducing
+requests won’t help and Studio skips this choice.
+
 If a run hits a funding limit, a signed-in workspace admin can select
 **Open Budgets in a new tab**. The original tab keeps the draft. Review the
 shortfall, return to the draft and check again. The link includes only the

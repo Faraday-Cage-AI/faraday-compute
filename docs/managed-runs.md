@@ -199,6 +199,13 @@ both fields. A failed policy or validation check can still stop the preview.
   is $7. Never sum the gaps. The same spending can count against several caps.
 - For `active_runs`, wait for a slot. This check carries no dollar amounts.
 
+A blocked SageMaker preview can include `request_fit` when fewer inference
+requests would fit every reported limit. It gives the largest lower
+`serving_requests` count, the resulting `inference_hold_usd` and the new
+`total_hold_usd`. This works for drafts too. Change only `serving_requests`
+and prepare again. Zero saves the model after evaluation and stops serving.
+The suggestion keeps the GPU, time limits, training and tests unchanged.
+
 Recheck the same form after a change. Previews never reserve funds or queue
 work. Submission verifies permissions and capacity again.
 
