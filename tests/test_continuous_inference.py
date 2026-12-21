@@ -416,3 +416,84 @@ def test_sustained_window_counts_errors_and_truncated_answers():
     w.used = w.limits.max_requests
     with pytest.raises(ValueError):
         run_window(w, cases, clients=2)
+
+
+def test_simultaneous_worker_isolation(offline_model_kernels, record_testsuite_property):
+    """Identical aliases and inputs on two real decoders must keep independent replies."""
+    import statistics
+
+    from faraday_compute.efficiency.continuous import run_window
+
+    cases = [
+        {"input": " ".join(str(2 + (j + i) % 50) for j in range(length)), "limit": limit}
+        for i, length in enumerate((3, 9, 17, 31, 32, 33, 48, 65))
+        for limit in (2, 5)
+    ]
+    repeats = 32
+    clients = 4
+    workers = [tiny_worker("qwen3"), tiny_worker("llama")]
+    gate = threading.Barrier(2, timeout=30)
+
+    def measure(worker):
+        gate.wait()
+        return run_window(worker, cases * repeats, clients=clients)
+
+    def signature(result):
+        reply = result["choices"][0]
+        return (
+            reply["message"]["content"],
+            reply["finish_reason"],
+            result["usage"]["prompt_tokens"],
+            result["usage"]["completion_tokens"],
+        )
+
+    references = []
+    try:
+        for spare, worker in enumerate(workers):
+            worker.limits = settings(
+                max_requests=len(cases) * (1 + repeats) + spare,
+                inference_batch_size=clients,
+                continuous_page_admission=True,
+            )
+            references.append(
+                [signature(worker.complete(request(c["input"], c["limit"]))) for c in cases]
+            )
+            worker.batcher = cb.ContinuousBatcher(clients, owner=worker)
+        assert workers[0].limits.model == workers[1].limits.model
+        assert references[0] != references[1]
+
+        with ThreadPoolExecutor(2) as pool:
+            windows = list(pool.map(measure, workers))
+
+        for worker, baseline, window in zip(workers, references, windows, strict=True):
+            rows = window["rows"]
+            assert not any("error" in row for row in rows)
+            actual = [(r["text"], r["finish"], r["input"], r["output"]) for r in rows]
+            assert actual == baseline * repeats
+            assert worker.used == len(cases) + len(rows)
+            assert not worker.batcher._waiting and not worker.batcher._pending
+            manager = worker.batcher._manager
+            assert (
+                manager.is_running() and not manager.continuous_batching_config.allow_block_sharing
+            )
+            times = sorted(row["latency_ms"] for row in rows)
+            record_testsuite_property(
+                "decoder-isolation",
+                f"{worker.model.config.model_type}: {len(rows)} matched, {clients} clients, "
+                f"{len(rows) / window['seconds']:.1f} requests/s, "
+                f"p50 {statistics.median(times):.1f} ms, "
+                f"p95 {times[(95 * len(times) - 1) // 100]:.1f} ms",
+            )
+
+        # Exhaust and close the first worker. The second still has one request remaining.
+        last = request(cases[0]["input"], cases[0]["limit"])
+        with pytest.raises(HTTPException) as refused:
+            workers[0].complete(last)
+        assert refused.value.status_code == 429
+        workers[0].close()
+        assert signature(workers[1].complete(last)) == references[1][0]
+        assert all(w.used == w.limits.max_requests for w in workers)
+    finally:
+        for worker in workers:
+            worker.close()
+    assert all(not w.lock.locked() and w.batcher._manager is None for w in workers)
