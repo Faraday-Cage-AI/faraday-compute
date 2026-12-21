@@ -717,3 +717,107 @@ it.each(["start", "wait", "reuse", "saved"])(
         ]);
     },
 );
+
+it.each([0, 1, 2])(
+    "rechecks the proposed %i requests without starting or changing any other input",
+    async (count) => {
+        await page.viewport(360, 800);
+        const h = await host();
+        h.studio.managed.catalog = { ...catalog, save_after_evaluation: true };
+        const path = "/v1/managed-runs/prepare?include_blocked=true";
+        const pending = deferred<Response>();
+        const monthly = {
+            reason: "workspace",
+            available_usd: (3 + count / 100).toFixed(6),
+            required_usd: "3.050000",
+            over_limit_usd: "0.000000",
+            shortfall_usd: ((5 - count) / 100).toFixed(6),
+        };
+        const fit = {
+            serving_requests: count,
+            inference_hold_usd: (count / 100).toFixed(6),
+            total_hold_usd: monthly.available_usd,
+        };
+        const reply = (body: { serving_requests: number }, adjusted = false) =>
+            h.response(200, {
+                reserved: false,
+                request: body,
+                profile_sha256: pin,
+                training_file: "train.sft.jsonl",
+                compute_hold_usd: "3.000000",
+                inference_hold_usd: adjusted
+                    ? fit.inference_hold_usd
+                    : "0.050000",
+                workflow: {
+                    version_sha256: (adjusted ? "c" : "e").repeat(64),
+                    stages: {},
+                    serving_requests: body.serving_requests,
+                    limits_usd: {
+                        training: "2.000000",
+                        evaluation_and_serving: "1.000000",
+                        requests: adjusted
+                            ? fit.inference_hold_usd
+                            : "0.050000",
+                        combined: adjusted ? fit.total_hold_usd : "3.050000",
+                    },
+                },
+                ...(adjusted
+                    ? {}
+                    : {
+                          launch_blocked: monthly,
+                          launch_blockers: [monthly],
+                          request_fit: fit,
+                      }),
+            });
+        h.route = async (url, opts) => {
+            if (url !== path) return h.normal(url);
+            const body = JSON.parse(String(opts.body));
+            return body.serving_requests === 5 ? reply(body) : pending.wait();
+        };
+        expect(openManagedRunForm(h.studio)).toBe(true);
+        await form().getByRole("textbox", { name: "Run name" }).fill("adjust");
+        await form()
+            .getByRole("combobox", { name: "Dataset" })
+            .selectOptions(datasetRecord.id);
+        const start = form().getByRole("button", { name: "Start run" });
+        await form()
+            .getByRole("button", { name: "Check run & view API request" })
+            .click();
+        await expect.element(start).toBeDisabled();
+        const change = form().getByRole("button", {
+            name:
+                count === 0
+                    ? "Recheck without serving"
+                    : `Use ${count} ${count === 1 ? "request" : "requests"} and recheck`,
+        });
+        await expect.element(change).toBeVisible();
+        await expect
+            .element(form().getByText(`Inference requests · ${count} of 5`))
+            .toBeVisible();
+        if (!count)
+            await expect
+                .element(form().getByText(/Save the model and stop/))
+                .toBeVisible();
+        await change.click();
+        await expect.poll(() => bodies(h, path).length).toBe(2);
+        const [initial, second] = bodies(h, path);
+        expect(initial.serving_requests).toBe(5);
+        expect(second).toEqual({ ...initial, serving_requests: count });
+        await expect.element(start).toBeDisabled();
+        await expect.element(change).not.toBeInTheDocument();
+        if (count === 1) {
+            pending.resolve(reply(initial, true));
+            await expect
+                .element(form().getByText("Check the run again."))
+                .toBeVisible();
+            await expect.element(start).toBeDisabled();
+        } else {
+            pending.resolve(reply(second, true));
+            await expect.element(start).toBeEnabled();
+            await expect
+                .element(form().getByRole("button", { name: "Copy JSON" }))
+                .toBeVisible();
+        }
+        expect(writesOf(h.calls).map((c) => c.path)).toEqual([path, path]);
+    },
+);

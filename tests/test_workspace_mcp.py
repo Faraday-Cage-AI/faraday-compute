@@ -501,6 +501,12 @@ def test_instance_pin_is_catalog_only_and_rechecked_before_single_submission(set
                 ] == CLOUD_REQUIRED
                 return
             drop_pin = False
+            # An older operator that ignores an explicit request count must not
+            # turn the original, larger serving plan into an approvable quote.
+            op.max_hold = Decimal("3")
+            changed_count = await call(op, "quote_training", {**opts, "serving_requests": 2})
+            assert changed_count.is_error and not op.pending and not submitted
+            op.max_hold = None
             quote = (await call(op, "quote_training", opts)).structured_content
             assert quote["request"]["instance_type"] == pin
             assert quote["host_limit"] == {"status": "starts_disabled", "max_hold_usd": None}
