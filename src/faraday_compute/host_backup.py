@@ -11,7 +11,11 @@ import json
 import os
 import shutil
 import tempfile
+import time
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
+
+from . import host_recovery
 
 MANIFEST = "faraday-backup.json"
 EXCLUDED = {".operator.lock", ".restore-in-progress"}
@@ -50,15 +54,42 @@ def inventory(directory: Path) -> dict[str, str]:
     return result
 
 
-def verify_backup(source: Path) -> dict:
+def _binding(manifest: dict) -> str:
+    data = {k: v for k, v in manifest.items() if k != "binding_sha256"}
+    return hashlib.sha256(
+        json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def _check_database(manifest, database_url, require_postgres):
+    if manifest["format"] == "faraday-host-backup/1":
+        if require_postgres or "postgres" in manifest or "binding_sha256" in manifest:
+            raise ValueError("A paired PostgreSQL backup is required")
+        return
+    if manifest.get("binding_sha256") != _binding(manifest):
+        raise ValueError("The recovery manifest changed")
+    pair = manifest.get("postgres")
+    if not isinstance(pair, dict) or not isinstance(pair.get("restore_at"), str):
+        raise ValueError("Missing PostgreSQL recovery point")
+    at = datetime.fromisoformat(pair["restore_at"])
+    if at.tzinfo != UTC or at.microsecond:
+        raise ValueError("Expected a whole-second UTC recovery time")
+    _, current = host_recovery.snapshot(database_url)
+    if current != pair.get("state"):
+        raise ValueError("PostgreSQL records differ from the paired backup")
+
+
+def verify_backup(source: Path, *, database_url="", require_postgres=False) -> dict:
     if not source.is_absolute() or source.is_symlink():
         raise ValueError("Use an absolute backup directory without a symlink")
     manifest_file = source / MANIFEST
     if manifest_file.is_symlink():
         raise ValueError("Backup manifest cannot be a symlink")
     manifest = json.loads(manifest_file.read_text())
-    if manifest.get("format") != "faraday-host-backup/1" or not isinstance(
-        manifest.get("files"), dict
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("format") not in ("faraday-host-backup/1", "faraday-host-backup/2")
+        or not isinstance(manifest.get("files"), dict)
     ):
         raise ValueError("Unsupported backup manifest")
     for name in manifest["files"]:
@@ -67,15 +98,20 @@ def verify_backup(source: Path) -> dict:
             raise ValueError("Unsafe path in backup manifest")
     if inventory(source) != manifest["files"]:
         raise ValueError("Backup files differ from the recorded hashes")
+    _check_database(manifest, database_url, require_postgres)
     return manifest
 
 
-def create_backup(directory: Path, output: Path):
+def create_backup(directory: Path, output: Path, *, postgres_url: str | None = None):
     output = output.absolute()
     if output.exists() or output.resolve().is_relative_to(directory.resolve()):
         raise ValueError("Choose a new backup directory outside FARADAY_DATA_DIR")
     if (directory / MANIFEST).exists():
         raise ValueError("Data directory contains the reserved backup manifest filename")
+    if postgres_url is not None:
+        started, before = host_recovery.snapshot(postgres_url)
+        # Keep one whole database-clock second inside the stopped interval.
+        deadline = time.monotonic() + 1.05
     files = inventory(directory)
     with tempfile.TemporaryDirectory(prefix=".faraday-backup-", dir=output.parent) as temp:
         staging = Path(temp) / "backup"
@@ -85,20 +121,33 @@ def create_backup(directory: Path, output: Path):
             target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             shutil.copyfile(directory / name, target)
             target.chmod(0o600)
+        if inventory(staging) != files or inventory(directory) != files:
+            raise ValueError("Artifact files changed during backup")
         manifest = {
             "format": "faraday-host-backup/1",
             "data_dir": str(directory),
-            "files": inventory(staging),
+            "files": files,
         }
+        if postgres_url is not None:
+            time.sleep(max(0, deadline - time.monotonic()))
+            ended, after = host_recovery.snapshot(postgres_url)
+            restore_at = ended.replace(microsecond=0)
+            if before != after or not started < restore_at <= ended:
+                raise ValueError("Database changed or clock moved during backup")
+            manifest["format"] = "faraday-host-backup/2"
+            manifest["postgres"] = {"restore_at": restore_at.isoformat(), "state": after}
+            manifest["binding_sha256"] = _binding(manifest)
         (staging / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n")
         (staging / MANIFEST).chmod(0o600)
-        verify_backup(staging)
+        if json.loads((staging / MANIFEST).read_bytes()) != manifest:
+            raise ValueError("Backup manifest readback failed")
         sync_tree(staging)
         os.rename(staging, output)
         sync(output.parent)
+        return manifest.get("postgres")
 
 
-def restore_backup(source: Path, directory: Path):
+def restore_backup(source: Path, directory: Path, *, database_url="", require_postgres=False):
     for file in directory.iterdir():
         if file.name == ".operator.lock":
             continue
@@ -114,7 +163,7 @@ def restore_backup(source: Path, directory: Path):
         raise ValueError(
             "Restore requires an empty data directory; existing records are never replaced"
         )
-    manifest = verify_backup(source)
+    manifest = verify_backup(source, database_url=database_url, require_postgres=require_postgres)
     if manifest["data_dir"] != str(directory):
         raise ValueError("Restore at the same absolute data path used by the original operator")
     marker = directory / ".restore-in-progress"
@@ -129,5 +178,6 @@ def restore_backup(source: Path, directory: Path):
     if inventory(directory) != manifest["files"]:
         raise ValueError("Restored files differ from the backup; operator startup remains blocked")
     sync_tree(directory)
+    _check_database(manifest, database_url, require_postgres)
     marker.unlink()
     sync(directory)

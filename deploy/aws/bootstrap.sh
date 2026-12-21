@@ -96,15 +96,16 @@ if test "$fc_available" -lt "$((fc_needed + 268435456))"; then
   echo 'Insufficient free space for a consistent local backup; operator remains running' >&2
   exit 1
 fi
-# Artifact files only: records are in Postgres, recovered by its own point-in-time restore.
-# Restart even if snapshot creation or upload fails. No cloud retry releases budgets.
-trap 'systemctl start faraday-compute' EXIT
+# A backup must never activate a staged or deliberately stopped writer.
+systemctl is-active --quiet faraday-compute.service
 systemctl stop faraday-compute
+trap 'systemctl start faraday-compute' EXIT
 docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
   --tmpfs /tmp:rw,noexec,nosuid,size=64m,mode=1777 \
   -v /var/lib/faraday-compute/volume/operator:/data -v "$fc_root":/backups \
   'faraday-compute:${SourceCommit}' host backup "/backups/$fc_name"
 systemctl start faraday-compute
+trap - EXIT
 tar -czf - -C "$fc_root" "$fc_name" | \
   aws s3 cp - "s3://${Artifacts}/backups/$fc_name.tar.gz" --sse AES256 --only-show-errors
 # Remove only this script's successful local snapshot after the upload completes.

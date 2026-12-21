@@ -95,30 +95,48 @@ def check(port: int = 8080):
 
 @hosting.command("backup")
 @handled
-def backup(output: Path):
+def backup(output: Path, pair_postgres: bool = False):
     """Back up a stopped operator's artifact files. Stop all API and CLI writers first."""
     from .host_backup import create_backup
 
-    directory = Settings.from_env().data_dir
+    settings = Settings.from_env()
+    directory = settings.data_dir
     with operator_lock(directory):
         check_storage(directory)
-        create_backup(directory, output)
+        point = create_backup(
+            directory, output, postgres_url=settings.database_url if pair_postgres else None
+        )
+    if point:
+        typer.echo(f"Recover PostgreSQL at {point['restore_at']} and verify before starting.")
+        return
     typer.echo(
         "File backup verified. Keep it in encrypted storage outside the operator host, "
         "with a database backup or restore point taken during the same stop."
     )
 
 
+@hosting.command("verify-backup")
+@handled
+def verify_recovery(source: Path):
+    """Check a paired backup against a restored database without copying files."""
+    from .host_backup import verify_backup
+
+    manifest = verify_backup(
+        source, database_url=Settings.from_env().database_url, require_postgres=True
+    )
+    typer.echo(f"Files and PostgreSQL match at {manifest['postgres']['restore_at']}.")
+
+
 @hosting.command("restore")
 @handled
-def restore(source: Path):
+def restore(source: Path, require_postgres: bool = False):
     """Verify a backup and restore into an empty, stopped operator directory."""
     from .host_backup import restore_backup
 
-    directory = Settings.from_env().data_dir
+    settings = Settings.from_env()
+    directory = settings.data_dir
     with operator_lock(directory):
-        restore_backup(source, directory)
-    typer.echo(
-        "Files restored. Restore the database from the same stop, then start the operator "
-        "and verify the retained records."
-    )
+        restore_backup(
+            source, directory, database_url=settings.database_url, require_postgres=require_postgres
+        )
+    typer.echo("Files restored. Verify database recovery, revocations and billing before startup.")
