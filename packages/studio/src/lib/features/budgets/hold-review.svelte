@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { onMount } from "svelte";
     import { SvelteURLSearchParams } from "svelte/reactivity";
     import { Button } from "#lib/components/ui/button/index.js";
     import { openInferenceRequest } from "#lib/features/inference/open.ts";
@@ -19,11 +20,13 @@
 
     let {
         ledger,
+        reviewCurrent = false,
         summary,
         refresh,
         disabled,
     }: {
         ledger: Ledger;
+        reviewCurrent?: boolean;
         summary: Summary;
         refresh: () => Promise<void>;
         disabled: boolean;
@@ -50,6 +53,23 @@
         ),
     );
     const changed = $derived(report && !matchesBudget(summary, report, ledger));
+
+    let section: HTMLElement;
+    onMount(() => {
+        const current = summary.compute_profile;
+        if (
+            !compute ||
+            !reviewCurrent ||
+            disabled ||
+            !current ||
+            !(Number(current.held_usd) > 0)
+        )
+            return;
+        scope = "@" + current.name;
+        open = true;
+        section.focus({ preventScroll: true });
+        section.scrollIntoView({ block: "start" });
+    });
 
     function filter(next = "") {
         status = next;
@@ -108,7 +128,9 @@
 
 <section
     aria-label={title}
-    class="mt-4 grid min-w-0 gap-3 border-t pt-3 text-sm"
+    bind:this={section}
+    tabindex="-1"
+    class="mt-4 grid min-w-0 scroll-mt-20 gap-3 border-t pt-3 text-sm"
 >
     <div class="flex flex-wrap items-center justify-between gap-2">
         <Button

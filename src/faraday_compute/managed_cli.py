@@ -228,12 +228,12 @@ def review_charges(
 @handled
 def aws_billing(
     identifier: UUID,
-    stage: Literal["training", "serving"],
+    stage: Literal["training", "serving", "both"],
     response: Annotated[
         Path | None, typer.Option(help="Review a private Cost Explorer JSON response.")
     ] = None,
 ):
-    """Print an exact AWS query or review its result offline. No AWS calls or ledger writes."""
+    """Check one stage or both in a single private query. No AWS calls or ledger writes."""
     from .managed_aws_billing import billing_review
 
     output(billing_review(Settings.from_env(), identifier.hex, stage, response))

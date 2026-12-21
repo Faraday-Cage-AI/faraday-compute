@@ -69,3 +69,19 @@ it("does not direct an admin to a spending control for a full queue", async () =
         .toBeVisible();
     await expect.element(link()).not.toBeInTheDocument();
 });
+
+it("links a compute shortfall to the signed-in workspace without embedding money or a profile", async () => {
+    const h = show({ ...project, reason: "compute" });
+    const review = page.getByRole("link", {
+        name: "Review compute holds in a new tab",
+    });
+    await expect
+        .element(review)
+        .toHaveAttribute(
+            "href",
+            "/studio/budgets?workspace=ws-a1234567890abcde&review=compute",
+        );
+    h.studio.token = "private";
+    await expect.element(review).not.toBeInTheDocument();
+    expect(h.calls).toEqual([]);
+});

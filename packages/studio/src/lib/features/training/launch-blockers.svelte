@@ -18,6 +18,11 @@
         project: "Monthly project budget",
         compute: "Compute",
     };
+    const reviewCompute = $derived(
+        (checks?.length ? checks : [first]).some(
+            (item) => item.reason === "compute",
+        ),
+    );
     const gaps = $derived(
         (checks?.length ? checks : [first]).filter(
             (item) => item.reason !== "active_runs",
@@ -72,9 +77,13 @@
                     Reduce serving requests or ask the operator to review the
                     inference limit.
                 {/if}
-                {#if checks.some((item) => item.reason === "compute")}
-                    Ask the operator to review compute holds and the compute
-                    limit.
+                {#if reviewCompute}
+                    {#if canOpen}
+                        Review compute holds before requesting a higher limit.
+                    {:else}
+                        Ask the operator to review compute holds and the compute
+                        limit.
+                    {/if}
                 {/if}
             </p>
         {/if}
@@ -85,12 +94,14 @@
         <a
             class="font-medium text-primary underline underline-offset-2"
             href={resolve(
-                `/(app)/budgets?workspace=${encodeURIComponent(studio.workspaceId)}`,
+                `/(app)/budgets?workspace=${encodeURIComponent(studio.workspaceId)}${reviewCompute ? "&review=compute" : ""}`,
             )}
             target="_blank"
             rel="noopener noreferrer"
         >
-            Open Budgets in a new tab
+            {reviewCompute
+                ? "Review compute holds in a new tab"
+                : "Open Budgets in a new tab"}
         </a>
         <span aria-hidden="true">↗</span>
         Return here to check the run again.

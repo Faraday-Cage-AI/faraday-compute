@@ -727,13 +727,25 @@ export function managedPerformance(progress: ManagedProgress): {
 
 /** "Training · ml.g5.xlarge · $1.2/h · $0.4 est." for each usage-based estimate. */
 export function managedComputeEstimates(run: Partial<ManagedRun>): string[] {
-    return Object.entries(run.compute_estimates ?? {}).map(
-        ([stage, usage]) =>
-            `${labelStatus(stage)} · ${usage.instance ?? ""} · ${managedMoney(usage.hourly_usd)}/h` +
-            (usage.estimated_usd === null || usage.estimated_usd === undefined
-                ? ""
-                : ` · ${managedMoney(usage.estimated_usd)} est.`),
-    );
+    return Object.entries(run.compute_estimates ?? {}).map(([stage, usage]) => {
+        const resource = [labelStatus(stage), usage.instance].filter(Boolean);
+        if (
+            typeof usage.seconds === "number" &&
+            Number.isFinite(usage.seconds) &&
+            usage.seconds >= 0
+        )
+            resource.push(
+                usage.seconds.toLocaleString("en-US", {
+                    maximumFractionDigits: 3,
+                }) + " s",
+            );
+        if (!usage.hourly_usd)
+            return [...resource, "Rate unavailable"].join(" · ");
+        resource.push(managedMoney(usage.hourly_usd) + "/h");
+        if (usage.estimated_usd != null)
+            resource.push(managedMoney(usage.estimated_usd) + " est.");
+        return resource.join(" · ");
+    });
 }
 
 /** One recorded activity entry of a run, newest first. */

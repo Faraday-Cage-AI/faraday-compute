@@ -41,34 +41,48 @@
     }
 </script>
 
+{#snippet query(stage: string)}
+    {@const command = `faraday managed aws-billing ${run.id} ${stage}`}
+    <div class="mt-2 flex min-w-0 flex-wrap items-center gap-2">
+        <code
+            class="min-w-0 flex-auto rounded bg-muted p-2 break-all select-all"
+        >
+            {command}
+        </code>
+        <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onclick={() => copy(command)}
+        >
+            {stage === "both"
+                ? "Copy combined command"
+                : "Copy " + stage + " command"}
+        </Button>
+    </div>
+{/snippet}
+
 {#if stages.length}
     <details class="min-w-0 text-xs">
         <summary class="cursor-pointer py-1.5 font-medium">
             Check AWS billing
         </summary>
         <p class="text-muted-foreground">
-            Run on this workspace’s operator host to print a private query for
-            each hold. AWS may charge for running the query. These commands
-            leave the balance unchanged.
+            Run on the operator host to create a private query. Sending it to
+            AWS may incur a query fee. Holds stay in place.
         </p>
-        {#each stages as stage (stage)}
-            {@const command = `faraday managed aws-billing ${run.id} ${stage}`}
-            <div class="mt-2 flex min-w-0 flex-wrap items-center gap-2">
-                <code
-                    class="min-w-0 flex-auto rounded bg-muted p-2 break-all select-all"
-                >
-                    {command}
-                </code>
-                <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onclick={() => copy(command)}
-                >
-                    Copy {stage} command
-                </Button>
-            </div>
-        {/each}
+        {#if stages.length === 2}
+            <p class="mt-3 font-medium">Training and serving in one query</p>
+            {@render query("both")}
+            <details class="mt-2">
+                <summary class="cursor-pointer py-1.5">Check one stage</summary>
+                {#each stages as stage (stage)}
+                    {@render query(stage)}
+                {/each}
+            </details>
+        {:else}
+            {@render query(stages[0])}
+        {/if}
         <p class="mt-2 text-muted-foreground">
             To check a saved AWS response, add <code>
                 --response response.json

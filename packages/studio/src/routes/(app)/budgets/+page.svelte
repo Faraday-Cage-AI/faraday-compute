@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { untrack } from "svelte";
     import { resolve } from "$app/paths";
     import { rememberLinkedWorkspace } from "#lib/session/workspace-link.ts";
     import RefreshIcon from "@lucide/svelte/icons/refresh-cw";
@@ -17,6 +18,25 @@
     import BudgetEmails from "#lib/features/budgets/budget-emails.svelte";
 
     const studio = useStudio();
+    // Capture the original handoff before the workspace parameter is consumed.
+    // The authenticated budget response chooses the profile, never the URL.
+    const review = untrack(() => {
+        if (
+            typeof location === "undefined" ||
+            !studio.session ||
+            studio.token ||
+            studio.invitation
+        )
+            return;
+        const params = new URL(location.href).searchParams;
+        if (
+            params.getAll("review").length === 1 &&
+            params.get("review") === "compute" &&
+            params.getAll("workspace").length === 1 &&
+            params.get("workspace") === studio.workspaceId
+        )
+            return { epoch: studio.epoch, workspace: studio.workspaceId };
+    });
     rememberLinkedWorkspace(studio);
     const budget = workspaceBudget({ history: true });
     const record = $derived(budget.record);
@@ -281,6 +301,8 @@
                     {#if Number(b.active_compute_held_usd) > 0 || Number(b.finished_compute_held_usd) > 0}
                         <HoldReview
                             ledger="compute"
+                            reviewCurrent={review?.epoch === studio.epoch &&
+                                review?.workspace === studio.workspaceId}
                             summary={b}
                             refresh={budget.refresh}
                             {disabled}

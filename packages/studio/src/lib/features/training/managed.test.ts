@@ -842,6 +842,14 @@ describe("managed run catalog and sessions", () => {
             managedComputeEstimates({
                 ...r,
                 compute_estimates: {
+                    training: { instance: "ml.g5.xlarge", seconds: 255 },
+                },
+            }),
+        ).toEqual(["training · ml.g5.xlarge · 255 s · Rate unavailable"]);
+        expect(
+            managedComputeEstimates({
+                ...r,
+                compute_estimates: {
                     training: {
                         instance: "ml.g5.xlarge",
                         hourly_usd: "1.408",
