@@ -264,8 +264,9 @@ Open a dataset in **Data** or expand its version in **Evaluations → Datasets**
 Under **Model results**, choose **Compare checkpoints**. With two accessible
 language models, Studio uses the older checkpoint as the baseline. With one
 and a recorded base model, Studio looks up the original base comparison.
-With more than two, choose a pair. A shared dataset alone cannot establish
-that the runs used the same test cases and grader.
+For three to ten checkpoints on a complete first page, Studio opens a
+[comparison table](#compare-several-checkpoints) with the oldest as the baseline.
+For larger or incomplete lists, select the checkpoints yourself.
 
 To get the same list, pass the full dataset ID to
 `GET /v1/trained-models?kind=causal-lm&dataset_id=<id>` or run
@@ -316,6 +317,34 @@ finish, choose **Use latest rechecks**. Earlier operators without evaluation-onl
 support show **Review cost** for a full inference session instead. If a session
 already exists, **View session** takes you there. A comparison
 cannot override a failed gate or restore withdrawn source access.
+
+## Compare several checkpoints
+
+In **Models → Compare**, select **Several checkpoints**. Choose a baseline
+and two to nine other saved models. Use **Choose checkpoints** to narrow a
+larger selection and **Compare selected** to apply it. If you need an older
+model, use **Load more** first.
+
+Studio keeps the baseline at the top. Sort the matched candidates by highest
+accuracy, lowest P50 or P95 latency, or lowest estimated cost per correct task.
+Unknown values sort last. Cost covers only the timed evaluation window and
+excludes startup, idle time and training. A shared dataset name does not
+guarantee matching test cases, settings or grader. **Excluded from comparison**
+lists the reason for each mismatch. Use **View pair** for the full evidence
+or **Use latest rechecks** to compare recorded rechecks where available.
+A match does not override a failed evaluation gate.
+
+```sh
+curl --fail --header "Authorization: Bearer $FARADAY_API_TOKEN" \
+  "$FARADAY_URL/v1/trained-models/$BASELINE/comparisons?candidate=$FIRST&candidate=$SECOND"
+faraday managed compare-models "$BASELINE" "$FIRST" --also "$SECOND"
+```
+
+Repeat `candidate` in the URL or add more `--also` options in the CLI.
+Use distinct training run IDs. A single read returns the baseline and one
+row per candidate in request order. Each row has its own `difference` or
+`reasons`. If a checkpoint is inaccessible, the whole request fails. Reading
+these scores launches no jobs and reserves no budget.
 
 ## Check what training changed
 
