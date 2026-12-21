@@ -24,6 +24,7 @@ from .environment_models import DatasetBenchmark
 from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
 from .learning_models import Actor, Contract, Digest, Name
+from .managed_api import profile_header
 from .record_practice import RecordPractice, practice_examples
 from .reviewed_uploads import MAX_UPLOAD, ReviewedUpload, build_reviewed, save_reviewed
 from .source_data import SourceStore, encode, sha
@@ -109,6 +110,9 @@ def data_router(
         }
 
     async def approved_rows(request: Request, model=ReviewedUpload):
+        if model in (ReviewedUpload, EvalSuiteUpload):
+            # Reject a changed operator profile before consuming any approved rows.
+            request.app.state.managed_runs.check_profile(profile_header(request))
         raw = bytearray()
         async for chunk in request.stream():
             if len(raw) + len(chunk) > MAX_UPLOAD:

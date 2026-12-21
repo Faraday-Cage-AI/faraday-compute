@@ -396,6 +396,62 @@ def test_mcp_keeps_the_payer_for_rechecks_and_warm_cluster_sessions():
         asyncio.run(serving_plan(op, Serving(run_id=identifier)))
 
 
+def test_guided_upload_checks_the_bound_profile_before_accepting_rows(settings, tmp_path):
+    from test_dataset_checks import endpoint
+    from test_managed_runs import create_budget
+    from test_reviewed_uploads import URL, upload
+
+    backend, driver, _ = setup(settings)
+    profile = backend.profile
+    profile.compute.kubernetes_customer_uploads = True
+    profile.customer_cloud = CustomerCloud(
+        workspace="home", provider="kubernetes", namespace_uid=str(uuid4()), claim_uid=str(uuid4())
+    )
+    path = tmp_path / "customer.json"
+    path.write_bytes(encode(profile.model_dump(mode="json")))
+    create_budget(settings).close()
+    app = create_app(replace(backend.settings, managed_profile=path))
+    # No controller startup. Admission and the evaluation use the workspace API.
+    api = TestClient(app, headers={"Authorization": "Bearer " + settings.token})
+    runs = app.state.managed_runs
+    runs.controller.accepting = lambda: True
+    header = "X-Faraday-Profile-SHA256"
+    pin = runs.profile_sha256()
+    for values in [["a" * 64], ["bad"], [pin, pin]]:
+        rejected = api.post(URL, json=upload(), headers=[(header, value) for value in values])
+        assert rejected.status_code == 409
+        assert "Compute settings changed" in rejected.json()["detail"]
+    assert not api.get("/v1/data/workspace").json()["artifacts"]
+    saved = api.post(URL, json=upload(), headers={header: pin})
+    assert saved.status_code == 201, saved.text
+    dataset = saved.json()["dataset"]
+    report = api.post(endpoint(dataset["id"]), json={})
+    assert report.status_code == 200, report.text
+    assert report.json()["model_requests"] == 0
+    quote = api.post(
+        "/v1/managed-runs/prepare?include_blocked=true",
+        json=dict(
+            id=str(uuid4()),
+            name=dataset["name"],
+            dataset=dataset["id"],
+            model="tiny",
+            method="auto",
+        ),
+        headers={header: pin},
+    )
+    if cloud_only():
+        assert quote.status_code == 409
+    else:
+        assert quote.status_code == 200, quote.text
+        body = quote.json()
+        assert not body["reserved"] and body["profile_sha256"] == pin
+        assert body["customer_compute"] == profile.customer_cloud.summary()
+        assert body["request"]["recipe"]["method"] == "sft"
+        assert body["request"]["serving_requests"] > 0
+    assert not api.get("/v1/managed-runs").json()["items"]
+    assert not driver.creates
+
+
 def test_customer_cluster_uses_approved_upload_policy_for_trial_offers(
     settings, tmp_path, monkeypatch
 ):
