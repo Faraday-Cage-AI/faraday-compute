@@ -59,46 +59,58 @@ def _target_columns(conn, schema, table):
     return {r[0] for r in rows}
 
 
-def _copy_table(source, conn, schema, table):
-    columns = [r[1] for r in source.execute(f'PRAGMA table_info("{table}")')]
+def _table_queries(source, conn, schema, table):
+    columns = [r[0] for r in source.execute("SELECT name FROM pragma_table_info(?)", (table,))]
     target = _target_columns(conn, schema, table)
     if not target:
         raise ValueError(f"Table {table} has no Postgres counterpart in {schema}")
     missing = [c for c in columns if c not in target]
     if missing:
         raise ValueError(f"{schema}.{table} lacks columns {missing}")
+    keep_rowid = "rowid" in target and "rowid" not in columns
+    names = columns + (["rowid"] if keep_rowid else [])
+    select = ", ".join(sql.Identifier(c).as_string() for c in names)
+    order = "rowid" if keep_rowid else "1"
+    query = f"SELECT {select} FROM {sql.Identifier(table).as_string()} ORDER BY {order}"
+    readback = sql.SQL("SELECT {} FROM {} ORDER BY {}").format(
+        sql.SQL(", ").join(map(sql.Identifier, names)),
+        sql.Identifier(schema, table),
+        sql.Identifier("rowid") if keep_rowid else sql.SQL("1"),
+    )
+    return names, query, readback
+
+
+def _verify_table(source, conn, schema, table, query, readback):
+    expected = _digest(source.execute(query))
+    # Keep large receipt and trace tables out of the operator's memory.
+    with conn.cursor(name="verify_copy") as cursor:
+        cursor.itersize = BATCH
+        cursor.execute(readback)
+        actual = _digest(cursor)
+    if actual != expected:
+        raise ValueError(
+            f"{schema}.{table}: read {actual[0]} rows, expected {expected[0]}, "
+            "or the content checksum differs"
+        )
+    return expected[0]
+
+
+def _copy_table(source, conn, schema, table):
+    names, query, readback = _table_queries(source, conn, schema, table)
     if conn.execute(
         sql.SQL("SELECT EXISTS (SELECT 1 FROM {})").format(sql.Identifier(schema, table))
     ).fetchone()[0]:
         raise ValueError(f"{schema}.{table} already has rows; import into an empty database")
-    keep_rowid = "rowid" in target and "rowid" not in columns
-    names = columns + (["rowid"] if keep_rowid else [])
-    select = ", ".join(f'"{c}"' for c in columns) + (", rowid" if keep_rowid else "")
     insert = sql.SQL("INSERT INTO {} ({}) VALUES ({})").format(
         sql.Identifier(schema, table),
         sql.SQL(", ").join(map(sql.Identifier, names)),
         sql.SQL(", ").join(sql.Placeholder() * len(names)),
     )
-    order = "rowid" if keep_rowid else "1"
-    cursor = source.execute(f'SELECT {select} FROM "{table}" ORDER BY {order}')
+    cursor = source.execute(query)
     with conn.cursor() as out:
         while batch := cursor.fetchmany(BATCH):
             out.executemany(insert, batch)
-    expected = _digest(source.execute(f'SELECT {select} FROM "{table}" ORDER BY {order}'))
-    readback = conn.execute(
-        sql.SQL("SELECT {} FROM {} ORDER BY {}").format(
-            sql.SQL(", ").join(map(sql.Identifier, names)),
-            sql.Identifier(schema, table),
-            sql.Identifier("rowid") if keep_rowid else sql.SQL("1"),
-        )
-    )
-    actual = _digest(readback)
-    if actual != expected:
-        raise ValueError(
-            f"{schema}.{table}: copied {actual[0]} rows, expected {expected[0]}, "
-            "or the content checksum differs"
-        )
-    return expected[0]
+    return _verify_table(source, conn, schema, table, query, readback)
 
 
 def _reset_sequences(conn, schema):

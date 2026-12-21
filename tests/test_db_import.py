@@ -287,3 +287,93 @@ def test_commit_to_wal_during_copy_aborts_the_entire_import(
     with psycopg.connect(database_url) as conn:
         assert conn.execute("SELECT count(*) FROM home.managed_compute_holds").fetchone()[0] == 0
         assert conn.execute("SELECT count(*) FROM control.workspaces").fetchone()[0] == 0
+
+
+@pytest.fixture
+def restricted_url(database_url):
+    import secrets
+    from urllib.parse import urlsplit
+
+    from psycopg import sql
+
+    from faraday_compute.db import migrate
+
+    migrated(database_url)
+    role = "cutover_" + secrets.token_hex(8)
+    password = secrets.token_hex(16)
+    parts = urlsplit(database_url)
+    host = parts.netloc.rsplit("@", 1)[-1]
+    with psycopg.connect(database_url, autocommit=True) as owner:
+        owner.execute(
+            sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+                sql.Identifier(role), sql.Literal(password)
+            )
+        )
+        try:
+            migrate(database_url, runtime_login=role)
+            yield parts._replace(netloc=f"{role}:{password}@{host}").geturl()
+        finally:
+            owner.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
+
+
+def test_verify_import_uses_runtime_login_before_first_write(
+    installation, database_url, restricted_url, monkeypatch
+):
+    from typer.testing import CliRunner
+
+    from faraday_compute.db_cli import db_app
+    from faraday_compute.sqlite_sources import inspect_sqlite
+
+    report = import_sqlite(database_url, installation)
+    arguments = ["verify-import", "--data-dir", str(installation)]
+    refused = CliRunner().invoke(db_app, arguments)
+    assert refused.exit_code == 1 and "restricted Studio runtime login" in refused.output
+    monkeypatch.setenv("FARADAY_DATABASE_URL", restricted_url)
+    result = CliRunner().invoke(db_app, arguments)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {
+        "workspaces": 2,
+        "tables": sum(len(counts) for counts in report.values()),
+        "rows": sum(sum(counts.values()) for counts in report.values()),
+        "open_compute_holds": inspect_sqlite(installation)["open_compute_holds"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("change", "failure"),
+    [
+        ("UPDATE ws_0123456789abcdef.managed_compute_holds SET held_micro=0", "checksum"),
+        ("UPDATE home.traces SET body='changed'", "checksum"),
+        ("UPDATE control.workspace_members SET role='operator'", "checksum"),
+        ("UPDATE home.inference_budget_days SET held_fraction=held_fraction+1", "totals"),
+        ("DELETE FROM control.workspace_schema_versions WHERE schema_name='home'", "migrations"),
+        ("CREATE SCHEMA ws_aaaaaaaaaaaaaaaa", "schemas"),
+    ],
+)
+def test_verify_import_rejects_drift(installation, database_url, restricted_url, change, failure):
+    from faraday_compute.db_verify import verify_import
+
+    import_sqlite(database_url, installation)
+    with psycopg.connect(database_url) as owner:
+        owner.execute(change)
+    with pytest.raises(ValueError, match=failure):
+        verify_import(restricted_url, installation)
+
+
+def test_verify_import_checks_workspaces_without_a_legacy_file(
+    installation, database_url, restricted_url
+):
+    from faraday_compute.db_verify import verify_import
+
+    with closing(sqlite3.connect(installation / "state.sqlite3")) as source:
+        source.execute("INSERT INTO workspaces VALUES ('ws-aaaaaaaaaaaaaaaa','New','new')")
+        source.commit()
+    import_sqlite(database_url, installation)
+    assert verify_import(restricted_url, installation)["workspaces"] == 3
+    with psycopg.connect(database_url) as owner:
+        owner.execute(
+            "INSERT INTO ws_aaaaaaaaaaaaaaaa.managed_compute_holds "
+            "VALUES ('unrelated', 'training', 100, 100, NULL, 0)"
+        )
+    with pytest.raises(ValueError, match="extra records"):
+        verify_import(restricted_url, installation)

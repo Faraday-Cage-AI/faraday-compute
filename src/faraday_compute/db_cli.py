@@ -67,3 +67,15 @@ def import_command(
         total = sum(tables.values())
         typer.echo(f"{schema}: {len(tables)} tables, {total} rows verified")
     typer.echo("Import verified. Keep the SQLite files read-only until cutover is confirmed.")
+
+
+@db_app.command("verify-import")
+@handled
+def verify_import_command(
+    data_dir: Annotated[Path, typer.Option(help="Stopped SQLite installation or backup.")],
+):
+    """Recheck imported records with Studio's restricted login before opening traffic."""
+    from .cli_support import output
+    from .db_verify import verify_import
+
+    output(verify_import(_url(None), data_dir.absolute()))
