@@ -1,4 +1,8 @@
 <script lang="ts">
+    import {
+        type CustomerCompute,
+        displayAccount,
+    } from "./customer-compute.ts";
     import { distinguish } from "#lib/features/models/identity.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { Button } from "#lib/components/ui/button/index.js";
@@ -17,6 +21,7 @@
 
     let {
         plan,
+        customer,
         runId,
         match,
         onleave,
@@ -25,6 +30,7 @@
     }: {
         onreview?: (run: ManagedRun) => void;
         plan: ManagedWorkflow;
+        customer?: CustomerCompute;
         runId?: string;
         match?: SavedModelMatch;
         onleave?: () => void;
@@ -95,6 +101,17 @@
     };
 </script>
 
+{#if customer}
+    <section
+        aria-label="Compute account"
+        class="rounded-lg border bg-muted/30 p-3 text-sm"
+    >
+        <p class="font-medium">{displayAccount(customer)}</p>
+        <p class="text-xs text-muted-foreground">
+            Your account pays for compute. Estimates exclude credits.
+        </p>
+    </section>
+{/if}
 {#if match && !runId}
     <section
         aria-label="Matching model"

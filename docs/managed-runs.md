@@ -13,6 +13,9 @@ Live tool execution, aliases and rollback remain separate work.
 
 ## Use Studio
 
+To use your own AWS account, Azure subscription, Google Cloud project or
+private GPU cluster, [connect a dedicated operator](customer-compute.md) first.
+
 Before you upload examples, Studio checks the smallest compute hold for
 guided AWS LoRA training and evaluation. If the balance is too low, you can
 still prepare data. Workspace admins can review holds for finished runs.

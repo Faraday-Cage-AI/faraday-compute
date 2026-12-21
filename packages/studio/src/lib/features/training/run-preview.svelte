@@ -349,6 +349,7 @@
         </section>
     {/if}
     {#if plan}<RunPlan
+            customer={context.catalog?.customer_compute}
             {plan}
             {action}
             {match}

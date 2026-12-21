@@ -12,6 +12,7 @@ from decimal import Decimal
 
 import yaml
 
+from .customer_compute import check_cluster
 from .kubernetes import ClusterError, Kubernetes
 from .model_snapshot import plain_path
 from .render import POOL
@@ -82,6 +83,9 @@ class ManagedKubernetes:
             or state.is_relative_to(root)
         ):
             raise ClusterError("Mount writable shared artifacts separately from operator state")
+        if self.profile.customer_cloud:
+            check_cluster(self.driver, self.profile)
+            return
         namespace = json.loads(
             self.driver.run("get", "namespace", self.compute.namespace, "-o", "json")
         )
@@ -140,6 +144,7 @@ class ManagedKubernetes:
                 "A previously dispatched resource is absent; do not recreate uncertain work"
             )
         self.driver.require_writes()
+        check_cluster(self.driver, self.profile)
         try:
             self.driver.run("create", "-f", "-", "-o", "name", stdin=yaml.safe_dump(resource))
         except ClusterError:

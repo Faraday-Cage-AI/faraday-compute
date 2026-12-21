@@ -158,7 +158,7 @@ class ManagedRuns:
             return
         compute = self.profile.compute
         aws = compute.aws
-        if compute.backend == "local-qualification" or (aws and aws.synthetic_only):
+        if self.profile.synthetic_only(self.settings):
             raise Conflict("This qualification profile accepts synthetic data only")
         if not aws:
             return
@@ -260,10 +260,14 @@ class ManagedRuns:
                 self.profile.compute.aws and self.profile.compute.aws.customer_preferences
             ),
             "auto_recipe": True,
-            "synthetic_only": self.profile.compute.backend == "local-qualification"
-            or bool(self.profile.compute.aws and self.profile.compute.aws.synthetic_only),
+            "synthetic_only": self.profile.synthetic_only(self.settings),
             "customer_uploads": self.profile.compute.customer_uploads_enabled(self.settings),
             "profile": self.profile.name,
+            **(
+                {"customer_compute": self.profile.customer_cloud.summary()}
+                if self.profile.customer_cloud
+                else {}
+            ),
             "execution": self.profile.compute.backend,
             "compute": {
                 "profile_sha256": self.profile_sha256(),
@@ -348,6 +352,7 @@ class ManagedRuns:
                 if "workflow" in run
                 else {}
             )
+            | ({"customer_compute": run["customer_compute"]} if "customer_compute" in run else {})
             | ({"serving_digest": run["serving_digest"]} if "serving_digest" in run else {})
             | ({"gpu_rates": run["gpu_rates"]} if "gpu_rates" in run else {})
             | ({"compute_estimates": observations} if observations or "gpu_rates" in run else {})

@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 
 from pydantic import Field, create_model, model_serializer, model_validator
 
+from .customer_compute import CustomerCloud
 from .inference_budget import USD
 from .learning_models import Digest, Name
 from .managed_compute_budget import MIN_STAGE_SECONDS
@@ -411,6 +412,15 @@ class ManagedCompute(StrictModel):
 
 
 class ManagedProfile(StrictModel):
+    customer_cloud: CustomerCloud | None = None
+
+    @model_serializer(mode="wrap")
+    def preserve_existing_profile(self, handler):
+        result = handler(self)
+        if self.customer_cloud is None:
+            result.pop("customer_cloud", None)
+        return result
+
     name: Name
     tenant: Slug
     project: Name
@@ -424,8 +434,24 @@ class ManagedProfile(StrictModel):
         default=None, strict=True, gt=0, le=1, allow_inf_nan=False, exclude_if=lambda v: v is None
     )
 
+    def synthetic_only(self, settings) -> bool:
+        # An attachment never expands the operator's approved data policy.
+        if self.customer_cloud:
+            return not self.compute.customer_uploads_enabled(settings)
+        return self.compute.backend == "local-qualification" or bool(
+            self.compute.aws and self.compute.aws.synthetic_only
+        )
+
     @model_validator(mode="after")
     def distinct_models(self):
+        if cloud := self.customer_cloud:
+            if cloud.workspace != "home" and self.tenant != cloud.workspace:
+                raise ValueError("Connect compute only to its own workspace")
+            if cloud.provider == "aws":
+                if not self.compute.aws or cloud.account != self.compute.aws.account_id:
+                    raise ValueError("Customer account must match the SageMaker profile")
+            elif self.compute.backend != "kubernetes" or not self.compute.network_policy_verified:
+                raise ValueError("Customer clusters need an isolated Kubernetes profile")
         if len({model.name for model in self.models}) != len(self.models):
             raise ValueError("Model names must be unique within the compute profile")
         defaults = self.compute.aws and self.compute.aws.session_defaults

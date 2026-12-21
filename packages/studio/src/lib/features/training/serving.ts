@@ -1,3 +1,4 @@
+import { displayAccount } from "./customer-compute.ts";
 import {
     FormState,
     type FieldSpec,
@@ -69,6 +70,9 @@ export function servingQuoteCost(
 ): string {
     const short = Number(quote.original_startup_ms) >= seconds * 1000;
     return (
+        (quote.customer_compute
+            ? displayAccount(quote.customer_compute) + " · "
+            : "") +
         (short ? "This limit may expire before the model is ready. " : "") +
         `${managedMoney(quote.max_serving_usd)} compute hold · ` +
         `${managedMoney(requests * Number(quote.inference_reserve_per_request_usd))} request hold · No training charge`

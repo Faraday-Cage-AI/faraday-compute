@@ -1,4 +1,5 @@
 <script lang="ts">
+    import CustomerCompute from "#lib/features/training/customer-compute.svelte";
     import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
     import FieldDrawing from "#lib/components/studio/field-drawing.svelte";
     import { tick, untrack } from "svelte";
@@ -258,6 +259,11 @@
 {/if}
 <div class={uploading ? "hidden" : "flex flex-col gap-4"}>
     <PageHeading title="Training" {actions} />
+    {#if studio.connected && studio.workspace && !managed.catalog?.local_lora}
+        {#key [studio.epoch, studio.workspaceId].join("/")}
+            <CustomerCompute />
+        {/key}
+    {/if}
     <Tabs.Root
         bind:value={() => managed.tab, (value) => selectTab(value)}
         class="gap-3"

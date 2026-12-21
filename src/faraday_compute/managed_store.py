@@ -318,6 +318,8 @@ class ManagedStore:
         }
         # Part of the immutable submission, never supplied by a run request.
         # Keep the project, LoRA rank and data origin in their bound records.
+        if profile.customer_cloud:
+            body["customer_compute"] = profile.customer_cloud.summary()
         if submitted_by and not serving_from:
             body["submitted_by"] = submitted_by
         if serving_digest:

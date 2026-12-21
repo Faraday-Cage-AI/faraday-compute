@@ -2401,6 +2401,7 @@
                 {#if quote.workflow}
                     <div class="mt-3">
                         <RunPlan
+                            customer={catalog?.customer_compute}
                             plan={quote.workflow}
                             match={quote.saved_model}
                             onleave={close}

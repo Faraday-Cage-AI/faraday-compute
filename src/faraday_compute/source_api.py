@@ -168,7 +168,7 @@ def data_router(
         profile = request.app.state.managed_runs.profile
         if profile:
             snapshot, dataset = await run_in_threadpool(
-                save_reviewed, body, settings, profile, store
+                save_reviewed, body, request.app.state.managed_runs.settings, profile, store
             )
         else:
             if body.project != "workspace":
@@ -199,8 +199,9 @@ def data_router(
     )
     async def reviewed_upload(request: Request):
         body = await approved_rows(request)
+        managed = request.app.state.managed_runs
         snapshot, dataset = await run_in_threadpool(
-            save_reviewed, body, settings, request.app.state.managed_runs.profile, store
+            save_reviewed, body, managed.settings, managed.profile, store
         )
         await run_in_threadpool(eligibility.require, dataset)
         return {"snapshot": describe(snapshot), "dataset": describe(dataset)}

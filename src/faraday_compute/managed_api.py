@@ -76,6 +76,8 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
         )
         check_version(pin, quote.get("workflow"))
         # A model name alone cannot identify the reviewed weights and placement.
+        if runs.profile.customer_cloud:
+            quote = {**quote, "customer_compute": runs.profile.customer_cloud.summary()}
         return {**quote, "profile_sha256": runs.profile_sha256()}
 
     @router.get("")
@@ -87,7 +89,8 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
         # can still submit without a prior quote. Stop and lookup stay available.
         pinned = request.headers.getlist("X-Faraday-Profile-SHA256")
         browser_launch = launching and request.state.principal.get("method") == "cloudflare_access"
-        if not pinned and not browser_launch:
+        customer_launch = launching and runs.profile and runs.profile.customer_cloud
+        if not pinned and not browser_launch and not customer_launch:
             return None
         if len(pinned) != 1 or not re.fullmatch(r"[0-9a-f]{64}", pinned[0]):
             raise HTTPException(

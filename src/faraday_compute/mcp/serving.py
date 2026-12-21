@@ -16,7 +16,7 @@ from ..model_inventory import CheckpointMetadata, ModelFilters, matches_dataset
 from ..source_data import encode, sha
 from ..training_metrics import MetricsSnapshot
 from .operator import Problem, dollars, fields, host_limit, money
-from .training import Run, evaluation_fields, review_blocks, status
+from .training import CustomerCompute, Run, evaluation_fields, review_blocks, status
 
 SESSION = (
     "session_id session_phase model available state expires_at idle_seconds idle_expires_at "
@@ -317,6 +317,11 @@ async def serving_plan(op, args):
         "action": action,
         "artifact_sha256": TypeAdapter(Digest).validate_python(quote["artifact_sha256"]),
     }
+    if "customer_compute" in quote:
+        owner = CustomerCompute.model_validate(quote["customer_compute"])
+        if owner.workspace != op.workspace or owner.provider != "aws":
+            raise Problem("This serving quote belongs to another destination.")
+        source["customer_compute"] = owner.model_dump()
     if action in {"wait", "reuse"}:
         # An existing session keeps its own limits. Do not mint another launch token.
         return {

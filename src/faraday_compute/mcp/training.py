@@ -22,6 +22,13 @@ from ..trace_redaction import redact
 from .operator import OperatorConflict, Problem, dollars, fields, host_limit, money
 
 
+class CustomerCompute(Contract):
+    provider: Literal["aws", "azure", "gcp", "kubernetes"]
+    owner: Literal["customer"]
+    workspace: str = Field(pattern=r"^(home|ws-[0-9a-f]{16})$")
+    reference_suffix: str = Field(pattern=r"^[a-z0-9-]{4}$")
+
+
 class Compute(Contract):
     profile_sha256: Digest
     device: str = Field(pattern=r"^[a-z][a-z0-9-]{0,30}$")
@@ -232,7 +239,15 @@ async def training_catalog(op, args):
         or len(set(instances)) != len(instances)
     ):
         raise Problem("Unexpected managed instance catalog. Check Studio.")
+    owner = {}
+    if "customer_compute" in catalog:
+        binding = CustomerCompute.model_validate(catalog["customer_compute"])
+        expected = "aws-sagemaker" if binding.provider == "aws" else "kubernetes"
+        if binding.workspace != op.workspace or catalog.get("execution") != expected:
+            raise Problem("Customer compute does not match this workspace or backend.")
+        owner["customer_compute"] = binding.model_dump()
     return {
+        **owner,
         **fields(
             catalog,
             "available reason profile execution project synthetic_only customer_sft_only "
@@ -279,6 +294,10 @@ async def prepare(op, options):
             f"{exc} Available compute allowance at preview: USD {available}. "
             "No reservation was made. Use inspect_only to review all limits before retrying."
         ) from exc
+    if preview.pop("customer_compute", None) != catalog.get("customer_compute") or (
+        "customer_compute" in catalog and not preview.get("profile_sha256")
+    ):
+        raise Problem("Compute ownership changed. Review training_catalog again.")
     if "profile_sha256" in preview and preview["profile_sha256"] != catalog.get("compute", {}).get(
         "profile_sha256"
     ):
@@ -388,7 +407,7 @@ async def prepare(op, options):
         "workspace": op.workspace,
         "compute_target": op.target,
         "tenant": op.tenant,
-        **fields(catalog, "profile project execution compute_rate compute"),
+        **fields(catalog, "profile project execution compute_rate compute customer_compute"),
         "base_model": selected,
         **preview,
         **reviewed,
@@ -497,7 +516,8 @@ async def quote_training(op, args):
         **({"studio_path": op.budget_path} if funding else {}),
         **fields(
             quote,
-            "profile project execution compute_rate compute base_model adapter recommendation "
+            "profile project execution compute_rate compute customer_compute "
+            "base_model adapter recommendation "
             "training_file idle_seconds serving_weights save_after_evaluation counts data_origin "
             "raw_order_review workflow workflow_changes saved_model next_action launch_blocked "
             "launch_blockers inspect_only "
@@ -555,6 +575,15 @@ def status(run, compare_to=None):
         **summary(run),
         **workflow_fields(run, compare_to),
         **fields(run, "compute compute_estimates idle_seconds"),
+        **(
+            {
+                "customer_compute": CustomerCompute.model_validate(
+                    run["customer_compute"]
+                ).model_dump()
+            }
+            if "customer_compute" in run
+            else {}
+        ),
         **fields(
             progress,
             "artifact lease_expires_at provider_status endpoint_startup_ms training_metrics reason",

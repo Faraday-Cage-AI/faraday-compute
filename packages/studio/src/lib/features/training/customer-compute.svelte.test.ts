@@ -1,0 +1,104 @@
+import { expect, it } from "vitest";
+import { render } from "vitest-browser-svelte";
+import { studioContext } from "#lib/state/context.ts";
+import { createHarness, connectHarness } from "#lib/test/studio-harness.ts";
+import CustomerCompute from "./customer-compute.svelte";
+import { connectCommand, profileTemplate } from "./customer-compute.ts";
+import { trainingProfile } from "./managed.ts";
+import { sagemakerCatalog, writesOf } from "./testing/fixtures.ts";
+
+const pin = "a".repeat(64);
+const owner = {
+    owner: "customer",
+    workspace: "home",
+    provider: "aws",
+    reference_suffix: "1234",
+} as const;
+
+it("prepares a workspace-specific operator command without changing any destination", async () => {
+    const h = connectHarness(createHarness());
+    Object.assign(h.studio.workspace!, { tenant: "demo" });
+    const view = await render(CustomerCompute, {
+        context: studioContext(h.studio),
+    });
+    await view.getByText("Bring your own compute").click();
+    await expect
+        .element(
+            view.getByText(/--provider aws --workspace home --tenant demo/),
+        )
+        .toBeVisible();
+    await view.getByRole("radio", { name: /Azure/ }).click();
+    await expect
+        .element(view.getByText(/--provider azure --account/))
+        .toBeVisible();
+    await view.getByRole("radio", { name: /Google Cloud/ }).click();
+    await expect
+        .element(view.getByText(/--provider gcp --account/))
+        .toBeVisible();
+    await view.getByRole("radio", { name: /Kubernetes/ }).click();
+    await expect
+        .element(view.getByText(/--provider kubernetes --workspace/))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("shows the connected account without exposing operator credentials", async () => {
+    const h = connectHarness(createHarness());
+    h.studio.managed.catalog = sagemakerCatalog({
+        compute: { profile_sha256: pin },
+        customer_compute: owner,
+    });
+    const view = await render(CustomerCompute, {
+        context: studioContext(h.studio),
+    });
+    await view.getByText(/AWS SageMaker · Account ending in 1234/).click();
+    await expect
+        .element(view.getByText(/Your provider determines which credits apply/))
+        .toBeVisible();
+    await expect
+        .element(view.getByText(/faraday managed connect/))
+        .not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+it("refuses missing and changed payer information even on an otherwise matching quote", () => {
+    const catalog = sagemakerCatalog({
+        compute: { profile_sha256: pin },
+        customer_compute: owner,
+    });
+    const quote = { customer_compute: owner, profile_sha256: pin };
+    expect(trainingProfile(catalog, quote)).toBe(pin);
+    expect(() => trainingProfile(catalog, { profile_sha256: pin })).toThrow(
+        /Compute settings/,
+    );
+    expect(() =>
+        trainingProfile(catalog, {
+            ...quote,
+            customer_compute: { ...owner, reference_suffix: "4567" },
+        }),
+    ).toThrow(/Compute settings/);
+    expect(() =>
+        trainingProfile({ ...catalog, customer_compute: undefined }, quote),
+    ).toThrow(/Compute settings/);
+});
+it("validates workspace and tenant before putting them in a shell command", () => {
+    expect(connectCommand("aws", "home", "demo; id")).toBe("");
+    expect(connectCommand("azure", "home && echo", "demo")).toBe("");
+    expect(connectCommand("gcp", "ws-1234567890abcdef", "demo")).toBe("");
+    expect(
+        connectCommand("aws", "ws-1234567890abcdef", "ws-1234567890abcdef"),
+    ).toContain("--workspace ws-1234567890abcdef");
+});
+
+it("opens with no provisioned GPUs or upload permissions in either template", () => {
+    const aws = JSON.parse(profileTemplate("aws", "demo"));
+    expect(aws.tenant).toBe("demo");
+    expect(aws.compute.aws.synthetic_only).toBe(true);
+    expect(aws.max_reserved_usd).toBe("REPLACE_SPEND_LIMIT");
+    for (const cloud of ["azure", "gcp", "kubernetes"] as const) {
+        const k = JSON.parse(profileTemplate(cloud, "demo"));
+        expect(k.compute.backend).toBe("kubernetes");
+        expect(k.compute.network_policy_verified).toBe(false);
+        expect(k.compute.kubernetes_customer_uploads).toBe(false);
+        expect(k.compute.aws).toBeUndefined();
+    }
+});
