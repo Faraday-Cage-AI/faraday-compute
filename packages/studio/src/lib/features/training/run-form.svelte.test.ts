@@ -346,6 +346,35 @@ it("sends a person without prepared data to Data instead of opening the form", a
     await expect.poll(() => gotoCalls).toEqual(["/studio/data"]);
 });
 
+it("shows who pays before the optional run check", async () => {
+    const h = await host();
+    h.studio.managed.catalog = {
+        ...catalog,
+        customer_compute: {
+            owner: "customer",
+            workspace: "home",
+            provider: "aws",
+            reference_suffix: "4321",
+        },
+    };
+    expect(openManagedRunForm(h.studio)).toBe(true);
+    await expect
+        .element(
+            form().getByText("AWS SageMaker · Account ending in 4321", {
+                exact: true,
+            }),
+        )
+        .toBeVisible();
+    await expect
+        .element(
+            form().getByText(
+                /Runs on your account · AWS SageMaker · Account ending in 4321/,
+            ),
+        )
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
 it("explains a hold above the budget before a run is submitted", async () => {
     const h = await host();
     h.studio.managed.catalog = {

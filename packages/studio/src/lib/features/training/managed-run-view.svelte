@@ -312,6 +312,7 @@
             {/if}
             {#if run.workflow}
                 {#key run.id}<RunPlan
+                        customer={run?.customer_compute}
                         plan={run.workflow}
                         action={run.next_action}
                         runId={run.id}

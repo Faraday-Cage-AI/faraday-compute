@@ -208,6 +208,8 @@ class SavedServing:
             "cleanup_seconds": aws.cleanup_seconds,
             "inference_reserve_per_request_usd": str(per_request),
         }
+        if profile.customer_cloud:
+            review["customer_compute"] = profile.customer_cloud.summary()
         if target:
             review.update(
                 target=target,
@@ -389,6 +391,14 @@ class SavedServing:
                 if not info["access"]["allowed"]:
                     raise Conflict("The saved model is unavailable")
                 if warm := self._warm_offer(info, identifier, ready_at, l4_only):
+                    if parent.get("customer_compute"):
+                        profile = self.runs.journal.saved_profile(db, parent)
+                        if not profile.customer_cloud or (
+                            profile.customer_cloud.summary() != parent["customer_compute"]
+                        ):
+                            raise Conflict("The serving account changed. Check the saved run.")
+                        warm["customer_compute"] = parent["customer_compute"]
+                        warm["execution"] = profile.compute.backend
                     return warm
             quote = self._review(
                 db,

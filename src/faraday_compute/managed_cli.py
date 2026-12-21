@@ -12,6 +12,7 @@ from . import compute_holds, request_holds, workspace_budget, workspace_storage
 from .checkpoint_comparison import compare_base, compare_many, compare_models
 from .cli_support import handled, output
 from .config import Settings
+from .customer_compute import Provider
 from .managed_models import ManagedProfile
 from .managed_readiness import check_managed_aws
 from .managed_runs import ManagedRuns
@@ -21,6 +22,28 @@ from .model_inventory import ModelFilters, ModelInventory
 from .store import Store
 
 managed = typer.Typer(help="Prepare managed compute, inspect runs and reconcile verified charges.")
+
+
+@managed.command("connect")
+@handled
+def connect(
+    profile: Path,
+    provider: Annotated[Provider, typer.Option()],
+    workspace: Annotated[str, typer.Option()],
+    tenant: Annotated[str, typer.Option()],
+    output_file: Annotated[Path, typer.Option("--out")],
+    account: Annotated[
+        str | None, typer.Option(help="Azure subscription ID or Google Cloud project ID")
+    ] = None,
+):
+    """Check your cloud and write a private profile. No provisioning or service changes."""
+    from .customer_connect import connect_profile
+
+    output(
+        connect_profile(
+            Settings.from_env(), profile, provider, workspace, tenant, account, output_file
+        )
+    )
 
 
 @managed.command("workspace-budget")

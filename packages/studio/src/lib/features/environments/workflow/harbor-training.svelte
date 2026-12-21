@@ -290,6 +290,7 @@
             </div>
             {#if quote.workflow}
                 <RunPlan
+                    customer={catalog?.customer_compute}
                     plan={quote.workflow}
                     match={quote.saved_model}
                     action={quote.next_action}

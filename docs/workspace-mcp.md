@@ -508,6 +508,9 @@ Inspect `capabilities` for the complete tool list and approval rules.
 
 ## Choose compute
 
+For a [customer-owned connection](customer-compute.md), confirm the provider,
+workspace and masked reference in `customer_compute` before approving a quote.
+
 Start with `list_compute_targets` (no arguments). Each row identifies an operator,
 its connection status, training availability, project, methods, placements and
 per-action limit. Newer operators also report the device, GPU count, profile digest,

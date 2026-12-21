@@ -53,7 +53,8 @@ def workspace_router(directory):
 class WorkspaceApps:
     """Mount /w/{id}/v1/... with no shared active-workspace pointer or default fallback."""
 
-    def __init__(self, directory, factory, draining):
+    def __init__(self, directory, factory, draining, *, placement=None):
+        self.placement = placement
         self.directory = directory
         self.factory = factory
         self.draining = draining
@@ -65,7 +66,10 @@ class WorkspaceApps:
         self.stack = AsyncExitStack()
         try:
             # Restart retention and mark interrupted comparisons even before the first visit.
-            for space in await run_in_threadpool(self.directory.ids):
+            spaces = await run_in_threadpool(self.directory.ids)
+            if self.placement and self.placement[1].tenant not in spaces:
+                raise RuntimeError("Customer compute points to an unknown workspace")
+            for space in spaces:
                 await self.open(space)
         except BaseException:
             await self.__aexit__(None, None, None)
@@ -99,8 +103,15 @@ class WorkspaceApps:
                 apply_enabled=False,
                 network_policy_verified=False,
             )
+            options = {}
+            if self.placement and self.placement[1].tenant == space:
+                options["_placement"] = self.placement
             child = await run_in_threadpool(
-                self.factory, settings, _directory=self.directory, _draining=self.draining
+                self.factory,
+                settings,
+                _directory=self.directory,
+                _draining=self.draining,
+                **options,
             )
             if self.stack is not None:
                 await self.stack.enter_async_context(child.router.lifespan_context(child))

@@ -207,7 +207,7 @@ async def describe(op):
                 **fields(
                     catalog,
                     "execution profile project synthetic_only customer_sft_only "
-                    "customer_preferences customer_uploads compute "
+                    "customer_preferences customer_uploads compute customer_compute "
                     "instance_choices training_options",
                 ),
             }

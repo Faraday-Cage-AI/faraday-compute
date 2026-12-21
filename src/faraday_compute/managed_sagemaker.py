@@ -136,9 +136,15 @@ class SageMakerBackend:
         self._guard_checks.clear()
         if not self.runs.settings.apply_enabled:
             raise Conflict("Managed AWS provisioning is disabled on this host")
+        self.verify_destination()
+
+    def verify_destination(self):
         self.identity()
         s3 = self.client("s3")
-        block = s3.get_public_access_block(Bucket=self.aws.bucket)["PublicAccessBlockConfiguration"]
+        bucket = {"Bucket": self.aws.bucket}
+        if self.runs.profile.customer_cloud:
+            bucket["ExpectedBucketOwner"] = self.aws.account_id
+        block = s3.get_public_access_block(**bucket)["PublicAccessBlockConfiguration"]
         if any(
             block.get(k) is not True
             for k in (
@@ -149,7 +155,7 @@ class SageMakerBackend:
             )
         ):
             raise Conflict("Managed artifacts require all S3 public access blocks")
-        encryption = s3.get_bucket_encryption(Bucket=self.aws.bucket)
+        encryption = s3.get_bucket_encryption(**bucket)
         rules = encryption.get("ServerSideEncryptionConfiguration", {}).get("Rules", [])
         if not rules or any(
             r.get("ApplyServerSideEncryptionByDefault", {}).get("SSEAlgorithm")
@@ -157,9 +163,7 @@ class SageMakerBackend:
             for r in rules
         ):
             raise Conflict("Managed artifacts require encrypted storage")
-        location = (
-            s3.get_bucket_location(Bucket=self.aws.bucket).get("LocationConstraint") or "us-east-1"
-        )
+        location = s3.get_bucket_location(**bucket).get("LocationConstraint") or "us-east-1"
         if location != self.aws.region:
             raise Conflict("Managed artifacts must stay in the configured AWS region")
 
