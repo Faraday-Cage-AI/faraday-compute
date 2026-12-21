@@ -26,6 +26,7 @@ faraday = "faraday_compute.cli:app"
 faraday-mcp = "faraday_compute.mcp:main"
 faraday-data-mcp = "faraday_compute.mcp.preview:main"
 faraday-studio-mcp = "faraday_compute.mcp.account:main"
+faraday-studio-login = "faraday_compute.mcp.company_oauth:main"
 faraday-private-mcp = "faraday_compute.mcp.private:main"
 
 [project.optional-dependencies]
