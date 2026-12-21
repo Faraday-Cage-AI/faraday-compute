@@ -77,7 +77,7 @@ async def save_examples(call):
     return result["dataset"]["id"]
 
 
-async def train_and_test(call, source):
+async def train_and_test(call, source, record_testsuite_property):
     proposal = await call("preview_improvement_draft", name="lot-stock", source_id=source)
     assert proposal["draft"]["model"]["model_choice"] == "tiny-stock"
     assert proposal["draft"]["source"]["evidence_kind"] == "synthetic"
@@ -130,9 +130,10 @@ async def train_and_test(call, source):
     assert final["plan"] == reserved
     assert final["state"] == "completed" and final["decision"] == "improved"
     assert final["regressions"] == 0
-    print(
+    record_testsuite_property(
+        "synthetic-stock-test",
         f"Final test on 32 cases. Base {final['baseline']['correct']}, "
-        f"checkpoint {final['candidate']['correct']}."
+        f"checkpoint {final['candidate']['correct']}, regressions {final['regressions']}.",
     )
     return reserved
 
@@ -255,7 +256,9 @@ async def predict(settings, call, client, plan, target, monkeypatch):
         runtime.close()
 
 
-def test_mcp_stock_from_csv_to_private_inference(settings, monkeypatch, offline_model_kernels):
+def test_mcp_stock_from_csv_to_private_inference(
+    settings, monkeypatch, offline_model_kernels, record_testsuite_property
+):
     model = settings.data_dir / "tiny"
     profile = Profile(
         tenant=settings.tenant,
@@ -289,7 +292,7 @@ def test_mcp_stock_from_csv_to_private_inference(settings, monkeypatch, offline_
                     return await tool(client, name, compute_target=target, **args)
 
                 source = await save_examples(call)
-                plan = await train_and_test(call, source)
+                plan = await train_and_test(call, source, record_testsuite_property)
                 await predict_in_workspace(call, client, plan, target)
                 await predict(settings, call, client, plan, target, monkeypatch)
 

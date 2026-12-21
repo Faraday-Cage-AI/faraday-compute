@@ -359,3 +359,66 @@ def test_serving_order_guard_preserves_spend_without_exposing_bad_responses(
     assert send(exact)["choices"][0]["message"]["content"] == "ship"
     assert len(pair(exact)["items"]) == 2
     assert traced == ["ship"] * 3
+
+
+def test_read_only_mcp_quotes_keep_both_allowances(settings, aws_managed, tmp_path, monkeypatch):
+    """Exercise the stdio and authenticated API path with an inert provider and no launch limit."""
+    import asyncio
+    from decimal import Decimal
+
+    from test_workspace_mcp import managed_operator_settings, operator, stdio, tool
+
+    runs, backend, cloud, order = orders(settings, aws_managed)
+    backend.aws.customer_sft_only = True
+    backend.aws.enable_thinking = False
+    settings = managed_operator_settings(runs.settings, aws_managed, tmp_path, monkeypatch)
+    monkeypatch.delenv("FARADAY_MCP_MAX_HOLD_USD", raising=False)
+
+    async def exercise(api):
+        async with stdio(api, settings, max_hold=None) as client:
+            [target] = (await tool(client, "list_compute_targets"))["targets"]
+            assert target["connected"] and not target["starts_enabled"]
+            assert target["customer_preflight"]["blockers"] == ["starts_disabled"]
+            dest = {"compute_target": "default"}
+            catalog = await tool(client, "training_catalog", **dest)
+            assert catalog["customer_sft_only"] and catalog["customer_uploads"]
+            assert (
+                catalog["idle_limit_seconds"]
+                == target["customer_preflight"]["idle_limit_seconds"]
+                > 0
+            )
+            budget = catalog["compute_allowance"]
+            serving = catalog["inference_allowance"]
+            assert budget["active_runs"] == 0 and serving["remaining_requests"] >= 5
+            for inspect in (True, False):
+                quote = await tool(
+                    client,
+                    "quote_training",
+                    **dest,
+                    name="shipment-check",
+                    dataset=order.source.id,
+                    method="sft",
+                    max_steps=12,
+                    serving_requests=5,
+                    inspect_only=inspect,
+                )
+                assert quote["inspect_only"] and quote["reserved"] is False
+                assert "approval_digest" not in quote and "launch_blocked" not in quote
+                assert quote["host_limit"] == {"status": "starts_disabled", "max_hold_usd": None}
+                assert quote["next_action"] == "review_host_limit"
+                assert quote["data_origin"] == "synthetic"
+                assert quote["request"]["source"]["id"] == order.source.id
+                assert quote["request"]["recipe"]["method"] == "sft"
+                assert quote["request"]["serving_requests"] == 5
+                compute = Decimal(quote["compute_hold_usd"])
+                calls = Decimal(quote["inference_hold_usd"])
+                assert 0 < compute <= Decimal(budget["available_usd"])
+                assert 0 < calls <= Decimal(serving["available_usd"])
+                assert compute + calls == Decimal(quote["total_hold_usd"])
+                after = await tool(client, "training_catalog", **dest)
+                assert after["compute_allowance"] == budget
+                assert after["inference_allowance"] == serving
+
+    with operator(settings) as api:
+        asyncio.run(exercise(api))
+    assert not runs.list()["items"] and not cloud.calls

@@ -200,6 +200,9 @@ jobs:
           report = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "training-results.xml")
           cases = report.findall(".//testcase")
           assert any(t.get("name") == "test_mcp_stock_from_csv_to_private_inference" for t in cases)
+          score = report.find(".//property[@name='synthetic-stock-test']")
+          assert score is not None, "Expected the held-out synthetic stock test"
+          print("Synthetic stock via MCP.", score.get("value"))
           prefix = [t for t in cases if t.get("classname", "").endswith("test_batch_prefix")]
           fixed = [t for t in cases if t.get("classname", "").endswith("test_fixed_batch_decode")]
           assert len(prefix) >= 16, "Expected Qwen3 batch checks on both attention backends"
