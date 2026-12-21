@@ -26,7 +26,10 @@
     import { useStudio } from "#lib/state/context.ts";
     import { managedMoney, trainingProfile } from "./managed.ts";
     import type { RunFormContext } from "./run-form.ts";
-    import { managedRunRequest } from "./run-request.ts";
+    import { managedRunRequest, type ManagedRunBody } from "./run-request.ts";
+    import { runPath, matchesDraft, runCommands } from "./run-api.ts";
+    import { workspacePath } from "#lib/api/fetch.ts";
+    import type { LearningDraft } from "./types.ts";
 
     interface Props {
         values: FormValues;
@@ -38,9 +41,12 @@
     const studio = useStudio();
     const idle = "Checking a run uses no GPU time.";
     const request = studio.form;
+    const workspace = studio.workspaceId;
+    const path = $derived(runPath(context.draft));
 
     let section = $state<HTMLElement>();
     let preview = $state("");
+    let commands = $state("");
     let plan = $state<ManagedWorkflow>();
     let match = $state<SavedModelMatch>();
     let action = $state<string>();
@@ -56,6 +62,7 @@
         action = undefined;
         context.setReview(false);
         preview = "";
+        commands = "";
         status = idle;
         blocked = undefined;
         checking = false;
@@ -80,6 +87,7 @@
         return managedRunRequest(
             parseFields(new FormData(form), fields, disabled),
             context.id,
+            context.draft,
         );
     }
 
@@ -92,13 +100,15 @@
             ticket === revision &&
             studio.epoch === context.epoch &&
             studio.connected &&
+            studio.workspaceId === workspace &&
             studio.form === request;
         checking = true;
         context.setReview(true);
         status = "Checking data and allowances…";
         try {
             const sent = body(form);
-            const result = await studio.post<{
+            const pin = trainingProfile(context.catalog);
+            const result = await studio.api<{
                 reserved?: boolean;
                 raw_order_review?: { min_score: number | null };
                 profile_sha256?: string;
@@ -113,11 +123,19 @@
                     | "inference_allowance"
                 >;
                 next_action?: string;
-                request?: { id?: string; instance_type?: string };
+                request?: Partial<ManagedRunBody>;
+                learning_draft?: Pick<
+                    LearningDraft,
+                    "id" | "digest" | "revision"
+                >;
                 training_file?: string;
                 compute_hold_usd?: string;
                 inference_hold_usd?: string;
-            } | null>("/v1/managed-runs/prepare?include_blocked=true", sent);
+            } | null>(path + "/prepare?include_blocked=true", {
+                method: "POST",
+                body: JSON.stringify(sent),
+                headers: pin ? { "X-Faraday-Profile-SHA256": pin } : {},
+            });
             if (!active()) return;
             if (
                 result?.reserved !== false ||
@@ -126,6 +144,20 @@
             )
                 throw new Error("Check the run again.");
             trainingProfile(context.catalog, result);
+            if (
+                context.draft &&
+                (!matchesDraft(
+                    context.draft,
+                    sent,
+                    result.learning_draft,
+                    result.request,
+                ) ||
+                    !pin ||
+                    !result.workflow?.version_sha256)
+            )
+                throw new Error(
+                    "This draft no longer matches. Reopen it to review the current version.",
+                );
             // Refresh only balances from this review. Keep the original profile
             // and every field the operator selected when opening the form.
             const balances = result.allowances;
@@ -149,6 +181,15 @@
                 status =
                     "Training is blocked until the workspace operator sets a minimum score for raw orders. Nothing reserved.";
                 return;
+            }
+            if (pin && plan?.version_sha256) {
+                commands = runCommands(
+                    workspace,
+                    context.draft,
+                    sent,
+                    pin,
+                    plan.version_sha256,
+                );
             }
             context.setReview(false, plan?.version_sha256);
             preview = JSON.stringify(sent, null, 2);
@@ -175,10 +216,13 @@
         }
     }
 
-    async function copy() {
+    async function copy(shell = false) {
         const form = section?.closest("form");
         if (
             !preview ||
+            (shell && !commands) ||
+            studio.form !== request ||
+            studio.workspaceId !== workspace ||
             !form ||
             studio.epoch !== context.epoch ||
             !studio.connected ||
@@ -188,9 +232,13 @@
             return;
         }
         try {
-            await copyText(studio, preview, "Run JSON copied");
+            await copyText(
+                studio,
+                shell ? commands : preview,
+                shell ? "API commands copied" : "Run JSON copied",
+            );
         } catch {
-            studio.notify("Select the JSON to copy it manually.", true);
+            studio.notify("Select the text to copy it manually.", true);
         }
     }
 </script>
@@ -205,7 +253,9 @@
             Check run &amp; view API request
         </Button>
         {#if preview}
-            <Button variant="ghost" size="sm" onclick={copy}>Copy JSON</Button>
+            <Button variant="ghost" size="sm" onclick={() => copy()}>
+                Copy JSON
+            </Button>
         {/if}
     </div>
     {#if plan}<RunPlan
@@ -225,8 +275,38 @@
     {/if}
     {#if preview}
         <div class="flex flex-col gap-1">
-            <code class="text-xs">POST /v1/managed-runs</code>
-            <CodeBlock code={preview} />
+            <code class="text-xs break-all">
+                POST {workspacePath(workspace, path)}
+            </code>
+            <CodeBlock code={preview} class="max-h-52" />
+            {#if commands}
+                <details class="min-w-0 rounded-lg border p-3">
+                    <summary class="cursor-pointer font-medium">
+                        Run from your terminal
+                    </summary>
+                    <div class="mt-2 flex flex-col items-start gap-2">
+                        <p class="text-xs text-muted-foreground">
+                            Set <code>FARADAY_URL</code> and
+                            <code>FARADAY_API_TOKEN</code>
+                            in Bash or Zsh. Paste once, then run
+                            <code>faraday_run check</code>. Use
+                            <code>faraday_run start</code> to reserve compute.
+                        </p>
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onclick={() => copy(true)}
+                        >
+                            Copy API commands
+                        </Button>
+                        <CodeBlock
+                            code={commands}
+                            class="max-h-52 max-w-full"
+                        />
+                    </div>
+                </details>
+            {/if}
         </div>
     {/if}
 </section>

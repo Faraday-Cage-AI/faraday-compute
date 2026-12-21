@@ -66,6 +66,12 @@ def env(monkeypatch):
     monkeypatch.setattr(p, "post", reject)
     monkeypatch.setattr(p.targets, "read", reject)
     monkeypatch.setattr(p.targets, "parameter", reject)
+    # Exercise queue races and timeouts without crossing a quote boundary by chance.
+    # Scope the clock to the two dispatch modules so SDK timers keep running.
+    now = int(time.time())
+    clock = SimpleNamespace(time=lambda: now)
+    monkeypatch.setattr(e, "time", clock)
+    monkeypatch.setattr(e.fleet, "time", clock)
     day = datetime.now(UTC).date().isoformat()
     baseline = dict(
         id="one",
@@ -106,7 +112,7 @@ def env(monkeypatch):
             dict(baseline, id="three", provider="modal", sku="A10G", hourly_usd=2),
         ],
     )
-    ticket = dict(serial="one", expires=int(time.time()) + 1200, profiles={})
+    ticket = dict(serial="one", expires=now + 1200, profiles={})
 
     def sign():
         ticket["profiles"] = {
@@ -212,7 +218,7 @@ def test_etag_contention_and_changed_route(env, monkeypatch):
     old, etag = env.e.ledger.load()
     env.e.ledger.save({}, etag)
     with pytest.raises(env.e.ledger.Conflict):
-        env.e.submit(params, old, etag, int(time.time()))
+        env.e.submit(params, old, etag, int(env.e.time.time()))
     del env.ticket["profiles"]["two"]
     assert "error" in env.call("submit_job", **params)
     assert not calls
@@ -472,7 +478,7 @@ def test_scheduler_requires_exact_opt_in_and_never_resubmits(env, monkeypatch):
     env.ticket["auto_submit"] = True
     env.ticket["expires"] = 1
     assert env.call("sweep") == dict(active=0)
-    env.ticket["expires"] = int(time.time()) + 1200
+    env.ticket["expires"] = int(env.e.time.time()) + 1200
     assert env.call("sweep")["job"]["provider"] == "shadeform"
     assert env.call("sweep") == dict(active=1)
     assert env.call("sweep") == dict(active=0)
@@ -863,6 +869,23 @@ def test_fleet_unavailable_then_confirmed_success_stops(routed, monkeypatch):
     assert r.call("list_jobs")["held_cents"] == 330
 
 
+def test_fleet_quote_expires_at_the_half_hour_before_dispatch(routed, monkeypatch):
+    r = routed
+    boundary = (int(r.e.time.time()) // 1800 + 1) * 1800
+    r.cfg["expires"] = boundary + 1200
+    monkeypatch.setattr(r.e.time, "time", lambda: boundary - 1)
+    quote = r.preview()
+    assert quote["expires"] == boundary
+    monkeypatch.setattr(r.e.time, "time", lambda: boundary)
+    assert r.submit(quote) == {"error": "Quote changed or expired. Preview again."}
+    assert not r.calls and not r.e.ledger.load()[0]
+    assert r.call("list_jobs")["held_cents"] == 0
+    fresh = r.preview()
+    assert fresh["quote"] != quote["quote"]
+    assert r.submit(fresh)["job"]["job_id"] == r.id
+    assert r.calls == ["shadeform"]
+
+
 def test_fleet_never_races_or_switches_on_unknown(routed, monkeypatch):
     r = routed
 
@@ -883,7 +906,7 @@ def test_fleet_never_races_or_switches_on_unknown(routed, monkeypatch):
 
     monkeypatch.setattr(r.e.ledger, "save", race)
     q = r.preview()
-    r.submit(q)
+    assert r.submit(q)["job"]["job_id"] == r.id
     assert r.get()["state"] == "unconfirmed" and r.get()["state"] == "unconfirmed"
     assert r.calls == ["shadeform"] and r.submit(q)["replayed"]
 

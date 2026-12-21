@@ -579,7 +579,7 @@ class ManagedRuns:
         size = 0 if reuse else archive_budget.ceiling(self.profile, request.recipe.method)
         yield from self.journal.monthly_blocks(db, self.profile, amount, archive_bytes=size)
 
-    def prepare(self, options, compare_to=None, include_blocked=False):
+    def prepare(self, options, compare_to=None, include_blocked=False, *, draft_id=None):
         if self.placement_blocked():
             raise Conflict(CLOUD_REQUIRED)
         if self.profile is None:
@@ -589,7 +589,10 @@ class ManagedRuns:
             options, recommendation = self._automatic(options)
         with self.store.connection() as db:
             db.execute("BEGIN")
-            if isinstance(options, ManagedRunOptions):
+            draft = None
+            if draft_id is not None:
+                draft, request = self._draft_request(db, draft_id, options)
+            elif isinstance(options, ManagedRunOptions):
                 request = (
                     expand_weights(self, options, db)
                     if options.start_from
@@ -598,7 +601,7 @@ class ManagedRuns:
             else:
                 request = options
             body = request.model_dump(mode="json")
-            model, source, budget, reward = self._validate(db, request)
+            model, source, budget, reward = self._validate(db, request, draft=draft)
             short = isinstance(options, ManagedRunOptions) and not request.weights_from
             test_sha, check = review_split(self, source, body, expand=short)
             samples = request.evaluation.max_samples
@@ -646,6 +649,11 @@ class ManagedRuns:
             idle = aws.session_idle(request.serving_seconds) if aws and count else 0
             return {
                 "request": body,
+                **(
+                    {"learning_draft": {k: draft[k] for k in ("id", "digest", "revision")}}
+                    if draft
+                    else {}
+                ),
                 "adapter": "lora",
                 **({"raw_order_review": {"min_score": check.minimum}} if check else {}),
                 **({"recommendation": recommendation} if recommendation else {}),
@@ -754,7 +762,7 @@ class ManagedRuns:
             feedback_ref=training["feedback_ref"],
         )
 
-    def _validate(self, db, request, serving_from=None):
+    def _validate(self, db, request, serving_from=None, *, draft=None):
         if self.placement_blocked():
             raise Conflict(CLOUD_REQUIRED)
         if self.profile is None or self.files is None:
@@ -774,6 +782,10 @@ class ManagedRuns:
         ):
             raise Conflict("Save after evaluation requires a SageMaker policy training run")
         source = self.source(request, db)
+        if draft is not None and source != draft["source"]:
+            raise Conflict(
+                "Source permissions or the approved data version changed; review the draft"
+            )
         if request.weights_from:
             if not serving_from and request.serving_requests:
                 raise Conflict(
@@ -818,7 +830,7 @@ class ManagedRuns:
     ):
         if request.weights_from and not serving_from and not reviewed_workflow:
             raise Conflict("Review the workflow and starting weights before training")
-        model, source, budget, reward = self._validate(db, request, serving_from)
+        model, source, budget, reward = self._validate(db, request, serving_from, draft=draft)
         for issue in self._request_blocks(db, request, budget, reuse=serving_from is not None):
             raise issue
         test_sha, check = review_split(self, source, request.model_dump(mode="json"))
@@ -838,10 +850,6 @@ class ManagedRuns:
             link=serving_from,
         )
         check_version(reviewed_workflow, plan)
-        if draft is not None and source != draft["source"]:
-            raise Conflict(
-                "Source permissions or the approved data version changed; review the draft"
-            )
         return self.journal.insert(
             db,
             request,
@@ -921,6 +929,29 @@ class ManagedRuns:
                 "truncated": truncated,
             }
 
+    def _draft_request(self, db, identifier, body: ManagedDraftRunCreate):
+        # Both review and admission resolve the compact request in their own transaction.
+        draft, _ = self.drafts._row(db, identifier)
+        if draft["digest"] != body.expected_digest:
+            raise Conflict("This draft changed. Reopen it before starting a run")
+        spec = draft["spec"]
+        if not spec["source"] or not spec["model_choice"]:
+            raise Conflict("Choose reviewed data and a base model before starting a run")
+        request = ManagedRunCreate.model_validate(
+            {
+                **body.model_dump(mode="json", exclude={"expected_digest", "recipe"}),
+                "name": spec["name"],
+                "source": spec["source"],
+                "model": spec["model_choice"],
+                "recipe": {
+                    **body.recipe.model_dump(),
+                    "method": spec["method"],
+                    "max_steps": spec["max_steps"],
+                },
+            }
+        )
+        return draft, request
+
     def submit_draft(
         self,
         identifier,
@@ -928,6 +959,7 @@ class ManagedRuns:
         actor,
         reviewed_profile=None,
         *,
+        reviewed_workflow=None,
         submitted_by=None,
     ):
         # Per Datta, Compute build chat, 10 December 2026: resume saved learning
@@ -944,30 +976,21 @@ class ManagedRuns:
                         "This request ID already submitted different choices; use a new ID"
                     )
                 self.check_profile(reviewed_profile, existing)
+                check_version(reviewed_workflow, existing.get("workflow"))
                 return self.public(existing)
             self.check_profile(reviewed_profile)
-            draft, _ = self.drafts._row(db, identifier)
-            if draft["digest"] != body.expected_digest:
-                raise Conflict("This draft changed. Reopen it before starting a run")
-            spec = draft["spec"]
-            if not spec["source"] or not spec["model_choice"]:
-                raise Conflict("Choose reviewed data and a base model before starting a run")
-            request = ManagedRunCreate.model_validate(
-                {
-                    **body.model_dump(mode="json", exclude={"expected_digest", "recipe"}),
-                    "name": spec["name"],
-                    "source": spec["source"],
-                    "model": spec["model_choice"],
-                    "recipe": {
-                        **body.recipe.model_dump(),
-                        "method": spec["method"],
-                        "max_steps": spec["max_steps"],
-                    },
-                }
-            )
+            draft, request = self._draft_request(db, identifier, body)
             link = {k: draft[k] for k in ("id", "digest", "revision")}
-            link.update(name=spec["name"], submission_sha256=launch_digest)
-            run = self._admit(db, request, actor, draft=draft, link=link, submitted_by=submitted_by)
+            link.update(name=request.name, submission_sha256=launch_digest)
+            run = self._admit(
+                db,
+                request,
+                actor,
+                draft=draft,
+                link=link,
+                submitted_by=submitted_by,
+                reviewed_workflow=reviewed_workflow,
+            )
             self.drafts._event(
                 db,
                 identifier,

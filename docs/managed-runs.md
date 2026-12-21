@@ -254,8 +254,37 @@ latest 100 linked runs, including runs from earlier revisions. This read never
 reserves money or dispatches work. Readiness is advisory: admission checks the
 current source permissions, profile, capabilities, budget and capacity again.
 
-Submit to `POST /v1/managed-runs/drafts/{draft_id}` with a fresh run UUID, the saved
-draft's `expected_digest`, and the normal run budget/evaluation/timing fields.
+In **Review training run**, select **Check run & view API request**. Studio checks
+the saved revision and shows the compute and request allowances without starting
+a job. **Copy JSON** copies the compact submission body. Editing the form clears
+the preview. Check again before copying a revised request.
+
+**Run from your terminal → Copy API commands** works for new runs and saved drafts.
+Set `FARADAY_URL` to the trusted API origin and `FARADAY_API_TOKEN` to your
+operator credential in Bash or Zsh. The pasted function includes your workspace
+path, run ID, recipe options, budget and version headers. It contains no browser
+credentials. Defining it makes no requests.
+
+| Command | Effect |
+| --- | --- |
+| `faraday_run draft` | Read readiness and linked runs for a saved draft. |
+| `faraday_run check` | Refresh the preview. Review the limits and any blockers before proceeding. |
+| `faraday_run start` | Submit the reviewed request. This can reserve funds and start compute. |
+| `faraday_run status` | Look up this run, including after a lost reply. |
+| `faraday_run stop` | Request shutdown. Check status until cleanup finishes. |
+
+Both `check` and `start` verify the reviewed profile and workflow. If either
+changes, reopen Studio and review again. A stopped run can still hold funds.
+Check `compute[].held_usd` and `recorded_charge_usd` in the status response.
+Holds remain until the operator [reconciles each stage](#find-outstanding-compute-reservations).
+
+For saved drafts, send the compact body below to
+`POST /v1/managed-runs/drafts/{draft_id}/prepare?include_blocked=true`.
+The response includes `learning_draft` with ID, digest and revision. Its expanded
+`request` is for inspection. Submit the **original compact body** to
+`POST /v1/managed-runs/drafts/{draft_id}` with the profile and workflow headers
+described above. Use one run UUID across both requests, the saved draft's
+`expected_digest`, and the normal budget, evaluation and timing fields.
 Omit `name`, `source`, `model`, `recipe.method` and `recipe.max_steps`; the server
 binds these from the reviewed draft in the admission transaction. Those overrides
 are rejected, including nested recipe overrides. For example:

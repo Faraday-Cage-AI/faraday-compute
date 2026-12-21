@@ -264,8 +264,8 @@ def test_capture_credential_cannot_read_or_launch_drafts(settings):
     key = TraceCredentials(settings).issue(specification(), "synthetic-test")
     with TestClient(app, headers={"Authorization": "Bearer " + key["token"]}) as client:
         path = "/v1/managed-runs/drafts/" + draft["id"]
-        for method in ("GET", "POST"):
-            response = client.request(method, path, json=launch(draft).model_dump(mode="json"))
+        for method, url in (("GET", path), ("POST", path), ("POST", path + "/prepare")):
+            response = client.request(method, url, json=launch(draft).model_dump(mode="json"))
             assert response.status_code == 403
             assert draft["id"] not in response.text
         untouched(app.state.managed_runs)
