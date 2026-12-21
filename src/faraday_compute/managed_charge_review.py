@@ -1,6 +1,7 @@
 """Read the host's outstanding compute holds for manual provider reconciliation."""
 
 import re
+from contextlib import contextmanager
 
 from . import compute_holds
 from .config import Settings
@@ -100,15 +101,21 @@ def review_holds(
     settings: Settings, profile: str | None = None, *, page: compute_holds.Query | None = None
 ) -> dict:
     """No controller, migrations, provider calls or inferred charges."""
+    with read_ledger(settings) as (journal, db):
+        if page is not None:
+            if profile is not None:
+                raise Conflict("Set the compute profile on the page query")
+            return compute_holds.read_page(journal, db, page).model_dump(mode="json")
+        return _report(journal, db, profile)
+
+
+@contextmanager
+def read_ledger(settings):
     try:
         journal = ManagedStore(Store(settings, read_only=True), settings.tenant)
         with journal.store.connection() as db:
             db.execute("BEGIN")
-            if page is not None:
-                if profile is not None:
-                    raise Conflict("Set the compute profile on the page query")
-                return compute_holds.read_page(journal, db, page).model_dump(mode="json")
-            return _report(journal, db, profile)
+            yield journal, db
     except (DatabaseError, RuntimeError):
         raise Conflict(
             "Cannot read the managed compute ledger. Check FARADAY_DATABASE_URL."
