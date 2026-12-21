@@ -1,4 +1,4 @@
-"""Exercise the built operator image, crash recovery and artifact restore.
+"""Exercise the operator with a limited login, crash recovery and paired restores.
 
 Uses disposable, uniquely named Docker volumes and a throwaway Postgres container
 on a private network, containing synthetic data only. No AWS credentials, model
@@ -32,7 +32,7 @@ def docker(*args: str, ok: bool = True) -> subprocess.CompletedProcess:
 
 
 def start_database(prefix: str, postgres: str) -> str:
-    """A disposable Postgres on its own network; returns the operator's connection URL."""
+    """A disposable Postgres on its own network. Returns the database container name."""
     network, name = prefix + "-net", prefix + "-db"
     docker("network", "create", network)
     docker(
@@ -52,9 +52,39 @@ def start_database(prefix: str, postgres: str) -> str:
     for _ in range(60):
         ready = docker("exec", name, "pg_isready", "-U", "postgres", "-h", "127.0.0.1", ok=False)
         if ready.returncode == 0:
-            return f"postgresql://postgres@{name}:5432/postgres"
+            return name
         time.sleep(1)
     raise RuntimeError("Postgres did not become ready: " + docker("logs", name).stdout)
+
+
+def restore_database(name: str):
+    """Restore into an empty database and make accidental reads of the original fail."""
+    db = ("exec", name)
+    docker(*db, "pg_dump", "-U", "postgres", "-Fc", "-f", "/tmp/studio.dump", "postgres")
+    docker(*db, "createdb", "-U", "postgres", "-T", "template0", "restored")
+    docker(
+        *db,
+        "psql",
+        "-U",
+        "postgres",
+        "-d",
+        "restored",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-c",
+        "ALTER DATABASE postgres ALLOW_CONNECTIONS false",
+    )
+    docker(
+        *db,
+        "pg_restore",
+        "-U",
+        "postgres",
+        "--single-transaction",
+        "--no-owner",
+        "-d",
+        "restored",
+        "/tmp/studio.dump",
+    )
 
 
 def main(image: str, postgres: str = POSTGRES):
@@ -67,7 +97,7 @@ def main(image: str, postgres: str = POSTGRES):
         token_file.write_text(token)
         # Parent is 0700. The synthetic secret must be readable by container uid 10000.
         token_file.chmod(0o444)
-        common = [
+        options = [
             "--read-only",
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",
@@ -81,12 +111,28 @@ def main(image: str, postgres: str = POSTGRES):
             "FARADAY_API_TOKEN_FILE=/run/operator-token",
             "-v",
             f"{token_file}:/run/operator-token:ro",
+            "--network",
+            prefix + "-net",
         ]
         for volume in volumes:
             docker("volume", "create", volume)
-        database_url = start_database(prefix, postgres)
-        common += ["--network", prefix + "-net", "-e", "FARADAY_DATABASE_URL=" + database_url]
-        docker("run", "--rm", *common, image, "db", "migrate")
+
+        def migrate_to(target):
+            owner = f"FARADAY_DATABASE_URL=postgresql://postgres@{db}/{target}"
+            docker(
+                "run",
+                "--rm",
+                *options,
+                "-e",
+                owner,
+                image,
+                "db",
+                "migrate",
+                "--runtime-role",
+                "studio_login",
+            )
+            return [*options, "-e", f"FARADAY_DATABASE_URL=postgresql://studio_login@{db}/{target}"]
+
         origin = ""
 
         def request(
@@ -142,6 +188,19 @@ def main(image: str, postgres: str = POSTGRES):
             raise RuntimeError("Operator did not become ready: " + docker("logs", container).stdout)
 
         try:
+            db = start_database(prefix, postgres)
+            docker(
+                "exec",
+                db,
+                "psql",
+                "-U",
+                "postgres",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-c",
+                "CREATE ROLE studio_login LOGIN",
+            )
+            common = migrate_to("postgres")
             missing = docker("run", "--rm", *common, image, ok=False)
             assert missing.returncode != 0 and "mounted persistent volume" in missing.stderr
             temporary = docker(
@@ -285,6 +344,8 @@ def main(image: str, postgres: str = POSTGRES):
                 "backup",
                 "/backups/snapshot",
             )
+            restore_database(db)
+            common = migrate_to("restored")
             docker(
                 "run",
                 "--rm",
@@ -316,6 +377,8 @@ def main(image: str, postgres: str = POSTGRES):
                         "concurrent_operator_rejected": True,
                         "live_backup_rejected": True,
                         "crash_recovery": True,
+                        "fresh_database_restore": True,
+                        "restricted_runtime_login": True,
                         "fresh_volume_artifact_restore": True,
                         "learning_draft_and_audit_restored": True,
                         "synthetic_environment_id": environment_id,
