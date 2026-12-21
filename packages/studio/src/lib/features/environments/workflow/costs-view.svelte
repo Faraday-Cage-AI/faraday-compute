@@ -43,8 +43,10 @@
     let plan = $state<CostPlan | null>(null);
     let failed = $state(false);
     let reads = 0;
+    let disposed = false;
 
     const open = () =>
+        !disposed &&
         studio.connected &&
         studio.epoch === epoch &&
         studio.detail?.key === detail.key;
@@ -79,6 +81,10 @@
 
     onMount(() => {
         void load();
+        return () => {
+            disposed = true;
+            reads++;
+        };
     });
 </script>
 
