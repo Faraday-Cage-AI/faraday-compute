@@ -13,10 +13,13 @@ from test_managed_sagemaker import aws_managed as aws_managed
 from test_managed_sagemaker import stopped_model as stopped_model
 from test_workspace_mcp import managed_operator_settings, operator, stdio, tool
 
+from faraday_compute import inference
 from faraday_compute import workspace_budget as monthly
+from faraday_compute.api import create_app
 from faraday_compute.managed_api import managed_router
 from faraday_compute.managed_models import ServeSavedModel
 from faraday_compute.managed_serving import SavedServing
+from faraday_compute.portability import Completion
 from faraday_compute.store import Conflict
 
 
@@ -145,3 +148,86 @@ def test_mcp_inspection_has_no_approval_and_requotes_the_tighter_host_cap(
 
     with operator(settings) as api:
         asyncio.run(exercise(api))
+
+
+def test_smaller_session_reuses_saved_weights_and_stops_at_its_reviewed_request_count(
+    aws_managed, stopped_model, settings, tmp_path, monkeypatch
+):
+    """Exercise the same GET, POST and chat routes as an authenticated Studio client."""
+    fixture, cloud, parent = stopped_model
+    cfg = managed_operator_settings(settings, aws_managed, tmp_path, monkeypatch)
+    app = create_app(cfg)
+    runs = app.state.managed_runs
+    endpoint = f"/v1/managed-runs/{parent}/serve"
+    options = dict(serving_seconds=900, serving_requests=5, idle_seconds=120, prefer_warm=True)
+    sent = []
+
+    def complete(_target, messages):
+        sent.append(messages[0]["content"])
+        return Completion("done", prompt_tokens=3, completion_tokens=2, usage_reported=True)
+
+    monkeypatch.setattr(inference, "AwsCompleter", lambda _: complete)
+    with TestClient(app, headers={"Authorization": "Bearer " + cfg.token}) as client:
+        base = committed(fixture)
+        original = client.get(endpoint, params=options).json()
+        compute = Decimal(original["max_serving_usd"])
+        limits(fixture, str(base + compute + Decimal("0.029999")))
+        assert client.get(endpoint, params=options).status_code == 409
+        options["include_blocked"] = True
+        blocked = client.get(endpoint, params=options).json()
+        count = blocked["request_fit"]["serving_requests"]
+        assert count == 2 and not cloud.calls and committed(runs) == base
+        quote = client.get(endpoint, params={**options, "serving_requests": count}).json()
+        body = {
+            k: quote[k]
+            for k in (
+                "serving_seconds",
+                "serving_requests",
+                "idle_seconds",
+                "max_serving_usd",
+                "quote_sha256",
+            )
+        }
+        started = client.post(endpoint, json={"id": str(uuid4()), **body})
+        assert started.status_code == 202
+        key = started.json()["id"]
+        assert committed(runs) == base + compute
+
+        for _ in range(3):
+            runs.controller.tick(key)
+        resource = next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "endpoint")
+        cloud.objects[resource]["EndpointStatus"] = "InService"
+        runs.controller.tick(key)
+        assert runs.get(key)["phase"] == "evaluating"
+        runs.controller.tick(key)
+        active = runs.get(key)
+        assert active["phase"] == "serving" and active["progress"]["evaluation"]["gate_passed"]
+        assert active["progress"]["artifact"] == runs.get(parent)["progress"]["artifact"]
+        model = active["progress"]["endpoint"]["model"]
+
+        def ask(text):
+            return client.post(
+                "/v1/chat/completions",
+                json={"model": model, "messages": [{"role": "user", "content": text}]},
+            )
+
+        for remaining, text in [(2, "one"), (1, "two")]:
+            reuse = client.get(endpoint, params=options).json()
+            assert reuse["action"] == "reuse" and reuse["serving"]["session_id"] == key
+            assert reuse["serving"]["requests_remaining"] == remaining
+            assert reuse["additional_compute_hold_usd"] == "0"
+            assert ask(text).status_code == 200
+        assert ask("over").status_code == 429
+        assert sent == ["one", "two"] and len(runs.inference.requests()) == 2
+        runs.controller.tick(key)
+        assert (
+            runs.get(key)["phase"] == "stopping" and not runs.inference.endpoint(model)["enabled"]
+        )
+        runs.controller.tick(key)
+        assert cloud.objects[resource]["EndpointStatus"] == "Deleting"
+        cloud.objects.pop(resource)
+        for _ in range(5):
+            runs.controller.tick(key)
+        assert runs.get(key)["phase"] == "stopped"
+        names = [name for name, _ in cloud.calls]
+        assert names.count("create_endpoint") == 1 and "create_training_job" not in names
