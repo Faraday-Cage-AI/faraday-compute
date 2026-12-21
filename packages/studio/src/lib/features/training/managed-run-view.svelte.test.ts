@@ -941,6 +941,14 @@ it("hands off a private billing command per outstanding AWS stage without a netw
     await view.getByText("Check AWS billing").click();
     const clipboard = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal("navigator", { clipboard: { writeText: clipboard } });
+    await expect
+        .element(view.getByText(/320.25 s · Rate unavailable/))
+        .toBeVisible();
+    await view.getByRole("button", { name: "Copy combined command" }).click();
+    expect(clipboard).toHaveBeenLastCalledWith(
+        `faraday managed aws-billing ${runId} both`,
+    );
+    await view.getByText("Check one stage").click();
     for (const stage of ["training", "serving"]) {
         const command = `faraday managed aws-billing ${runId} ${stage}`;
         await expect.element(view.getByText(command)).toBeVisible();

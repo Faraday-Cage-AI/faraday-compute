@@ -5,6 +5,7 @@ import time
 from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
 from itertools import chain
+from typing import get_args
 
 from . import archive_budget
 from .compute_policy import CLOUD_REQUIRED, cloud_only
@@ -20,7 +21,7 @@ from .managed_models import (
 )
 from .managed_recovery import has_receipts
 from .managed_request_fit import request_fit
-from .managed_sagemaker_models import reviewed_rates, serving_digest
+from .managed_sagemaker_models import SageMakerInstance, reviewed_rates, serving_digest
 from .managed_serving import (
     SavedServing,
     base_worker_approved,
@@ -44,25 +45,34 @@ def compute_estimates(run):
     estimates = {}
     for stage in ("training", "serving"):
         usage = run["result"].get(stage + "_usage")
-        if not usage:
+        if not isinstance(usage, dict) or usage.get("instance") not in get_args(SageMakerInstance):
             continue
-        price = run.get("gpu_rates", {}).get(stage, {}).get(usage["instance"])
-        if not price:
-            continue
-        row = {"instance": usage["instance"], "hourly_usd": price}
+        # Observed placement and time can be checked against payer records
+        # even when the operator did not configure per-instance rates.
+        instance = usage["instance"]
+        row = {"instance": instance}
+        price = run.get("gpu_rates", {}).get(stage, {}).get(instance)
+        if price:
+            row["hourly_usd"] = price
         estimates[stage] = row
         if stage == "training":
-            seconds = usage["seconds"]
-        elif run["result"].get("cleanup_complete"):
-            start = datetime.fromisoformat(usage["created_at"])
-            end = datetime.fromisoformat(run["updated_at"])
-            if end < start:
+            seconds = usage.get("seconds")
+            if type(seconds) is not int or seconds < 0:
+                continue
+        elif run["result"].get("cleanup_complete") is True:
+            try:
+                start = datetime.fromisoformat(usage.get("created_at"))
+                end = datetime.fromisoformat(run.get("updated_at"))
+            except (TypeError, ValueError):
+                continue
+            if start.tzinfo is None or end.tzinfo is None or end < start:
                 continue
             seconds = (end - start).total_seconds()
         else:
             continue
         row["seconds"] = seconds
-        row["estimated_usd"] = format(Decimal(price) * Decimal(str(seconds)) / 3600, ".6f")
+        if price:
+            row["estimated_usd"] = format(Decimal(price) * Decimal(str(seconds)) / 3600, ".6f")
     return estimates
 
 
@@ -301,6 +311,7 @@ class ManagedRuns:
     @staticmethod
     def public(run):
         result = run["result"]
+        observations = compute_estimates(run)
         # Host paths, pod names, credentials and operation contracts do not belong
         # in the customer flow. The operator still has their durable local journal.
         return (
@@ -324,11 +335,8 @@ class ManagedRuns:
                 else {}
             )
             | ({"serving_digest": run["serving_digest"]} if "serving_digest" in run else {})
-            | (
-                {"gpu_rates": run["gpu_rates"], "compute_estimates": compute_estimates(run)}
-                if "gpu_rates" in run
-                else {}
-            )
+            | ({"gpu_rates": run["gpu_rates"]} if "gpu_rates" in run else {})
+            | ({"compute_estimates": observations} if observations or "gpu_rates" in run else {})
             | (
                 {
                     "learning_draft": {

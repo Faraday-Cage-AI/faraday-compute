@@ -43,71 +43,90 @@ class Scope:
     serving_window_seconds: int | None = None
 
     def query(self):
-        _, _, _, region, account, _ = self.arn.split(":", 5)
-        dimensions = {
-            "LINKED_ACCOUNT": account,
-            "REGION": region,
-            "SERVICE": "Amazon SageMaker",
-            "RECORD_TYPE": "Usage",
-            "RESOURCE_ID": self.arn,
-        }
-        return {
-            "TimePeriod": _period(self.start, self.end),
-            "Granularity": "DAILY",
-            "Filter": {
-                "And": [{"Dimensions": {"Key": k, "Values": [v]}} for k, v in dimensions.items()]
-            },
-            "GroupBy": GROUPS,
-            "Metrics": ["UnblendedCost", "UsageQuantity"],
-        }
+        return _query((self,))
 
 
-def _scope(settings, identifier, stage):
-    if stage not in ("training", "serving"):
-        raise Conflict("Choose training or serving")
+def _window(scopes):
+    return min(s.start for s in scopes), max(s.end for s in scopes)
+
+
+def _query(scopes):
+    first = scopes[0]
+    _, _, _, region, account, _ = first.arn.split(":", 5)
+    if any(
+        s.run_id != first.run_id or s.arn.split(":", 5)[3:5] != [region, account] for s in scopes
+    ):
+        raise Conflict("AWS billing resources do not belong to the same run")
+    dimensions = {
+        "LINKED_ACCOUNT": [account],
+        "REGION": [region],
+        "SERVICE": ["Amazon SageMaker"],
+        "RECORD_TYPE": ["Usage"],
+        "RESOURCE_ID": [s.arn for s in scopes],
+    }
+    return {
+        "TimePeriod": _period(*_window(scopes)),
+        "Granularity": "DAILY",
+        "Filter": {"And": [{"Dimensions": {"Key": k, "Values": v}} for k, v in dimensions.items()]},
+        "GroupBy": GROUPS,
+        "Metrics": ["UnblendedCost", "UsageQuantity"],
+    }
+
+
+def _scopes(settings, identifier, stage):
+    if stage not in ("training", "serving", "both"):
+        raise Conflict("Choose training, serving or both")
+    # Read the two receipts in the same workspace snapshot. Never silently
+    # drop a missing, unverified or already settled stage from a paired check.
     with read_ledger(settings) as (journal, db):
         run, _ = journal._row(db, identifier)
-        hold = db.execute(
-            "SELECT * FROM managed_compute_holds WHERE run_id=? AND stage=?", (identifier, stage)
-        ).fetchone()
-        if not hold or not hold["held_micro"]:
-            raise Conflict("No outstanding hold for this stage")
-        check_hold(hold)
-        result = run["result"]
-        if hold_status(run["phase"], result.get("cleanup_complete")) != "needs_evidence":
+        if hold_status(run["phase"], run["result"].get("cleanup_complete")) != "needs_evidence":
             raise Conflict("Confirm shutdown before checking AWS billing")
         profile = journal.saved_profile(db, run)
-        role = "training" if stage == "training" else "candidate"
-        op = journal.operation(db, identifier, f"{role}/Job")
-        if profile.compute.backend != "aws-sagemaker" or not op or op["state"] != "observed":
-            raise Conflict("No observed SageMaker resource for this hold")
-        aws = profile.compute.aws
-        arn = _resource(aws, run, role, op)
-        usage = result.get(stage + "_usage") or {}
-        instance = usage.get("instance")
-        if not isinstance(instance, str) or instance not in aws.instance_types:
-            raise Conflict("Missing or unrecognized SageMaker instance")
-        start, end = _utc(run["created_at"]), _utc(run["updated_at"])
-        seconds = None
-        if stage == "training":
-            seconds = usage.get("seconds")
-            if type(seconds) is not int or seconds < 1:
-                raise Conflict("Missing billable training time")
-        else:
-            start = _utc(usage["created_at"])
-        if end < start:
-            raise Conflict("Invalid SageMaker receipt dates")
-        return Scope(
-            identifier,
-            stage,
-            arn,
-            instance,
-            start.date(),
-            end.date() + DAY,
-            seconds,
-            hold["revision"],
-            ceil((end - start).total_seconds()) if stage == "serving" else None,
-        )
+        stages = ("training", "serving") if stage == "both" else (stage,)
+        return tuple(_stage(journal, db, run, profile, part) for part in stages)
+
+
+def _stage(journal, db, run, profile, stage):
+    identifier = run["id"]
+    hold = db.execute(
+        "SELECT * FROM managed_compute_holds WHERE run_id=? AND stage=?", (identifier, stage)
+    ).fetchone()
+    if not hold or not hold["held_micro"]:
+        raise Conflict(f"No outstanding hold for {stage}")
+    check_hold(hold)
+    result = run["result"]
+    role = "training" if stage == "training" else "candidate"
+    op = journal.operation(db, identifier, f"{role}/Job")
+    if profile.compute.backend != "aws-sagemaker" or not op or op["state"] != "observed":
+        raise Conflict("No observed SageMaker resource for this hold")
+    aws = profile.compute.aws
+    arn = _resource(aws, run, role, op)
+    usage = result.get(stage + "_usage") or {}
+    instance = usage.get("instance")
+    if not isinstance(instance, str) or instance not in aws.instance_types:
+        raise Conflict("Missing or unrecognized SageMaker instance")
+    start, end = _utc(run["created_at"]), _utc(run["updated_at"])
+    seconds = None
+    if stage == "training":
+        seconds = usage.get("seconds")
+        if type(seconds) is not int or seconds < 1:
+            raise Conflict("Missing billable training time")
+    else:
+        start = _utc(usage["created_at"])
+    if end < start:
+        raise Conflict("Invalid SageMaker receipt dates")
+    return Scope(
+        identifier,
+        stage,
+        arn,
+        instance,
+        start.date(),
+        end.date() + DAY,
+        seconds,
+        hold["revision"],
+        ceil((end - start).total_seconds()) if stage == "serving" else None,
+    )
 
 
 def _positive(metric, unit):
@@ -120,7 +139,8 @@ def _positive(metric, unit):
     return amount
 
 
-def _review(scope, data, today):
+def _split(scopes, data):
+    """Validate the whole response before attributing a day to either receipt."""
     response = strict_json(data.decode("utf-8"))
     if (
         not isinstance(response, dict)
@@ -129,9 +149,32 @@ def _review(scope, data, today):
         or response["GroupDefinitions"] != GROUPS
     ):
         raise ValueError()
+    start, end = _window(scopes)
     rows = response["ResultsByTime"]
-    if not rows or not isinstance(rows, list) or len(rows) != (scope.end - scope.start).days:
+    if not rows or not isinstance(rows, list) or len(rows) != (end - start).days:
         raise ValueError()
+    by_resource = {s.arn: {} for s in scopes}
+    if len(by_resource) != len(scopes):
+        raise ValueError()
+    for offset, row in enumerate(rows):
+        day = start + offset * DAY
+        if row["TimePeriod"] != _period(day, day + DAY) or type(row["Estimated"]) is not bool:
+            raise ValueError()
+        groups = row["Groups"]
+        if not isinstance(groups, list) or len(groups) > len(scopes):
+            raise ValueError()
+        for group in groups:
+            if not isinstance(group["Keys"], list):
+                raise ValueError()
+            arn, _ = group["Keys"]
+            scope = next((s for s in scopes if s.arn == arn), None)
+            if not scope or not scope.start <= day < scope.end or day in by_resource[arn]:
+                raise ValueError()
+            by_resource[arn][day] = group
+    return rows, by_resource
+
+
+def _stage_report(scope, groups, rows, start, today):
     stage = "Train" if scope.stage == "training" else "Host"
     # In the pilot region require the exact on-demand usage type. Other
     # regions still have to match the full account, region and resource ARN.
@@ -140,20 +183,13 @@ def _review(scope, data, today):
     missing_days = []
     hours = usd = Decimal(0)
     estimated = scope.end > today
-    for offset, row in enumerate(rows):
+    for offset in range((scope.end - scope.start).days):
         day = scope.start + offset * DAY
-        if row["TimePeriod"] != _period(day, day + DAY) or type(row["Estimated"]) is not bool:
-            raise ValueError()
-        estimated |= row["Estimated"]
-        groups = row["Groups"]
-        if not isinstance(groups, list) or len(groups) > 1:
-            raise ValueError()
-        if not groups:
+        estimated |= rows[(day - start).days]["Estimated"]
+        group = groups.get(day)
+        if group is None:
             missing_days.append(day.isoformat())
             continue
-        group = groups[0]
-        if not isinstance(group["Keys"], list):
-            raise ValueError()
         arn, usage = group["Keys"]
         if arn != scope.arn or not re.fullmatch(kind, usage):
             raise ValueError()
@@ -187,25 +223,52 @@ def _review(scope, data, today):
         "days_without_usage": missing_days,
         "usage_hours": str(hours) if hours else None,
         "unblended_usage_usd": str(usd) if usd else None,
+    }
+
+
+def _review(scopes, data, today):
+    rows, by_resource = _split(scopes, data)
+    query = _query(scopes)
+    evidence = {
         "includes_credits": False,
-        "query_sha256": sha(encode(scope.query())),
+        "query_sha256": sha(encode(query)),
         "response_sha256": sha(data),
         "ledger_changed": False,
+    }
+    start, _ = _window(scopes)
+    reports = {s.stage: _stage_report(s, by_resource[s.arn], rows, start, today) for s in scopes}
+    if len(scopes) == 1:
+        return {**reports[scopes[0].stage], **evidence}
+    ready = all(r["status"] == "review" for r in reports.values())
+    return {
+        "run_id": scopes[0].run_id,
+        "stage": "both",
+        "period": query["TimePeriod"],
+        "stages": reports,
+        "status": "review" if ready else "incomplete",
+        "unblended_usage_usd": (
+            str(sum(Decimal(r["unblended_usage_usd"]) for r in reports.values())) if ready else None
+        ),
+        **evidence,
     }
 
 
 def billing_review(settings: Settings, identifier: str, stage: str, response: Path | None):
-    scope = _scope(settings, identifier, stage)
+    scopes = _scopes(settings, identifier, stage)
+    start, end = _window(scopes)
     today = datetime.now(UTC).date()
-    if scope.end > today + DAY or scope.end - scope.start > 14 * DAY:
+    if end > today + DAY or end - start > 14 * DAY:
         raise Conflict("Invalid billing window for one resource query")
     if response is None:
-        if scope.start < today - 14 * DAY:
+        if start < today - 14 * DAY:
             raise Conflict("Outside the resource query window. Review archived billing evidence.")
-        return scope.query()
+        return _query(scopes)
     try:
-        return _review(scope, read_file(response), today)
+        report = _review(scopes, read_file(response), today)
     except OSError:
         raise Conflict("Cannot open the private AWS billing response") from None
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         raise Conflict("Incomplete or mismatched AWS billing evidence. Keep the hold.") from None
+    if _scopes(settings, identifier, stage) != scopes:
+        raise Conflict("Billing evidence changed during review. Recheck the outstanding holds.")
+    return report

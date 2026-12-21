@@ -535,23 +535,29 @@ storage, shared infrastructure and provider billing must be accounted for separa
 Inference continues to use the existing request-budget ledger and has no automatic
 retry. The current portable worker supports bounded non-streaming text completions.
 
-### Check AWS billing for one hold
+### Check AWS billing for a run
 
-In **Budgets → Review compute holds**, open the training or serving row and
-expand **Check AWS billing**. Admins can copy a command for each finished
-SageMaker stage with a hold and a runtime estimate. On the operator host,
-select the workspace database, data directory and tenant. The command
-rechecks the open hold, cleanup and saved AWS receipt. It prints a private
-query with the exact resource ARN. Both Faraday commands are read-only and
-make no AWS calls.
+From a compute-blocked preview, a signed-in workspace admin can select
+**Review compute holds in a new tab**. Budgets opens the active profile's
+receipts when it has holds. The original tab keeps the draft. You can also
+open **Budgets → Review compute holds** and select a profile.
+
+Open a training or serving row and expand **Check AWS billing**. If both
+stages have outstanding holds and metered usage, copy the combined command.
+A missing hourly rate prevents an estimate but still permits an evidence check.
+Use **Check one stage** for a separate query or an existing single-stage
+response. On the operator host, select the workspace database, data directory
+and tenant. Faraday checks the holds, cleanup and saved AWS receipts together.
+It prints a private query with the exact training job and endpoint ARNs. No
+Faraday command in this check calls AWS or changes the balance.
 
 ```sh
 umask 077
-# Use a fresh private directory per hold. Substitute training or serving.
-faraday managed aws-billing "$RUN_ID" serving >request.json
+# Use a fresh private directory. Substitute training or serving for a single stage.
+faraday managed aws-billing "$RUN_ID" both >request.json
 ```
 
-On the trusted payer workstation, inspect the account, region, resource and
+On the trusted payer workstation, inspect the account, region, resources and
 UTC dates in the request. Check that
 [daily resource data](https://docs.aws.amazon.com/cost-management/latest/userguide/ce-resource-daily.html)
 is enabled for SageMaker. The
@@ -576,11 +582,15 @@ Return the original response to the operator host privately. Run the same
 command with the response file.
 
 ```sh
-faraday managed aws-billing "$RUN_ID" serving --response response.json
+faraday managed aws-billing "$RUN_ID" both --response response.json
 ```
 
-The report totals positive, unblended on-demand GPU usage in USD for one
-stage. Credits, discounts, tax, requests and storage are outside this check.
+Use the same stage selection for the request and review. With `both`, the
+report checks each resource against its own usage window. The combined USD
+amount appears only when both stages are ready for review. An incomplete
+report leaves that amount empty. Only positive, unblended on-demand GPU
+usage is counted. Credits, discounts, tax, requests and storage are outside
+this check.
 Keep the original query and response with their digests. A file cannot
 authenticate the payer or prove which filters were used.
 

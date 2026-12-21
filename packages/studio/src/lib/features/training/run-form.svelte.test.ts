@@ -569,7 +569,7 @@ it("refreshes a released hold in the same form without changing the reviewed req
         .not.toBeInTheDocument();
     await expect.element(start).toBeDisabled();
     const link = form().getByRole("link", {
-        name: "Open Budgets in a new tab",
+        name: "Review compute holds in a new tab",
     });
     await expect.element(link).not.toBeInTheDocument();
     if (!h.studio.workspace) throw new Error("Workspace missing");
@@ -579,7 +579,10 @@ it("refreshes a released hold in the same form without changing the reviewed req
     h.studio.token = "";
     await expect
         .element(link)
-        .toHaveAttribute("href", "/studio/budgets?workspace=home");
+        .toHaveAttribute(
+            "href",
+            "/studio/budgets?workspace=home&review=compute",
+        );
     await expect.element(link).toHaveAttribute("target", "_blank");
     await expect.element(link).toHaveAttribute("rel", "noopener noreferrer");
     await expect

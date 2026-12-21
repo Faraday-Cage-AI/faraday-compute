@@ -1043,8 +1043,10 @@ Studio and the run API show `compute_estimates` for observed single-instance
 placements. Training uses SageMaker billable seconds. Serving uses the elapsed
 window from endpoint creation through confirmed cleanup at the initial ready
 rate. Missing placement or timing leaves the corresponding estimate absent.
-These gross estimates exclude credits, storage and shared overhead. Reconcile
-against AWS billing separately. [Check a single hold by resource ARN](managed-runs.md#check-aws-billing-for-one-hold)
+When the original run has no per-instance rate, Studio shows the measured
+time and marks the rate unavailable. The billing check still works with
+verified usage. Gross estimates exclude credits, storage and shared overhead. Reconcile
+against AWS billing separately. [Check one or both stages by resource ARN](managed-runs.md#check-aws-billing-for-a-run)
 when the payer has resource-level data for SageMaker.
 
 Use `batch_size` and `gradient_accumulation_steps` in the compact preview API
