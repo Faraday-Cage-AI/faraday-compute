@@ -124,12 +124,14 @@ def order_practice(spec):
                 if spec.varied_wording
                 else " | ".join(f"{k} {values[k]}" for k in fields)
             )
+            ship = grade == allowed and stock == high
             rows.append(
                 Example(
                     row=spec.offset + len(rows) + 1,
                     group=group,
                     prompt=prompt,
-                    answer="ship" if grade == allowed and stock == high else "hold",
+                    answer="ship" if ship else "hold",
+                    rejected=("hold" if ship else "ship") if spec.pairs else None,
                 )
             )
     return {

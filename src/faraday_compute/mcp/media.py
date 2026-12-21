@@ -15,7 +15,7 @@ from pydantic import StrictBool
 
 from ..models import StrictModel
 from . import data, intake
-from .operator import Operator, Problem
+from .operator import Operator, PreviewStore, Problem
 
 MIB = 1024 * 1024
 IMAGES = {
@@ -80,7 +80,9 @@ def configured():
 
 def allowed(op):
     # Account-wide Studio operators and the private desktop socket never share host files.
-    return configured() and type(op) is Operator and not op.private_studio
+    return configured() and (
+        type(op) is PreviewStore or (type(op) is Operator and not op.private_studio)
+    )
 
 
 @contextmanager
