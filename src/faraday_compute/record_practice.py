@@ -45,7 +45,7 @@ class RecordPractice(Contract):
                 "if": {"properties": {"offset": {"const": 0}}},
                 "then": {"properties": {"count": {"minimum": 12}}},
             },
-            "else": {"properties": {"varied_wording": {"const": False}}},
+            "else": {"properties": {"varied_wording": {"const": False}, "pairs": {"const": False}}},
         }
     )
     task: Skill
@@ -54,8 +54,17 @@ class RecordPractice(Contract):
     offset: int = Field(default=0, ge=0, le=999, strict=True)
     varied_wording: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
 
+    pairs: bool = Field(
+        default=False,
+        strict=True,
+        exclude_if=lambda value: not value,
+        description="Include opposite decisions for synthetic order preferences.",
+    )
+
     @model_validator(mode="after")
     def bounds(self):
+        if self.pairs and self.task != "order_release":
+            raise ValueError("Synthetic preferences require a binary order decision")
         if self.varied_wording and self.task != "order_release":
             raise ValueError("Separate wording is available for grouped order decisions only")
         if self.task == "order_release" and (

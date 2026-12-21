@@ -57,7 +57,33 @@ def fields(record, names):
     return {key: record[key] for key in names.split() if key in record}
 
 
-class Operator:
+class PreviewStore:
+    """Expiring reviewed projections. No network, database or workspace identity."""
+
+    def __init__(self):
+        self.pending = {}
+
+    def contains_token(self, encoded):
+        # A standalone preview has no operator credentials. Content redaction is separate.
+        return False
+
+    def remember(self, kind, value, identifier=None, *, lifetime=1200):
+        # Bound both the number and lifetime of in-memory previews, including while idle.
+        identifier = identifier or uuid4()
+        if len(self.pending) >= 8:
+            self.pending.pop(next(iter(self.pending)))
+        self.pending[identifier] = (kind, value)
+        asyncio.get_running_loop().call_later(lifetime, self.pending.pop, identifier, None)
+        return str(identifier)
+
+    def review(self, kind, identifier):
+        entry = self.pending.get(identifier)
+        if not entry or entry[0] != kind:
+            raise Problem("Missing, expired or used preview. Check Studio before starting again.")
+        return entry[1]
+
+
+class Operator(PreviewStore):
     def __init__(
         self, origin, token, workspace, max_hold=None, *, transport=None, private_studio=False
     ):
@@ -89,7 +115,7 @@ class Operator:
             transport=transport,
             timeout=90,
         )
-        self.pending = {}
+        super().__init__()
         self.checkpoint_stores = {}
 
     @classmethod
@@ -172,21 +198,6 @@ class Operator:
                     raise Problem("Operator reply too large. Look up an individual run in Studio.")
                 raw.extend(chunk)
         return strict_json(raw.decode())
-
-    def remember(self, kind, value, identifier=None, *, lifetime=1200):
-        # Bound both the number and lifetime of in-memory previews, including while idle.
-        identifier = identifier or uuid4()
-        if len(self.pending) >= 8:
-            self.pending.pop(next(iter(self.pending)))
-        self.pending[identifier] = (kind, value)
-        asyncio.get_running_loop().call_later(lifetime, self.pending.pop, identifier, None)
-        return str(identifier)
-
-    def review(self, kind, identifier):
-        entry = self.pending.get(identifier)
-        if not entry or entry[0] != kind:
-            raise Problem("Missing, expired or used preview. Check Studio before starting again.")
-        return entry[1]
 
     def approve(self, kind, args: Start):
         preview = self.review(kind, args.run_id)

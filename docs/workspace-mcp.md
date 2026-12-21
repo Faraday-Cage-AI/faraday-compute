@@ -9,6 +9,45 @@ changing the Studio selection leaves the MCP process pinned to its original work
 For an IAM-only benchmark deployment with a frozen budget and workload, see
 [Private comparison MCP](private-comparison-mcp.md).
 
+## Prepare examples before signing in
+
+Install the MCP extra and start `faraday-data-mcp` as a stdio command. This
+process has no operator credentials, database or network client. It keeps up to
+eight previews in memory for 20 minutes each. Closing it discards them.
+Use only data cleared for your MCP client. The client can retain tool results.
+
+- For an export, call `inspect_data`, then `preview_paste` with `clean: true`.
+  Review omitted columns, excluded rows, group assignments and the proposed method.
+- For synthetic data, use `preview_synthetic` or `preview_record_practice`.
+  Follow `review_data` using `next_offset`. Check `split_preview` for missing labels,
+  undersized group sets or missing order cases. Counts use the same partition
+  function as Studio. They describe dataset coverage, not a trained model's accuracy.
+- Local media preview requires the explicit host media directory and extraction
+  approval described below. The local server cannot save, train or spend money.
+
+For example, ask for these arguments with `preview_record_practice` to check
+orders where changing the stock level or QA grade changes the right decision.
+
+```json
+{"task":"order_release","count":480,"seed":2612208,"pairs":true}
+```
+
+The generator keeps four variants of each order together. The 120 groups
+produce 288 training, 96 development and 96 test rows. Each split covers
+passing and failing QA with and without enough stock. Set `varied_wording: true`
+for distinct sentence patterns in each split. With `pairs: true`, the opposite
+decision supplies the synthetic rejection for DPO. Omit it for SFT. These
+preferences come from the rule, not human review.
+
+To continue with a connected Studio client, call `list_workspaces`, choose the
+intended workspace and replay the synthetic `studio_preview` tool and arguments
+with that workspace ID. For an approved export repeat the same projection in
+that client. Review the new preview and compare `preview_sha256` with the local
+result. This digest covers every projected row, its group, ordering, targets,
+rejections, evidence kind and metric. Pass the original digest as
+`expected_preview_sha256` to `save_data` with the **new** preview ID and normal
+approvals. A mismatch stops the save. The local ID never grants remote access.
+
 ## Use several Studio workspaces from one client
 
 Use `faraday-studio-mcp` for the Studio directory. It connects to one installation
@@ -24,8 +63,12 @@ Install the MCP extra as below. Choose **one** host identity.
   Set `FARADAY_CLOUDFLARED` to the trusted binary path if needed. This requires
   an Access application that accepts CLI tokens. A browser-bound cookie will
   not work. Keep browser binding enabled where required. When access expires
-  sign in again and restart the client. A failed login never selects an
-  installation credential.
+  sign in again and call `list_workspaces` once outstanding calls finish.
+  Tool discovery works before login. The server reads the CLI cache on each
+  `list_workspaces` call and drops previous previews and approvals when the
+  token changes. It never retries a write or selects an installation credential
+  after a failed login. If the application rejects the CLI session, separate
+  local previews remain available through `faraday-data-mcp`.
 - An installation administrator can run the command on a trusted host with
   `FARADAY_MCP_AUTH=operator`, `FARADAY_URL` and the existing
   `FARADAY_API_TOKEN_FILE` configured. This identity can read **all** workspaces,

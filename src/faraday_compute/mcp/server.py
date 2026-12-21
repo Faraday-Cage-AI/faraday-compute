@@ -319,6 +319,7 @@ PRIVATE_TOOLS = frozenset(
         "next_step",
         "workspace",
         "preview_synthetic",
+        "preview_record_practice",
         "inspect_data",
         "preview_paste",
         "review_data",

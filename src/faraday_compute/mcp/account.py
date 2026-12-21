@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import os
 import re
+import secrets
 import subprocess
 from contextlib import AsyncExitStack
 from typing import Annotated, Literal
@@ -20,7 +21,7 @@ from ..source_data import encode, sha
 from ..trace_redaction import redact
 from ..workspaces import AccessChange, Invitation, NewWorkspace, Role
 from . import compute, server
-from .operator import Operator, Page, Problem, fields
+from .operator import Operator, Page, Problem, fields, money
 
 Space = Annotated[str, Field(pattern=r"^(home|ws-[0-9a-f]{16})$")]
 MemberId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
@@ -90,7 +91,7 @@ DIRECTORY_TOOLS = {
         Contract,
         (
             "List accessible Studio workspaces, pending invitations, roles and host limits. "
-            "Start here."
+            "Start here. Call again after company sign-in to load the new session."
         ),
     ),
     "list_workspace_members": (
@@ -147,7 +148,20 @@ class StudioOperator(Operator):
         self.tenant = tenant
 
 
-class Account:
+class StudioScope:
+    # Directory clients always have one installation and no host file access.
+    # Discovery must be the same before and after company sign-in.
+    targets = ("default",)
+
+    def __init__(self, read_only, admin):
+        self.admin = admin and not read_only
+        self.read_only = read_only
+        self.allowed = (server.READS if read_only else server.TOOLS).keys() - (
+            server.LOCAL_TOOLS | {"preview_media"}
+        )
+
+
+class Account(StudioScope):
     def __init__(
         self,
         origin,
@@ -164,11 +178,7 @@ class Account:
         )
         self.home = self._make("home")
         self.clients = {"home": self.home}
-        self.admin = admin and not read_only
-        self.read_only = read_only
-        self.allowed = server.exposed_tools(self.home) - server.LOCAL_TOOLS
-        if read_only:
-            self.allowed = self.allowed.intersection(server.READS)
+        super().__init__(read_only, admin)
 
     async def close(self):
         for op in self.clients.values():
@@ -180,8 +190,10 @@ class Account:
         except Problem as exc:
             if self.home.email and str(exc).startswith(("Operator HTTP 30", "Operator HTTP 401")):
                 raise Problem(
-                    "Studio sign-in expired or this site requires browser binding. "
-                    "Reconnect using a supported Studio login."
+                    "Studio rejected the company CLI session. Sign in with cloudflared access "
+                    "login on the host, then call list_workspaces. If the redirect continues, "
+                    "check that the Access application accepts CLI sessions. "
+                    "Use faraday-data-mcp for separate local previews."
                 ) from None
             raise
         if directory.email != self.home.email or (
@@ -324,6 +336,12 @@ class Account:
             if name == "list_compute_targets":
                 await op.check_session()
             answer = await server.call(op, name, inputs)
+            if not answer.is_error and name in {"preview_synthetic", "review_data"}:
+                data = answer.structured_content
+                suggestion = data.get("split_preview", {}).get("suggestion")
+                if suggestion:
+                    suggestion["arguments"]["workspace_id"] = space.id
+                    return self.result(data)
             if answer.is_error or name not in {"capabilities", "next_step", "list_compute_targets"}:
                 return answer
             data = answer.structured_content
@@ -359,6 +377,79 @@ class Account:
             )
 
 
+class CompanyConnection(StudioScope):
+    """Read the host login on discovery of workspaces. Never replay an RPC."""
+
+    def __init__(self, origin, email, binary, *, max_hold, read_only, admin):
+        super().__init__(read_only, admin)
+        self.origin = origin
+        self.email = email
+        self.binary = binary
+        self.max_hold = money(max_hold) if max_hold is not None else None
+        self.account = None
+        self.lock = asyncio.Lock()
+        self.active = 0
+        self.needs_login = True
+
+    def _cached_token(self):
+        # Use the CLI's cache only. Interactive sign-in belongs on the host,
+        # outside stdio, and CLI output must never reach the MCP client.
+        cmd = [self.binary, "access", "token", "--app", self.origin]
+        result = subprocess.run(
+            cmd, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=12
+        )
+        token = result.stdout.decode("ascii").strip()
+        if not re.fullmatch(r"[!-~]{32,4096}", token):
+            raise ValueError
+        return token
+
+    async def close(self):
+        if self.account is not None:
+            await self.account.close()
+
+    async def call(self, name, arguments):
+        if name not in self.allowed and name not in DIRECTORY_TOOLS:
+            return server.failure("Unknown or disabled tool. Check list_workspaces.")
+        async with self.lock:
+            if self.needs_login and name != "list_workspaces":
+                return server.failure("Call list_workspaces to check your Studio sign-in first.")
+            if name == "list_workspaces":
+                if self.active:
+                    return server.failure("Let current calls finish, then call list_workspaces.")
+                self.needs_login = True
+                try:
+                    token = await asyncio.to_thread(self._cached_token)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    return server.failure(
+                        "No usable company CLI session. On the host, run cloudflared access "
+                        'login --quiet --app "$FARADAY_URL", then call list_workspaces. '
+                        "No Studio request was made. Never paste tokens in chat."
+                    )
+                if self.account is None or not secrets.compare_digest(
+                    self.account.home._credential, token
+                ):
+                    # Never carry pending approvals, cached identities or projections
+                    # from one login to the next, even for the same company email.
+                    await self.close()
+                    self.account = Account(
+                        self.origin,
+                        token,
+                        email=self.email,
+                        max_hold=self.max_hold,
+                        read_only=self.read_only,
+                        admin=self.admin,
+                    )
+            account = self.account
+            self.active += 1
+        try:
+            result = await account.call(name, arguments)
+            if name == "list_workspaces":
+                self.needs_login = result.is_error
+            return result
+        finally:
+            self.active -= 1
+
+
 def create_server(account):
     async def listing(ctx, params):
         tools = []
@@ -379,7 +470,7 @@ def create_server(account):
         for name, (model, action) in server.TOOLS.items():
             if name not in account.allowed:
                 continue
-            schema = compute.schema(account.home, name, model)
+            schema = compute.schema(account, name, model)
             schema["properties"]["workspace_id"] = TypeAdapter(Space).json_schema()
             schema.setdefault("required", []).append("workspace_id")
             tools.append(
@@ -427,9 +518,7 @@ def configured():
     if method != "cloudflare" or not re.fullmatch(r"https://[a-zA-Z0-9.-]+", origin):
         raise ValueError
     email = Invitation(email=os.environ["FARADAY_MCP_EMAIL"], role="viewer").email
-    cmd = [os.getenv("FARADAY_CLOUDFLARED", "cloudflared"), "access", "token", "--app", origin]
-    token = subprocess.run(cmd, capture_output=True, check=True, timeout=12).stdout.decode().strip()
-    return Account(origin, token, email=email, **opts)
+    return CompanyConnection(origin, email, os.getenv("FARADAY_CLOUDFLARED", "cloudflared"), **opts)
 
 
 async def serve():
@@ -437,8 +526,7 @@ async def serve():
         account = await asyncio.to_thread(configured)
     except Exception:
         raise SystemExit(
-            "Configure Studio origin and auth. For company access sign in with cloudflared "
-            "access login, then reconnect. No operator fallback."
+            "Check the Studio origin, auth mode, identity and hold limit. No operator fallback."
         ) from None
     async with AsyncExitStack() as stack:
         stack.push_async_callback(account.close)
