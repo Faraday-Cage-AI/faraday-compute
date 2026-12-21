@@ -175,6 +175,26 @@ class ManagedFiles:
             **sampling,
         }
 
+    def stage_checkpoint(self, run, parent):
+        """Verify in place. Only the new session's controls and claims are writable."""
+        verify_data_target(self.settings, self.profile)
+        artifact = parent["result"]["artifact"]
+        binding = parent["result"]["training_input"]["binding"]
+        if (
+            not self.profile.customer_cluster
+            or binding["run_id"] != parent["id"]
+            or binding["tenant"] != run["tenant"]
+            or binding["dataset_sha256"] != run["source"]["sha256"]
+            or binding["base_model_sha256"] != run["model"]["sha256"]
+        ):
+            raise Conflict("The saved checkpoint does not match the original training run")
+        manifest = self.artifact(parent, artifact["sha256"])
+        if manifest["model"]["sha256"] != artifact["model_sha256"]:
+            raise Conflict("The verified model differs from its checkpoint")
+        folder = self.folder(run["id"])
+        plain_path(folder / "claims").mkdir(parents=True, exist_ok=True, mode=0o700)
+        return binding
+
     def artifact(self, run, digest, *, adapter_only=False):
         check = verify_adapter if adapter_only else verify
         return check(

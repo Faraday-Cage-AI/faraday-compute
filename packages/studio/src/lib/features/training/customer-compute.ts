@@ -63,6 +63,36 @@ export function sameOwner(
                 a.reference_suffix === b.reference_suffix))
     );
 }
+export function supportsSavedServing(catalog: ManagedCatalog | null) {
+    if (!catalog?.available || !sameOwner(catalog)) return false;
+    if (catalog.execution === "aws-sagemaker")
+        return catalog.compute?.serve_saved !== false;
+    return (
+        catalog.execution === "kubernetes" &&
+        !!catalog.customer_compute &&
+        catalog.compute?.serve_saved === true
+    );
+}
+
+export function sameServingOwner(
+    catalog: ManagedCatalog | null,
+    quote: {
+        customer_compute?: CustomerCompute;
+        profile_sha256?: string;
+        execution?: string;
+    },
+) {
+    if (!sameOwner(catalog, quote)) return false;
+    if (catalog?.execution === "kubernetes" && !quote.profile_sha256)
+        return false;
+    return (
+        (quote.execution === undefined ||
+            quote.execution === catalog?.execution) &&
+        (quote.profile_sha256 === undefined ||
+            quote.profile_sha256 === catalog?.compute?.profile_sha256)
+    );
+}
+
 export function displayAccount(info: CustomerCompute) {
     const item = destinations[info.provider];
     return item

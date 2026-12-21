@@ -141,6 +141,98 @@ it("shows the training facts, the lease only while serving and the model identit
         .toBeVisible();
 });
 
+it("reopens a verified cluster checkpoint and reviews its held-out tests without a deployment", async () => {
+    const owner = {
+        provider: "gcp",
+        owner: "customer",
+        workspace: "home",
+        reference_suffix: "d-a1",
+    } as const;
+    const destination = {
+        execution: "kubernetes",
+        profile_sha256: "2".repeat(64),
+        customer_compute: owner,
+    };
+    const record = {
+        ...trainedModel(),
+        base_sha256: "1".repeat(64),
+        evaluation: {
+            ...trainedModel().evaluation!,
+            dataset_sha256: "f".repeat(64),
+        },
+    };
+    const prefix = `/v1/managed-runs/${id}`;
+    const { h } = await show({
+        record,
+        setup: (h) => {
+            h.studio.managed.catalog = sagemakerCatalog({
+                execution: "kubernetes",
+                customer_compute: owner,
+                compute: {
+                    profile_sha256: destination.profile_sha256,
+                    serve_saved: true,
+                },
+                evaluation_only: { base: false, checkpoint: true },
+            });
+        },
+        route: (p) => {
+            const q = {
+                ...destination,
+                run_id: id,
+                serving_seconds: 900,
+                artifact_sha256: record.artifact_sha256,
+                quote_sha256: "a".repeat(64),
+                max_serving_usd: "0.600000",
+                cleanup_seconds: 0,
+            };
+            if (p.startsWith(prefix + "/recheck?"))
+                return response(200, {
+                    ...q,
+                    serving_requests: 0,
+                    target: "checkpoint",
+                    base_sha256: record.base_sha256,
+                    checkpoint_sha256: record.model_sha256,
+                    test_sha256: record.evaluation.dataset_sha256,
+                    max_samples: 4,
+                });
+            if (p.startsWith(prefix + "/serve?"))
+                return response(200, {
+                    ...q,
+                    serving_requests: 5,
+                    action: "start",
+                    idle_seconds: 120,
+                    inference_reserve_per_request_usd: "0.01",
+                });
+        },
+    });
+    await page
+        .getByRole("button", { name: "Review checkpoint evaluation" })
+        .click();
+    await expect
+        .element(page.getByText("Google Cloud GKE · Project ending in d-a1"))
+        .toBeVisible();
+    await expect.element(page.getByText(/0.600000 maximum hold/)).toBeVisible();
+    await expect
+        .element(page.getByRole("button", { name: "Review base check" }))
+        .not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("button", { name: "Start inference" }).click();
+    await expect
+        .element(page.getByText(/Project ending in d-a1 .*No training charge/))
+        .toBeVisible();
+    await expect
+        .element(page.getByText("Use NVIDIA L4 only"))
+        .not.toBeInTheDocument();
+    await expect
+        .element(page.getByText("First request"))
+        .not.toBeInTheDocument();
+    await expect
+        .element(page.getByText(/Use the cluster’s inference pool/))
+        .toBeVisible();
+    expect(h.calls.at(-1)?.path).not.toMatch(/ready_at|l4_only/);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
 it("offers Start inference for saved weights that passed evaluation on SageMaker", async () => {
     const { h } = await show({
         setup: (h) => {

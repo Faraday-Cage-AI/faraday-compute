@@ -271,7 +271,9 @@ checks requires a matching workflow version even with an operator token.
 
 ### Reuse matching weights
 
-Studio looks for a passing SageMaker model when you review training. It
+Studio looks for a passing model on SageMaker or a
+[connected customer cluster](customer-compute.md#stop-and-reuse-a-checkpoint)
+when you review training. It
 checks up to ten matching runs in this workspace, including runs outside the
 recent list. The data, training recipe, model snapshot and evaluation must
 match. A revoked source, failed check or changed grader prevents the shortcut.

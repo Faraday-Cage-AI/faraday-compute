@@ -1,4 +1,5 @@
 import { timestamp } from "#lib/format/index.ts";
+import { supportsSavedServing } from "#lib/features/training/customer-compute.ts";
 import type { ManagedCatalog } from "#lib/features/training/types.ts";
 import type { TrainedModel } from "./types.ts";
 
@@ -38,8 +39,7 @@ export function canReuseExport(
         model.evaluation?.gate_passed === true &&
         !model.serving_from &&
         model.kind === "causal-lm" &&
-        catalog?.available &&
-        catalog.execution === "aws-sagemaker",
+        supportsSavedServing(catalog),
     );
 }
 

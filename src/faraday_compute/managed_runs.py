@@ -224,11 +224,11 @@ class ManagedRuns:
         placement = self.profile.compute
         defaults = placement.aws and placement.aws.session_defaults
         minimum = None
-        if placement.aws and (self._models_for("sft") or self._models_for("dpo")):
+        if self.profile.serve_saved and (self._models_for("sft") or self._models_for("dpo")):
             minimum = minimum_text_compute(
                 rate=placement.full_hourly_usd,
                 overhead=placement.per_run_overhead_usd,
-                cleanup=placement.aws.cleanup_seconds,
+                cleanup=placement.aws.cleanup_seconds if placement.aws else 0,
             )
         return {
             **({"minimum_text_compute_usd": format(minimum, ".6f")} if minimum else {}),
@@ -239,15 +239,18 @@ class ManagedRuns:
             **({"session_defaults": defaults.model_dump(mode="json")} if defaults else {}),
             **(
                 {
-                    "idle_limit_seconds": self.profile.compute.aws.idle_ceiling,
+                    "idle_limit_seconds": self.profile.idle_ceiling,
                     "save_after_evaluation": True,
-                    "start_from_weights": bool(self._models_for("sft")),
+                    "start_from_weights": bool(placement.aws and self._models_for("sft")),
                     "evaluation_only": {
                         "checkpoint": True,
-                        "base": base_worker_approved(self.profile.compute.aws, self.serving_digest),
+                        "base": bool(
+                            placement.aws
+                            and base_worker_approved(placement.aws, self.serving_digest)
+                        ),
                     },
                 }
-                if self.profile.compute.aws
+                if self.profile.serve_saved
                 else {}
             ),
             "compute_allowance": compute,
@@ -273,7 +276,7 @@ class ManagedRuns:
                 "profile_sha256": self.profile_sha256(),
                 "device": "gpu" if self.profile.compute.gpu_count else "cpu",
                 "gpu_count": self.profile.compute.gpu_count,
-                "serve_saved": self.profile.compute.aws is not None,
+                "serve_saved": self.profile.serve_saved,
                 "workflow_training": self.harbor_enabled(),
             },
             "project": self.profile.project,
@@ -591,7 +594,7 @@ class ManagedRuns:
         amount = request.max_training_usd + request.max_serving_usd
         count = (
             request.serving_requests
-            if self.profile.compute.aws and request.recipe.method != "reward"
+            if self.profile.serve_saved and request.recipe.method != "reward"
             else 0
         )
         size = 0 if reuse else archive_budget.ceiling(self.profile, request.recipe.method)
@@ -685,7 +688,7 @@ class ManagedRuns:
             count = 0 if request.recipe.method == "reward" else request.serving_requests
             plan = workflow(self, request, model, source, budget, reward, check, test_sha, db=db)
             aws = self.profile.compute.aws
-            if blocked and aws and not (check and check.minimum is None):
+            if blocked and self.profile.serve_saved and not (check and check.minimum is None):
                 if fit := request_fit(plan, blocked["launch_blockers"]):
                     blocked["request_fit"] = fit
                 elif short and (
@@ -694,13 +697,13 @@ class ManagedRuns:
                         blocked["launch_blockers"],
                         rate=self.profile.compute.full_hourly_usd,
                         overhead=self.profile.compute.per_run_overhead_usd,
-                        cleanup=aws.cleanup_seconds,
+                        cleanup=aws.cleanup_seconds if aws else 0,
                         training=request.training_timeout_seconds,
                         serving=request.serving_seconds,
                     )
                 ):
                     blocked["stage_budget"] = timing
-            idle = aws.session_idle(request.serving_seconds) if aws and count else 0
+            idle = self.profile.session_idle(request.serving_seconds) if count else 0
             return {
                 "request": body,
                 **(
@@ -832,9 +835,9 @@ class ManagedRuns:
                 raise Conflict("Choose an approved GPU instance for this workspace")
         self.controller.require_capabilities(request)
         if request.serving_requests == 0 and (
-            self.profile.compute.backend != "aws-sagemaker" or request.recipe.method == "reward"
+            not self.profile.serve_saved or request.recipe.method == "reward"
         ):
-            raise Conflict("Save after evaluation requires a SageMaker policy training run")
+            raise Conflict("Save after evaluation requires a supported policy training run")
         source = self.source(request, db)
         if draft is not None and source != draft["source"]:
             raise Conflict(

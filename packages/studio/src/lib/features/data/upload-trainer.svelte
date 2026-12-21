@@ -42,6 +42,7 @@
         destinations,
         displayAccount,
         sameOwner,
+        supportsSavedServing,
     } from "#lib/features/training/customer-compute.ts";
     import { gpuOptions } from "#lib/features/training/gpu.ts";
     import {
@@ -259,8 +260,8 @@
             .sort((a, b) => b - a),
     );
     const showStageLimits = $derived(
-        catalog?.execution === "aws-sagemaker" &&
-            catalog.save_after_evaluation &&
+        supportsSavedServing(catalog) &&
+            catalog?.save_after_evaluation &&
             requests === 0 &&
             method !== "reward" &&
             shorterLimits.length > 0,
@@ -471,7 +472,8 @@
     $effect(() => {
         if (cluster) {
             gpu = "";
-            if (requests === 0) requests = undefined;
+            if (requests === 0 && !catalog?.save_after_evaluation)
+                requests = undefined;
         }
         if (
             quote &&

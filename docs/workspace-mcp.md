@@ -572,8 +572,14 @@ uv run --locked --extra mcp python examples/mcp_inventory.py --compute-target cl
 The [managed-run guide](managed-runs.md) covers Kubernetes setup and data policy.
 The MCP client connects to approved operators. It does not provision a cloud
 account or take arbitrary provider keys, cluster credentials or URLs from prompts.
-Only select methods in the target's catalog. Packed requests, restarting saved
-weights and Harbor workflow training still require compatible SageMaker profiles.
+Only select methods in the target's catalog. Packed requests and Harbor
+workflow training require compatible SageMaker profiles. For a
+[customer cluster](customer-compute.md#stop-and-reuse-a-checkpoint), check
+`compute.serve_saved` and `evaluation_only.checkpoint` in `training_catalog`.
+Use the original training run ID and the same compute target for
+`quote_serving` or `quote_recheck` with `target="checkpoint"`. The cluster
+selects its approved inference pool. Omit `ready_at` and `l4_only`. A stopped
+checkpoint needs a new approval and a passing evaluation to serve again.
 
 ## Transfer a LoRA checkpoint
 

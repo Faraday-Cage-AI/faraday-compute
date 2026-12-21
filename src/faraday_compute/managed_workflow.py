@@ -72,6 +72,7 @@ def workflow(
         if compute.gpu_count > 1:
             raise Conflict("Development samples need one training device")
         samples, _ = selection(runs.files, source, config["recipe"])
+    saved_digest = link and (link.get("artifact_sha256") or link["archive_sha256"])
     stages = {"data": _digest(source)}
     if link and link.get("evaluation_only") == "base":
         stages["training"] = _digest("untuned", model.sha256)
@@ -81,7 +82,7 @@ def workflow(
         stages["training"] = (
             parent.get("workflow", {})
             .get("stages", {})
-            .get("training", _digest("saved", link["archive_sha256"]))
+            .get("training", _digest("saved", saved_digest))
         )
     else:
         if request.reward_model and reward is None:
@@ -121,7 +122,7 @@ def workflow(
                 stages["evaluation"],
                 count,
                 request.serving_seconds,
-                link and link["archive_sha256"],
+                saved_digest,
                 link and {k: link.get(k) for k in ("idle_seconds", "ready_at", "l4_only")},
             )
     training = request.max_training_usd

@@ -74,6 +74,31 @@ HTTP 409. Refresh the destination and review again before retrying. The operator
 rechecks the bound namespace, volume and cloud pools before saving company rows
 and again before copying the training file to shared storage.
 
+## Stop and reuse a checkpoint
+
+On a connected customer cluster, choose **Save and stop the GPU** in
+**Upload and train** to evaluate the new weights and stop the worker.
+The operator keeps the original training output on the shared volume.
+
+Open a passing checkpoint under **Models**. Choose **Start inference** to
+review the account, serving time and request limit. Starting a new session
+requires a separate approval. The worker reads the original export from a
+[read-only volume subpath](https://kubernetes.io/docs/concepts/storage/volumes/#using-subpath).
+It checks the weights and reruns the held-out evaluation before serving.
+**Review checkpoint evaluation** quotes a check that stops after grading
+without exposing an endpoint. A running session keeps its existing limits.
+
+The cluster uses its configured inference pool and a
+[Job deadline](https://kubernetes.io/docs/concepts/workloads/controllers/job/#job-termination-and-cleanup).
+Serving stops after at most five idle minutes or at the session deadline.
+Use **Stop** to end it earlier. Confirm removal in the cluster. Stopping a
+worker does not delete a node pool or end storage charges.
+
+A replaced volume, namespace, account or unapproved source blocks reuse.
+Reconnecting a different cluster does not move the weights. Scheduled starts,
+NVIDIA L4 selection and base-model checks still require a compatible SageMaker
+operator. The host's AWS-only policy takes precedence.
+
 ## Review a run
 
 Use [managed runs](managed-runs.md) to prepare the job. The catalog, prepare

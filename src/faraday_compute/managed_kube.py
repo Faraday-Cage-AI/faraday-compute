@@ -247,6 +247,23 @@ class ManagedKubernetes:
 
     def resources(self, run, role, config, lifetime_seconds, *, token=None):
         identifier = run["id"]
+        output_id = identifier
+        if "serving_from" in run:
+            # Only the original verified export can be mounted, never a caller path.
+            link = run["serving_from"]
+            output_id = link["run_id"]
+            binding = run["result"]["checkpoint_binding"]
+            if (
+                not self.profile.customer_cluster
+                or role != "candidate"
+                or not re.fullmatch("[a-f0-9]{32}", output_id)
+                or output_id == identifier
+                or binding["run_id"] != output_id
+                or binding["tenant"] != run["tenant"]
+                or config["binding.json"] != binding
+                or link["artifact_sha256"] != run["result"]["artifact"]["sha256"]
+            ):
+                raise ClusterError("The session no longer matches its saved checkpoint")
         name = f"fc-{identifier}-{role}"
         labels = {RUN: identifier, ROLE: role, "faraday.compute/tenant": run["tenant"]}
         namespace = self.compute.namespace
@@ -328,7 +345,7 @@ class ManagedKubernetes:
                     {
                         "name": "artifacts",
                         "mountPath": "/output",
-                        "subPath": f"runs/{identifier}/output",
+                        "subPath": f"runs/{output_id}/output",
                         "readOnly": True,
                     },
                     {"name": "credential", "mountPath": "/credential", "readOnly": True},

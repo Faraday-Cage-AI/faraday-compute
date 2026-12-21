@@ -336,9 +336,9 @@ class ManagedStore:
             if serving_from.get("evaluation_only") and request.serving_requests:
                 raise Conflict("Evaluation leases must stop after grading")
             body["serving_from"] = serving_from
-        elif profile.compute.aws and request.recipe.method != "reward" and request.serving_requests:
+        elif profile.serve_saved and request.recipe.method != "reward" and request.serving_requests:
             # Persist once at admission. Operator restarts must never reset the idle timer.
-            if idle := profile.compute.aws.session_idle(request.serving_seconds):
+            if idle := profile.session_idle(request.serving_seconds):
                 body["idle_seconds"] = idle
         body["digest"] = sha(encode(body))
         db.execute(

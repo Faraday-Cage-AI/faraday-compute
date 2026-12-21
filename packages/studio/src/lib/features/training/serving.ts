@@ -1,4 +1,4 @@
-import { displayAccount, sameOwner } from "./customer-compute.ts";
+import { displayAccount, sameServingOwner } from "./customer-compute.ts";
 import {
     FormState,
     type FieldSpec,
@@ -178,6 +178,7 @@ export function openSavedServing(
     const path = `/v1/managed-runs/${parentId}/serve`;
     const max = studio.managed.catalog?.time_limits?.serving_seconds || 86400;
     const defaults = studio.managed.catalog?.session_defaults;
+    const cluster = studio.managed.catalog?.execution === "kubernetes";
     if (
         match &&
         (match.run_id !== parentId ||
@@ -260,7 +261,9 @@ export function openSavedServing(
         {
             name: "serving_scope",
             type: "note",
-            label: "The hold covers the time limit and cleanup. Storage and shared infrastructure are separate.",
+            label: cluster
+                ? "Use the cluster’s inference pool. The saved model must pass evaluation before it can serve requests."
+                : "The hold covers the time limit and cleanup. Storage and shared infrastructure are separate.",
         },
     ];
     const form = new FormState();
@@ -286,6 +289,10 @@ export function openSavedServing(
         const readyAt = Number(values.ready_at ?? 0);
         const l4 = values.l4_only === true;
         const key = limits(values);
+        if (cluster && (l4 || readyAt)) {
+            values[costText] = "Start now on the connected cluster.";
+            return Promise.resolve();
+        }
         if (readyAt && hardStop) {
             values[costText] =
                 "Start now or choose a longer session to schedule inference.";
@@ -322,7 +329,7 @@ export function openSavedServing(
                     `${path}?serving_seconds=${seconds}&serving_requests=${requests}&idle_seconds=${idle}&prefer_warm=true&include_blocked=true${readyAt ? `&ready_at=${readyAt}` : ""}${l4 ? "&l4_only=true" : ""}`,
                 );
                 if (!current() || ticket !== revision) return;
-                if (reply && !sameOwner(studio.managed.catalog, reply)) {
+                if (reply && !sameServingOwner(studio.managed.catalog, reply)) {
                     values[costText] =
                         "Compute account changed. Review this model again.";
                     return;
@@ -458,8 +465,8 @@ export function openSavedServing(
                 label: String(live[costText] ?? ""),
                 hidden: !live[costText],
             },
-            ready_at: { hidden: !!live[existingSession] },
-            l4_only: { hidden: !!live[existingSession] },
+            ready_at: { hidden: cluster || !!live[existingSession] },
+            l4_only: { hidden: cluster || !!live[existingSession] },
             serving_seconds: { hidden: !!live[existingSession] },
             serving_requests: { hidden: !!live[existingSession] },
             idle_seconds: {
@@ -495,7 +502,7 @@ export function openSavedServing(
             if (
                 !current() ||
                 !quote ||
-                !sameOwner(studio.managed.catalog, quote) ||
+                !sameServingOwner(studio.managed.catalog, quote) ||
                 values[quotedLimits] !== limits(requested)
             )
                 throw new Error("Wait for a current cost estimate.");

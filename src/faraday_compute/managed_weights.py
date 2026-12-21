@@ -34,15 +34,27 @@ def approved_export(runs, parent, db):
             raise Conflict("The saved model needs a passing raw order safety check")
     profile = runs.profile
     aws, previous = profile.compute.aws, original.compute.aws
+    # Reopening a model must preserve the full payer and volume identity.
+    # Two accounts can have identical suffixes in Studio.
+    if profile.customer_cluster:
+        same_target = original.customer_cluster and all(
+            getattr(profile.compute, k) == getattr(original.compute, k)
+            for k in ("context", "namespace", "volume_claim", "inference_pool")
+        )
+    else:
+        same_target = (
+            aws
+            and previous
+            and all(
+                getattr(aws, k) == getattr(previous, k)
+                for k in ("account_id", "region", "bucket", "prefix", "enable_thinking")
+            )
+        )
     if (
-        not aws
-        or not previous
+        not same_target
+        or profile.customer_cloud != original.customer_cloud
         or profile.project != original.project
         or profile.compute.shared_root != original.compute.shared_root
-        or any(
-            getattr(aws, k) != getattr(previous, k)
-            for k in ("account_id", "region", "bucket", "prefix", "enable_thinking")
-        )
         or registered_model(parent) not in [m.model_dump(mode="json") for m in profile.models]
     ):
         raise Conflict("The current workspace cannot serve these saved weights")

@@ -54,6 +54,34 @@ const costText = (request: FormRequest, values: FormValues) =>
     request.update?.(values).serving_cost?.label;
 
 describe("openSavedServing", () => {
+    it("requires the same full cluster profile even with an identical masked payer", async () => {
+        const h = connectHarness(createHarness());
+        const customer_compute = {
+            provider: "azure",
+            owner: "customer",
+            workspace: "home",
+            reference_suffix: "4444",
+        } as const;
+        h.studio.managed.catalog = sagemakerCatalog({
+            customer_compute,
+            execution: "kubernetes",
+            compute: { profile_sha256: "1".repeat(64), serve_saved: true },
+        });
+        h.route = async () =>
+            response(
+                200,
+                quote({
+                    execution: "kubernetes",
+                    customer_compute,
+                    profile_sha256: "2".repeat(64),
+                }),
+            );
+        const { request, values } = open(h);
+        await settle();
+        expect(costText(request, values)).toContain("Compute account changed");
+        expect(request.canSubmit?.(values)).toBe(false);
+        expect(writesOf(h.calls)).toHaveLength(0);
+    });
     it("binds a scheduled first request and L4 placement to the review", async () => {
         const h = connectHarness(createHarness());
         h.studio.managed.catalog = sagemakerCatalog();

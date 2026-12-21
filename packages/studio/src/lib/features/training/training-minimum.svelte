@@ -1,6 +1,7 @@
 <script lang="ts">
     import { resolve } from "$app/paths";
     import { useStudio } from "#lib/state/context.ts";
+    import { supportsSavedServing } from "./customer-compute.ts";
     import { managedMicros, managedMoney } from "./managed.ts";
     import type { ManagedCatalog } from "./types.ts";
 
@@ -23,7 +24,7 @@
     );
 </script>
 
-{#if studio.connected && catalog?.available && catalog.execution === "aws-sagemaker" && catalog.project && gap > 0n}
+{#if studio.connected && catalog?.available && supportsSavedServing(catalog) && catalog.project && gap > 0n}
     <aside
         aria-label="Training budget"
         class="my-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border bg-muted/30 px-4 py-3 text-sm"
@@ -48,7 +49,7 @@
                 You can still prepare data and build evaluations.
             </p>
         </div>
-        {#if canReview}
+        {#if canReview && catalog.execution === "aws-sagemaker"}
             <a
                 class="shrink-0 font-medium text-primary underline-offset-4 hover:underline"
                 href={resolve(
