@@ -427,7 +427,15 @@ def test_actual_managed_api_training_eval_serving_restart_and_stop(
                 k: v for k, v in body["recipe"].items() if k not in {"method", "max_steps"}
             }
             body["expected_digest"] = draft["digest"]
-        created = client.post(launch_path, json=body)
+        headers = {}
+        if not reject_quality:
+            body["recipe"]["sample_every_steps"] = 20
+            quote = client.post(launch_path + "/prepare", json=body)
+            assert quote.status_code == 200, quote.text
+            workflow = quote.json()["workflow"]
+            assert workflow["development_samples"]["steps"] == [20, 40, 60]
+            headers["X-Faraday-Workflow-SHA256"] = workflow["version_sha256"]
+        created = client.post(launch_path, json=body, headers=headers)
         assert created.status_code == 202, created.text
         identifier = created.json()["id"]
         try:
@@ -439,6 +447,29 @@ def test_actual_managed_api_training_eval_serving_restart_and_stop(
                 assert client.get(launch_path).json()["items"][0]["id"] == identifier
                 assert client.post(launch_path, json=body).json()["id"] == identifier
             assert run["progress"]["training"]["steps"] == 80
+            if not reject_quality:
+                url = f"/v1/managed-runs/{identifier}/samples"
+                observed = client.get(url + "?include_text=true")
+                assert observed.status_code == 200, observed.text
+                series = observed.json()
+                assert series["state"] == "complete"
+                assert [s["step"] for s in series["rounds"]] == [20, 40, 60]
+                assert all(len(s["answers"]) == 3 for s in series["rounds"])
+                assert "prompts" not in client.get(url).json()
+                folder = app.state.managed_runs.files.sources._folder(
+                    "datasets", dataset.json()["id"]
+                )
+                dev = [
+                    json.loads(line)["input"]
+                    for line in (folder / "dev.eval.jsonl").read_text().splitlines()
+                ]
+                assert series["prompts"] == dev[:3]
+                assert (
+                    client.get(
+                        f"/v1/managed-runs/{identifier}/files/development.fernet"
+                    ).status_code
+                    == 404
+                )
             metrics = client.get(f"/v1/managed-runs/{identifier}/metrics").json()
             assert metrics["state"] == "reported"
             assert metrics["snapshot"]["steps"] == 80
@@ -570,12 +601,17 @@ def test_actual_managed_api_training_eval_serving_restart_and_stop(
                     )
                 assert raw["result"]["cleanup_complete"]
                 assert not (target / "test.eval.jsonl").exists()
-                assert (
-                    list(
-                        (registered.compute.shared_root / "runs" / identifier / "inputs").iterdir()
-                    )[0].name
-                    == "train.jsonl"
-                )
+                worker_inputs = registered.compute.shared_root / "runs" / identifier / "inputs"
+                assert {p.name for p in worker_inputs.iterdir()} == {
+                    "train.jsonl",
+                    "development.json",
+                }
+                sidecar = json.loads((worker_inputs / "development.json").read_bytes())
+                assert sidecar["prompts"] == dev[:3]
+                assert set(sidecar) == {"run_id", "plan", "prompts", "key", "expires_at"}
+                denied = client.get(url + "?include_text=true")
+                assert denied.status_code == 409
+                assert sidecar["key"] not in denied.text
             finally:
                 resumed.close()
         finally:

@@ -26,6 +26,7 @@
     } from "#lib/forms/index.ts";
     import LaunchBlockers from "#lib/features/training/launch-blockers.svelte";
     import { useStudio } from "#lib/state/context.ts";
+    import { reviewedSamples } from "./samples.ts";
     import { managedMoney, trainingProfile } from "./managed.ts";
     import type { RunFormContext } from "./run-form.ts";
     import { managedRunRequest, type ManagedRunBody } from "./run-request.ts";
@@ -181,6 +182,13 @@
                 result?.reserved !== false ||
                 result.request?.id !== context.id ||
                 result.request.instance_type !== sent.instance_type ||
+                result.request.recipe?.sample_every_steps !==
+                    sent.recipe.sample_every_steps ||
+                !reviewedSamples(
+                    result.workflow,
+                    sent.recipe.sample_every_steps,
+                    context.draft?.spec.max_steps ?? sent.recipe.max_steps,
+                ) ||
                 result.request.serving_requests !== sent.serving_requests ||
                 (expected &&
                     (result.workflow?.serving_requests !==
@@ -316,6 +324,30 @@
             </Button>
         {/if}
     </div>
+    {#if plan?.development_samples}
+        {@const checks = plan.development_samples}
+        <section
+            aria-label="Development check plan"
+            class="grid min-w-0 gap-1 rounded-lg border p-3"
+        >
+            <p class="font-medium">
+                {checks.prompts} development {checks.prompts === 1
+                    ? "prompt"
+                    : "prompts"} · Steps {checks.steps.join(", ")}
+            </p>
+            <p>
+                Up to {checks.max_new_tokens} tokens per answer, {checks.max_output_tokens}
+                total. Uses extra time inside the training limit. No extra GPU or
+                inference requests.
+            </p>
+            <p class="text-xs text-muted-foreground">
+                {checks.delivery === "after_training"
+                    ? "Results arrive after training."
+                    : "Results appear during training."} Only the final evaluation
+                decides whether the model passes.
+            </p>
+        </section>
+    {/if}
     {#if plan}<RunPlan
             {plan}
             {action}

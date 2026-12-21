@@ -150,6 +150,12 @@ class ManagedFiles:
                 else "/reward",
                 reward_model_sha256=reward["reward_sha256"],
             )
+        sampling = {}
+        if request["recipe"].get("sample_every_steps"):
+            from .development_samples import stage
+
+            sampling["development_sha256"] = stage(self, run)
+            contract.update(sampling)
         binding = binding_for(run["id"], contract)
         config = {
             **contract,
@@ -160,7 +166,11 @@ class ManagedFiles:
         }
         write_once(folder / "control/training.json", encode(config))
         write_once(folder / "control/binding.json", encode(binding.model_dump(mode="json")))
-        return {"binding": binding.model_dump(mode="json"), "config_sha256": sha(encode(config))}
+        return {
+            "binding": binding.model_dump(mode="json"),
+            "config_sha256": sha(encode(config)),
+            **sampling,
+        }
 
     def artifact(self, run, digest, *, adapter_only=False):
         check = verify_adapter if adapter_only else verify

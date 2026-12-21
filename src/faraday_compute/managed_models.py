@@ -32,6 +32,17 @@ class ManagedEvaluation(StrictModel):
 class ManagedRecipe(StrictModel):
     method: TrainingMethod = "sft"
     order_balance: Literal["v1"] | None = Field(default=None, exclude_if=lambda v: v is None)
+    sample_every_steps: int | None = Field(
+        default=None,
+        strict=True,
+        ge=1,
+        le=9999,
+        exclude_if=lambda v: v is None,
+        description=(
+            "Optional LoRA SFT development checks every N steps, up to 8 before the final step. "
+            "Uses training time on this worker."
+        ),
+    )
     max_steps: int = Field(default=100, strict=True, ge=1, le=10000)
     max_length: int = Field(default=2048, strict=True, ge=16, le=32768)
     lora_rank: int = Field(default=16, strict=True, ge=1, le=128)
@@ -44,6 +55,12 @@ class ManagedRecipe(StrictModel):
 
     @model_validator(mode="after")
     def rl_limits(self):
+        if self.sample_every_steps is not None:
+            from .development_samples import schedule
+
+            if self.method != "sft":
+                raise ValueError("Development samples require SFT")
+            schedule(self.max_steps, self.sample_every_steps)
         if self.order_balance and self.method != "sft":
             raise ValueError("Order balance requires supervised training")
         if self.method in {"grpo", "grpo_env"}:
@@ -96,6 +113,17 @@ class ManagedRunOptions(ManagedPlacement):
     feedback_ref: str | None = Field(default=None, min_length=1, max_length=1000)
     model: Name | None = None
     lora_rank: int = Field(default=16, strict=True, ge=1, le=128)
+    sample_every_steps: int | None = Field(
+        default=None,
+        strict=True,
+        ge=1,
+        le=9999,
+        exclude_if=lambda v: v is None,
+        description=(
+            "Optional LoRA SFT development checks every N steps, up to 8 before the final step. "
+            "Uses training time on this worker."
+        ),
+    )
     max_steps: int = Field(default=64, strict=True, ge=1, le=10000)
     batch_size: int = Field(default=1, strict=True, ge=1, le=32)
     gradient_accumulation_steps: int = Field(default=2, strict=True, ge=1, le=128)
@@ -131,6 +159,8 @@ class ManagedRunOptions(ManagedPlacement):
 
     @model_validator(mode="after")
     def provenance(self):
+        if self.sample_every_steps is not None and self.method != "sft":
+            raise ValueError("Choose SFT to sample development prompts")
         if self.order_balance and (
             self.method not in ("auto", "sft") or self.metric != "exact_match"
         ):

@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from pydantic import Field, StrictBool, TypeAdapter
 
 from ..checkpoint_comparison import BaseCheck, Comparison
+from ..development_samples import MAX_PROMPTS, MAX_ROUNDS, MAX_TOKENS, Plan
 from ..learning_models import Contract, Digest
 from ..managed_models import EvaluateSavedModel, ServeSavedModel
 from ..managed_request_fit import serving_fit
@@ -231,8 +232,33 @@ async def start_recheck(op, args):
     return status(result)
 
 
+class MetricsRequest(Run):
+    include_samples: StrictBool = False
+
+
+class SampleResult(Contract):
+    tokens: int = Field(strict=True, ge=1, le=MAX_TOKENS)
+    at_limit: StrictBool
+    matched: StrictBool
+
+
+class SampleRound(Contract):
+    step: int = Field(strict=True, ge=1, le=9999)
+    answers: list[SampleResult] = Field(min_length=1, max_length=MAX_PROMPTS)
+
+
+class SampleHistory(Run):
+    state: Literal[
+        "pending", "unavailable", "running", "interrupted", "context_limit", "complete", "expired"
+    ]
+    plan: Plan
+    rounds: list[SampleRound] = Field(max_length=MAX_ROUNDS)
+
+
 async def training_metrics(op, args):
-    """Read training metrics by run ID. Missing metrics are not evidence of a completed run."""
+    """Read optimizer metrics. With include_samples, compare intermediate answers by
+    prompt position without sending text. Development scores never qualify a model."""
+
     data = await op.request(f"managed-runs/{args.run_id}/metrics")
     if UUID(data["run_id"]) != args.run_id:
         raise Problem("Unexpected metrics for this run.")
@@ -240,6 +266,22 @@ async def training_metrics(op, args):
     if data.get("snapshot") is not None:
         snapshot = MetricsSnapshot.model_validate(data["snapshot"])
         result["snapshot"] = snapshot.model_dump(mode="json", exclude={"binding"})
+    if args.include_samples:
+        history = SampleHistory.model_validate(
+            await op.request(f"managed-runs/{args.run_id}/samples")
+        )
+        if (
+            history.run_id != args.run_id
+            or [r.step for r in history.rounds] != history.plan.steps[: len(history.rounds)]
+            or any(
+                len(r.answers) != history.plan.prompts
+                or any(a.tokens > history.plan.max_new_tokens for a in r.answers)
+                for r in history.rounds
+            )
+            or (history.state == "complete") != (len(history.rounds) == len(history.plan.steps))
+        ):
+            raise Problem("Unexpected development samples for this run.")
+        result["development_samples"] = history.model_dump(mode="json", exclude={"run_id"})
     return result
 
 

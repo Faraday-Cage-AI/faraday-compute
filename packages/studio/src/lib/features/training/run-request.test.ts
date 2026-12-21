@@ -58,7 +58,14 @@ describe("managed run requests", () => {
             feedback_origin: "human",
             feedback_ref: "review-1",
         };
-        const sft = managedRunRequest(values, "client-id");
+        const sft = managedRunRequest(
+            { ...values, "recipe.sample_every_steps": 0 },
+            "client-id",
+        );
+        const sampling = { "recipe.sample_every_steps": 20 };
+        expect(
+            managedRunRequest({ ...values, ...sampling }, "client-id").recipe,
+        ).toMatchObject({ sample_every_steps: 20 });
         expect(sft.source).toEqual({ kind: "datasets", id: "a".repeat(64) });
         expect(sft.recipe).toEqual({ method: "sft", max_steps: 80 });
         expect(sft.evaluation).toEqual({ max_samples: 4 });
@@ -66,9 +73,10 @@ describe("managed run requests", () => {
         expect("feedback_origin" in sft).toBe(false);
         expect("reward_model" in sft).toBe(false);
         const rl = managedRunRequest(
-            { ...values, "recipe.method": "grpo" },
+            { ...values, ...sampling, "recipe.method": "grpo" },
             "client-id",
         );
+        expect(rl.recipe).not.toHaveProperty("sample_every_steps");
         expect(rl.reward_model).toBe("score");
         expect("feedback_origin" in rl).toBe(false);
         const reward = managedRunRequest(

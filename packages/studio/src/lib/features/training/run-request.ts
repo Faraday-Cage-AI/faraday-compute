@@ -146,6 +146,8 @@ export function managedRunRequest(
         if (key.startsWith("recipe.")) recipe[key.slice(7)] = value;
         if (key.startsWith("evaluation.")) evaluation[key.slice(11)] = value;
     }
+    if (method !== "sft" || !recipe.sample_every_steps)
+        delete recipe.sample_every_steps;
     if (draft) {
         delete recipe.method;
         delete recipe.max_steps;

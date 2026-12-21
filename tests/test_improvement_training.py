@@ -196,7 +196,7 @@ def _recovery_worker(root, name, config, step):
     binding = TrainingBinding.model_validate(config["artifact_binding"])
     archive = RecoveryArchive(root / "retained", root / "receipts", binding)
     plan = None
-    if name != "control":
+    if name not in {"control", "sampled"}:
         plan = archive.plan(root / (name + "-private"), 2, resume_step=step)
     if name == "interrupted":
 
@@ -253,9 +253,9 @@ def test_lora_sft_recovers_mid_epoch_in_fresh_process(tmp_path, offline_model_ke
     binding = binding_for(uuid4().hex, config)
     config["artifact_binding"] = binding.model_dump(mode="json")
 
-    def run(name, step=None):
+    def run(name, step=None, spec=None):
         worker = multiprocessing.get_context("spawn").Process(
-            target=_recovery_worker, args=(root, name, config, step)
+            target=_recovery_worker, args=(root, name, spec or config, step)
         )
         worker.start()
         worker.join(150)
@@ -267,6 +267,42 @@ def test_lora_sft_recovers_mid_epoch_in_fresh_process(tmp_path, offline_model_ke
         return [json.loads(r) for r in (root / (name + ".jsonl")).read_text().splitlines()]
 
     control = run("control")
+    from time import time
+
+    from cryptography.fernet import Fernet
+
+    from faraday_compute.development_samples import INPUT, OUTPUT, DevelopmentInput, Plan, Report
+
+    dev = DevelopmentInput(
+        run_id=uuid4().hex,
+        key=Fernet.generate_key().decode(),
+        expires_at=int(time()) + 240,
+        prompts=["low full low full low", "low low full full low"],
+        plan=Plan(
+            every_steps=2,
+            steps=[2, 4],
+            prompts=2,
+            max_new_tokens=4,
+            max_output_tokens=16,
+            delivery="during_training",
+            dev_sha256="f" * 64,
+        ),
+    )
+    (root / INPUT).write_bytes(dev.model_dump_json().encode())
+    sampled = {
+        **config,
+        "sample_every_steps": 2,
+        "development_sha256": sha((root / INPUT).read_bytes()),
+    }
+    del sampled["artifact_binding"]
+    sampled["artifact_binding"] = binding_for(dev.run_id, sampled).model_dump(mode="json")
+    assert run("sampled", spec=sampled) == control
+    assert not list((root / "sampled").rglob("checkpoint-*"))
+    report = Report.model_validate_json(
+        Fernet(dev.key).decrypt((root / "sampled" / OUTPUT).read_bytes())
+    )
+    assert report.state == "complete" and [r.step for r in report.rounds] == [2, 4]
+    assert all(len(r.answers) == 2 for r in report.rounds)
     initial = run("interrupted")
     assert [i[0] for i in initial] == [0, 0, 1, 1]
     assert not (root / "interrupted" / MANIFEST).exists()
@@ -285,10 +321,11 @@ def test_lora_sft_recovers_mid_epoch_in_fresh_process(tmp_path, offline_model_ke
         assert not list(folder.rglob("checkpoint-*"))
     for filename in ("adapter/adapter_model.safetensors", "merged/model.safetensors"):
         expected = load_file(root / "control" / filename)
-        resumed = load_file(root / "resumed" / filename)
-        assert resumed.keys() == expected.keys()
-        for key in expected:
-            torch.testing.assert_close(resumed[key], expected[key], rtol=0, atol=0)
+        for name in ("resumed", "sampled"):
+            actual = load_file(root / name / filename)
+            assert actual.keys() == expected.keys()
+            for key in expected:
+                torch.testing.assert_close(actual[key], expected[key], rtol=0, atol=0)
 
 
 def test_fresh_sft_loads_merged_weights_and_resets_optimizer(

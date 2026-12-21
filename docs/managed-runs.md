@@ -163,7 +163,8 @@ The values above are examples. To review the run before starting it, send the
 request to `POST /v1/managed-runs/prepare`. This step reserves nothing. Submit the
 returned `request` unchanged with its `profile_sha256` in the
 `X-Faraday-Profile-SHA256` header. Studio requires the header on both direct and
-draft launches. Operator token clients can still submit directly without a quote.
+draft launches. For standard runs without development checks or starting
+weights, operator token clients can still submit directly without a quote.
 
 For reviewed requests to `POST /v1/managed-runs`, also send
 `workflow.version_sha256` in `X-Faraday-Workflow-SHA256`. Studio sends this pin
@@ -208,6 +209,44 @@ The suggestion keeps the GPU, time limits, training and tests unchanged.
 
 Recheck the same form after a change. Previews never reserve funds or queue
 work. Submission verifies permissions and capacity again.
+
+### Compare answers before the final step
+
+In **New training run**, choose LoRA SFT with a reviewed text dataset. For a
+100-step run, set **Check progress every (steps)** to 25, then choose
+**Check run & view API request**. Review steps 25, 50 and 75 and the token
+limit before starting. Set the interval to 0 to turn checks off in Studio.
+
+For the API example above, add `"sample_every_steps": 25` to `recipe`.
+For the compact request use the top-level field with `method` set to `sft`.
+Call `POST /v1/managed-runs/prepare`, review `workflow.development_samples`
+and submit the returned request with both headers. A run with development
+checks requires a matching workflow version even with an operator token.
+
+- Each check uses the same first one to three development prompts. Their
+  expected answers and the final test set stay with the operator. Repeated
+  prompts across these splits block the preview.
+- The single training worker generates up to 24 tokens per answer at one to
+  eight intermediate steps. The preview includes the total token limit.
+  Generation uses time within the training timeout and can increase actual
+  compute charges or leave less time to finish. It adds no worker, checkpoint,
+  separate inference charge or increase to the approved hold.
+- Open **Development checks** on the run, select **View results** and choose
+  a prompt. Compare matches and lengths across steps. A token limit flag
+  means the answer may be cut short. Only the final evaluation can qualify
+  the model for serving. SageMaker delivers checks with the training output.
+  A shared training volume can deliver completed checks during training.
+- `GET /v1/managed-runs/{id}/samples` returns the schedule and per-step
+  results. Workspace admins can select **Show prompts and answers**. That
+  request uses `?include_text=true` and requires an admin or the operator
+  token. The report is encrypted in the output. Its key stays with the
+  private training inputs. Protect both locations.
+- Access is checked when opening results and again before returning them.
+  Stopped runs cannot be read. An isolated worker checks its local stop
+  marker and deadline between tokens. It cannot see a remote permission
+  change until the controller stops it. The sampling window ends at the
+  run's creation time plus its training timeout, including time in queue.
+  Missing results do not trigger another job.
 
 ### Reuse matching weights
 
