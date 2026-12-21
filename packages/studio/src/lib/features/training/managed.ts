@@ -257,6 +257,12 @@ export function managedIdQuery(query: string): string {
         : text;
 }
 
+/** Only a complete run ID may be sent to the individual run endpoint. */
+export function exactManagedId(query: string): string | null {
+    const id = managedIdQuery(query);
+    return /^[a-f0-9]{32}$/.test(id) ? id : null;
+}
+
 /** Runs matching the search text, the base model and the status filters together. */
 export function matchingManagedRuns(
     managed: ManagedState,
@@ -331,6 +337,13 @@ export function validateManagedRun(run: unknown): CheckedManagedRun {
     )
         throw new Error("Run response is incomplete. Check its status again.");
     return r as CheckedManagedRun;
+}
+
+function runForId(reply: unknown, id: string) {
+    const run = validateManagedRun(reply);
+    if (run.id !== runIdentity(id))
+        throw new Error("Run identity was not confirmed.");
+    return run;
 }
 
 /**
@@ -462,6 +475,14 @@ export function managedRunMessage(run: Partial<ManagedRun>): string {
     const phase = run.phase ?? "";
     if (run.evaluation_only && phase === "stopped" && run.progress?.evaluation)
         return "Evaluation saved. The GPU has stopped.";
+    if (
+        phase === "stopped" &&
+        !run.progress?.evaluation &&
+        !run.progress?.artifact
+    )
+        return run.serving_from
+            ? "No evaluation was recorded for this session."
+            : "No model export or evaluation was recorded for this run.";
     if (run.evaluation_only && phase === "evaluating")
         return "Scoring the original test cases. The GPU stops after grading.";
     if (phase === "evaluation_failed") {
@@ -607,6 +628,8 @@ export function managedStages(
     const ev = p.evaluation;
     const reported = p.training_metrics?.steps;
     const serving = managedServing(run) || warm;
+    const ended = !managedActive(run);
+    const missing = ended ? "No result" : "Awaiting result";
     return [
         {
             label: "Training",
@@ -618,7 +641,7 @@ export function managedStages(
                     ? `${t.steps} steps`
                     : Number.isInteger(reported)
                       ? `${reported} steps reported`
-                      : "Awaiting result",
+                      : missing,
             done: Boolean(t || run.serving_from),
         },
         {
@@ -626,8 +649,12 @@ export function managedStages(
             value: p.artifact
                 ? "Verified"
                 : run.serving_from
-                  ? "Checking"
-                  : "Awaiting export",
+                  ? ended
+                      ? "Unverified"
+                      : "Checking"
+                  : ended
+                    ? "No export"
+                    : "Awaiting export",
             done: Boolean(p.artifact),
         },
         {
@@ -636,7 +663,7 @@ export function managedStages(
                 ? `${ev.passed} / ${ev.total} passed`
                 : run.request?.recipe?.method === "reward"
                   ? "Not a chat model"
-                  : "Awaiting result",
+                  : missing,
             done: Boolean(ev?.gate_passed),
         },
         {
@@ -1128,10 +1155,11 @@ export async function stopManagedRun(
     id: string,
 ): Promise<ManagedRun | null> {
     const epoch = studio.epoch;
-    const run = await studio.post<ManagedRun>(
+    const reply = await studio.post<ManagedRun>(
         `/v1/managed-runs/${encodeURIComponent(id)}/stop`,
     );
     if (epoch !== studio.epoch || !studio.connected) return null;
+    const run = runForId(reply, id);
     upsertManagedRun(studio.managed, run);
     return run;
 }
@@ -1217,10 +1245,11 @@ export function startManagedRunPolling(
             studio.detail?.key === key &&
             studio.connected;
         try {
-            const run = validateManagedRun(
-                await studio.api(`/v1/managed-runs/${encodeURIComponent(id)}`),
+            const reply = await studio.api(
+                `/v1/managed-runs/${encodeURIComponent(id)}`,
             );
             if (!current()) return;
+            const run = runForId(reply, id);
             upsertManagedRun(studio.managed, run);
             report("");
             await onRun(run);
@@ -1240,10 +1269,16 @@ export async function loadManagedRun(
     detailKey = `managed-run:${id}`,
 ): Promise<CheckedManagedRun | null> {
     const epoch = studio.epoch;
-    const run = validateManagedRun(
-        await studio.api(`/v1/managed-runs/${encodeURIComponent(id)}`),
+    const reply = await studio.api(
+        `/v1/managed-runs/${encodeURIComponent(id)}`,
     );
-    if (epoch !== studio.epoch || studio.detail?.key !== detailKey) return null;
+    if (
+        epoch !== studio.epoch ||
+        !studio.connected ||
+        studio.detail?.key !== detailKey
+    )
+        return null;
+    const run = runForId(reply, id);
     upsertManagedRun(studio.managed, run);
     studio.retitleDetail(detailKey, managedRunTitle(run), managedRunLabel(run));
     return run;

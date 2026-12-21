@@ -153,6 +153,25 @@ describe("searchWorkspace", () => {
         ]);
     });
 
+    it("offers an explicit lookup for an unmatched full run ID without claiming a match", () => {
+        const dashed = "12345678-1111-4444-aaaa-123456789abc";
+        const id = dashed.replaceAll("-", "");
+        for (const query of [dashed, id, " " + dashed.toUpperCase() + " "]) {
+            expect(searchWorkspace(empty, query)).toEqual([
+                { action: "run", name: "Look up run by ID", id, type: "" },
+            ]);
+        }
+        for (const value of [
+            id.slice(1),
+            dashed + "/stop",
+            "0-" + id.slice(1),
+            "x".repeat(32),
+        ]) {
+            expect(searchWorkspace(empty, value)).toEqual([]);
+        }
+        expect(searchWorkspace(empty, id, [], 0)).toEqual([]);
+    });
+
     it("names a heading for every action in result order", () => {
         expect(searchGroups.map((group) => group.heading)).toEqual([
             "Pages",

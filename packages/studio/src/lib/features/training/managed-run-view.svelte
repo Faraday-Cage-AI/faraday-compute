@@ -250,7 +250,12 @@
                 </dl>
             {/if}
             {#if progress.reason && !(run.phase === "evaluation_failed" && progress.reason === "Held-out evaluation did not pass")}
-                <Alert.Root variant="destructive">
+                <Alert.Root
+                    variant={run.phase === "stopped" &&
+                    progress.reason === "Stopped by request"
+                        ? "default"
+                        : "destructive"}
+                >
                     <Alert.Description>{progress.reason}</Alert.Description>
                 </Alert.Root>
             {/if}

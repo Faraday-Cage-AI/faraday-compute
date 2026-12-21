@@ -678,6 +678,42 @@ describe("managed run progress", () => {
         }
     });
 
+    it("distinguishes missing results on finished runs from stages still in progress", () => {
+        for (const phase of ["stopped", "failed", "evaluation_failed"]) {
+            const ended = record(phase);
+            expect(managedStages(ended).map((s) => s.value)).toEqual([
+                "No result",
+                "No export",
+                "No result",
+                "Not serving",
+            ]);
+            expect(
+                managedStages({ ...ended, serving_from: runId })[1].value,
+            ).toBe("Unverified");
+        }
+        expect(managedRunMessage(record("stopped"))).toContain(
+            "No model export",
+        );
+        expect(
+            managedRunMessage({ ...record("stopped"), serving_from: runId }),
+        ).toContain("No evaluation");
+        const stopped = {
+            ...record("stopped"),
+            progress: {
+                training_metrics: { steps: 8 },
+                artifact: { kind: "causal-lm" },
+                evaluation: { passed: 3, total: 5, gate_passed: false },
+            },
+        };
+        expect(managedStages(stopped).map((s) => s.value)).toEqual([
+            "8 steps reported",
+            "Verified",
+            "3 / 5 passed",
+            "Not serving",
+        ]);
+        expect(managedRunMessage(stopped)).toContain("Saved weights");
+    });
+
     it("shows reused training and checked weights for an inference session", () => {
         const session = {
             ...record("staging"),
@@ -1148,6 +1184,35 @@ describe("managed run polling", () => {
         expect(studio.polls.has(managedPoll)).toBe(true);
         studio.closeDetail();
         expect(studio.polls.has(managedPoll)).toBe(false);
+    });
+
+    it("rejects another run's details, polling and stop response before updating the list", async () => {
+        const h = connectHarness(createHarness());
+        const { studio } = h;
+        studio.openDetail(managedRunDetail({ id: runId }));
+        const title = studio.detail?.title;
+        h.route = async () =>
+            response(200, { ...record(), id: "b".repeat(32) });
+        await expect(loadManagedRun(studio, runId)).rejects.toThrow(
+            "Run identity",
+        );
+        expect(studio.detail?.title).toBe(title);
+        const messages: string[] = [];
+        const seen: string[] = [];
+        const stop = startManagedRunPolling(
+            studio,
+            runId,
+            (message) => messages.push(message),
+            (run) => seen.push(run.id),
+        );
+        await h.tick();
+        stop();
+        expect(messages).toEqual([managedUpdatesInterrupted]);
+        expect(seen).toEqual([]);
+        await expect(stopManagedRun(studio, runId)).rejects.toThrow(
+            "Run identity",
+        );
+        expect(studio.managed.items).toEqual([]);
     });
 
     it("loads a run into the open detail and its activity", async () => {

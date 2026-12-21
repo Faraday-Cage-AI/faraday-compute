@@ -1,3 +1,4 @@
+import { exactManagedId } from "#lib/features/training/managed.ts";
 import { findWork, type WorkResult } from "./work-search.ts";
 import { pages, type PageRoute } from "#lib/navigation.ts";
 
@@ -129,7 +130,7 @@ export function searchWorkspace(
             type: "Lesson set",
         });
     }
-    return results
+    const matches = results
         .filter(
             (item) =>
                 item.action === "model" ||
@@ -139,6 +140,13 @@ export function searchWorkspace(
         )
         .slice(0, limit)
         .map(displayResult);
+    // Only offer a lookup. Do not send search text or imply a job exists.
+    if (!matches.length && limit > 0) {
+        const id = exactManagedId(query);
+        if (id)
+            return [{ action: "run", id, name: "Look up run by ID", type: "" }];
+    }
+    return matches;
 }
 
 // Retain the full identifier for matching and opening a record. Only the label changes.

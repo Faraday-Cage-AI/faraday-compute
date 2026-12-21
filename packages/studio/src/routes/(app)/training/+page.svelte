@@ -33,6 +33,7 @@
     import ManagedAllowance from "#lib/features/training/managed-allowance.svelte";
     import {
         clearManagedFilters,
+        exactManagedId,
         managedAvailability,
         managedCheckedTime,
         managedListSummary,
@@ -44,6 +45,7 @@
     import { trainingMethodOptions } from "#lib/features/training/methods.ts";
     import RunTable from "#lib/features/training/run-table.svelte";
     import RecordsPanel from "#lib/features/training/records-panel.svelte";
+    import { openManagedRun } from "#lib/features/training/open.ts";
     import { openManagedRunForm } from "#lib/features/training/run-form.ts";
     import type { ManagedState } from "#lib/features/training/types.ts";
     import { useStudio } from "#lib/state/context.ts";
@@ -93,6 +95,9 @@
         }
     });
     const runs = $derived(matchingManagedRuns(managed, studio.filter));
+    const lookupId = $derived(
+        studio.connected ? exactManagedId(studio.filter) : null,
+    );
     const summary = $derived(managedListSummary(managed, studio.filter));
     const showFilters = $derived(managed.items.length > 0 || summary.filtered);
     const availability = $derived(managedAvailability(managed));
@@ -410,6 +415,23 @@
                     <Card.Content>
                         {#if runs.length}
                             <RunTable {runs} />
+                        {:else if lookupId}
+                            {@const id = lookupId}
+                            <EmptyState
+                                title="No match in this list"
+                                description="Check the full run ID in this workspace."
+                            >
+                                {#snippet action()}
+                                    <Button
+                                        size="sm"
+                                        variant="outline"
+                                        onclick={() =>
+                                            openManagedRun(studio, { id })}
+                                    >
+                                        Look up run by ID
+                                    </Button>
+                                {/snippet}
+                            </EmptyState>
                         {:else}
                             <EmptyState
                                 title="No matching runs"
