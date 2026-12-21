@@ -43,7 +43,7 @@ CONTROL = "control"
 HOME_SCHEMA = "home"
 RUNTIME_ROLE = "faraday_runtime"
 SCHEMA = re.compile(r"control|home|ws_[0-9a-f]{16}|tmp_[0-9a-f]{16}")
-_MIGRATION_LOCK = 0x46415241_44415900  # Constant key shared by every migration runner.
+_MIGRATION_LOCK = 0x46415241_44415900  # Serializes migrations within one database.
 _IDLE_SCRATCH = 2
 # Over a remote link each round trip costs tens of milliseconds, so a connection used
 # within this many seconds is handed out without a liveness query. Older ones are
@@ -525,6 +525,29 @@ def check_schema(db: Database):
         raise RuntimeError("The database schema is not up to date. Run `faraday db migrate` first.")
 
 
+def _ensure_runtime_role(conn):
+    """Create the group using the migration's autocommit connection."""
+    if conn.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (RUNTIME_ROLE,)).fetchone():
+        return
+    try:
+        conn.execute(f"CREATE ROLE {RUNTIME_ROLE} NOLOGIN")
+    except (psycopg.errors.DuplicateObject, psycopg.errors.UniqueViolation) as exc:
+        # Roles span the cluster. Another database can win the name between
+        # our lookup and CREATE, or during the catalog's unique index insert.
+        if (
+            isinstance(exc, psycopg.errors.UniqueViolation)
+            and exc.diag.constraint_name != "pg_authid_rolname_index"
+        ):
+            raise
+        if not conn.execute(
+            "SELECT 1 FROM pg_roles WHERE rolname=%s AND NOT "
+            "(rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole "
+            "OR rolreplication OR rolbypassrls)",
+            (RUNTIME_ROLE,),
+        ).fetchone():
+            raise
+
+
 def migrate(url, *, runtime_login=None):
     """Apply pending migrations and provision every known workspace schema."""
     _check_url(url)
@@ -559,11 +582,7 @@ def migrate(url, *, runtime_login=None):
                     )
                 elif stored[0] != body:
                     raise RuntimeError(f"Released workspace migration {version} was edited")
-            exists = conn.execute(
-                "SELECT 1 FROM pg_roles WHERE rolname=%s", (RUNTIME_ROLE,)
-            ).fetchone()
-            if not exists:
-                conn.execute(f"CREATE ROLE {RUNTIME_ROLE} NOLOGIN")
+            _ensure_runtime_role(conn)
             conn.execute(f"GRANT USAGE ON SCHEMA control TO {RUNTIME_ROLE}")
             conn.execute(
                 "GRANT SELECT, INSERT, UPDATE, DELETE ON control.workspaces, "
