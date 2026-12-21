@@ -4,6 +4,7 @@ export interface Criteria {
     min_score: number;
     max_error_rate: number;
     max_p95_ms: number;
+    max_service_p95_ms?: number;
 }
 export interface Evidence {
     endpoint: string;
@@ -29,13 +30,16 @@ export interface Stage {
     candidate: Evidence;
     policy: Criteria;
 }
-interface Metric {
+export interface Metric {
     total: number;
     reviewed: number;
     correct: number;
     failures: number;
     pending: number;
     p95_ms: number | null;
+    service_timed?: number;
+    service_p50_ms?: number | null;
+    service_p95_ms?: number | null;
 }
 export interface Attempt {
     id: string;

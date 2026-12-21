@@ -9,7 +9,7 @@ import {
 } from "#lib/test/studio-harness.ts";
 import ReleasePanel from "./release-panel.svelte";
 import { alias, endpoint } from "./testing/fixtures.ts";
-import type { Proposal } from "./releases.ts";
+import type { Proposal, Release } from "./releases.ts";
 
 const root = "/v1/inference/aliases/orders/rollout",
     candidate = "managed-" + "e".repeat(32);
@@ -21,7 +21,7 @@ const review = async () => {
     await page.getByLabelText("Reason for change").fill("Operator check");
     await button("Review shadow stage").click();
 };
-function open() {
+function open(health: Release["health"] = null, dropServerLimit = false) {
     const h = connectHarness(createHarness(), { workspace_role: "operator" });
     const original = alias();
     let active = true;
@@ -56,18 +56,23 @@ function open() {
                 revision: confirmed ? 2 : 1,
                 enabled: true,
                 observed: confirmed ? stage : null,
-                health: null,
+                health: confirmed ? health : null,
                 attempts: [],
             });
         const body = JSON.parse(String(opts.body));
         writes.push(body);
         if (url === root + "/preview")
             return response(200, {
-                desired: { ...body, ...stage },
+                desired: {
+                    ...stage,
+                    ...body,
+                    policy: dropServerLimit ? stage.policy : body.policy,
+                },
                 approval_sha256: digest,
             });
         if (url === root + "/apply") {
             confirmed = true;
+            if (body.policy) stage.policy = body.policy;
             return response(503, { detail: "Reply interrupted" });
         }
         throw Error("Unexpected write " + url);
@@ -121,5 +126,87 @@ it("drops a release approval when the operator has left the workspace", async ()
     await expect.element(button("Approve and start shadow")).toBeVisible();
     leave();
     await button("Approve and start shadow").click();
+    expect(writes).toHaveLength(1);
+});
+
+it("checks the optional server limit through review and approval, keeping dispatch separate", async () => {
+    const { writes } = open({
+        blockers: ["Server p95 including queue time exceeds the limit"],
+        needs_review: [],
+        metrics: {
+            shadow: {
+                total: 2,
+                reviewed: 2,
+                correct: 2,
+                failures: 0,
+                pending: 0,
+                p95_ms: 52,
+                service_timed: 2,
+                service_p50_ms: 101,
+                service_p95_ms: 851,
+            },
+            baseline: {
+                total: 3,
+                reviewed: 0,
+                correct: 0,
+                failures: 0,
+                pending: 1,
+                p95_ms: 47,
+                service_timed: 2,
+                service_p50_ms: null,
+                service_p95_ms: null,
+            },
+        },
+    });
+    await button("Review candidates").click();
+    await page.getByLabelText("Candidate model").selectOptions(candidate);
+    await page.getByLabelText("Reason for change").fill("Bound wait time");
+    const input = page.getByLabelText(/Max server p95/);
+    for (const invalid of ["0", "100.5", "3600001"]) {
+        await input.fill(invalid);
+        await expect.element(button("Review shadow stage")).toBeDisabled();
+    }
+    await input.fill("850");
+    await button("Review shadow stage").click();
+    await expect
+        .element(page.getByText(/Server p95 including queue time ≤ 850 ms/))
+        .toBeVisible();
+    expect(writes[0].policy).toMatchObject({
+        max_p95_ms: 3000,
+        max_service_p95_ms: 850,
+    });
+    await button("Approve and start shadow").click();
+    await expect
+        .element(page.getByRole("group", { name: "Shadow latency" }))
+        .toHaveTextContent("101 ms / 851 ms");
+    await expect
+        .element(page.getByRole("group", { name: "Shadow latency" }))
+        .toHaveTextContent("52 ms");
+    await expect
+        .element(page.getByRole("group", { name: "Baseline latency" }))
+        .toHaveTextContent("2 of 3 server timings available");
+    expect(writes[1].policy).toEqual(writes[0].policy);
+    await expect
+        .element(
+            page.getByText("Server p95 including queue time exceeds the limit"),
+        )
+        .toBeVisible();
+    await expect.element(button("Review 10%")).toBeDisabled();
+    await expect.element(button("Review rollback")).toBeEnabled();
+});
+
+it("requires a fresh review when an older operator drops the server limit", async () => {
+    const { writes } = open(null, true);
+    await button("Review candidates").click();
+    await page.getByLabelText("Candidate model").selectOptions(candidate);
+    await page.getByLabelText("Reason for change").fill("Check limits");
+    await page.getByLabelText(/Max server p95/).fill("900");
+    await button("Review shadow stage").click();
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("Release limits changed");
+    await expect
+        .element(button("Approve and start shadow"))
+        .not.toBeInTheDocument();
     expect(writes).toHaveLength(1);
 });

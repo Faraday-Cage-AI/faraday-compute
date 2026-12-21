@@ -335,7 +335,11 @@ def test_denied_candidate_never_consumes_a_hold_and_failures_count(pair, monkeyp
     assert api.get(ROOT, headers=auth).status_code in {401, 403}
     assert send(api, stage, "candidate", **auth)[1].status_code == 403
     assert not api.get(ROOT).json()["health"]["metrics"]
-    assert calls == [(new, "private example")]
+    _, reply = send(api, stage, "baseline", **auth)
+    assert reply.status_code == 200
+    receipt = reply.json()["faraday"]
+    assert receipt["service_ms"] >= receipt["elapsed_ms"] and "rollout_lane" not in receipt
+    assert calls == [(new, "private example"), (primary, "customer question")]
 
     def failed(*args, **kwargs):
         raise OSError("No reply")
@@ -345,7 +349,9 @@ def test_denied_candidate_never_consumes_a_hold_and_failures_count(pair, monkeyp
     assert res.status_code == 502, res.text
     assert grade(api, stage, rid).status_code == 409
     health = api.get(ROOT).json()["health"]
-    assert health["metrics"]["candidate"]["failures"] == 1
+    metrics = health["metrics"]["candidate"]
+    assert metrics["failures"] == 1
+    assert metrics["service_timed"] == 1 and metrics["service_p95_ms"] >= metrics["p95_ms"]
     assert "Error rate exceeds the limit" in health["blockers"]
     assert transition(api, new, "rollback")["endpoint"] == primary
 

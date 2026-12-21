@@ -7,7 +7,11 @@
 
 <p class="text-xs text-muted-foreground">
     Per stage · {limits.min_samples} reviewed · ≥ {percent(limits.min_score)} correct
-    · ≤ {percent(limits.max_error_rate)} errors · p95 ≤ {limits.max_p95_ms} ms
+    · ≤ {percent(limits.max_error_rate)} errors · Dispatch p95 ≤ {limits.max_p95_ms}
+    ms
+    {#if limits.max_service_p95_ms != null}
+        · Server p95 including queue time ≤ {limits.max_service_p95_ms} ms
+    {/if}
 </p>
 <details class="rounded-md border p-2 text-xs">
     <summary class="cursor-pointer">Models and evaluation evidence</summary>

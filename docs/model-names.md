@@ -146,8 +146,9 @@ A request that lands outside its application's grant fails. This feature never
 expands access, starts a worker or extends its lease.
 
 1. Select a candidate and set the minimum number of reviews, minimum fraction
-   correct, maximum error rate and maximum p95 response time for each stage.
-   Give a reason and review the exact evidence. Approve **Start shadow**.
+   correct, maximum error rate and maximum dispatch p95 for each stage.
+   Set **Max server p95 including queue time** if waiting for a slot also
+   needs a limit. Give a reason, review the evidence and approve **Start shadow**.
 2. Submit approved examples one at a time with an expected answer. Only the
    prompt goes to the candidate. Each check uses a normal request hold.
    Studio compares trimmed answers for exact equality. It never sends the
@@ -175,10 +176,31 @@ changes Faraday's routing for the name. Direct endpoint calls are unaffected.
 The split is a percentage of request IDs. The same UUID stays in its lane
 across queue retries within a stage. Small samples can differ from the target
 percentage. Pending requests or missing timings block advancement. Errors and
-p95 cover all admitted candidate requests in the current stage. Time is measured
-from model dispatch through reply or failure. Queue time and rejected admissions
-are excluded. A failure blocks advancement according to your criteria. Rollback
+p95 cover all admitted candidate requests in the current stage. Rollback
 is an explicit operator action. It never cancels in-flight calls or refunds holds.
+
+### Read the timing checks
+
+Studio shows the baseline and the candidate separately. Only shadow checks
+during shadow and candidate requests during canary stages count toward the
+limits. Failed model calls count. Requests rejected before admission do not.
+
+- **Dispatch p95** uses `elapsed_ms` from dispatch through reply or failure.
+  The required limit is `policy.max_p95_ms`.
+- **Server p50 and p95** use `service_ms` from entry to the inference queue
+  through the same reply or failure. This includes routing, waiting for a
+  slot, admission retries and dispatch. Shadow checks start at the operator's
+  shadow handler. This excludes client transport and final receipt storage.
+  Each percentile uses whole requests, so do not add separate percentiles.
+- Set `policy.max_service_p95_ms` to an integer from 1 to 3,600,000 at
+  shadow approval to enforce a second limit. Omitting it keeps the original
+  dispatch check. Both checks run again before changing traffic. A failing
+  limit leaves the current route in place and rollback available.
+
+The API reports `p95_ms`, `service_p50_ms`, `service_p95_ms` and the count
+`service_timed` in each lane of `health.metrics`. If any server timing is
+missing, both server percentiles stay empty. This blocks advancement when
+the server limit is set. Older receipts keep their original dispatch timing.
 
 ### Release API
 
@@ -203,7 +225,10 @@ endpoint. Scores and error rates are fractions in the API.
   "expected_digest": "<current digest>",
   "reason": "Verify reviewed order handling",
   "endpoint": "<managed endpoint name>",
-  "policy": {"min_samples": 10, "min_score": 0.95, "max_error_rate": 0.01, "max_p95_ms": 3000}
+  "policy": {
+    "min_samples": 10, "min_score": 0.95, "max_error_rate": 0.01,
+    "max_p95_ms": 3000, "max_service_p95_ms": 4500
+  }
 }
 ```
 

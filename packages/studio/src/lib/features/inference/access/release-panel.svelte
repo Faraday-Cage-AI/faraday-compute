@@ -7,6 +7,7 @@
     import type { InferenceAlias, InferenceEndpoint } from "../types.ts";
     import { aliasTargets } from "./aliases.ts";
     import ReleaseEvidence from "./release-evidence.svelte";
+    import ReleaseTiming from "./release-timing.svelte";
     import {
         changeLabel,
         field,
@@ -53,6 +54,7 @@
         quality = $state(95),
         errors = $state(1),
         p95 = $state(3000);
+    let serverP95 = $state<number | undefined>();
     let prompt = $state(""),
         expected = $state(""),
         confirming = $state<{ id: string; passed: boolean }>();
@@ -75,7 +77,11 @@
                     errors < 100 &&
                     Number.isInteger(p95) &&
                     p95 >= 1 &&
-                    p95 <= 3600000)),
+                    p95 <= 3600000 &&
+                    (serverP95 === undefined ||
+                        (Number.isInteger(serverP95) &&
+                            serverP95 >= 1 &&
+                            serverP95 <= 3600000)))),
     );
     const shadowValid = $derived(
         stage &&
@@ -158,12 +164,26 @@
                 min_score: quality / 100,
                 max_error_rate: errors / 100,
                 max_p95_ms: p95,
+                max_service_p95_ms: serverP95,
             };
         }
         return run(async () => {
             const plan = await studio.post<Preview>(root + "/preview", body);
-            if (active() && body.expected_digest === alias.digest)
-                review = { body, plan };
+            if (!active() || body.expected_digest !== alias.digest) return;
+            const requested = body.policy ?? stage?.policy;
+            const limits = plan.desired.policy;
+            if (
+                !requested ||
+                limits.min_samples !== requested.min_samples ||
+                limits.min_score !== requested.min_score ||
+                limits.max_error_rate !== requested.max_error_rate ||
+                limits.max_p95_ms !== requested.max_p95_ms ||
+                limits.max_service_p95_ms !== requested.max_service_p95_ms
+            )
+                throw new Error(
+                    "Release limits changed. Refresh and review them again.",
+                );
+            review = { body, plan };
         });
     }
     function apply() {
@@ -268,16 +288,27 @@
                     <p>
                         {measured?.correct ?? 0} correct / {measured?.reviewed ??
                             0} reviewed · Errors {measured?.failures ?? 0} / {measured?.total ??
-                            0} · p95 {measured?.p95_ms == null
-                            ? "—"
-                            : measured.p95_ms + " ms"}
+                            0}
                     </p>
+                    <ReleaseTiming
+                        {measured}
+                        baseline={health?.metrics.baseline}
+                        shadow={stage.percent === 0}
+                    />
                     {#if !review}<ReleaseEvidence {stage} />{/if}
-                    {#if health?.blockers.length}<p
-                            class="text-xs text-muted-foreground"
+                    {#if health?.blockers.length}
+                        <div
+                            role="status"
+                            class="border-l-2 border-foreground/40 pl-2 text-xs"
                         >
-                            {health.blockers.join(" · ")}
-                        </p>{/if}
+                            <strong>Before advancing</strong>
+                            <ul>
+                                {#each health.blockers as reason (reason)}
+                                    <li>{reason}</li>
+                                {/each}
+                            </ul>
+                        </div>
+                    {/if}
                 </div>
             {/if}
             {#if review}
@@ -475,13 +506,24 @@
                             />
                         </label>
                         <label>
-                            Max p95 (ms)<input
+                            Max dispatch p95 (ms)<input
                                 disabled={busy}
                                 type="number"
                                 class={field}
                                 min="1"
                                 max="3600000"
                                 bind:value={p95}
+                            />
+                        </label>
+                        <label class="col-span-2">
+                            Max server p95 including queue time (ms)<input
+                                disabled={busy}
+                                type="number"
+                                class={field}
+                                min="1"
+                                max="3600000"
+                                placeholder="Optional"
+                                bind:value={serverP95}
                             />
                         </label>
                     </div>

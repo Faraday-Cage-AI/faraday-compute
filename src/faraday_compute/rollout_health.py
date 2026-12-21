@@ -36,6 +36,8 @@ def report(db, rollout):
             SELECT o.lane, r.status,
                  row_number() OVER(PARTITION BY o.lane,r.status ORDER BY o.rowid) AS rank,
                  (r.body::jsonb->>'elapsed_ms')::float8 AS elapsed,
+                 CASE WHEN jsonb_typeof(r.body::jsonb->'service_ms')='number'
+                      THEN (r.body::jsonb->>'service_ms')::float8 END AS service,
                  (o.verdict::jsonb->>'passed')::boolean AS passed
             FROM rollout_observations o JOIN inference_requests r ON r.id=o.request_id
             WHERE o.stage_id=?
@@ -48,12 +50,22 @@ def report(db, rollout):
             count(*) FILTER (WHERE status='completed' AND rank<=? AND passed IS NULL)
                 AS missing_reviews,
             count(elapsed) AS timed,
-            percentile_disc(0.95) WITHIN GROUP (ORDER BY elapsed) AS p95_ms
-        FROM requests GROUP BY lane
+            percentile_disc(0.95) WITHIN GROUP (ORDER BY elapsed) AS p95_ms,
+            count(server_ms) AS service_timed,
+            percentile_disc(0.50) WITHIN GROUP (ORDER BY server_ms) AS service_p50_ms,
+            percentile_disc(0.95) WITHIN GROUP (ORDER BY server_ms) AS service_p95_ms
+        FROM (
+            SELECT *, CASE WHEN service>=elapsed AND elapsed>=0 THEN service END AS server_ms
+            FROM requests
+        ) valid GROUP BY lane
         """,
         (rollout["stage_id"], policy["min_samples"]),
     ).fetchall()
     metrics = {r["lane"]: dict(r) for r in rows}
+    # Older runners only timed dispatch. Never present a fast subset as the whole stage.
+    for row in metrics.values():
+        if row["service_timed"] != row["total"]:
+            row["service_p50_ms"] = row["service_p95_ms"] = None
     sample = metrics.get(lane, {})
     total = sample.get("total", 0)
     reviewed = sample.get("reviewed", 0)
@@ -74,6 +86,12 @@ def report(db, rollout):
         or sample["p95_ms"] > policy["max_p95_ms"]
     ):
         reasons.append("Latency exceeds the limit or timing is incomplete")
+    limit = policy.get("max_service_p95_ms")
+    if total and limit is not None:
+        if sample["service_p95_ms"] is None:
+            reasons.append("Server timing including queue time is incomplete")
+        elif sample["service_p95_ms"] > limit:
+            reasons.append("Server p95 including queue time exceeds the limit")
     pending = (
         [
             dict(r)

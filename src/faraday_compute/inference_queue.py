@@ -137,6 +137,8 @@ class InferenceQueue:
                 return result
 
     async def complete(self, service, request, body, identifier, seconds, *, window=0, **options):
+        # Preserve one server clock across pre-admission retries, including worker scheduling.
+        options["service_started"] = time.perf_counter()
         if not seconds:
             result = await run_in_threadpool(service.complete, body, identifier, **options)
             self.notify(result["faraday"]["endpoint"])

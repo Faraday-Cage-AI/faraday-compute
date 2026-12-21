@@ -1,10 +1,11 @@
 """Explicit release approvals for one immutable pair of managed inference endpoints."""
 
 import json
+import time
 from typing import Literal
 from uuid import UUID
 
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, model_serializer, model_validator
 
 from . import rollout_evidence, rollout_health
 from .inference_aliases import Reason
@@ -20,6 +21,15 @@ class Criteria(Contract):
     min_score: float = Field(strict=True, gt=0, le=1, allow_inf_nan=False)
     max_error_rate: float = Field(strict=True, ge=0, lt=1, allow_inf_nan=False)
     max_p95_ms: int = Field(strict=True, ge=1, le=3600000)
+    max_service_p95_ms: int | None = Field(default=None, strict=True, ge=1, le=3600000)
+
+    @model_serializer(mode="wrap")
+    def preserve_approval_digest(self, handler):
+        # Preserve both the preview and the nested retry fingerprint on Pydantic 2.10+.
+        values = handler(self)
+        if self.max_service_p95_ms is None:
+            values.pop("max_service_p95_ms", None)
+        return values
 
 
 class Proposal(Contract):
@@ -316,6 +326,7 @@ class Rollouts:
         )
 
     def shadow(self, name, body, actor):
+        service_started = time.perf_counter()
         with self.store.connection() as db:
             db.execute("BEGIN")
             self._authority(db, actor)
@@ -332,6 +343,7 @@ class Rollouts:
             prompt,
             request_id=str(body.id),
             expected_alias_digest=body.expected_digest,
+            service_started=service_started,
             shadow_review=rollout_health.ShadowReview(stage["stage_id"], body.expected, actor),
         )
 
