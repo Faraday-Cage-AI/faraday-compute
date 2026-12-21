@@ -1227,7 +1227,9 @@ unknown, and follow `next_cursor` before aggregating a project's exports.
 
 ## Compare saved scores
 
-Use `list_models` to choose two accessible language model exports. Call
+Use `list_models` with `kind="causal-lm"` and the full `dataset_id` to find
+accessible checkpoints trained on that exact dataset version. Keep both
+filters when passing `next_cursor` as `before`. Call
 `compare_models` with their original training run IDs in `baseline` and
 `candidate`. Set `latest=true` to include rechecks. This is read-only.
 Report changes only when `difference` is present. Otherwise show the available

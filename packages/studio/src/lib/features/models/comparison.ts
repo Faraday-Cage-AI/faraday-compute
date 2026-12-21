@@ -6,6 +6,17 @@ export function openModelComparison(studio: Studio, id = "", base = false) {
     showComparison(studio, base ? { id, base: "true" } : { id });
 }
 
+export function openDatasetCheckpoints(studio: Studio, dataset: string) {
+    if (!/^[a-f0-9]{64}$/.test(dataset)) return;
+    studio.openDetail({
+        key: "compare-models:dataset:" + dataset,
+        title: "Compare checkpoints",
+        label: "Dataset · " + dataset.slice(0, 10),
+        view: "compare-models",
+        params: { dataset },
+    });
+}
+
 export function openInventoryComparison(
     studio: Studio,
     [id = "", candidate = ""]: string[],

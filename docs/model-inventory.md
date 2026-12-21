@@ -100,6 +100,7 @@ From MCP use `list_models` with the same fields.
 
 | Exact filter | Values |
 | --- | --- |
+| `dataset_id` | Full 64-character ID of the dataset used for training |
 | `base_model` | Registered model name |
 | `kind` | `causal-lm`, `reward-model` |
 | `method` | `sft`, `sft_env`, `dpo`, `reward`, `grpo`, `grpo_env` |
@@ -119,11 +120,10 @@ A retry preserves the original owner. Other members appear as `member`
 without their names, emails or IDs. Older runs without a recorded identity
 remain `unknown`. A shared operator key cannot select `mine`.
 
-These five filters use verified export metadata within existing workspace
-permissions. They grant no additional access. The operator omits metadata
-when source approval or integrity cannot be verified and skips those rows
-when any of the five filters are active. For example, to find rank 16
-exports from synthetic data on the operator host, run
+Project, owner, LoRA rank, data origin and starting point come from verified
+export metadata. These filters and the dataset filter respect workspace
+permissions and skip rows whose source approval or integrity cannot be verified.
+For example, to find rank 16 exports from synthetic data on the operator host, run
 `faraday managed models --evidence-kind synthetic --lora-rank 16`.
 
 A recorded true or false gate determines passed or failed. Unscored means no
@@ -148,6 +148,19 @@ The manifest covers weights for inference or starting another training run.
 It does not contain resumable optimizer state.
 
 ## Compare two saved language models
+
+Open a dataset in **Data** or expand its version in **Evaluations → Datasets**.
+Under **Model results**, choose **Compare checkpoints**. With two accessible
+language models, Studio uses the older checkpoint as the baseline. With one
+and a recorded base model, Studio looks up the original base comparison.
+With more than two, choose a pair. A shared dataset alone cannot establish
+that the runs used the same test cases and grader.
+
+To get the same list, pass the full dataset ID to
+`GET /v1/trained-models?kind=causal-lm&dataset_id=<id>` or run
+`faraday managed models --kind causal-lm --dataset-id "$DATASET_ID"`.
+The filter applies before pagination. It excludes models trained on another
+upload with the same name, a derived dataset or a Harbor environment.
 
 In **Models**, select your baseline first. Use **Load more** if the second
 model is on an older page. Select the candidate and choose **Compare models**.

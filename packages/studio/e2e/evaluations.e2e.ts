@@ -22,7 +22,14 @@ test("opens the saved version from Evaluations and checks the grader without sta
         .fill(dataset.id);
     const panel = page.getByRole("tabpanel");
     await panel.getByRole("button", { name: /View results/ }).click();
-    await expect(panel.getByText(/No comparisons saved/)).toBeVisible();
+    await expect(panel.getByText(/No benchmark runs saved/)).toBeVisible();
+    await panel.getByRole("button", { name: "Compare checkpoints" }).click();
+    const dialog = page.getByRole("dialog", { name: "Compare checkpoints" });
+    await expect(
+        dialog.getByText(/No language model checkpoints are available/),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
     expect(writes).toEqual([]);
     await panel.getByRole("button", { name: "Check evals" }).click();
     await expect(panel.getByText("Grader checked")).toBeVisible({

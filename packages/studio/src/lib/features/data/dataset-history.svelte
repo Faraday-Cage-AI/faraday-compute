@@ -1,5 +1,6 @@
 <script lang="ts">
     import { modelLabels } from "#lib/features/inference/model-labels.ts";
+    import { openDatasetCheckpoints } from "../models/comparison.ts";
     import DatasetChanges from "./dataset-changes.svelte";
     import { onMount } from "svelte";
     import { SvelteMap } from "svelte/reactivity";
@@ -56,7 +57,12 @@
             runs = Array.from(entries.values());
             next = page.next_offset;
         } catch {
-            if (current()) failed = true;
+            if (current() && dataset === id) {
+                // The source may have been withdrawn since the last page.
+                runs = [];
+                next = null;
+                failed = true;
+            }
         } finally {
             if (current()) loading = false;
         }
@@ -74,8 +80,17 @@
         aria-label="Model results"
         class="flex min-w-0 flex-col gap-3 border-y py-4"
     >
-        <div class="flex items-center justify-between gap-2">
-            <h3 class="text-sm font-medium">Model results</h3>
+        <div class="flex flex-wrap items-center gap-2">
+            <h3 class="mr-auto text-sm font-medium">Model results</h3>
+            {#if !failed && !loading && /^[a-f0-9]{64}$/.test(dataset)}
+                <Button
+                    size="sm"
+                    variant="outline"
+                    onclick={() => openDatasetCheckpoints(studio, dataset)}
+                >
+                    Compare checkpoints
+                </Button>
+            {/if}
             <Button
                 size="sm"
                 variant="ghost"
@@ -91,7 +106,7 @@
             </p>
         {:else if !loading && !runs.length}
             <p class="text-sm text-muted-foreground">
-                No comparisons saved for this dataset version.
+                No benchmark runs saved for this dataset version.
             </p>
         {/if}
         {#each groups as group (group[0].comparison_group ?? group[0].id)}

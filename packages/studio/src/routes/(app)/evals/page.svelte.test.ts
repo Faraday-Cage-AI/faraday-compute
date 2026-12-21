@@ -234,13 +234,15 @@ it("rejects mismatched manifests and leaves new comparisons out of viewer result
     await datasetButton(/support-evals/).click();
     await expect.element(panel().getByRole("alert")).toBeVisible();
     expect(requested(h, scorePath(datasetId))).toBe(false);
+    expect(datasetButton(/^Compare checkpoints$/).elements()).toHaveLength(0);
     retry = true;
     await datasetButton(/support-evals/).click();
     await datasetButton(/support-evals/).click();
     await expect
-        .element(panel().getByText(/No comparisons saved/))
+        .element(panel().getByText(/No benchmark runs saved/))
         .toBeVisible();
     expect(datasetButton(/^Compare models$/).elements()).toHaveLength(0);
+    await expect.element(datasetButton(/^Compare checkpoints$/)).toBeVisible();
     h.studio.epoch++;
     await expect
         .element(datasetButton(/support-evals/))

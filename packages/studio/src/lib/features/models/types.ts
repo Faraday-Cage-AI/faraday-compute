@@ -101,6 +101,7 @@ export interface TrainedModel {
 export type ModelFilters = Partial<
     Record<
         | "kind"
+        | "dataset_id"
         | "base_model"
         | "method"
         | "evaluation"

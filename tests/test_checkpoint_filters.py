@@ -177,3 +177,86 @@ def test_metadata_checks_before_paging(aws_managed, output, monkeypatch):
     assert inventory.list(filters=filters, limit=1)["next_cursor"] is None
     assert not inventory.list(filters=filters, limit=1, before=first["next_cursor"])["items"]
     assert not inventory.list(filters=filters, query="check-4")["items"]
+
+
+def test_exact_dataset_paging_cli_and_mcp(aws_managed, output, settings, monkeypatch):
+    from test_reviewed_uploads import URL as upload_path
+    from test_reviewed_uploads import upload
+    from test_source_api import client_for
+    from typer.testing import CliRunner
+
+    from faraday_compute.cli import app
+    from faraday_compute.managed_models import ManagedRunCreate, ManagedRunOptions
+
+    runs, _, cloud, _ = aws_managed
+    body = {**upload(), "evidence_kind": "synthetic"}
+    with client_for(settings) as client:
+        client.app.state.managed_runs = runs
+        dataset = client.post(upload_path, json=body).json()["dataset"]["id"]
+        body["rows"][0]["answer"] = "changed"
+        other = client.post(upload_path, json=body).json()["dataset"]["id"]
+    assert other != dataset
+
+    def publish(source):
+        quote = runs.prepare(ManagedRunOptions(name="orders", dataset=source, method="sft"))
+        key = runs.submit(ManagedRunCreate.model_validate(quote["request"]), "tester")["id"]
+        finish_export(runs, output, key)
+        return key
+
+    older, newer, unrelated = publish(dataset), publish(dataset), publish(other)
+    filters = {"dataset_id": dataset, "kind": "causal-lm"}
+    with operator(settings) as api:
+        assert api.get(URL, params={"dataset_id": dataset[:12]}).status_code == 422
+        found = api.get(URL, params={**filters, "limit": 1}).json()
+        assert found["filters"] == filters and [m["id"] for m in found["items"]] == [newer]
+        assert found["next_cursor"]
+        more = api.get(URL, params={**filters, "before": found["next_cursor"], "limit": 1}).json()
+        assert [m["id"] for m in more["items"]] == [older] and more["next_cursor"] is None
+        assert not api.get(URL, params={**filters, "query": unrelated}).json()["items"]
+
+        async def check():
+            async with stdio(api, settings) as client:
+                result = await tool(client, "list_models", **filters)
+                assert result["filters"] == filters
+                assert [m["id"] for m in result["items"]] == [newer, older]
+                await refused(client, "list_models", dataset_id=dataset[:8])
+
+        asyncio.run(check())
+
+    monkeypatch.setenv("FARADAY_DATA_DIR", str(runs.settings.data_dir))
+    monkeypatch.setenv("FARADAY_TENANT", runs.settings.tenant)
+    monkeypatch.delenv("FARADAY_MANAGED_PROFILE", raising=False)
+    cli = CliRunner().invoke(app, ["managed", "models", "--dataset-id", other])
+    assert cli.exit_code == 0, cli.output
+    assert [m["id"] for m in json.loads(cli.output)["items"]] == [unrelated]
+
+    def withdrawn(*args, **kwargs):
+        raise Conflict("Source withdrawn")
+
+    monkeypatch.setattr(runs, "artifact_access", withdrawn)
+    hidden = ModelInventory(runs).list(filters=ModelFilters(dataset_id=dataset), limit=1)
+    assert not hidden["items"] and not hidden["errors"] and hidden["next_cursor"] is None
+    assert not runs.inference.requests() and not cloud.calls
+
+
+def test_mcp_requires_the_selected_dataset_even_when_the_filter_is_echoed(aws_managed, output):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import pytest
+
+    from faraday_compute.mcp.operator import Problem
+    from faraday_compute.mcp.serving import Inventory, list_models
+
+    runs, _, _, request = aws_managed
+    key, _, _ = saved_model((runs, request), output)
+    model = ModelInventory(runs).get(key)
+    filters = {"dataset_id": request.source.id}
+    for source in (
+        {"kind": "datasets", "id": "0" * 64},
+        {"kind": "environments", "id": request.source.id},
+    ):
+        page = {"items": [{**model, "source": source}], "errors": [], "filters": filters}
+        op = SimpleNamespace(request=AsyncMock(return_value=page))
+        with pytest.raises(Problem, match="dataset changed"):
+            asyncio.run(list_models(op, Inventory(**filters)))
