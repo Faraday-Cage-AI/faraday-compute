@@ -234,7 +234,7 @@ READS = {
     "quote_recheck": (serving.Recheck, serving.quote_recheck),
     "training_metrics": (serving.MetricsRequest, serving.training_metrics),
     "quote_serving": (serving.Serving, serving.quote_serving),
-    "list_budgets": (Page, inference.list_budgets),
+    "list_budgets": (inference.BudgetQuery, inference.list_budgets),
     "list_compute_holds": (compute_holds.Query, inference.list_compute_holds),
     "list_request_holds": (request_holds.Query, inference.list_request_holds),
     "quote_inference": (inference.Inference, inference.quote_inference),

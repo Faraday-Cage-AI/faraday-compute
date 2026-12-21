@@ -216,6 +216,35 @@ compute holds and a $0.10 inference hold leaves $3.90. A $5 cap on the inference
 project would allow $3.90 more across both monthly limits. Setting its cap to
 $0.10 instead blocks new paid requests for that project.
 
+## Measure uploads and private checkpoints
+
+Open **Budgets → Set monthly budget** or **Edit budget**. Select **Measure
+storage** to see the logical file sizes on this workspace’s volume. Enter your
+volume’s rate in USD per GiB-month. For example, 4 GiB at $0.08 gives $0.32
+for one month. Faraday rounds the combined estimate up once to a microdollar.
+
+**Use estimate** raises the draft fixed reserve to that amount. Include any
+other storage costs by editing the field. Review the remaining balance and
+select **Save budget**. Only the fixed reserve persists. It applies to the
+workspace across monthly resets. Measure again after adding or removing files.
+
+The count covers retained source snapshots, datasets, workflow environments,
+private training state and its receipts, including manifests. Withdrawing
+access leaves stored files in the count. A repeated import that reuses the
+same files counts once. Temporary imports and in-progress saves are excluded.
+Model archives have a separate reserve below. The estimate excludes transfers,
+other copies, database storage, and provider-specific fees or minimums.
+
+Admins can also use `GET /v1/workspace-budget/storage?usd_per_gib_month=0.08`,
+`faraday managed workspace-storage --usd-per-gib-month 0.08` on the mounted
+operator volume, or `list_budgets(storage_usd_per_gib_month="0.08")` in MCP.
+Omit the rate in the API or CLI, or use `list_budgets(measure_storage=true)`,
+to get sizes alone. These reads return aggregate counts without file names
+or contents. No scan runs during inference, budget admission or ordinary
+budget reads. A scan stops after 100,000 entries or a five-second time
+check. If the volume changes during a count or a file cannot be inspected,
+retry the measurement. An incomplete count never supplies an estimate.
+
 ## Reserve space for model archives
 
 In **Budgets → Edit budget**, enter the **Archive rate** in USD per GiB-month.

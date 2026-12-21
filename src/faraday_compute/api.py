@@ -10,7 +10,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from . import billing, compute_holds, request_holds, workspace_budget
+from . import billing, compute_holds, request_holds, workspace_budget, workspace_storage
 from .access import OperatorAuthentication, budget_admin
 from .api_schema import register_json_models
 from .body_limit import InferenceBodyLimit
@@ -252,6 +252,15 @@ def create_app(
         if settings.archive_usd_per_gib_month and budget_admin(request):
             summary["suggested_archive_usd_per_gib_month"] = settings.archive_usd_per_gib_month
         return summary
+
+    @api.get("/v1/workspace-budget/storage", tags=["Workspaces"])
+    def measure_storage(
+        request: Request, query: Annotated[workspace_storage.Query, Query()]
+    ) -> workspace_storage.Measurement:
+        """Measure retained data and private saves. Excludes model archives. No budget changes."""
+        if not budget_admin(request):
+            raise HTTPException(403, "Ask a workspace admin to measure storage.")
+        return workspace_storage.measure(settings, query)
 
     @api.get("/v1/workspace-budget/compute-holds", tags=["Workspaces"])
     def monthly_compute_holds(

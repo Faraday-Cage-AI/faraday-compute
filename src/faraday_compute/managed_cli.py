@@ -8,7 +8,7 @@ from uuid import UUID
 import typer
 import yaml
 
-from . import compute_holds, request_holds, workspace_budget
+from . import compute_holds, request_holds, workspace_budget, workspace_storage
 from .checkpoint_comparison import compare_base, compare_models
 from .cli_support import handled, output
 from .config import Settings
@@ -39,6 +39,14 @@ def monthly_budget(
     else:
         change = workspace_budget.Change.model_validate_json(set_from.read_bytes())
         output(workspace_budget.save(store, change, "local-operator"))
+
+
+@managed.command("workspace-storage")
+@handled
+def measure_storage(usd_per_gib_month: str | None = None):
+    """Measure retained data and private saves on this volume. Excludes model archives."""
+    query = workspace_storage.Query(usd_per_gib_month=usd_per_gib_month)
+    output(workspace_storage.measure(Settings.from_env(), query).model_dump(mode="json"))
 
 
 @managed.command("compute-holds")
