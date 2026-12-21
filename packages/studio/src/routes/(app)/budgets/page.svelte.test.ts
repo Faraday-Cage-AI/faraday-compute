@@ -1045,8 +1045,10 @@ it("ignores a late compute report after an admin role change", async () => {
     await expect.element(page.getByText(/aaaaaaaaaa/)).not.toBeInTheDocument();
 });
 
-function billingReview() {
-    const total = { count: 3, held_usd: "6.000000" };
+function billingReview(paged = false) {
+    const total = paged
+        ? { count: 12, held_usd: "24.000000" }
+        : { count: 3, held_usd: "6.000000" };
     const summary = {
         ...withCompute,
         held_usd: total.held_usd,
@@ -1071,18 +1073,25 @@ function billingReview() {
         },
         { ...item, run_id: "c".repeat(32), billing_status: "check_receipt" },
     ];
+    if (paged) {
+        for (let i = 0; i < 9; i++)
+            items.push({ ...items[0], run_id: String(i).repeat(32) });
+    }
     const basic = items.map((r) => ({ ...r, billing_status: undefined }));
     h.route = async (p) => {
         const url = new URL(p, "https://studio.example");
         const review = url.pathname.endsWith("/aws-billing");
         if (!review && !url.pathname.endsWith("/compute-holds"))
             return response(200, summary);
+        const after = Number(url.searchParams.get("after"));
         return response(200, {
             ...base,
             total,
             profile: url.searchParams.get("profile"),
+            status: url.searchParams.get("status"),
             by_status: { ...base.by_status, needs_evidence: total },
-            items: review ? items : basic,
+            next_after: paged && !after ? 10 : null,
+            items: (review ? items : basic).slice(after, after + 10),
         });
     };
     return { h, items };
@@ -1129,6 +1138,35 @@ it("copies only eligible AWS stages on the current profile, mapping evaluation t
     expect(
         h.calls.every((c) => !c.options.method || c.options.method === "GET"),
     ).toBe(true);
+});
+
+it("keeps AWS review while filtering and copies only the selected page", async () => {
+    const { h } = billingReview(true);
+    await openBilling();
+    await expect.element(page.getByText(/9 of 10 stages/)).toBeVisible();
+    await page.getByRole("button", { name: /Check charge · 12/i }).click();
+    await expect.element(button("Hide AWS review")).toBeVisible();
+    await button("Next holds").click();
+    await expect
+        .element(page.getByText(/2 of 2 stages/))
+        .toHaveTextContent("$4.00 reserved");
+    const last = new URL(h.calls.at(-1)!.path, "https://studio.example");
+    expect(last.pathname).toBe("/v1/workspace-budget/aws-billing");
+    expect(last.searchParams.get("status")).toBe("needs_evidence");
+    expect(last.searchParams.get("after")).toBe("10");
+    await page.getByText("Show command and review steps").click();
+    await expect
+        .element(page.getByText(/^faraday managed aws-billing-batch/))
+        .toHaveTextContent(
+            "faraday managed aws-billing-batch " +
+                "7".repeat(32) +
+                ":training " +
+                "8".repeat(32) +
+                ":training",
+        );
+    await page.getByRole("button", { name: /All · 12/i }).click();
+    await expect.element(page.getByText(/9 of 10 stages/)).toBeVisible();
+    await expect.element(button("Previous holds")).toBeDisabled();
 });
 
 it.each(["duplicate", "malformed", "unrecognized"])(

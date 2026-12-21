@@ -85,10 +85,14 @@
         section.scrollIntoView({ block: "start" });
     });
 
-    function filter(next = "") {
-        billing = false;
+    function filter(next: string) {
         status = next;
         cursors = [0];
+    }
+
+    function resetReview() {
+        billing = false;
+        filter("");
     }
 
     $effect(() => {
@@ -156,7 +160,7 @@
             onclick={() => {
                 open = !open;
                 scope = "";
-                filter();
+                resetReview();
             }}
         >
             {open ? "Hide" : "Review"}
@@ -171,7 +175,7 @@
                 value={scope}
                 onchange={(e) => {
                     scope = e.currentTarget.value;
-                    filter();
+                    resetReview();
                 }}
             >
                 <option value="">All projects</option>
@@ -227,7 +231,7 @@
                     variant="outline"
                     {disabled}
                     onclick={() => {
-                        filter();
+                        resetReview();
                         void refresh();
                     }}
                 >
