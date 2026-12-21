@@ -143,3 +143,33 @@ The latest time can lag. Keep the database recovery window aligned with
 artifact retention. Rehearse a restore on an isolated RDS instance using
 `host verify-backup` and `host restore --require-postgres`. Review restored
 access and outstanding holds before any writer starts.
+
+## Check the replacement operator under concurrent reads
+
+Run this on the AWS host with a disposable copy of the database and a private
+operator container. Keep writes on the existing service. The replacement
+needs a separate, synthetic-only SageMaker profile, one run slot, enabled
+request accounting and a renewable workload role. Leave the normal launch
+budget and Cloudflare route unchanged. The stopped host from
+`verify-staged` alone cannot run this check.
+
+From the reviewed checkout on the host, set `CANARY_CONTAINER` to the
+replacement container name. Keep credentials in the container.
+
+```sh
+docker exec -i "${CANARY_CONTAINER:?select a private test operator}" python -I - \
+  < deploy/aws/studio/canary_check.py
+```
+
+The check uses the training backend's identity and S3 preflight, then
+compares the running profile digest with the mounted profile. Six clients
+exercise 360 loopback reads over at least 30 seconds, plus opening and closing
+budget checks. Expect 120 authorized responses and 240 refusals with HTTP 401.
+Redirects, unexpected access, an unavailable or busy worker, and changes in
+reported allowances or compute holds fail the check. Errors omit driver
+details and response bodies. Inspect private logs on failure.
+
+The latency figures cover authenticated catalog and worker reads only.
+The check makes no GPU reservation. Test company sign-in, workspace
+isolation, real training, inference, cleanup and provider failover separately
+before enabling customer traffic.
