@@ -22,6 +22,8 @@
     import { Button } from "#lib/components/ui/button/index.js";
     import { Skeleton } from "#lib/components/ui/skeleton/index.js";
     import * as Table from "#lib/components/ui/table/index.js";
+    import DatasetBenchmarks from "#lib/features/data/dataset-benchmarks.svelte";
+    import type { ArtifactManifest } from "#lib/features/data/types.ts";
     import { compareEnvironment } from "#lib/features/environments/open.ts";
     import { openNewPlan } from "#lib/features/plans/new-plan.ts";
     import { openPlan } from "#lib/features/plans/open.ts";
@@ -57,6 +59,7 @@
     let draft = $state<DraftRecord | null>(null);
     let readiness = $state<DraftReadiness | null>(null);
     let trialDigest = $state("");
+    let resultsOpen = $state(false);
     let failure = $state("");
     let events = $state<DraftEvent[] | null>(null);
     let noCluster = $state(false);
@@ -92,6 +95,7 @@
                     .catch(() => null),
             ]);
             if (at !== loads || !current()) return;
+            if (record.digest !== draft?.digest) resultsOpen = false;
             draft = record;
             readiness = ready;
             failure = "";
@@ -115,6 +119,31 @@
         const at = ++actions;
         const record = await studio.api<DraftRecord>(path);
         return at === actions && current() ? record : null;
+    }
+
+    async function verifyDataset(
+        saved: DraftRecord,
+        version: ArtifactManifest,
+    ) {
+        if (!current()) return false;
+        const record = await studio.api<DraftRecord>(path);
+        const data = record.source;
+        return (
+            current() &&
+            draft?.digest === saved.digest &&
+            record.id === id &&
+            record.digest === saved.digest &&
+            record.revision === saved.revision &&
+            record.spec.source?.kind === "datasets" &&
+            record.spec.source.id === version.id &&
+            data?.kind === "datasets" &&
+            data.id === version.id &&
+            !!data.file &&
+            data.file === saved.source?.file &&
+            /^[a-f0-9]{64}$/.test(data.sha256 ?? "") &&
+            data.sha256 === saved.source.sha256 &&
+            version.files?.[data.file] === data.sha256
+        );
     }
 
     async function edit() {
@@ -271,6 +300,22 @@
                 <dd class="font-medium">{d.spec.max_steps ?? "—"}</dd>
             </div>
         </dl>
+
+        {#if data?.kind === "datasets"}
+            {#key d.digest}
+                <DraftDisclosure
+                    title="Evaluate and compare"
+                    bind:open={resultsOpen}
+                >
+                    {#if resultsOpen}
+                        <DatasetBenchmarks
+                            dataset={data}
+                            verifyDraft={(version) => verifyDataset(d, version)}
+                        />
+                    {/if}
+                </DraftDisclosure>
+            {/key}
+        {/if}
 
         {#if needsDataset(d) && studio.workspace?.workspace_role !== "viewer"}
             <section

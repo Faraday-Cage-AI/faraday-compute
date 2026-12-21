@@ -280,6 +280,151 @@ it("downloads the saved choices and reviews an existing job plan", async () => {
     expect(h.studio.detail).toMatchObject({ key: "plan:p1a2b3c4d5" });
 });
 
+const evaluate = () =>
+    page.getByRole("button", { name: "Evaluate and compare" });
+const compare = () =>
+    page.getByRole("button", { name: "Compare models", exact: true });
+const check = () => page.getByRole("button", { name: "Check evals" });
+const results = () => page.getByRole("region", { name: "Model results" });
+
+async function datasetDraft() {
+    const { h, screen } = await show();
+    await expect.element(evaluate()).toBeVisible();
+    const id = savedDraft().source!.id;
+    const path = "/v1/data/artifacts/datasets/" + id;
+    const history =
+        "/v1/environments/datasets/" + id + "/benchmarks?offset=0&limit=10";
+    const approved = {
+        id,
+        kind: "datasets",
+        sources: [{ id: "snapshot" }],
+        files: { "train.sft.jsonl": "5".repeat(64) },
+        source_eligibility: { usable: true, state: "independent" },
+    };
+    const original = h.route;
+    let version: unknown = approved;
+    h.route = (url, options) => {
+        if (url === path) return h.response(200, version);
+        if (url === history)
+            return h.response(200, {
+                dataset_id: id,
+                items: [],
+                next_offset: null,
+                model_requests_made: 0,
+            });
+        return original(url, options);
+    };
+    expect(h.calls.some((c) => c.path === path || c.path === history)).toBe(
+        false,
+    );
+    return {
+        h,
+        screen,
+        approved,
+        change: (next: unknown) => {
+            version = next;
+        },
+        reads: () => h.calls.filter((c) => c.path === history),
+        writes: () => h.calls.filter((c) => c.options.method === "POST"),
+    };
+}
+
+it("only reads the saved version for viewers and unsupported sources", async () => {
+    const { h, reads, writes, change, approved } = await datasetDraft();
+    h.studio.workspace!.workspace_role = "viewer";
+    await evaluate().click();
+    await expect
+        .element(results())
+        .toHaveTextContent("No benchmark runs saved");
+    expect(reads()).toHaveLength(1);
+    await expect.element(check()).not.toBeInTheDocument();
+    await expect.element(compare()).not.toBeInTheDocument();
+    await evaluate().click();
+    await expect.element(results()).not.toBeInTheDocument();
+    h.studio.workspace!.workspace_role = "operator";
+    change({ ...approved, counts: { train: 999, dev: 1, test: 1 } });
+    await evaluate().click();
+    await expect.element(page.getByText(/up to 1,000 examples/)).toBeVisible();
+    await expect.element(compare()).not.toBeInTheDocument();
+    expect(writes()).toEqual([]);
+});
+
+it("withholds results when a draft file or its source status cannot be verified", async () => {
+    const { reads, change, approved } = await datasetDraft();
+    for (const version of [
+        { ...approved, files: { "train.sft.jsonl": "4".repeat(64) } },
+        { ...approved, source_eligibility: null },
+        { ...approved, id: "another-dataset" },
+    ]) {
+        change(version);
+        await evaluate().click();
+        await expect.element(page.getByText(/Reopen it to/)).toBeVisible();
+        await expect.element(results()).not.toBeInTheDocument();
+        await expect.element(compare()).not.toBeInTheDocument();
+        await evaluate().click();
+        await expect
+            .element(page.getByText(/Reopen it to/))
+            .not.toBeInTheDocument();
+    }
+    expect(reads()).toEqual([]);
+});
+
+it("withdraws results if access changes before checking the grader", async () => {
+    const { change, approved, writes } = await datasetDraft();
+    await evaluate().click();
+    await expect
+        .element(results())
+        .toHaveTextContent("No benchmark runs saved");
+    change({
+        ...approved,
+        source_eligibility: { usable: false, state: "withdrawn" },
+    });
+    await check().click();
+    await expect
+        .element(page.getByText("Source permission needs attention"))
+        .toBeVisible();
+    await expect.element(results()).not.toBeInTheDocument();
+    expect(writes()).toEqual([]);
+});
+
+it("refuses to prepare a comparison for a superseded draft", async () => {
+    const { h, writes } = await datasetDraft();
+    await evaluate().click();
+    await expect
+        .element(results())
+        .toHaveTextContent("No benchmark runs saved");
+    const route = h.route;
+    h.route = (url, opts) =>
+        url === draftPath
+            ? h.response(
+                  200,
+                  savedDraft({ digest: "e".repeat(64), revision: 3 }),
+              )
+            : route(url, opts);
+    await compare().click();
+    await expect.element(page.getByText(/This draft changed/)).toBeVisible();
+    await expect.element(results()).not.toBeInTheDocument();
+    expect(writes()).toEqual([]);
+});
+
+it("ignores a late approval in a different workspace", async () => {
+    const { h, writes } = await datasetDraft();
+    await evaluate().click();
+    await expect
+        .element(results())
+        .toHaveTextContent("No benchmark runs saved");
+    const gate = deferred<Response>();
+    const route = h.route;
+    h.route = (url, opts) =>
+        url === draftPath ? gate.wait() : route(url, opts);
+    await compare().click();
+    await vi.waitFor(() => expect(gate.requested).toBe(true));
+    h.studio.epoch++;
+    gate.resolve(h.response(200, savedDraft()));
+    await expect.element(results()).not.toBeInTheDocument();
+    expect(writes()).toEqual([]);
+});
+
 it("compares models on the draft's workflow before training", async () => {
     const workflow = savedDraft({
         source: {
@@ -290,6 +435,10 @@ it("compares models on the draft's workflow before training", async () => {
         } as DraftRecord["source"],
     });
     const { h, screen } = await show({ draft: workflow });
+    await expect
+        .element(page.getByText("Refunds", { exact: true }))
+        .toBeVisible();
+    await expect.element(evaluate()).not.toBeInTheDocument();
     await page.getByRole("button", { name: "Compare models first" }).click();
     expect(h.studio.detail).toMatchObject({
         key: "comparison-choice",

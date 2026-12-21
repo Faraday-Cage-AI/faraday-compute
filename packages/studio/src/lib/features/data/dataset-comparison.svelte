@@ -20,6 +20,7 @@
         model,
         expectedDev,
         showCheck = true,
+        verifyDraft,
         disabled = false,
     }: {
         dataset: string;
@@ -27,6 +28,8 @@
         expectedDev?: string;
         disabled?: boolean;
         showCheck?: boolean;
+        /** In a saved draft, keep the grader and comparison tied to the reviewed revision. */
+        verifyDraft?: () => Promise<boolean>;
     } = $props();
     const studio = useStudio();
     let pending = $state(false);
@@ -38,20 +41,28 @@
     onDestroy(() => {
         alive = false;
     });
-    async function check() {
-        if (disabled || pending || checking || !studio.requireConnection())
-            return;
+    function selection(id: string) {
         const epoch = studio.epoch;
-        const id = dataset;
-        const current = () =>
+        return () =>
             alive &&
             studio.epoch === epoch &&
             dataset === id &&
-            studio.connected;
+            studio.connected &&
+            !disabled &&
+            studio.workspace?.workspace_role !== "viewer";
+    }
+
+    async function check() {
+        if (disabled || pending || checking || !studio.requireConnection())
+            return;
+        const id = dataset;
+        const current = selection(id);
         report = null;
         problem = "";
         checking = true;
         try {
+            if (verifyDraft && !(await verifyDraft())) return;
+            if (!current()) return;
             const result = await checkDataset(studio, {
                 dataset: { id },
                 setup,
@@ -70,19 +81,16 @@
     async function build(compare: boolean) {
         if (disabled || pending || checking || !studio.requireConnection())
             return;
-        const epoch = studio.epoch;
         const source = dataset;
         const digest =
             expectedDev ??
             (report?.dataset_id === source ? report.dev_sha256 : undefined);
-        const current = () =>
-            alive &&
-            epoch === studio.epoch &&
-            source === dataset &&
-            studio.connected;
+        const current = selection(source);
         problem = "";
         pending = true;
         try {
+            if (verifyDraft && !(await verifyDraft())) return;
+            if (!current()) return;
             const env = await studio.post<{
                 id: string;
                 name: string;
@@ -135,11 +143,13 @@
 >
     {#if showCheck}
         {#if !report?.environment_id || report.dataset_id !== dataset}
-            <BenchmarkSetupControl
-                bind:setup
-                disabled={disabled || pending || checking}
-            />
-            <div class="flex items-center justify-between gap-2">
+            {#if !verifyDraft}
+                <BenchmarkSetupControl
+                    bind:setup
+                    disabled={disabled || pending || checking}
+                />
+            {/if}
+            <div class="flex flex-wrap items-center justify-between gap-2">
                 <span>Verify the grader without model calls.</span>
                 <Button
                     size="sm"
@@ -160,13 +170,18 @@
         {/if}
         {#if report?.dataset_id === dataset && !disabled}
             <EvalSummary {report} />
-            {#key report}
-                <CpuTrial {report} disabled={disabled || pending || checking} />
-            {/key}
-            <BenchmarkReady
-                {report}
-                disabled={disabled || pending || checking}
-            />
+            {#if !verifyDraft}
+                {#key report}
+                    <CpuTrial
+                        {report}
+                        disabled={disabled || pending || checking}
+                    />
+                {/key}
+                <BenchmarkReady
+                    {report}
+                    disabled={disabled || pending || checking}
+                />
+            {/if}
         {/if}
     {/if}
     {#if !setup && (!report?.environment_id || report.dataset_id !== dataset)}

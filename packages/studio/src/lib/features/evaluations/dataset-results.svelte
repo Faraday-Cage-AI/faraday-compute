@@ -1,16 +1,10 @@
 <script lang="ts">
     import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
     import EmptyState from "#lib/components/studio/empty-state.svelte";
-    import { Button } from "#lib/components/ui/button/index.js";
     import * as Card from "#lib/components/ui/card/index.js";
-    import { loadArtifact } from "#lib/features/data/artifact.ts";
-    import DatasetComparison from "#lib/features/data/dataset-comparison.svelte";
-    import DatasetHistory from "#lib/features/data/dataset-history.svelte";
+    import DatasetBenchmarks from "#lib/features/data/dataset-benchmarks.svelte";
     import { dataFilterText, metricLabel } from "#lib/features/data/logic.ts";
-    import { openArtifact } from "#lib/features/data/open.ts";
     import type { DataArtifact } from "#lib/features/data/types.ts";
-    import SourcePermissionNote from "#lib/features/environments/source-permission-note.svelte";
-    import { sourceUseBlocked } from "#lib/features/environments/source-permission.ts";
     import { filtered, short } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
 
@@ -18,13 +12,6 @@
     const studio = useStudio();
     const matches = $derived(filtered(datasets, dataFilterText, studio.filter));
     let expanded = $state("");
-
-    async function verify(id: string) {
-        const manifest = await loadArtifact(studio, { kind: "datasets", id });
-        if (manifest.kind !== "datasets" || manifest.id !== id)
-            throw new Error("Unexpected dataset version");
-        return manifest;
-    }
 </script>
 
 {#if !datasets.length}
@@ -84,44 +71,7 @@
                     </button>
                     {#if open}
                         <div class="min-w-0 pb-4">
-                            {#await verify(expanded)}
-                                <p
-                                    role="status"
-                                    class="text-sm text-muted-foreground"
-                                >
-                                    Checking dataset…
-                                </p>
-                            {:then manifest}
-                                {#if sourceUseBlocked(manifest.source_eligibility)}
-                                    <SourcePermissionNote
-                                        status={manifest.source_eligibility}
-                                    />
-                                {:else}
-                                    <DatasetHistory dataset={manifest.id} />
-                                    {#if studio.workspace?.workspace_role !== "viewer"}
-                                        <DatasetComparison
-                                            dataset={manifest.id}
-                                        />
-                                    {/if}
-                                {/if}
-                                <Button
-                                    size="sm"
-                                    variant="link"
-                                    class="mt-2 px-0"
-                                    onclick={() =>
-                                        openArtifact(studio, dataset)}
-                                >
-                                    View dataset
-                                </Button>
-                            {:catch}
-                                <p
-                                    role="alert"
-                                    class="text-sm text-destructive"
-                                >
-                                    Couldn’t verify this version. Reopen it to
-                                    try again.
-                                </p>
-                            {/await}
+                            <DatasetBenchmarks {dataset} />
                         </div>
                     {/if}
                 </div>

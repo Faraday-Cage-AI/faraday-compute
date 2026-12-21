@@ -111,6 +111,95 @@ test("opens a draft for the exact uploaded data without submitting a run", async
     expect(writes[0]).toMatch(/\/v1\/training-drafts$/);
 });
 
+test("checks the saved dataset before choosing a base model and stops at budget review", async ({
+    page,
+    request,
+}) => {
+    const name = uniqueName("grader");
+    const { dataset } = await callApi<{ dataset: { id: string } }>(
+        request,
+        "/v1/data/demo",
+        undefined,
+        "POST",
+    );
+    await callApi(request, "/v1/training-drafts", {
+        spec: {
+            name,
+            method: "sft",
+            max_steps: 10,
+            model_choice: null,
+            source: { kind: "datasets", id: dataset.id },
+        },
+    });
+    // Only the endpoint inventory is synthetic. The saved draft, grader and environment use the server.
+    await page.route("**/v1/inference/endpoints", (route) =>
+        route.fulfill({
+            json: [
+                {
+                    enabled: true,
+                    config: {
+                        name: "baseline",
+                        model: "local",
+                        base_url: "http://localhost:9",
+                        data_policy_ref: "synthetic",
+                        tool_calling: "disabled",
+                    },
+                },
+            ],
+        }),
+    );
+    await openConnected(page, "/training");
+    await openDrafts(page);
+    const writes: string[] = [];
+    page.on("request", (req) => {
+        if (req.method() !== "GET")
+            writes.push(req.method() + " " + new URL(req.url()).pathname);
+    });
+    await page.getByRole("button", { name: "Resume " + name }).click();
+    const draft = page.getByRole("dialog", { name, exact: true });
+    await expect(draft.getByText("No model selected")).toBeVisible();
+    await draft.getByRole("button", { name: "Evaluate and compare" }).click();
+    await expect(draft.getByText(/No benchmark runs saved/)).toBeVisible();
+    expect(writes).toEqual([]);
+    const checking = page.waitForResponse((r) =>
+        r.url().endsWith("/eval-check"),
+    );
+    await draft.getByRole("button", { name: "Check evals" }).click();
+    const report = await (await checking).json();
+    expect(report).toMatchObject({
+        dataset_id: dataset.id,
+        split: "dev",
+        model_requests: 0,
+    });
+    await expect(draft.getByText("Grader checked")).toBeVisible();
+    const building = page.waitForResponse((r) =>
+        r.url().endsWith("/v1/environments/from-dataset"),
+    );
+    await draft
+        .getByRole("button", { name: "Compare models", exact: true })
+        .click();
+    const built = await building;
+    expect(built.request().postDataJSON()).toEqual({
+        dataset: dataset.id,
+        approve_retained_copy: true,
+    });
+    expect(await built.json()).toMatchObject({
+        dataset_id: dataset.id,
+        files: { "dev.tasks.jsonl": report.dev_sha256 },
+    });
+    const form = page.getByRole("dialog", { name: "Benchmark models" });
+    await expect(
+        form.getByRole("button", { name: "Review budget" }),
+    ).toBeVisible();
+    await expect(
+        form.getByText("Nothing runs until you approve the budget."),
+    ).toBeVisible();
+    expect(writes).toEqual([
+        "POST /v1/data/datasets/" + dataset.id + "/eval-check",
+        "POST /v1/environments/from-dataset",
+    ]);
+});
+
 test("a saved draft takes a reviewed upload to a new revision without spending", async ({
     page,
     request,
