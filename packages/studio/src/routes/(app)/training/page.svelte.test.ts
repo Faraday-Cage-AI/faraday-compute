@@ -283,6 +283,34 @@ it("filters runs by status, base model and name, and clears the filters", async 
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 
+it("offers lookup only for a complete run ID missing from the filtered list", async () => {
+    const h = await show({ runs: [managedRun()] });
+    const search = page.getByRole("searchbox", { name: "Search runs" });
+    const lookup = page.getByRole("button", { name: "Look up run by ID" });
+    const id = "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB";
+    for (const text of [
+        runId,
+        id.slice(0, -1),
+        id + "/stop",
+        "b".repeat(31) + "g",
+    ]) {
+        await search.fill(text);
+        await expect.element(lookup).not.toBeInTheDocument();
+    }
+    await search.fill(id);
+    await expect.element(lookup).toBeVisible();
+    expect(
+        h.calls.filter((c) => c.path.includes("/" + "b".repeat(32))),
+    ).toHaveLength(0);
+    await lookup.click();
+    expect(h.studio.detail).toMatchObject({
+        view: "managed-run",
+        params: { id: "b".repeat(32) },
+    });
+    expect(h.studio.managed.items.map((r) => r.id)).toEqual([runId]);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
 it("shows a failed list read with a retry", async () => {
     const h = await show({
         setup: (h) => {

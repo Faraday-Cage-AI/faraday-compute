@@ -36,9 +36,11 @@ Only **Retry same request** resends the approved request. It keeps the same
 ID, settings and review hashes. If the first request never arrived, a retry
 can start the run and reserve its budget. Status checks and retries run one
 at a time. Reloading clears the saved request in this tab. Choose **Copy run ID**
-before reloading and paste it in **Search runs** to check the latest 100
-runs. Search accepts the ID with or without hyphens. If the run is missing,
-check `GET /v1/managed-runs/{id}` before starting over.
+before reloading. Paste the full ID in **Training → Search runs** or
+**Search workspace** with or without hyphens. If the run is missing from
+the latest 100 results, select **Look up run by ID**. This checks
+`GET /v1/managed-runs/{id}` in the current workspace without starting a job.
+If you cannot open the job, verify workspace access before submitting again.
 
 Stop disables inference immediately. Studio shows worker cleanup and
 unreconciled compute holds separately.
