@@ -65,6 +65,13 @@ def workflow(
     count = request.serving_requests if policy else 0
     config = request.model_dump(mode="json")
     compute = runs.profile.compute
+    samples = None
+    if not link and request.recipe.sample_every_steps:
+        from .development_samples import selection
+
+        if compute.gpu_count > 1:
+            raise Conflict("Development samples need one training device")
+        samples, _ = selection(runs.files, source, config["recipe"])
     stages = {"data": _digest(source)}
     if link and link.get("evaluation_only") == "base":
         stages["training"] = _digest("untuned", model.sha256)
@@ -87,6 +94,7 @@ def workflow(
             stages["data"],
             model.sha256,
             config["recipe"],
+            *([samples] if samples else []),
             *([config["weights_from"]] if request.weights_from else []),
             reward,
             request.feedback_origin,
@@ -139,6 +147,7 @@ def workflow(
     return {
         "version_sha256": _digest(stages, profile),
         "stages": stages,
+        **({"development_samples": samples} if samples else {}),
         "profile_sha256": profile,
         "model_sha256": model.sha256,
         "training_file_sha256": source["sha256"],

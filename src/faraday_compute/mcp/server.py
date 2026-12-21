@@ -232,7 +232,7 @@ READS = {
     "compare_models": (serving.Compare, serving.compare_models),
     "compare_base": (serving.Base, serving.compare_base),
     "quote_recheck": (serving.Recheck, serving.quote_recheck),
-    "training_metrics": (training.Run, serving.training_metrics),
+    "training_metrics": (serving.MetricsRequest, serving.training_metrics),
     "quote_serving": (serving.Serving, serving.quote_serving),
     "list_budgets": (Page, inference.list_budgets),
     "list_compute_holds": (compute_holds.Query, inference.list_compute_holds),

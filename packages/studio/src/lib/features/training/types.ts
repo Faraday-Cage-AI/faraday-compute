@@ -261,6 +261,7 @@ export interface StartingWeights {
 }
 
 export interface ManagedWorkflow {
+    development_samples?: import("./samples.ts").SamplePlan;
     version_sha256: string;
     profile_sha256: string;
     training_file_sha256: string;

@@ -391,6 +391,17 @@ export function runFormFields(
             advanced: false,
         },
         {
+            ...number(
+                "recipe.sample_every_steps",
+                "Check progress every (steps)",
+                0,
+                0,
+                9999,
+            ),
+            advanced: false,
+            hint: "Use the same development prompts up to 8 times before the final step. Set 0 to skip. Check the run before starting.",
+        },
+        {
             name: "reward_model",
             label: "Reward model",
             required: true,
@@ -592,6 +603,7 @@ export function runFormUpdate(
             for (const name of names)
                 patches[name] = { hidden: !visible, disabled: !visible };
         };
+        show(["recipe.sample_every_steps"], method === "sft");
         show(grpoFields, method === "grpo");
         show(rewardFields, method === "reward");
         show(servingFields, method !== "reward");
@@ -728,10 +740,15 @@ export function openManagedRunForm(
         : all;
     const update = runFormUpdate(catalog, draft);
     // Keep the latest preview state separate from edits that invalidate it.
-    const review = new FormState({ blocked: false });
+    const review = new FormState({ blocked: false, reviewed: false });
+    const needsPreview = (values: FormValues) =>
+        runFormMethod(values, draft) === "sft" &&
+        Number(values["recipe.sample_every_steps"]) > 0 &&
+        !review.values.reviewed;
     let reviewedVersion: string | undefined;
     const setReview = (blocked: boolean, version?: string) => {
         review.values.blocked = blocked;
+        review.values.reviewed = Boolean(version);
         reviewedVersion = version;
     };
     const state = new FormState();
@@ -762,6 +779,7 @@ export function openManagedRunForm(
         submitLabel: "Start run",
         canSubmit: (live) =>
             !review.values.blocked &&
+            !needsPreview(live) &&
             (!draft || live[draftReadyKey] === "ready") &&
             !runFormBudget(catalog, live, runFormMethod(live, draft))?.problem,
         onChange: (name, live) => {
@@ -789,7 +807,7 @@ export function openManagedRunForm(
         onSubmit: async (submitted) => {
             if (epoch !== studio.epoch || !studio.connected)
                 throw new Error("The connection changed. Reopen the run form.");
-            if (review.values.blocked)
+            if (review.values.blocked || needsPreview(state.values))
                 throw new Error("Check the run again before starting.");
             const run = await submitManagedRun(
                 studio,

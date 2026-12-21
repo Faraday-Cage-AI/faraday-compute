@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 from pydantic import Field, StrictBool, TypeAdapter
 
 from ..compute_policy import CLOUD_REQUIRED, cloud_only
+from ..development_samples import Plan, schedule
 from ..evaluator import valid_failure_counts
 from ..learning_models import Contract, Digest
 from ..managed_meter import MeterRequest, TrainingMeter
@@ -77,6 +78,7 @@ class Workflow(Contract):
     metric: Literal["exact_match", "json_match", "contains"] | None
     minimum: float | None = Field(ge=0, le=1)
     limits_usd: Limits
+    development_samples: Plan | None = None
     serving_requests: int = Field(ge=0, le=10000)
 
 
@@ -284,6 +286,7 @@ async def prepare(op, options):
         or str(run.id) != options["id"]
         or run.source.id != options["dataset"]
         or run.name != options["name"]
+        or run.recipe.sample_every_steps != options.get("sample_every_steps")
         or run.serving_requests != options.get("serving_requests", run.serving_requests)
         or run.model != options.get("model", run.model)
         or options["method"] not in {"auto", run.recipe.method}
@@ -298,6 +301,17 @@ async def prepare(op, options):
         raise Problem("Operator returned a different run or allowance. Request a new quote.")
     total = money(preview["compute_hold_usd"]) + money(preview["inference_hold_usd"])
     reviewed = workflow_fields(preview, compare_to)
+    samples = reviewed.get("workflow", {}).get("development_samples")
+    interval = run.recipe.sample_every_steps
+    if bool(samples) != bool(interval) or (
+        samples
+        and (
+            samples["every_steps"] != interval
+            or samples["steps"] != schedule(run.recipe.max_steps, interval)
+            or samples["max_new_tokens"] > run.recipe.max_length // 2
+        )
+    ):
+        raise Problem("The development checks changed. Request a new quote.")
     if reviewed and "archive" in reviewed["workflow"]["limits_usd"]:
         total += money(reviewed["workflow"]["limits_usd"]["archive"])
     snapshot = selected["sha256"]
@@ -360,6 +374,8 @@ async def prepare(op, options):
 async def quote_training(op, args):
     """Preview a managed LoRA job and holds. Use dataset ID, or environment ID for *_env.
     Set order_balance for SFT on release worksheets with reserved inventory.
+    Optional sample_every_steps checks SFT on up to three fixed development prompts.
+    Takes extra time inside the training limit. No additional worker or requests.
     Set full_test_split for all held-out text cases on a new SFT, DPO or GRPO run.
     With serving_requests=0, set stage_limit_seconds to cap each stage independently.
     Shortening time can interrupt a run. It never reduces the cleanup reserve.

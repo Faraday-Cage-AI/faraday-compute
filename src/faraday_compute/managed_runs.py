@@ -507,6 +507,7 @@ class ManagedRuns:
                         if workflow
                         else {}
                     ),
+                    "sample_every_steps": options.sample_every_steps,
                     "lora_rank": options.lora_rank,
                     "max_steps": steps,
                     "learning_rate": {"dpo": 5e-5, "reward": 5e-5, "grpo": 5e-6}.get(
@@ -853,6 +854,8 @@ class ManagedRuns:
         serving_from=None,
         reviewed_workflow=None,
     ):
+        if request.recipe.sample_every_steps and not serving_from and not reviewed_workflow:
+            raise Conflict("Review the development prompts and time limit before training")
         if request.weights_from and not serving_from and not reviewed_workflow:
             raise Conflict("Review the workflow and starting weights before training")
         model, source, budget, reward = self._validate(db, request, serving_from, draft=draft)

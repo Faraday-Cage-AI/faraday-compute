@@ -56,6 +56,7 @@
     import { orderEndpoint } from "./order-check.ts";
     import TrainingSteps from "./training-steps.svelte";
     import MetricsPanel from "./metrics-panel.svelte";
+    import DevelopmentChecks from "./development-checks.svelte";
     import { newManagedMetricsView, refreshManagedMetrics } from "./metrics.ts";
     import { openLearningDraft, openManagedRun } from "./open.ts";
     import { openSavedServing } from "./serving.ts";
@@ -463,6 +464,19 @@
         {#if !run.serving_from}
             {#if run.private_steps && run.request?.recipe.method === "sft"}
                 <TrainingSteps {id} {current} />
+            {/if}
+            {#if run.workflow?.development_samples}
+                {#key run.id}
+                    <DevelopmentChecks
+                        id={run.id}
+                        {current}
+                        plan={run.workflow.development_samples}
+                        stopped={Boolean(run.stop_requested) ||
+                            ["attention", "stopping", "failed"].includes(
+                                run.phase ?? "",
+                            )}
+                    />
+                {/key}
             {/if}
             <MetricsPanel view={metrics} />
         {/if}

@@ -84,6 +84,11 @@ def _save_adapter(model, directory: Path) -> None:
 def train(config: dict, *, recovery=None) -> dict:
     require_local_compute()
     binding, model_snapshot = verify_training_inputs(config, recovery=recovery)
+    from .development_samples import worker_input
+
+    samples = worker_input(config, binding)
+    if samples and recovery:
+        raise ValueError("Start a new SFT run to sample development prompts")
     recipe = config.get("order_balance")
     for key, value in {
         "HF_HUB_OFFLINE": "1",
@@ -403,6 +408,10 @@ def train(config: dict, *, recovery=None) -> dict:
         )
     if not managed_workflow:
         trainer.add_callback(trainer_callback(MetricsWriter(output, config, binding)))
+        if samples:
+            from .sample_worker import sample_callback
+
+            trainer.add_callback(sample_callback(tokenizer, samples, config, binding))
         if recovery is not None:
             from .training_recovery import train_with_recovery
 

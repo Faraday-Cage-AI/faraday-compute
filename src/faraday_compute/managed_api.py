@@ -220,6 +220,18 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
             raise HTTPException(403, "Workspace administrator access required")
         return call(verify_training_meter, runs, identifier.hex, body.revision)
 
+    @router.get("/{identifier}/samples")
+    def samples(identifier: UUID, request: Request, include_text: bool = False):
+        """Intermediate development results. Only admins may inspect prompts and answers."""
+        from .development_samples import results
+
+        if include_text and (
+            request.state.principal["method"] != "operator_token"
+            and getattr(request.state, "workspace_role", None) != "admin"
+        ):
+            raise HTTPException(403, "Workspace administrator access required")
+        return call(results, runs, identifier.hex, include_text=include_text)
+
     @router.get("/{identifier}/metrics")
     def metrics(identifier: UUID):
         return call(runs.metrics, identifier.hex)

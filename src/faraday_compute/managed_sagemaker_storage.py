@@ -196,6 +196,14 @@ class SageMakerStorage:
         add(
             folder / "inputs/train.jsonl", channels["data"] + "train.jsonl", run["source"]["sha256"]
         )
+        if run["request"]["recipe"].get("sample_every_steps"):
+            from .development_samples import INPUT
+
+            add(
+                folder / "inputs" / INPUT,
+                channels["data"] + INPUT,
+                run["result"]["training_input"]["development_sha256"],
+            )
         models = [(self.runs.files.starting_folder(run), run["model"], "model")]
         if "reward" in channels:
             models.append((*self.runs.files.reward_input(run), "reward"))

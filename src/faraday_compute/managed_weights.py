@@ -95,7 +95,11 @@ def expand_weights(runs, options, db):
         source=previous.source,
         model=previous.model,
         instance_type=options.instance_type,
-        recipe={**previous.recipe.model_dump(), **changes},
+        recipe={
+            **previous.recipe.model_dump(),
+            **changes,
+            "sample_every_steps": options.sample_every_steps,
+        },
         evaluation=previous.evaluation,
         training_timeout_seconds=training,
         serving_seconds=serving,

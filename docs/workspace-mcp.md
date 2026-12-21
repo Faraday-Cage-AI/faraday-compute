@@ -1251,6 +1251,15 @@ for latency units, receipt checks and the scope of the cost estimate.
 - `training_metrics` reads the operator's bounded numeric history. Inspect
   `state` before using a snapshot. If updates are unavailable the snapshot
   may be the last one saved. Use `training_status` for the evaluation gate.
+- For intermediate SFT checks, set `method="sft"`, `max_steps=100` and
+  `sample_every_steps=25` in `quote_training`. Show the user
+  `workflow.development_samples` before requesting approval. The checks take
+  time on the same worker within the training limit. Use `training_metrics`
+  with the run ID and `include_samples=true` to compare the same prompt
+  positions at steps 25, 50 and 75. MCP receives token counts, truncation
+  flags and match results. Prompt and answer text stays out of the tool.
+  SageMaker reports after training. Use the final evaluation for a release
+  decision. See [development checks](managed-runs.md#compare-answers-before-the-final-step).
 - Find the original training run with `list_models` and `model_status`. Call
   `quote_serving` with that ID, `serving_seconds`, `serving_requests` and an
   optional `idle_seconds`. On `reuse` or `wait` use the existing session and its
