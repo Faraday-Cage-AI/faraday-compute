@@ -66,6 +66,7 @@ export function checkedFit(
 }
 
 export interface GuidedReview {
+    stage_budget?: import("./stage-budget.ts").StageBudget;
     launch_blocked?: CapacityBlock;
     launch_blockers?: CapacityBlock[];
     workflow?: ManagedWorkflow;
@@ -96,8 +97,12 @@ export function guidedFit(quote: GuidedReview | null, canSave?: boolean) {
     );
 }
 
-/** Only deployment and budget may change when accepting a smaller count. */
-export function matchesReduction(before: GuidedReview, after: GuidedReview) {
+/** Only deployment and budget may change on a suggested reduction. */
+export function matchesReduction(
+    before: GuidedReview,
+    after: GuidedReview,
+    seconds = 0,
+) {
     const prior = before.workflow;
     const next = after.workflow;
     return (
@@ -105,13 +110,21 @@ export function matchesReduction(before: GuidedReview, after: GuidedReview) {
         !!next?.version_sha256 &&
         next.version_sha256 !== prior.version_sha256 &&
         next.profile_sha256 === prior.profile_sha256 &&
-        next.serving_requests === before.request_fit?.serving_requests &&
+        next.serving_requests ===
+            (seconds ? 0 : before.request_fit?.serving_requests) &&
         next.serving_requests === after.request.serving_requests &&
         next.stages?.data === prior.stages.data &&
         next.stages?.training === prior.stages.training &&
         next.stages?.evaluation === prior.stages.evaluation &&
-        after.request.serving_seconds === before.request.serving_seconds &&
-        after.request.training_timeout_seconds ===
-            before.request.training_timeout_seconds
+        (seconds
+            ? before.stage_budget?.stage_limit_seconds === seconds &&
+              after.request.training_timeout_seconds === seconds &&
+              after.request.serving_seconds === seconds &&
+              next.limits_usd.requests === "0.000000" &&
+              next.limits_usd.combined === before.stage_budget.total_hold_usd
+            : after.request.serving_seconds ===
+                  before.request.serving_seconds &&
+              after.request.training_timeout_seconds ===
+                  before.request.training_timeout_seconds)
     );
 }

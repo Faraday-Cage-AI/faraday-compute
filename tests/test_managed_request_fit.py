@@ -10,7 +10,8 @@ from test_managed_sagemaker import aws_managed as aws_managed
 from test_workspace_mcp import managed_operator_settings, operator, stdio, tool
 
 from faraday_compute import workspace_budget as monthly
-from faraday_compute.managed_models import ManagedRunOptions
+from faraday_compute.managed_compute_budget import stage_budget
+from faraday_compute.managed_models import ManagedRunCreate, ManagedRunOptions
 from faraday_compute.managed_request_fit import request_fit
 from faraday_compute.store import Conflict
 
@@ -151,3 +152,150 @@ def test_archive_and_scope_rounding_stay_in_the_plan():
     assert request_fit(plan, blocks, host_cap=Decimal("4.000008")) is None
     assert request_fit(plan, []) is None
     assert request_fit({**plan, "serving_requests": 8}, blocks) is None
+
+
+def test_stage_budget_uses_the_last_affordable_second_and_preserves_held_out_data(aws_managed):
+    runs, _, cloud, source = aws_managed
+    options = dict(dataset=source.source.id, name="short", method="sft", model="tiny")
+
+    def quote(**extra):
+        return runs.prepare(ManagedRunOptions(**options, **extra), include_blocked=True)
+
+    target = quote(serving_requests=0, stage_limit_seconds=387)
+    minimum = quote(serving_requests=0, stage_limit_seconds=60)
+    cost = Decimal(target["compute_hold_usd"])
+    limits(runs, str(cost + Decimal(".03")), project=str(cost + Decimal(".01")), storage=".03")
+    before = monthly.read(runs.store)
+    blocked = quote(serving_requests=5)
+    assert "request_fit" not in blocked
+    assert blocked["stage_budget"] == {
+        "minimum_compute_usd": minimum["compute_hold_usd"],
+        "minimum_shortfall_usd": "0.000000",
+        "stage_limit_seconds": 387,
+        "serving_requests": 0,
+        "compute_hold_usd": target["compute_hold_usd"],
+        "total_hold_usd": target["compute_hold_usd"],
+    }
+    assert "launch_blocked" in quote(serving_requests=0, stage_limit_seconds=388)
+    adjusted = quote(serving_requests=0, stage_limit_seconds=387)
+    assert "stage_budget" not in adjusted and "launch_blocked" not in adjusted
+    assert adjusted["save_after_evaluation"] is True
+    for k in ("recipe", "evaluation", "model", "source"):
+        assert adjusted["request"][k] == blocked["request"][k]
+    for k in ("data", "training", "evaluation"):
+        assert adjusted["workflow"]["stages"][k] == blocked["workflow"]["stages"][k]
+    assert before == monthly.read(runs.store)
+    limits(runs, str(cost + Decimal(".029999")), storage=".03")
+    assert quote(serving_requests=0)["stage_budget"]["stage_limit_seconds"] == 386
+    with pytest.raises(Conflict, match="Monthly workspace"):
+        runs.submit(
+            ManagedRunCreate.model_validate(adjusted["request"]),
+            "operator",
+            reviewed_workflow=adjusted["workflow"]["version_sha256"],
+        )
+    assert not cloud.calls and not runs.list()["items"]
+
+
+def test_minimum_shortfall_retains_cleanup_and_does_not_suggest_a_run(aws_managed):
+    runs, _, cloud, source = aws_managed
+
+    def review(n):
+        return runs.prepare(
+            ManagedRunOptions(
+                dataset=source.source.id,
+                name="short",
+                model="tiny",
+                method="sft",
+                serving_requests=n,
+            ),
+            include_blocked=True,
+        )
+
+    minimum = sum(runs._amounts(60, 60).values())
+    limits(runs, str(minimum - Decimal(".000001")), project=str(minimum - Decimal(".05")))
+    for count in [0, 5]:
+        result = review(count)
+        assert result["stage_budget"] == {
+            "minimum_compute_usd": format(minimum, ".6f"),
+            "minimum_shortfall_usd": "0.050000",
+        }
+        assert result["reserved"] is False
+    limits(runs, str(minimum))
+    assert review(5)["stage_budget"]["stage_limit_seconds"] == 60
+    assert not cloud.calls and not runs.list()["items"]
+
+
+def test_mcp_inspection_accounts_for_client_limit_without_an_approval(
+    settings, aws_managed, tmp_path, monkeypatch
+):
+    runs, _, cloud, source = aws_managed
+    settings = managed_operator_settings(settings, aws_managed, tmp_path, monkeypatch)
+    options = dict(dataset=source.source.id, name="fit", model="tiny", method="sft")
+    cap = str(sum(runs._amounts(255, 255).values()))
+    limits(runs, str(sum(runs._amounts(400, 400).values())))
+
+    async def exercise(api):
+        async with stdio(api, settings, max_hold=cap) as client:
+            blocked = await tool(
+                client, "quote_training", **options, serving_requests=5, inspect_only=True
+            )
+            assert blocked["stage_budget"]["stage_limit_seconds"] == 255
+            assert "approval_digest" not in blocked
+            plan = await tool(
+                client, "quote_training", **options, serving_requests=0, stage_limit_seconds=255
+            )
+            assert plan["total_hold_usd"] == blocked["stage_budget"]["total_hold_usd"] == cap
+            assert plan["approval_digest"] and "stage_budget" not in plan
+            assert (
+                plan["request"]["serving_requests"] == 0
+                and plan["request"]["serving_seconds"] == 255
+            )
+            assert plan["request"]["evaluation"] == blocked["request"]["evaluation"]
+            assert plan["reserved"] is False
+        assert not cloud.calls and not runs.list()["items"]
+
+    with operator(settings) as api:
+        asyncio.run(exercise(api))
+
+
+def test_finished_holds_and_cleanup_can_leave_no_supported_time_limit():
+    # Two 15-minute stages and 30 minutes of cleanup for each.
+    plan = {"engine": "text", "limits_usd": {"combined": "2.422500", "requests": "0.050000"}}
+    args = dict(
+        rate=Decimal("1.515"), overhead=Decimal(".1"), cleanup=1800, training=900, serving=900
+    )
+    blocks = [{"reason": "compute", "required_usd": "2.372500", "shortfall_usd": "1.226998"}]
+    assert stage_budget(plan, blocks, **args) == {
+        "minimum_compute_usd": "1.665500",
+        "minimum_shortfall_usd": "0.519998",
+    }
+    assert stage_budget(plan, [*blocks, {"reason": "active_runs"}], **args) is None
+    assert stage_budget({**plan, "engine": "harbor"}, blocks, **args) is None
+    assert stage_budget(plan, [], **args) is None
+    assert stage_budget(plan, blocks, **{**args, "overhead": Decimal("0")}) is None
+
+
+def test_stage_budget_treats_archive_and_request_costs_separately():
+    plan = {
+        "engine": "text",
+        "limits_usd": {"combined": "2.452500", "requests": "0.050000", "archive": "0.030000"},
+    }
+    args = dict(
+        rate=Decimal("1.515"), overhead=Decimal(".1"), cleanup=1800, training=900, serving=900
+    )
+    # Exactly 360 seconds at $1.918 plus the host's 3 cent archive reserve.
+    blocks = [
+        {"reason": "requests", "required_usd": "0.050000", "shortfall_usd": "0.03"},
+        {"reason": "project", "required_usd": "2.452501", "shortfall_usd": "0.504499"},
+        {"reason": "workspace", "required_usd": "2.452500", "shortfall_usd": "0.504500"},
+    ]
+    for amount, seconds in [("1.948", 360), ("1.947999", 359)]:
+        fit = stage_budget(plan, blocks, host_cap=Decimal(amount), **args)
+        assert fit["stage_limit_seconds"] == seconds
+        assert Decimal(fit["total_hold_usd"]) == Decimal(fit["compute_hold_usd"]) + Decimal(".03")
+        assert fit["serving_requests"] == 0
+    # The shortest plan still includes storage and the stricter cap.
+    assert (
+        stage_budget(plan, blocks, host_cap=Decimal("1.680000"), **args)["minimum_shortfall_usd"]
+        == "0.015500"
+    )

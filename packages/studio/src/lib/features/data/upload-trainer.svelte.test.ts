@@ -1337,3 +1337,150 @@ it("lets a model suggest unfamiliar fields from counts and checks the projection
     expect(writesOf(h.calls)).toHaveLength(1);
     await expect.element(button("Save and check evals")).toBeDisabled();
 });
+
+it.each([
+    "fits",
+    "changed",
+    "minimum",
+    "different price",
+    "stale balance",
+] as const)(
+    "rechecks an affordable stage limit without dropping any held-out examples (%s)",
+    async (scenario) => {
+        const { h } = show(true);
+        const catalog = h.studio.managed.catalog!;
+        catalog.compute_rate = {
+            ...catalog.compute_rate!,
+            hourly_usd: "1.515",
+            cleanup_seconds: 1800,
+            run_overhead_usd: "0.1",
+        };
+        const route = h.route;
+        const reviews: Record<string, unknown>[] = [];
+        const gap = scenario === "minimum";
+        h.route = async (path, options) => {
+            const response = await route(path, options);
+            if (path !== "/v1/managed-runs/prepare?include_blocked=true")
+                return response;
+            const req = JSON.parse(String(options.body));
+            reviews.push(req);
+            const quote = await response.json();
+            const count = quote.request.serving_requests;
+            const { workflow, inference_hold_usd } = budgetReview(count, count);
+            const shorter = !!req.stage_limit_seconds;
+            workflow.limits_usd = {
+                training: shorter ? "1.009000" : "1.236250",
+                evaluation_and_serving: shorter ? "0.909000" : "1.136250",
+                requests: inference_hold_usd,
+                combined: shorter
+                    ? scenario === "different price"
+                        ? "1.918001"
+                        : "1.918000"
+                    : "2.692500",
+            };
+            if (scenario === "changed" && shorter)
+                workflow.stages.evaluation = "different";
+            const check = {
+                reason: "compute",
+                required_usd: "2.372500",
+                available_usd: gap
+                    ? "1.145502"
+                    : scenario === "stale balance"
+                      ? "1.917999"
+                      : "1.918000",
+                shortfall_usd: gap ? "1.226998" : "0.454500",
+            };
+            return h.response(200, {
+                ...quote,
+                workflow,
+                inference_hold_usd,
+                compute_hold_usd: shorter ? "1.918000" : "2.372500",
+                ...(shorter
+                    ? {}
+                    : {
+                          launch_blocked: check,
+                          launch_blockers: [check],
+                          stage_budget: {
+                              minimum_compute_usd: "1.665500",
+                              minimum_shortfall_usd: gap
+                                  ? "0.519998"
+                                  : "0.000000",
+                              ...(gap
+                                  ? {}
+                                  : {
+                                        stage_limit_seconds: 360,
+                                        serving_requests: 0,
+                                        compute_hold_usd: "1.918000",
+                                        total_hold_usd: "1.918000",
+                                    }),
+                          },
+                      }),
+            });
+        };
+        await button("Try feedback pairs").click();
+        await page.getByRole("checkbox").click();
+        await button("Save and check evals").click();
+        const start = button("Start training on AWS");
+        const shorter = button("Preview 6 min per stage");
+        if (scenario === "stale balance") {
+            await expect
+                .element(page.getByText("Run blocked. Nothing reserved."))
+                .toBeVisible();
+            await expect.element(shorter).not.toBeInTheDocument();
+            await expect.element(start).not.toBeInTheDocument();
+            expect(reviews).toHaveLength(1);
+            return;
+        }
+        if (gap) {
+            await expect
+                .element(page.getByText(/60 seconds per stage/))
+                .toHaveTextContent("$0.519998 short");
+            await expect.element(shorter).not.toBeInTheDocument();
+            await expect.element(start).not.toBeInTheDocument();
+            expect(reviews).toHaveLength(1);
+            return;
+        }
+        await expect.element(shorter).toBeEnabled();
+        await expect.element(start).not.toBeInTheDocument();
+        await shorter.click();
+        await expect.poll(() => reviews.length).toBe(2);
+        expect(reviews[1]).toEqual({
+            ...reviews[0],
+            id: expect.any(String),
+            stage_limit_seconds: 360,
+            serving_requests: 0,
+        });
+        expect(reviews[1].id).not.toBe(reviews[0].id);
+        expect(
+            writesOf(h.calls).some((c) => c.path === "/v1/managed-runs"),
+        ).toBe(false);
+        if (scenario === "changed" || scenario === "different price") {
+            await expect
+                .element(page.getByText(/Settings changed/))
+                .toBeVisible();
+            await expect.element(start).not.toBeInTheDocument();
+            return;
+        }
+        await expect
+            .element(page.getByLabelText("Time limit per stage"))
+            .toHaveValue("360");
+        await expect
+            .element(page.getByLabelText("After evaluation"))
+            .toHaveValue("0");
+        await start.click();
+        const posts = writesOf(h.calls);
+        expect(
+            posts.filter((c) => c.path === "/v1/data/reviewed-uploads"),
+        ).toHaveLength(1);
+        expect(
+            posts.filter((c) => c.path.endsWith("/eval-check")),
+        ).toHaveLength(1);
+        expect(posts.at(-1)?.path).toBe("/v1/managed-runs");
+        expect(JSON.parse(String(posts.at(-1)?.options.body))).toMatchObject({
+            id: reviews[1].id,
+            training_timeout_seconds: 360,
+            serving_seconds: 360,
+            serving_requests: 0,
+        });
+    },
+);

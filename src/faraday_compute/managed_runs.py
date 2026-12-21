@@ -3,7 +3,7 @@
 import json
 import time
 from datetime import datetime
-from decimal import ROUND_CEILING, Decimal
+from decimal import Decimal
 from itertools import chain
 from typing import get_args
 
@@ -12,6 +12,7 @@ from .compute_policy import CLOUD_REQUIRED, cloud_only
 from .evaluator import load_cases
 from .inference import InferenceService
 from .inference_economics import inference_economics
+from .managed_compute_budget import stage_amounts, stage_budget
 from .managed_files import ManagedFiles
 from .managed_models import (
     ManagedDraftRunCreate,
@@ -422,17 +423,14 @@ class ManagedRuns:
         # A timeout or delayed stop must not silently exceed the admitted allowance.
         compute = self.profile.compute
         cleanup = compute.aws.cleanup_seconds if compute.aws else 0
-        rate = compute.full_hourly_usd
-        amounts = {
-            "training": Decimal(training + cleanup) * rate / 3600 + compute.per_run_overhead_usd,
-            "serving": Decimal(serving + cleanup) * rate / 3600,
-        }
-        if serving_from:
-            amounts.pop("training")
-            amounts["serving"] += compute.per_run_overhead_usd
-        return {
-            k: v.quantize(Decimal("0.000001"), rounding=ROUND_CEILING) for k, v in amounts.items()
-        }
+        return stage_amounts(
+            training,
+            serving,
+            rate=compute.full_hourly_usd,
+            overhead=compute.per_run_overhead_usd,
+            cleanup=cleanup,
+            serving_only=bool(serving_from),
+        )
 
     def harbor_enabled(self):
         return bool(
@@ -676,6 +674,18 @@ class ManagedRuns:
             if blocked and aws and not (check and check.minimum is None):
                 if fit := request_fit(plan, blocked["launch_blockers"]):
                     blocked["request_fit"] = fit
+                elif short and (
+                    timing := stage_budget(
+                        plan,
+                        blocked["launch_blockers"],
+                        rate=self.profile.compute.full_hourly_usd,
+                        overhead=self.profile.compute.per_run_overhead_usd,
+                        cleanup=aws.cleanup_seconds,
+                        training=request.training_timeout_seconds,
+                        serving=request.serving_seconds,
+                    )
+                ):
+                    blocked["stage_budget"] = timing
             idle = aws.session_idle(request.serving_seconds) if aws and count else 0
             return {
                 "request": body,

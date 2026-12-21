@@ -12,6 +12,7 @@ from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..development_samples import Plan, schedule
 from ..evaluator import valid_failure_counts
 from ..learning_models import Contract, Digest
+from ..managed_compute_budget import stage_budget
 from ..managed_meter import MeterRequest, TrainingMeter
 from ..managed_models import ManagedRunCreate, ManagedRunOptions
 from ..managed_recovery import CheckedStep, StepChoice, StepPage
@@ -256,6 +257,7 @@ async def prepare(op, options):
     # Recompute any suggestion from the reviewed plan and local host cap.
     # Never sign or forward a server's proposed alternative.
     preview.pop("request_fit", None)
+    preview.pop("stage_budget", None)
     review_blocks(preview, options.get("inspect_only", False))
     request = preview["request"]
     # Operators predating instance selection omit this field entirely.
@@ -390,6 +392,9 @@ async def quote_training(op, args):
     workspace/project caps, operators about compute/requests, or wait for a run slot.
     request_fit suggests fewer serving_requests with the same evaluation and training.
     Zero means save after evaluation. Quote again with that count before approval.
+    stage_budget gives the minimum hold and gap for 60 seconds per stage. If it offers
+    stage_limit_seconds, preview again with that limit and serving_requests=0.
+    Shortening time can interrupt training or evaluation. No data or tests are dropped.
     Open studio_path for funding blocks. This cannot approve or change the plan.
     Check host_limit before seeking approval. A blocked plan has no approval digest.
     """
@@ -424,7 +429,7 @@ async def quote_training(op, args):
     # no remedy on the Budgets page. Never pass through a server-provided URL.
     blocks = quote.get("launch_blockers") or [quote.get("launch_blocked")]
     funding = any(block and block["reason"] != "active_runs" for block in blocks)
-    fit = None
+    fit = timing = None
     if (
         quote.get("inspect_only")
         and quote.get("execution") == "aws-sagemaker"
@@ -434,8 +439,32 @@ async def quote_training(op, args):
         and not needs_minimum
     ):
         fit = request_fit(quote["workflow"], quote.get("launch_blockers", []), host_cap=op.max_hold)
+        # Recompute from the reviewed prices so a server suggestion cannot ignore
+        # a tighter client cap or inject unreviewed request options.
+        rates = quote.get("compute_rate", {})
+        run = quote["request"]
+        cleanup = rates.get("cleanup_seconds")
+        if (
+            not fit
+            and not args.start_from
+            and type(cleanup) is int
+            and 1800 <= cleanup <= 3600
+            and "hourly_usd" in rates
+            and "run_overhead_usd" in rates
+        ):
+            timing = stage_budget(
+                quote["workflow"],
+                quote.get("launch_blockers", []),
+                rate=money(rates["hourly_usd"]),
+                overhead=money(rates["run_overhead_usd"]),
+                cleanup=cleanup,
+                training=run["training_timeout_seconds"],
+                serving=run["serving_seconds"],
+                host_cap=op.max_hold,
+            )
     return {
         **({"request_fit": fit} if fit else {}),
+        **({"stage_budget": timing} if timing else {}),
         **({"studio_path": op.budget_path} if funding else {}),
         **fields(
             quote,
