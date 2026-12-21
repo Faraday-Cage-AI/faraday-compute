@@ -8,21 +8,22 @@
         trainingProfile,
     } from "#lib/features/training/managed.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
+    import RequestFitAction from "#lib/features/training/request-fit.svelte";
+    import {
+        guidedFit,
+        matchesReduction,
+        type GuidedReview,
+    } from "#lib/features/training/request-fit.ts";
     import AfterEvaluation from "#lib/features/training/after-evaluation.svelte";
     import RunPlan from "#lib/features/training/run-plan.svelte";
     import type {
         ManagedSubmission,
-        ManagedWorkflow,
         SavedModelMatch,
-        CapacityBlock,
     } from "#lib/features/training/types.ts";
     import type { WorkflowEnvironment } from "./types.ts";
     import { workflowChoice } from "./workflow-choice.ts";
 
-    interface Quote {
-        launch_blocked?: CapacityBlock;
-        launch_blockers?: CapacityBlock[];
-        workflow?: ManagedWorkflow;
+    interface Quote extends GuidedReview {
         saved_model?: SavedModelMatch;
         next_action?: string;
         profile_sha256?: string;
@@ -64,6 +65,7 @@
     let selected = $state<string>("");
     let requests = $state<number | undefined>();
     let quote = $state<Quote | null>(null);
+    const fit = $derived(guidedFit(quote, catalog?.save_after_evaluation));
     let epoch = $state(-1);
     let busy = $state(false);
     let issue = $state("");
@@ -87,8 +89,24 @@
     const disabled = $derived(
         blocked || busy || !!studio.managed?.pending || !studio.connected,
     );
-    async function review() {
+    function reduceRequests() {
+        if (
+            disabled ||
+            !fit ||
+            !quote ||
+            epoch !== studio.epoch ||
+            quote.request.source.id !== environment.id ||
+            quote.request.recipe.method !== choice?.method ||
+            quote.request.model !== choice?.model
+        )
+            return;
+        selected = choice.method + ":" + choice.model;
+        requests = fit.serving_requests;
+        return review(quote);
+    }
+    async function review(reducedFrom?: Quote) {
         if (disabled || !choice) return;
+        quote = null;
         busy = true;
         issue = "";
         epoch = studio.epoch;
@@ -118,6 +136,7 @@
             if (
                 proposal?.reserved !== false ||
                 proposal.request.id !== id ||
+                (reducedFrom && !matchesReduction(reducedFrom, proposal)) ||
                 proposal.request.source.id !== environment.id ||
                 proposal.request.model !== choice.model ||
                 (requests !== undefined &&
@@ -252,7 +271,9 @@
                     The GPU stops after testing. Start inference later from
                     Models if the model passes.
                 {:else}
-                    {r.serving_requests} requests · {r.serving_seconds / 60} min max{quote.idle_seconds
+                    {r.serving_requests}
+                    {r.serving_requests === 1 ? "request" : "requests"} · {r.serving_seconds /
+                        60} min max{quote.idle_seconds
                         ? " · stops after " +
                           quote.idle_seconds / 60 +
                           " min idle"
@@ -291,13 +312,21 @@
                     first={quote.launch_blocked}
                     checks={quote.launch_blockers}
                 />
+                {#if fit}
+                    <RequestFitAction
+                        {fit}
+                        count={r.serving_requests}
+                        {disabled}
+                        recheck={reduceRequests}
+                    />
+                {/if}
             {/if}
             <div class="flex gap-2">
                 {#if quote.launch_blocked}
                     <Button
                         size="sm"
                         variant="outline"
-                        onclick={review}
+                        onclick={() => review()}
                         {disabled}
                     >
                         Recheck availability
@@ -347,7 +376,7 @@
                         </option>
                     {/each}
                 </select>
-                <Button onclick={review} {disabled} size="sm">
+                <Button onclick={() => review()} {disabled} size="sm">
                     {busy ? "Checking…" : "Review run"}
                 </Button>
             </div>

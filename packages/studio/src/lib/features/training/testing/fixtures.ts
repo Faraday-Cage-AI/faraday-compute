@@ -1,4 +1,8 @@
-import type { CheckedManagedRun, ManagedCatalog } from "../types.ts";
+import type {
+    CheckedManagedRun,
+    ManagedCatalog,
+    ManagedWorkflow,
+} from "../types.ts";
 
 /** The run ID `managedRun` uses unless a test replaces it. */
 export const runId = "a".repeat(32);
@@ -89,4 +93,63 @@ export async function runTimer(
     if (!entry) throw new Error(`No ${delay} ms timer is scheduled`);
     timers.delete(entry[0]);
     await entry[1].fn();
+}
+
+/** A training quote with $2.37 fixed cost and one cent per request. */
+export function budgetReview(
+    count: number,
+    limit: number,
+    engine: "text" | "harbor" = "text",
+) {
+    const amount = (n: number) => (n / 100).toFixed(6);
+    const total = (n: number) => ((237 + n) / 100).toFixed(6);
+    const workflow: ManagedWorkflow = {
+        version_sha256: count.toString(16).padStart(64, "0"),
+        profile_sha256: "c".repeat(64),
+        model_sha256: "2".repeat(64),
+        training_file_sha256: "3".repeat(64),
+        test_file_sha256: "4".repeat(64),
+        harness_sha256: "5".repeat(64),
+        engine,
+        metric: "exact_match",
+        minimum: 0.9,
+        raw_order_check: false,
+        serving_requests: count,
+        limits_usd: {
+            training: "1.20",
+            evaluation_and_serving: "1.17",
+            requests: amount(count),
+            combined: total(count),
+        },
+        stages: {
+            data: "d",
+            training: "t",
+            evaluation: "e",
+            deployment: "s",
+            budget: "b",
+        },
+    };
+
+    const block = {
+        reason: "project",
+        available_usd: total(limit),
+        required_usd: total(count),
+        shortfall_usd: amount(count - limit),
+    };
+    return {
+        workflow,
+        compute_hold_usd: "2.370000",
+        inference_hold_usd: amount(count),
+        ...(count > limit
+            ? {
+                  launch_blocked: block,
+                  launch_blockers: [block],
+                  request_fit: {
+                      serving_requests: limit,
+                      inference_hold_usd: amount(limit),
+                      total_hold_usd: total(limit),
+                  },
+              }
+            : {}),
+    };
 }

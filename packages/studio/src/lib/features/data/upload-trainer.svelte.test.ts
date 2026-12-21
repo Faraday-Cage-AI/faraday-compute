@@ -4,6 +4,7 @@ import { render } from "vitest-browser-svelte";
 import { studioContext } from "#lib/state/context.ts";
 import { connectHarness, createHarness } from "#lib/test/studio-harness.ts";
 import {
+    budgetReview,
     sagemakerCatalog,
     managedRun,
     servableRun,
@@ -559,6 +560,75 @@ it("re-quotes each GPU stop choice and submits exactly the reviewed limit", asyn
     });
 });
 
+it.each([false, true])(
+    "rechecks only the request count for the same approved upload (changed eval %s)",
+    async (changed) => {
+        const { h } = show(true);
+        const route = h.route;
+        const reviews: Record<string, unknown>[] = [];
+        h.route = async (path, options) => {
+            const reply = await route(path, options);
+            if (path !== "/v1/managed-runs/prepare?include_blocked=true")
+                return reply;
+            reviews.push(JSON.parse(String(options.body)));
+            const quote = await reply.json();
+            const preview = budgetReview(quote.request.serving_requests, 2);
+            if (changed && reviews.length > 1)
+                preview.workflow.stages.evaluation = "other";
+            return h.response(200, { ...quote, ...preview });
+        };
+        await button("Try feedback pairs").click();
+        await page.getByRole("checkbox").click();
+        await button("Save and check evals").click();
+        const start = button("Start training on AWS");
+        await expect
+            .element(page.getByText("Inference requests · 2 of 32"))
+            .toBeVisible();
+        await expect.element(page.getByText(/\$2\.39 maximum/)).toBeVisible();
+        await expect.element(start).not.toBeInTheDocument();
+        await button("Use 2 requests and recheck").click();
+        await expect.poll(() => reviews.length).toBe(2);
+        expect(reviews[1]).toEqual({
+            ...reviews[0],
+            id: expect.any(String),
+            serving_requests: 2,
+        });
+        expect(reviews[1].id).not.toBe(reviews[0].id);
+        await expect
+            .element(page.getByLabelText("After evaluation"))
+            .toHaveValue("2");
+        const posts = () => writesOf(h.calls);
+        expect(
+            posts().filter((c) => c.path === "/v1/data/reviewed-uploads"),
+        ).toHaveLength(1);
+        expect(
+            posts().filter((c) => c.path.endsWith("/eval-check")),
+        ).toHaveLength(1);
+        expect(posts().some((c) => c.path === "/v1/managed-runs")).toBe(false);
+        if (changed) {
+            await expect
+                .element(page.getByText(/Settings changed/))
+                .toBeVisible();
+            await expect.element(start).not.toBeInTheDocument();
+            return;
+        }
+        await expect.element(page.getByText(/for 2 requests/)).toBeVisible();
+        await start.click();
+        const submitted = posts().filter((c) => c.path === "/v1/managed-runs");
+        expect(submitted).toHaveLength(1);
+        expect(JSON.parse(String(submitted[0].options.body))).toMatchObject({
+            id: reviews[1].id,
+            serving_requests: 2,
+            recipe: { method: "dpo" },
+        });
+        expect(
+            new Headers(submitted[0].options.headers).get(
+                "X-Faraday-Workflow-SHA256",
+            ),
+        ).toBe(budgetReview(2, 2).workflow.version_sha256);
+    },
+);
+
 it("requires a full test quote before starting DPO with new wording", async () => {
     const reserved = "f".repeat(64);
     const { h } = show(true, false, false, false, undefined, undefined, {
@@ -1092,32 +1162,7 @@ it("clears the previous selection before approving a changed shipment decision",
 });
 
 it("shows the plan at capacity and requires a separate start after rechecking", async () => {
-    const plan: ManagedWorkflow = {
-        version_sha256: "1".repeat(64),
-        profile_sha256: "c".repeat(64),
-        model_sha256: "2".repeat(64),
-        training_file_sha256: "3".repeat(64),
-        test_file_sha256: "4".repeat(64),
-        harness_sha256: "5".repeat(64),
-        engine: "text",
-        metric: "exact_match",
-        minimum: 0.9,
-        raw_order_check: false,
-        serving_requests: 32,
-        limits_usd: {
-            training: "1.20",
-            evaluation_and_serving: "1.17",
-            requests: "0.32",
-            combined: "2.69",
-        },
-        stages: {
-            data: "d",
-            training: "t",
-            evaluation: "e",
-            deployment: "s",
-            budget: "b",
-        },
-    };
+    const plan = budgetReview(32, 32).workflow;
     const { h, detail } = show(false, false, false, false, undefined, plan);
     const prior = managedRun("stopped");
     prior.workflow = {
