@@ -46,6 +46,10 @@
         draftMethodName,
         type DraftTarget,
     } from "#lib/features/training/drafts.ts";
+    import {
+        guidedTime,
+        stageDuration,
+    } from "#lib/features/training/stage-budget.ts";
     import RequestFitAction from "#lib/features/training/request-fit.svelte";
     import {
         guidedFit,
@@ -197,6 +201,7 @@
     let dataset = $state<DataArtifact | null>(null);
     let quote = $state<Quote | null>(null);
     const fit = $derived(guidedFit(quote, catalog?.save_after_evaluation));
+    const timing = $derived(guidedTime(quote, catalog));
     let balanceDataset = $state("");
     let quick = $state(false);
     let loraEdits = $state<LoRASettings>({});
@@ -230,14 +235,18 @@
     );
     const method = $derived(choice || recommended);
     const shorterLimits = $derived(
-        [720, 600].filter(
-            (seconds) =>
-                seconds <
-                Math.min(
-                    catalog?.time_limits?.training_seconds ?? 900,
-                    catalog?.time_limits?.serving_seconds ?? 900,
-                ),
-        ),
+        [...new Set([720, 600, stageSeconds])]
+            .filter(
+                (seconds) =>
+                    seconds >= 60 &&
+                    seconds <=
+                        Math.min(
+                            900,
+                            catalog?.time_limits?.training_seconds ?? 900,
+                            catalog?.time_limits?.serving_seconds ?? 900,
+                        ),
+            )
+            .sort((a, b) => b - a),
     );
     const showStageLimits = $derived(
         catalog?.execution === "aws-sagemaker" &&
@@ -909,9 +918,10 @@
             !!settingsIssue,
     );
     function reduceRequests() {
+        const seconds = timing?.stage_limit_seconds;
         if (
             recheckDisabled ||
-            !fit ||
+            (!fit && !seconds) ||
             !quote ||
             quote.request.source.id !== dataset?.id ||
             quote.request.model !== model ||
@@ -919,8 +929,8 @@
             (quote.request.instance_type ?? "") !== gpu
         )
             return;
-        requests = fit.serving_requests;
-        stageSeconds = 0;
+        requests = fit?.serving_requests ?? 0;
+        stageSeconds = seconds ?? 0;
         return reviewTraining(
             quote.request.recipe.order_balance === "v1",
             quote,
@@ -982,7 +992,8 @@
                 result?.reserved !== false ||
                 result.data_origin !== origin ||
                 req?.id !== id ||
-                (reducedFrom && !matchesReduction(reducedFrom, result)) ||
+                (reducedFrom &&
+                    !matchesReduction(reducedFrom, result, timeLimit)) ||
                 req.source.id !== dataset.id ||
                 req.source.kind !== "datasets" ||
                 req.model !== model ||
@@ -2240,7 +2251,7 @@
                             <option value="0">Workspace default</option>
                             {#each shorterLimits as seconds (seconds)}
                                 <option value={String(seconds)}>
-                                    {seconds / 60} minutes each
+                                    {stageDuration(seconds)} each
                                 </option>
                             {/each}
                         </select>
@@ -2387,6 +2398,45 @@
                                 disabled={recheckDisabled}
                                 recheck={reduceRequests}
                             />
+                        </div>
+                    {:else if timing && method !== "reward" && quote.raw_order_review?.min_score !== null}
+                        <div
+                            class="mt-3 grid min-w-0 justify-items-start gap-2"
+                        >
+                            {#if timing.stage_limit_seconds}
+                                <p class="text-sm font-medium">
+                                    {managedMoney(timing.total_hold_usd)} maximum
+                                    · Save after evaluation
+                                </p>
+                                <p
+                                    class="max-w-md text-xs text-muted-foreground"
+                                >
+                                    Keep the same examples and tests. Shorter
+                                    limits can interrupt training or evaluation.
+                                    Start inference separately.
+                                </p>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    class="h-auto max-w-full py-1.5 whitespace-normal"
+                                    disabled={recheckDisabled}
+                                    onclick={reduceRequests}
+                                >
+                                    Preview {stageDuration(
+                                        timing.stage_limit_seconds,
+                                    )} per stage
+                                </Button>
+                            {:else}
+                                <p class="max-w-md text-sm" role="status">
+                                    Even at 60 seconds per stage with no
+                                    serving, compute needs {managedMoney(
+                                        timing.minimum_compute_usd,
+                                    )} including cleanup. Still {managedMoney(
+                                        timing.minimum_shortfall_usd,
+                                    )} short.
+                                </p>
+                            {/if}
                         </div>
                     {/if}
                     <Button

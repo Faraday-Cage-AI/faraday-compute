@@ -973,6 +973,14 @@ additions persist in the new version. Use its ID with `check_dataset` and
    serving session. Confirm the count with the user, then call `quote_training`
    with that count and the original settings, omitting `inspect_only`. Only
    the new quote can provide an approval digest.
+   If skipping serving still exceeds a spending limit, compact quotes for new
+   SageMaker text runs can return `stage_budget`. Show `minimum_compute_usd`
+   including cleanup and `minimum_shortfall_usd` across the applicable caps.
+   When `stage_limit_seconds` is present, it gives the longest equal time
+   limit that fits both stages with `serving_requests` set to zero. Shorter
+   deadlines can interrupt training or evaluation. Keep the same data and
+   steps. Confirm the change and quote again with those two fields. If no
+   time fits, do not propose a smaller test set or a lower cleanup allowance.
    Supply an earlier managed run ID in `compare_to` on `quote_training` or
    `training_status` to see changed stages and profile changes.
    `workflow.limits_usd` counts the shared evaluation and serving GPU once.

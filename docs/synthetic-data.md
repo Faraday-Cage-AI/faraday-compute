@@ -44,6 +44,13 @@ per stage** and review the new hold. The default remains unchanged. A shorter
 deadline can interrupt training or evaluation. It does not reduce the test set
 or remove the cleanup reserve.
 
+If skipping inference still leaves a new text run over budget, Studio can
+offer the longest time limit that fits both stages. Choose **Preview** to
+check that limit against the latest balance. Compare the revised hold and
+deadlines before starting. If even 60 seconds per stage is too expensive,
+Studio shows the minimum compute hold and how much more is needed. Previewing
+leaves the run unstarted and reserves nothing.
+
 In the compact training API or MCP `quote_training`, set `serving_requests` to
 zero and `stage_limit_seconds` to 720 for up to 12 minutes of training and
 another 12 minutes of evaluation. Use a new text run with SFT, DPO or GRPO.

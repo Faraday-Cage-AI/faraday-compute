@@ -15,6 +15,7 @@ from pydantic import Field, create_model, model_serializer, model_validator
 
 from .inference_budget import USD
 from .learning_models import Digest, Name
+from .managed_compute_budget import MIN_STAGE_SECONDS
 from .managed_sagemaker_models import SageMakerCompute, SageMakerInstance
 from .models import Image, KubeName, Slug, StrictModel, TrainingMethod
 from .open_models import Repository
@@ -145,7 +146,7 @@ class ManagedRunOptions(ManagedPlacement):
     stage_limit_seconds: int | None = Field(
         default=None,
         strict=True,
-        ge=60,
+        ge=MIN_STAGE_SECONDS,
         le=900,
         exclude_if=lambda value: value is None,
         description="Time limit per stage for training and evaluation with zero serving requests.",
