@@ -264,7 +264,11 @@ def test_provider_detection_never_returns_keys(cloud, monkeypatch):
             return 200, {
                 "instance_types": [
                     {
-                        "configuration": {"gpu_type": "A10"},
+                        "configuration": {
+                            "gpu_type": "A10",
+                            "num_gpus": 1,
+                            "gpu_manufacturer": "NVIDIA",
+                        },
                         "availability": [dict(available=True, rental_type="on_demand")],
                     }
                 ]
@@ -714,3 +718,33 @@ def test_media_assets_are_scoped_and_bounded(cloud, tmp_path, monkeypatch):
     assert cloud.static("/studio/media/v1/extra.js")["statusCode"] == 404
     (media / "speech-0.bin").write_bytes(bytes(4 * 1024 * 1024 + 1))
     assert cloud.static("/studio/media/v1/speech-0.bin")["statusCode"] == 404
+
+
+def test_shadeform_reports_only_consistent_single_gpu_offers(cloud, monkeypatch):
+    from deploy.aws.cloud import targets
+
+    def row(device, count=1, manufacturer="nvidia", **other):
+        return dict(
+            configuration=dict(gpu_type=device, num_gpus=count, gpu_manufacturer=manufacturer),
+            availability=[dict(available=True, rental_type="on_demand")],
+            **other,
+        )
+
+    rows = [
+        row("L4"),
+        row("L4"),
+        row("A10", num_gpus=1, gpu_type="A10"),
+        row("CPU", 0),
+        row("GAUDI2", manufacturer="Intel"),
+        row("A100", 2),
+        row("H200", True),
+        row("L40S", num_gpus=2),
+        row("H100", gpu_type="A100"),
+        row("V100", manufacturer=None),
+        row("unlisted", manufacturer="AMD"),
+        {"configuration": None},
+    ]
+    monkeypatch.setattr(targets, "read", lambda *_: (200, dict(instance_types=rows)))
+    report = targets.shadeform({"key": "fixture-only"})
+    assert report["gpus"] == ["A10", "L4"]
+    assert report["status"] == "catalog" and "Rental test pending" in report["detail"]

@@ -24,7 +24,7 @@ from botocore.exceptions import ClientError
 
 from deploy.qualification import gpu, shade_node, verify
 
-from . import fleet, ledger, lora
+from . import fleet, ledger, lora, targets
 from .access import aws
 
 
@@ -284,13 +284,12 @@ def shade(path, key, payload=None):
 def available(catalog, route):
     matches = []
     for row in catalog["instance_types"]:
-        cfg = row["configuration"]
+        cfg = row.get("configuration")
         if (
             row["cloud"] != "massedcompute"
             or row["deployment_type"] != "vm"
             or row["shade_instance_type"] != "L40S"
-            or cfg.get("num_gpus") != 1
-            or cfg["gpu_type"] != "L40S"
+            or targets.single_nvidia_gpu(row) != "L40S"
             or cfg.get("memory_in_gb", 0) < 48
             or cfg.get("storage_in_gb", 0) < 250
         ):
@@ -302,7 +301,7 @@ def available(catalog, route):
                 and offer.get("available") is True
             ):
                 rate = row["hourly_price"]
-                if type(rate) is not int or offer.get("hourly_price") not in (None, rate):
+                if not targets.verified_price(rate, offer):
                     return False
                 matches.append(Decimal(rate) / 100)
     return matches == [Decimal(str(route["hourly_usd"]))]

@@ -116,6 +116,41 @@ def modal(config):
     )
 
 
+def single_nvidia_gpu(row):
+    """Match both catalog representations before admitting a CUDA worker."""
+    cfg = row.get("configuration")
+    if not isinstance(cfg, dict):
+        return None
+    gpu = cfg.get("gpu_type")
+    count = cfg.get("num_gpus")
+    root_count = row.get("num_gpus", count)
+    vendor = cfg.get("gpu_manufacturer")
+    if (
+        not isinstance(vendor, str)
+        or vendor.strip().lower() != "nvidia"
+        or not isinstance(gpu, str)
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}", gpu)
+        or gpu.upper().startswith(("CPU", "GAUDI"))
+        or row.get("gpu_type", gpu) != gpu
+        or type(count) is not int
+        or type(root_count) is not int
+        or count != 1
+        or root_count != count
+    ):
+        return None
+    return gpu
+
+
+def verified_price(cents, offer):
+    """An optional regional override must agree with the reviewed whole cents."""
+    price = offer.get("hourly_price")
+    return (
+        type(cents) is int
+        and cents > 0
+        and (price is None or (type(price) is int and price == cents))
+    )
+
+
 def shadeform(config):
     status, data = read(
         "api.shadeform.ai",
@@ -126,15 +161,15 @@ def shadeform(config):
         raise ValueError("Invalid catalog")
     available = set()
     for row in data["instance_types"]:
-        gpu = row["configuration"]["gpu_type"]
-        if re.fullmatch(r"[A-Za-z0-9 ._-]{1,40}", gpu) and any(
+        gpu = single_nvidia_gpu(row)
+        if gpu and any(
             x.get("available") is True and x.get("rental_type") == "on_demand"
-            for x in row.get("availability", [])
+            for x in row.get("availability") or []
         ):
             available.add(gpu)
     return dict(
         status="catalog",
-        detail=f"{len(available)} on-demand GPU types listed. Rental test pending.",
+        detail=f"{len(available)} single-GPU NVIDIA types listed on demand. Rental test pending.",
         gpus=sorted(available),
     )
 
