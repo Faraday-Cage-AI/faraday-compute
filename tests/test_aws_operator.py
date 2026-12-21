@@ -136,3 +136,114 @@ def test_cloud_resources_keep_data_private_and_retained():
     script = instance["UserData"]["Fn::Base64"]["Fn::Sub"]
     assert "FARADAY_DATABASE_URL_FILE=/run/database-url" in script
     assert "${DatabaseUrlSecret}" in script
+
+
+def test_private_host_is_staged_without_a_second_writer():
+    import subprocess
+
+    template = host.render_template(private=True)
+    resources = template["Resources"]
+    props = resources["Host"]["Properties"]
+    (nic,) = props["NetworkInterfaces"]
+    assert props["InstanceType"] == "t3a.small"
+    assert nic["AssociatePublicIpAddress"] is False
+    assert nic["GroupSet"] == [{"Ref": "HostSecurityGroup"}, {"Ref": "RuntimeClientGroup"}]
+    security = resources["HostSecurityGroup"]["Properties"]
+    assert not security["SecurityGroupIngress"]
+    assert [rule["FromPort"] for rule in security["SecurityGroupEgress"]] == [443]
+    assert resources["DataVolume"]["DeletionPolicy"] == "Retain"
+    assert resources["DataVolume"]["Properties"]["Encrypted"]
+    assert "MigrationClients" not in json.dumps(template)
+    script = props["UserData"]["Fn::Base64"]["Fn::Sub"]
+    # Docker must run the preflight even while the operator and timer stay stopped.
+    assert [line for line in script.splitlines() if line.startswith("systemctl enable")] == [
+        "systemctl enable --now docker"
+    ]
+    assert "systemctl start faraday-compute" not in script.split("<<'BACKUP'")[0]
+    assert script.rstrip().endswith("/usr/local/sbin/faraday-check-runtime")
+    assert "ExecStartPre=/usr/local/sbin/faraday-check-runtime" in script
+    assert "/etc/faraday/rds:ro" in script
+    assert "FARADAY_APPLY_ENABLED=false" in script
+    assert script.count("${BundleSha256}") == 2
+    assert "runtime_check.py '${DatabaseHost}'" in script
+    subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+    probe = script.split("<<'CHECK'\n")[1].split("\nCHECK\n")[0]
+    subprocess.run(["bash", "-n"], input=probe, text=True, check=True)
+    # Existing standalone deployments retain their previous launch contract.
+    regular = host.render_template()["Resources"]["Host"]["Properties"]
+    assert "systemctl enable --now" in regular["UserData"]["Fn::Base64"]["Fn::Sub"]
+    assert "RuntimeClientGroup" not in json.dumps(regular)
+
+
+def test_private_network_requires_nat_and_rejects_public_drift(monkeypatch):
+    subnet = dict(
+        VpcId="vpc-local",
+        State="available",
+        MapPublicIpOnLaunch=False,
+        AvailabilityZone="us-east-1b",
+    )
+    route = dict(State="active", NatGatewayId="nat-private", DestinationCidrBlock="0.0.0.0/0")
+    table = dict(Associations=[{"Main": True}], Routes=[route])
+
+    def read(_, region, service, operation, params):
+        assert region == "us-east-1" and service == "ec2"
+        if operation == "describe-subnets":
+            return {"Subnets": [subnet]}
+        assert operation == "describe-route-tables"
+        return {"RouteTables": [table]}
+
+    monkeypatch.setattr(host, "aws", read)
+
+    def verify():
+        return host.subnet_evidence("test", "us-east-1", "subnet-a", private=True)
+
+    assert verify()["VpcId"] == "vpc-local"
+    for change in ({"MapPublicIpOnLaunch": True}, {"State": "pending"}):
+        with monkeypatch.context() as patch:
+            for key, value in change.items():
+                patch.setitem(subnet, key, value)
+            with pytest.raises(ValueError, match="private subnet"):
+                verify()
+    table["Routes"].append(
+        {"State": "active", "GatewayId": "igw-public", "DestinationIpv6CidrBlock": "::/0"}
+    )
+    with pytest.raises(ValueError, match="private subnet"):
+        verify()
+    table["Routes"].clear()
+    with pytest.raises(ValueError, match="private subnet"):
+        verify()
+
+
+@pytest.mark.parametrize("name", ["owner", "runtime-other", "admin", "runtime"])
+def test_wrong_aws_secret_rejected_before_any_lookup(name):
+    prefix = "arn:aws:secretsmanager:us-east-1:123456789012:secret:faraday/studio/postgres"
+    secret = f"{prefix}/{name}-aBc123"
+    account = "000000000000" if name == "runtime" else "123456789012"
+    with pytest.raises(ValueError, match="runtime secret"):
+        host.private_evidence("probe", "us-east-1", account, "subnet-a", "stack", secret)
+
+
+def test_runtime_url_rejects_downgrade_override_and_migration_login(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT))
+    from deploy.aws.studio.runtime_check import connection_url
+
+    target = "db-test.abcdefgh.us-east-1.rds.amazonaws.com"
+    url = (
+        f"postgresql://faraday_compute:unit%2Ftest@{target}:5432/faraday_studio"
+        "?sslmode=verify-full&sslrootcert=/etc/faraday/rds/us-east-1-bundle.pem&connect_timeout=7"
+    )
+    assert connection_url(url, target, "us-east-1") == url
+    for invalid in (
+        url.replace("faraday_compute", "faraday_migrator"),
+        url.replace("verify-full", "require"),
+        url.replace("unit%2Ftest", ""),
+        url.replace("db-test", "another"),
+        url.replace("faraday_studio", "postgres"),
+        url.replace("rds/us-east-1", "rds/other"),
+        url + "&sslmode=disable",
+        url + "&hostaddr=127.0.0.1",
+        url + "#fragment",
+    ):
+        with pytest.raises(ValueError) as exc:
+            connection_url(invalid, target, "us-east-1")
+        assert "unit%2Ftest" not in str(exc.value)

@@ -69,3 +69,50 @@ Follow the [cutover runbook](../../../docs/database.md#cutover-runbook) for a
 rehearsal with an offline copy, the final import, and recovery of both the
 database and matching artifact volume. A passing infrastructure check alone
 cannot confirm workspace authorization, data integrity or the ability to restore.
+
+## Stage a private EC2 operator before switching traffic
+
+For installations with an existing NAT gateway, use a private subnet from the
+database stack. The plan attaches the stack's runtime security group to a
+dedicated host with two encrypted 20 GiB gp3 volumes. The host has no public
+address or inbound ports. Its other security group allows HTTPS egress. The
+migration group stays separate. Account for the instance, storage, operator
+secret, backups, data transfer and NAT usage separately from RDS.
+
+From a clean checkout, review the AWS regional CA bundle and obtain the ARN
+of the existing secret named `faraday/studio/postgres/runtime`. Use a new stack
+name and a new output directory. The following command only reads AWS metadata
+and validates the proposed template.
+
+```sh
+uv run --locked python scripts/aws_operator.py --profile "$PROFILE" prepare \
+  --account "$EXPECTED_ACCOUNT" --region "$REGION" --subnet "$PRIVATE_SUBNET" \
+  --studio-database-stack "$DB_STACK" --rds-ca-bundle "$REGIONAL_PEM" \
+  --database-url-secret "$RUNTIME_SECRET_ARN" --tenant "$TENANT" \
+  --name "$HOST_STACK" --output "$PLAN_DIRECTORY"
+```
+
+The plan pins the database stack identity, endpoint, runtime group and CA
+checksum. The existing `create` command rechecks the AWS evidence and requires
+the saved digest. Provisioning is billable. The machine starts with the Studio
+service and backup timer **stopped**. An online SSM agent only confirms access
+to the machine. Check the cloud-init result and run
+`sudo /usr/local/sbin/faraday-check-runtime` through Session Manager. This
+opens a read-only transaction. Only the designated login, database, encrypted
+session and matching schema versions pass the check. It runs again before
+each service start.
+
+The secret must contain the canonical URI below, with a percent-encoded
+password. Store the actual value only in Secrets Manager. Replace the hostname
+and region with the stack values.
+
+```text
+postgresql://faraday_compute:PASSWORD@HOST:5432/faraday_studio?sslmode=verify-full&sslrootcert=/etc/faraday/rds/REGION-bundle.pem&connect_timeout=7
+```
+
+The host is for staging. It has no GPU provisioning permissions. Keep the old
+writer authoritative until the offline backup and import steps in the cutover
+runbook. Verify the paired artifacts, runtime data checksums and outstanding
+holds before starting the new service. Verify private gateway authentication
+and human access separately before changing traffic. Keep the backup timer
+disabled until the replacement has been accepted.
