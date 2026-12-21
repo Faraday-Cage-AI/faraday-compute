@@ -65,14 +65,26 @@ jobs:
           docker run --rm --network none --read-only --cap-drop ALL
           --security-opt no-new-privileges --entrypoint kubectl
           faraday-compute:check version --client -o json
+      - name: Pull the pinned Postgres image for both operator checks
+        run: |
+          set -euo pipefail
+          ref='postgres:17-bookworm@sha256:d37cf83f425854e3332fe14def56d7f1562ee512fe7b7888b9754e3b62d32a85'
+          image="public.ecr.aws/docker/library/$ref"
+          if ! docker pull "$image" 2>&1 | tee "$RUNNER_TEMP/pg-pull.log"; then
+            grep -Eiq 'data limit exceeded|too many requests|toomanyrequests|429 Too Many' "$RUNNER_TEMP/pg-pull.log" || exit 1
+            image="docker.io/library/$ref"
+            docker pull "$image"
+          fi
+          echo "CHECK_POSTGRES=$image" >> "$GITHUB_ENV"
+        shell: bash
       - name: Verify authentication, crash recovery and restore
-        run: python3 scripts/operator_smoke.py faraday-compute:check
+        run: python3 scripts/operator_smoke.py faraday-compute:check --postgres "$CHECK_POSTGRES"
       - name: Start a private Postgres reachable only from the image checks
         run: |
           docker network create --internal faraday-check
           docker run -d --name faraday-check-db --network faraday-check \
             --tmpfs /var/lib/postgresql/data -e POSTGRES_HOST_AUTH_METHOD=trust \
-            public.ecr.aws/docker/library/postgres:17-bookworm@sha256:d37cf83f425854e3332fe14def56d7f1562ee512fe7b7888b9754e3b62d32a85 -c fsync=off
+            "$CHECK_POSTGRES" -c fsync=off
           for _ in $(seq 60); do
             docker exec faraday-check-db pg_isready -U postgres -h 127.0.0.1 && break
             sleep 1
