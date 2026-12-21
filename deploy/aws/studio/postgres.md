@@ -95,12 +95,24 @@ uv run --locked python scripts/aws_operator.py --profile "$PROFILE" prepare \
 The plan pins the database stack identity, endpoint, runtime group and CA
 checksum. The existing `create` command rechecks the AWS evidence and requires
 the saved digest. Provisioning is billable. The machine starts with the Studio
-service and backup timer **stopped**. An online SSM agent only confirms access
-to the machine. Check the cloud-init result and run
-`sudo /usr/local/sbin/faraday-check-runtime` through Session Manager. This
-opens a read-only transaction. Only the designated login, database, encrypted
-session and matching schema versions pass the check. It runs again before
-each service start.
+service and backup timer **stopped**. Once Systems Manager is online, verify
+the installation from the same reviewed checkout.
+
+```sh
+uv run --locked python scripts/aws_operator.py --profile "$PROFILE" verify-staged "$PLAN_DIRECTORY/plan.json" \
+  --confirm "$PLAN_DIGEST"
+```
+
+Use the digest from `prepare`. The caller needs permission to send a fixed
+`AWS-RunShellScript` command to the reviewed instance and read its result.
+The check validates the mounted EBS volume, archive checksum and image tag.
+It checks the service and backup timer before and after running the read-only
+PostgreSQL check. An incomplete installation, active writer, mismatched disk
+or failed TLS check stops verification. Only the current step names leave
+the instance. The same database check runs at each service start.
+
+A result of `staged` keeps `cloud_ready` false. It covers the stopped operator
+only. Use the migration procedure below before routing traffic.
 
 The secret must contain the canonical URI below, with a percent-encoded
 password. Store the actual value only in Secrets Manager. Replace the hostname
