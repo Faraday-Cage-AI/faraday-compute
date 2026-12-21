@@ -414,61 +414,70 @@ class SavedServing:
             return self._review(db, identifier, seconds, 0, target=target)[2]
 
     def submit(self, identifier, body: ServeSavedModel | EvaluateSavedModel, actor):
+        with self.runs.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            result = self.admit(db, identifier, body, actor)
+        self.runs.controller.wake()
+        return result
+
+    def admit(self, db, identifier, body, actor, *, share=None):
+        """Admit under the caller's write lock so a grant and the hold commit together."""
         runs = self.runs
         target = body.target if isinstance(body, EvaluateSavedModel) else None
         requests = 0 if target else body.serving_requests
         # Preserve idempotency for pre-idle-timeout requests.
         request_body = body.model_dump(mode="json", exclude_defaults=True)
+        if share is not None:
+            request_body["share"] = share
         digest = sha(
             encode({"evaluate" if target else "serve": identifier, "request": request_body})
         )
-        with runs.store.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
-            existing = runs.journal.existing(db, body.id.hex, digest)
-            if existing:
-                return runs.public(existing)
-            parent, archive, quote = self._review(
-                db,
-                identifier,
-                body.serving_seconds,
-                requests,
-                0 if target else body.idle_seconds,
-                None if target else body.ready_at,
-                False if target else body.l4_only,
-                target=target,
-            )
-            if body.quote_sha256 != quote["quote_sha256"] or body.max_serving_usd != Decimal(
-                quote["max_serving_usd"]
-            ):
-                raise Conflict("Review the current serving limits and cost before starting")
-            request = ManagedRunCreate.model_validate(
-                {
-                    **parent["request"],
-                    "id": body.id,
-                    "max_training_usd": 0,
-                    "serving_seconds": body.serving_seconds,
-                    "serving_requests": requests,
-                    "max_serving_usd": body.max_serving_usd,
-                }
-            )
-            link = {
-                "run_id": identifier,
-                "parent_digest": parent["digest"],
-                "submission_sha256": digest,
-                "archive_sha256": archive["sha256"],
-                "archive_bytes": archive["bytes"],
-                **warm_options(quote),
+        existing = runs.journal.existing(db, body.id.hex, digest)
+        if existing:
+            return runs.public(existing)
+        parent, archive, quote = self._review(
+            db,
+            identifier,
+            body.serving_seconds,
+            requests,
+            0 if target else body.idle_seconds,
+            None if target else body.ready_at,
+            False if target else body.l4_only,
+            target=target,
+        )
+        if body.quote_sha256 != quote["quote_sha256"] or body.max_serving_usd != Decimal(
+            quote["max_serving_usd"]
+        ):
+            raise Conflict("Review the current serving limits and cost before starting")
+        request = ManagedRunCreate.model_validate(
+            {
+                **parent["request"],
+                "id": body.id,
+                "max_training_usd": 0,
+                "serving_seconds": body.serving_seconds,
+                "serving_requests": requests,
+                "max_serving_usd": body.max_serving_usd,
             }
-            if target:
-                link["evaluation_only"] = target
-            if quote.get("idle_seconds"):
-                link["idle_seconds"] = quote["idle_seconds"]
-            if "output_etag" in archive:
-                link["output_etag"] = archive["output_etag"]
-            run = runs._admit(db, request, actor, serving_from=link)
-            if run["source"] != parent["source"]:
-                raise Conflict("The saved model's source changed")
-        runs.controller.wake()
+        )
+        link = {
+            "run_id": identifier,
+            "parent_digest": parent["digest"],
+            "submission_sha256": digest,
+            "archive_sha256": archive["sha256"],
+            "archive_bytes": archive["bytes"],
+            **warm_options(quote),
+        }
+        if share is not None:
+            link["checkpoint_share"] = share
+        if target:
+            link["evaluation_only"] = target
+        if quote.get("idle_seconds"):
+            link["idle_seconds"] = quote["idle_seconds"]
+        if "output_etag" in archive:
+            link["output_etag"] = archive["output_etag"]
+        run = runs._admit(db, request, actor, serving_from=link)
+        if run["source"] != parent["source"]:
+            raise Conflict("The saved model's source changed")
         return runs.public(run)
 
     def stage(self, run):

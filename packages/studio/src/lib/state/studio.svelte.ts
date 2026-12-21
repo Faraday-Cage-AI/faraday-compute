@@ -1,3 +1,4 @@
+import { checkpointLink } from "#lib/features/models/sharing.ts";
 import { tick } from "svelte";
 import { SvelteURLSearchParams } from "svelte/reactivity";
 import { currentWorkspace, rememberWorkspace } from "#lib/storage.ts";
@@ -246,6 +247,19 @@ export class Studio {
         const params = new SvelteURLSearchParams(
             typeof location === "undefined" ? "" : location.search,
         );
+        if (this.page === "models") {
+            const link = checkpointLink(params);
+            if (link === false) {
+                this.checkingSession = false;
+                this.connectionIssue =
+                    "Invalid checkpoint link. Ask the owner for a new link.";
+                return Promise.resolve();
+            }
+            if (link) {
+                this.workspaceId = link.workspace;
+                return this.connectCompanySession();
+            }
+        }
         const invite = params.get("invite");
         if (invite && /^[a-f0-9]{32}$/.test(invite)) this.invitation = invite;
         this.workspaceId = this.invitation ? "home" : currentWorkspace();

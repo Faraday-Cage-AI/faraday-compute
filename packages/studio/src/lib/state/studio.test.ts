@@ -811,3 +811,41 @@ describe("Studio", () => {
         expect(studio.updated).toBeNull();
     });
 });
+
+it("opens a private checkpoint in its named project before reading records", async () => {
+    const h = createHarness(),
+        space = "ws-0123012301230123",
+        prefix = "/w/" + space;
+    vi.stubGlobal("location", {
+        search: "?workspace=" + space + "&checkpoint=" + "a".repeat(32),
+    });
+    h.studio.pageChanged("models");
+    h.route = (path) => {
+        if (path === prefix + "/v1/session")
+            return response(200, { ...h.session, tenant: space });
+        if (path === prefix + "/v1/data/workspace")
+            return response(200, { tenant: space, errors: [], artifacts: [] });
+        return h.normal(path.slice(prefix.length));
+    };
+    await h.studio.start();
+    expect(h.calls[0].path).toBe(prefix + "/v1/session");
+    expect(h.studio.workspace?.tenant).toBe(space);
+});
+it("never falls back to Home for an ambiguous checkpoint link", async () => {
+    const base = "?checkpoint=" + "a".repeat(32),
+        target = "&workspace=ws-0123012301230123";
+    for (const search of [
+        base,
+        base + "&workspace=home",
+        base + target + target,
+        base + target + "&invite=untrusted",
+        base + target + "&checkpoint=123",
+    ]) {
+        const h = createHarness();
+        vi.stubGlobal("location", { search });
+        h.studio.pageChanged("models");
+        await h.studio.start();
+        expect(h.studio.connectionIssue).toContain("Invalid checkpoint link");
+        expect(h.calls).toHaveLength(0);
+    }
+});

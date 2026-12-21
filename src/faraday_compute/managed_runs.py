@@ -176,6 +176,10 @@ class ManagedRuns:
             require_company_text(self.drafts.artifacts, source["id"], method)
 
     def current_source(self, run, db=None):
+        if "checkpoint_share" in run.get("serving_from", {}):
+            from .checkpoint_sharing import check_execution
+
+            check_execution(self, run, db)
         source = self.source(ManagedRunCreate.model_validate(run["request"]), db)
         if source != run["source"]:
             raise Conflict("Source permissions or the approved data version changed")
@@ -1135,15 +1139,19 @@ class ManagedRuns:
     def stop(self, identifier, actor):
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            current = self.journal.get(identifier, db)
-            if current["phase"] not in TERMINAL and not current["stop_requested"]:
-                current = self.journal.save(db, current, stop=True, actor=actor)
-                endpoint = current["result"].get("endpoint", {}).get("model")
-                if endpoint:
-                    db.execute("UPDATE inference_endpoints SET enabled=0 WHERE name=?", (endpoint,))
+            current = self.request_stop(db, identifier, actor)
         if self.controller:
             self.controller.wake()
         return self.public(current)
+
+    def request_stop(self, db, identifier, actor):
+        current = self.journal.get(identifier, db)
+        if current["phase"] not in TERMINAL and not current["stop_requested"]:
+            current = self.journal.save(db, current, stop=True, actor=actor)
+            endpoint = current["result"].get("endpoint", {}).get("model")
+            if endpoint:
+                db.execute("UPDATE inference_endpoints SET enabled=0 WHERE name=?", (endpoint,))
+        return current
 
     def events(self, identifier):
         return [

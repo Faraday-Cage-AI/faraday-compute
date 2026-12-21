@@ -15,6 +15,8 @@ from .access import OperatorAuthentication
 from .api_schema import register_json_models
 from .body_limit import InferenceBodyLimit
 from .budget_emails import BudgetEmails
+from .checkpoint_share_api import share_router
+from .checkpoint_sharing import CheckpointShares
 from .cluster import ClusterProfile, ClusterSetup, check_cluster
 from .compute_policy import cloud_only
 from .config import Settings
@@ -230,12 +232,14 @@ def create_app(
     api.state.synthetic_only = directory.synthetic_only
     api.state.workspace_name = directory.name(HOME if home else settings.tenant)
     if home:
+        directory.checkpoint_shares = CheckpointShares(managed)
         api.include_router(workspace_router(directory))
         api.include_router(study_router(settings.tenant))
         api.mount("/w", children)
 
     api.include_router(billing.billing_router(directory, HOME if home else settings.tenant))
     api.include_router(emails.router())
+    api.include_router(share_router(directory.checkpoint_shares, HOME if home else settings.tenant))
 
     def budget_admin(request: Request):
         return (

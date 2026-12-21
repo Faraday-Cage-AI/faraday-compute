@@ -123,6 +123,18 @@ def _check_daily(conn, schema):
 def _check_tables(conn, schema, copied):
     # A registered workspace without a state file must still be empty. Never let an
     # old database contribute extra credentials, holds or grants to the new host.
+    if schema == db.CONTROL:
+        # Postgres-only share links cannot be part of a SQLite restore. The
+        # runtime role only appends events and updates limits on existing grants.
+        if not conn.execute("""
+           SELECT has_table_privilege('control.checkpoint_shares','INSERT')
+               AND has_column_privilege('control.checkpoint_shares','committed_micro','UPDATE')
+               AND has_column_privilege('control.checkpoint_shares','revoked_at','UPDATE')
+               AND has_table_privilege('control.checkpoint_share_events','INSERT')
+        """).fetchone()[0]:
+            raise ValueError("Missing runtime grant privileges")
+        if conn.execute("SELECT 1 FROM control.checkpoint_shares LIMIT 1").fetchone():
+            raise ValueError("Postgres has extra records absent from the SQLite backup")
     tables = set()
     for name, writable in conn.execute(
         """
