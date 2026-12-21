@@ -85,8 +85,8 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
         return call(runs.list)
 
     def profile_header(request: Request, *, launching=True):
-        # A pre-update Studio tab must refresh before spending. Direct API clients
-        # can still submit without a prior quote. Stop and lookup stay available.
+        # Customer accounts and Studio must always use a reviewed destination.
+        # Legacy direct clients on other profiles can still omit the pin.
         pinned = request.headers.getlist("X-Faraday-Profile-SHA256")
         browser_launch = launching and request.state.principal.get("method") == "cloudflare_access"
         customer_launch = launching and runs.profile and runs.profile.customer_cloud

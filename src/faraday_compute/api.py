@@ -168,12 +168,19 @@ def create_app(
     )
     environments = EnvironmentService(settings, inference)
     comparisons = ComparisonRuns(environments)
-    training_drafts = TrainingDrafts(settings, service)
+    customer = managed_profile and managed_profile.customer_cloud
+    if customer and managed_profile.compute.backend == "kubernetes":
+        # The draft and its renderer must hash the same context. Planning
+        # confers no permission to apply arbitrary cluster manifests.
+        training_drafts = TrainingDrafts(replace(managed_settings, apply_enabled=False))
+    else:
+        training_drafts = TrainingDrafts(settings, service)
     directory = _directory or WorkspaceDirectory(settings)
     authentication.directory = directory
     synthetic_only = bool(managed_profile and managed_profile.synthetic_only(managed_settings))
     if home:
-        directory.synthetic_only = synthetic_only
+        # Legacy installation restrictions still cover child workspaces.
+        directory.synthetic_only = synthetic_only and not customer
     managed = ManagedRuns(managed_settings, managed_profile, inference)
     controller = ManagedController(managed)
     local_compute = not cloud_only()

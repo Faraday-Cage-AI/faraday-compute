@@ -177,6 +177,22 @@ async def compare_base(op, args):
     return reply.model_dump(mode="json")
 
 
+def _destination(op, quote, *, warm=False):
+    if "customer_compute" not in quote:
+        return {}
+    owner = CustomerCompute.model_validate(quote["customer_compute"])
+    expected = "aws-sagemaker" if owner.provider == "aws" else "kubernetes"
+    # Starting a saved session and rechecking weights require SageMaker.
+    # A warm quote can also describe an existing Kubernetes worker.
+    if (
+        owner.workspace != op.workspace
+        or quote.get("execution", "aws-sagemaker") != expected
+        or (not warm and owner.provider != "aws")
+    ):
+        raise Problem("This quote belongs to another destination.")
+    return {"customer_compute": owner.model_dump()}
+
+
 async def _recheck_plan(op, args):
     params = urlencode(args.model_dump(exclude={"run_id"}))
     quote = await op.request(f"managed-runs/{args.run_id}/recheck?{params}")
@@ -193,6 +209,7 @@ async def _recheck_plan(op, args):
         raise Problem("No compute hold was provided for this evaluation.")
     return {
         "action": "evaluate_only",
+        **_destination(op, quote),
         "training_run_id": str(args.run_id),
         **{
             k: digest.validate_python(quote[k])
@@ -317,12 +334,9 @@ async def serving_plan(op, args):
         "action": action,
         "artifact_sha256": TypeAdapter(Digest).validate_python(quote["artifact_sha256"]),
     }
-    if "customer_compute" in quote:
-        owner = CustomerCompute.model_validate(quote["customer_compute"])
-        if owner.workspace != op.workspace or owner.provider != "aws":
-            raise Problem("This serving quote belongs to another destination.")
-        source["customer_compute"] = owner.model_dump()
-    if action in {"wait", "reuse"}:
+    warm = action in {"wait", "reuse"}
+    source.update(_destination(op, quote, warm=warm))
+    if warm:
         # An existing session keeps its own limits. Do not mint another launch token.
         return {
             **source,

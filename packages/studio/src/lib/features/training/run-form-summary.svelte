@@ -7,6 +7,7 @@
     import type { FormValues } from "#lib/forms/index.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { Button } from "#lib/components/ui/button/index.js";
+    import { displayAccount } from "./customer-compute.ts";
     import ManagedAllowance from "./managed-allowance.svelte";
     import RunPreview from "./run-preview.svelte";
     import {
@@ -59,6 +60,13 @@
         aria-label="Run cost"
         class="flex flex-col gap-2 rounded-lg bg-muted/50 p-3 text-sm"
     >
+        {#if context.catalog.customer_compute}
+            <p class="font-medium">
+                Runs on your account · {displayAccount(
+                    context.catalog.customer_compute,
+                )}
+            </p>
+        {/if}
         {#if budget}
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <strong>Compute hold {budget.hold}</strong>

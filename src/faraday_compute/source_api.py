@@ -124,8 +124,9 @@ def data_router(
     def trial_gate(request):
         def allowed(dataset):
             state = request.app.state
+            managed = state.managed_runs
             return cpu_trial.permitted(
-                dataset, settings, state.managed_runs.profile, state.synthetic_only
+                dataset, managed.settings, managed.profile, state.synthetic_only
             )
 
         return allowed

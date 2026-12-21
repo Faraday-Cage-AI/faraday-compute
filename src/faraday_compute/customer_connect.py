@@ -6,6 +6,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from pydantic import ValidationError
 
 from .compute_policy import cloud_only
+from .connectors import strict_json
 from .customer_compute import CustomerCloud, cluster_binding
 from .kubernetes import ClusterError, Kubernetes
 from .managed_files import read_file, write_once
@@ -15,11 +16,30 @@ from .source_data import encode, sha
 from .store import Conflict
 
 
-def connect_profile(settings, path, provider, workspace, tenant, account, output_file):
+def reviewed_profile(path):
     try:
-        profile = ManagedProfile.model_validate_json(read_file(path.absolute()))
-    except (OSError, ValueError, Conflict):
-        raise ValueError("Read a valid, reviewed managed profile JSON file") from None
+        data = strict_json(read_file(path.absolute()).decode("utf-8"))
+        # Free-text fields such as the license and approval reference also need
+        # to be filled. Never echo unknown JSON keys or customer values.
+        pending = b'"REPLACE_' in encode(data)
+    except (OSError, ValueError, Conflict, RecursionError):
+        raise ValueError("Check the profile path and JSON, including duplicate keys") from None
+    if pending:
+        raise ValueError("Fill in every REPLACE_ value in profile.json before connecting")
+    try:
+        return ManagedProfile.model_validate(data)
+    except ValidationError as exc:
+        fields = {
+            str(loc[0])
+            for error in exc.errors(include_input=False)
+            if (loc := error["loc"]) and loc[0] in ManagedProfile.model_fields
+        }
+        section = ", ".join(sorted(fields)) or "profile settings"
+        raise ValueError(f"Check {section} against the managed profile format") from None
+
+
+def connect_profile(settings, path, provider, workspace, tenant, account, output_file):
+    profile = reviewed_profile(path)
     if profile.customer_cloud:
         raise ValueError("Choose an unbound profile with a new name")
     if tenant != profile.tenant or (workspace != "home" and tenant != workspace):

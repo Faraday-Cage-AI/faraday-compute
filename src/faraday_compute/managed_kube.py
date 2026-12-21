@@ -1,6 +1,6 @@
-"""Private Kubernetes execution for managed runs on an operator-qualified AWS pool.
+"""Private Kubernetes execution for managed runs on operator-qualified GPU pools.
 
-The customer never supplies a namespace, image, PVC, URL or command. Run ownership,
+A run request cannot supply a namespace, image, PVC, URL or command. Run ownership,
 content digests and Kubernetes UIDs are checked before observing or deleting work.
 """
 

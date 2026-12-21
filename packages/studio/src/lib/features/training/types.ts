@@ -408,6 +408,7 @@ export type ManagedServeOffer =
     | ManagedServeQuote
     | {
           action: "reuse" | "wait";
+          customer_compute?: CustomerCompute;
           artifact_sha256?: string;
           run_id: string;
           serving: WarmSchedule & { session_id: string };

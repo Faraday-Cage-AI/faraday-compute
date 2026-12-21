@@ -11,17 +11,24 @@ from test_access import access as access
 from test_managed_kube import setup
 from test_managed_sagemaker import ACCOUNT, Session, evaluating
 from test_managed_sagemaker import aws_managed as aws_managed
+from test_training_drafts import choice, planning
+from test_training_drafts import sources as sources
 from test_workspace_mcp import operator, stdio, tool
 from test_workspaces import login
 from typer.testing import CliRunner
 
 from faraday_compute.api import create_app
-from faraday_compute.customer_compute import check_cluster, cluster_binding
+from faraday_compute.compute_policy import cloud_only
+from faraday_compute.customer_compute import CustomerCloud, check_cluster, cluster_binding
+from faraday_compute.customer_connect import connect_profile, reviewed_profile
 from faraday_compute.kubernetes import ClusterError
 from faraday_compute.managed_cli import managed
 from faraday_compute.managed_models import ManagedProfile
 from faraday_compute.managed_serving import SavedServing
+from faraday_compute.mcp.operator import Problem
+from faraday_compute.mcp.serving import Recheck, Serving, _recheck_plan, serving_plan
 from faraday_compute.source_data import encode, sha
+from faraday_compute.training_draft_models import TrainingDraftCreate
 
 
 def connect(runs, cloud, monkeypatch, tmp_path, space="home", method="container-role"):
@@ -133,6 +140,30 @@ def test_connect_and_dispatch_only_with_reviewed_identity(aws_managed, monkeypat
     assert runs.get(identifier)["phase"] == "training"
 
 
+def test_setup_rejects_unfilled_approvals_duplicate_keys_and_hides_bad_input(settings, tmp_path):
+    backend, _, _ = setup(settings)
+    data = backend.profile.model_dump(mode="json")
+    path = tmp_path / "profile.json"
+    path.write_bytes(encode({**data, "approval_ref": "REPLACE_APPROVAL_REFERENCE"}))
+    with pytest.raises(ValueError, match="REPLACE_"):
+        reviewed_profile(path)
+    path.write_text('{"project":"another",' + json.dumps(data)[1:])
+    with pytest.raises(ValueError, match="duplicate keys"):
+        reviewed_profile(path)
+    path.write_bytes(encode({**data, "tenant": "sensitive value", "private input": True}))
+    with pytest.raises(ValueError, match="tenant") as error:
+        reviewed_profile(path)
+    assert "sensitive" not in str(error.value) and "private input" not in str(error.value)
+
+
+def test_wrong_account_stops_before_reading_storage(aws_managed, monkeypatch, tmp_path):
+    runs, _, cloud, _ = aws_managed
+    monkeypatch.setattr(cloud, "get_caller_identity", lambda: {"Account": "999999999999"})
+    path, result = connect(runs, cloud, monkeypatch, tmp_path)
+    assert result.exit_code != 0 and "workload role" in result.output
+    assert not path.exists() and not cloud.calls
+
+
 def test_never_write_a_profile_for_static_aws_keys(aws_managed, monkeypatch, tmp_path):
     runs, _, cloud, _ = aws_managed
     path, result = connect(runs, cloud, monkeypatch, tmp_path, method="env")
@@ -186,7 +217,9 @@ def test_customer_workspace_does_not_lend_its_profile_to_home_or_neighbors(
         ("kubernetes", None, ""),
     ],
 )
-def test_attest_both_pools_and_detect_recreated_storage(settings, provider, account, prefix):
+def test_attest_both_pools_and_detect_recreated_storage(
+    settings, provider, account, prefix, tmp_path, monkeypatch
+):
     backend, _, _ = setup(settings)
     profile = backend.profile
 
@@ -217,9 +250,24 @@ def test_attest_both_pools_and_detect_recreated_storage(settings, provider, acco
             return json.dumps(dict(items=[dict(spec=dict(providerID=prefix.format(account)))]))
 
     probe = Probe()
-    profile.customer_cloud = cluster_binding(probe, profile, "home", provider, account)
-    check_cluster(probe, profile)
     trusted = replace(backend.settings, context=profile.compute.context)
+    expected = cluster_binding(probe, profile, "home", provider, account)
+    monkeypatch.setattr("faraday_compute.customer_connect.Kubernetes", lambda _: probe)
+    source = tmp_path / "profile.json"
+    source.write_bytes(encode(profile.model_dump(mode="json")))
+    dest = tmp_path / "bound.json"
+    args = (trusted, source, provider, "home", profile.tenant, account, dest)
+    if cloud_only():
+        with pytest.raises(ValueError, match="SageMaker"):
+            connect_profile(*args)
+        assert not dest.exists()
+    else:
+        result = connect_profile(*args)
+        assert result["customer_compute"] == expected.summary()
+        assert reviewed_profile(dest).customer_cloud == expected
+        assert volume not in str(result) and ns not in str(result)
+    profile.customer_cloud = expected
+    check_cluster(probe, profile)
     assert profile.synthetic_only(trusted)
     profile.compute.kubernetes_customer_uploads = True
     assert not profile.synthetic_only(trusted)
@@ -265,3 +313,114 @@ def test_customer_compute_stays_pinned_through_evaluation_reuse_and_shutdown(
     again = saved.quote(identifier, 900, 5, prefer_warm=True)
     assert again["action"] == "start" and again["customer_compute"] == account
     assert sum(name == "create_endpoint" for name, _ in cloud.calls) == 1
+
+
+def test_customer_cluster_can_plan_without_granting_cluster_writes(
+    settings, tmp_path, training, sources
+):
+    backend, _, _ = setup(settings)
+    profile = backend.profile
+    profile.customer_cloud = CustomerCloud(
+        workspace="home", provider="kubernetes", namespace_uid=str(uuid4()), claim_uid=str(uuid4())
+    )
+    path = tmp_path / "customer.json"
+    path.write_bytes(encode(profile.model_dump(mode="json")))
+    app = create_app(replace(backend.settings, managed_profile=path))
+    api = TestClient(app, headers={"Authorization": "Bearer " + settings.token})
+    info = api.get("/v1/data/workspace").json()
+    assert info["synthetic_only"] and not info["apply_enabled"] and not info["cluster_context"]
+    assert app.state.managed_runs.settings.context == profile.compute.context
+    route = "/v1/training-drafts"
+    request = TrainingDraftCreate(spec=choice(sources))
+    saved = api.post(route, json=request.model_dump(mode="json")).json()
+    endpoint = f"{route}/{saved['id']}/plan"
+    body = planning(saved, training).model_dump(mode="json")
+    response = api.post(endpoint, json=body)
+    assert response.status_code == 201, response.text
+    plan = response.json()
+    assert plan["target_context"] == profile.compute.context
+    assert api.post(endpoint, json=body).json()["id"] == plan["id"]
+    assert api.post(f"/v1/plans/{plan['id']}/apply").status_code == 409
+
+
+def test_home_customer_policy_is_private_to_home(access, aws_managed, monkeypatch, tmp_path):
+    settings = access[0]
+    headers = login(access)
+    runs, _, cloud, _ = aws_managed
+    runs.profile.compute.aws.synthetic_only = True
+    path, result = connect(runs, cloud, monkeypatch, tmp_path)
+    assert result.exit_code == 0
+    with TestClient(
+        create_app(replace(settings, managed_profile=path, apply_enabled=True)), headers=headers
+    ) as api:
+        other = api.post("/v1/workspaces", json={"name": "Other"}).json()["id"]
+        assert api.get("/v1/data/workspace").json()["synthetic_only"]
+        assert not api.get(f"/w/{other}/v1/data/workspace").json()["synthetic_only"]
+
+
+def test_mcp_keeps_the_payer_for_rechecks_and_warm_cluster_sessions():
+    identifier = uuid4()
+    owner = dict(owner="customer", workspace="home", provider="aws", reference_suffix="1234")
+    quote = dict(
+        run_id=str(identifier),
+        target="base",
+        serving_seconds=900,
+        serving_requests=0,
+        max_serving_usd="0.75",
+        customer_compute=owner,
+        **{
+            key + "_sha256": "b" * 64 for key in ("base", "checkpoint", "artifact", "test", "quote")
+        },
+    )
+
+    class Operator:
+        workspace = "home"
+
+        async def request(self, path):
+            return quote
+
+    op = Operator()
+    args = Recheck(run_id=identifier, target="base")
+    assert asyncio.run(_recheck_plan(op, args))["customer_compute"] == owner
+    op.workspace = "ws-" + "1" * 16
+    with pytest.raises(Problem, match="destination"):
+        asyncio.run(_recheck_plan(op, args))
+    op.workspace = "home"
+    owner["provider"] = "gcp"
+    quote.update(action="reuse", execution="kubernetes", serving={"available": True})
+    warm = asyncio.run(serving_plan(op, Serving(run_id=identifier)))
+    assert warm["customer_compute"] == owner and warm["action"] == "reuse"
+    assert "approval_digest" not in warm
+    quote["execution"] = "aws-sagemaker"
+    with pytest.raises(Problem, match="destination"):
+        asyncio.run(serving_plan(op, Serving(run_id=identifier)))
+
+
+def test_customer_cluster_uses_approved_upload_policy_for_trial_offers(
+    settings, tmp_path, monkeypatch
+):
+    from test_cpu_trial import save
+
+    from faraday_compute import cpu_trial
+
+    backend, _, _ = setup(settings)
+    profile = backend.profile
+    profile.compute.kubernetes_customer_uploads = True
+    profile.customer_cloud = CustomerCloud(
+        workspace="home", provider="kubernetes", namespace_uid=str(uuid4()), claim_uid=str(uuid4())
+    )
+    path = tmp_path / "customer.json"
+    path.write_bytes(encode(profile.model_dump(mode="json")))
+    app = create_app(replace(backend.settings, managed_profile=path))
+    api = TestClient(app, headers={"Authorization": "Bearer " + settings.token})
+    original = cpu_trial.permitted
+    checks = []
+
+    def observe(dataset, selected, active, restricted):
+        checks.append((active.compute.customer_uploads_enabled(selected), restricted))
+        return original(dataset, selected, active, restricted)
+
+    monkeypatch.setattr(cpu_trial, "permitted", observe)
+    report = save(api, project=profile.project, evidence_kind="customer")
+    assert checks and all(c == (True, False) for c in checks)
+    assert ("cpu_trial" in report) is (not cloud_only())
