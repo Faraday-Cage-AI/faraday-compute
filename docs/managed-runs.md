@@ -233,6 +233,18 @@ started since the preview. A fresh session needs separate approval of the
 current quote, verifies the archive and runs the held-out check again before
 enabling inference. Requests have their own allowance.
 
+Add `include_blocked=true` to inspect the limits when a new session
+would exceed a budget. A blocked review returns `action: "blocked"`,
+`reserved: false` and `launch_blockers`. It omits `quote_sha256`. If
+`request_fit` is present, the suggested request count still covers at
+least one request. Change only `serving_requests` and get a fresh quote.
+Keep `prefer_warm=true` to find a session that started during review.
+
+In **Models → Start inference**, choose **Use 2 requests and recheck**
+when two requests fit. **Recheck limits** keeps the original count after
+a budget change. Neither option starts a GPU. Review the current terms
+before choosing **Start serving** or **Schedule GPU**.
+
 Poll `GET /v1/managed-runs/{id}`. `serving` includes the model name to use at
 `POST /v1/chat/completions`; no endpoint is published when evaluation fails.
 Use `POST /v1/managed-runs/{id}/stop` to block new requests and begin cleanup.

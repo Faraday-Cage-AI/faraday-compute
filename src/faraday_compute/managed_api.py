@@ -172,7 +172,9 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
         prefer_warm: bool = False,
         ready_at: int | None = Query(None, gt=0, le=4102444800),
         l4_only: bool = False,
+        include_blocked: bool = False,
     ):
+        """Inspect capacity with include_blocked. Blocked sessions have no start token."""
         return call(
             saved.quote,
             identifier.hex,
@@ -182,6 +184,7 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
             prefer_warm,
             ready_at,
             l4_only,
+            include_blocked=include_blocked,
         )
 
     @router.post("/{identifier}/serve", status_code=202)

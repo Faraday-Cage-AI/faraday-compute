@@ -1,0 +1,59 @@
+<script lang="ts">
+    import type { Readable } from "svelte/store";
+    import { Button } from "#lib/components/ui/button/index.js";
+    import LaunchBlockers from "./launch-blockers.svelte";
+    import { managedMoney } from "./managed.ts";
+    import type { BlockedSession } from "./serving.ts";
+
+    let {
+        blocked,
+        recheck,
+    }: {
+        blocked: Readable<BlockedSession | null>;
+        recheck: (review: BlockedSession, reduce: boolean) => void;
+    } = $props();
+</script>
+
+{#if $blocked}
+    {@const review = $blocked}
+    {@const fit = review.request_fit}
+    <div class="grid min-w-0 gap-2 text-sm">
+        <LaunchBlockers
+            first={review.launch_blocked}
+            checks={review.launch_blockers}
+        />
+        {#if fit}
+            <div class="grid gap-1">
+                <p class="font-medium">
+                    Inference requests · {fit.serving_requests} of {review.serving_requests}
+                </p>
+                <p class="text-xs text-muted-foreground">
+                    {managedMoney(fit.total_hold_usd)} maximum with the same model
+                    and time limits.
+                </p>
+            </div>
+        {/if}
+        <div class="flex flex-wrap items-center gap-2">
+            {#if fit}
+                <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    class="h-auto max-w-full py-1.5 whitespace-normal"
+                    onclick={() => recheck(review, true)}
+                >
+                    Use {fit.serving_requests}
+                    {fit.serving_requests === 1 ? "request" : "requests"} and recheck
+                </Button>
+            {/if}
+            <Button
+                type="button"
+                variant={fit ? "ghost" : "outline"}
+                size="sm"
+                onclick={() => recheck(review, false)}
+            >
+                Recheck limits
+            </Button>
+        </div>
+    </div>
+{/if}

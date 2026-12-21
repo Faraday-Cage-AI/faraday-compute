@@ -197,6 +197,57 @@ def test_serving_prefers_existing_and_rechecks_quote(existing):
     asyncio.run(exercise())
 
 
+def test_serving_aborts_a_previously_approved_start_when_limits_change():
+    parent = uuid4()
+    block = dict(reason="workspace", available_usd="0.319999", required_usd="0.360000")
+    checks = [{**block, "shortfall_usd": "0.040001", "over_limit_usd": "0.000000"}]
+    current = dict(action="start", quote_sha256="d" * 64)
+    writes = []
+
+    def handler(req):
+        if req.method != "GET":
+            writes.append(req.url.path)
+        assert req.url.params["include_blocked"] == "true"
+        return dict(
+            run_id=parent.hex,
+            artifact_sha256="a" * 64,
+            serving_seconds=300,
+            serving_requests=3,
+            idle_seconds=60,
+            max_serving_usd="0.3",
+            inference_reserve_per_request_usd="0.02",
+            **current,
+        )
+
+    async def exercise():
+        op = make_op(handler)
+        opts = {"run_id": str(parent), "serving_seconds": 300, "serving_requests": 3}
+        async with op.http:
+            good = (await call(op, "quote_serving", opts)).structured_content
+            current.clear()
+            current.update(
+                action="blocked",
+                reserved=False,
+                launch_blocked=block,
+                launch_blockers=checks,
+                inference_hold_usd="0.060000",
+                total_hold_usd="0.360000",
+                request_fit={"serving_requests": 2},
+            )
+            assert (await call(op, "start_serving", approval(good))).is_error
+            result = (await call(op, "quote_serving", opts)).structured_content
+            assert "request_fit" not in result and "approval_digest" not in result
+            # The workspace needs at least $0.32 for one request. Do not offer
+            # the untrusted server's two or a zero-request serving session.
+            current.update(quote_sha256="b" * 64)
+            assert (await call(op, "quote_serving", opts)).is_error
+            current.update(action="start")
+            assert (await call(op, "quote_serving", opts)).is_error
+            assert not writes and not op.pending
+
+    asyncio.run(exercise())
+
+
 def test_cpu_training_and_costs_are_local_and_scoring_is_disjoint(settings):
     async def exercise():
         async with stdio(api, settings) as client:

@@ -10,11 +10,12 @@ from pydantic import Field, StrictBool, TypeAdapter
 from ..checkpoint_comparison import BaseCheck, Comparison
 from ..learning_models import Contract, Digest
 from ..managed_models import EvaluateSavedModel, ServeSavedModel
+from ..managed_request_fit import serving_fit
 from ..model_inventory import CheckpointMetadata, ModelFilters
 from ..source_data import encode, sha
 from ..training_metrics import MetricsSnapshot
 from .operator import Problem, dollars, fields, host_limit, money
-from .training import Run, evaluation_fields, status
+from .training import Run, evaluation_fields, review_blocks, status
 
 SESSION = (
     "session_id session_phase model available state expires_at idle_seconds idle_expires_at "
@@ -241,11 +242,12 @@ async def training_metrics(op, args):
 
 async def serving_plan(op, args):
     options = args.model_dump(exclude={"run_id"}, exclude_none=True)
-    params = urlencode({**options, "prefer_warm": "true"})
+    params = urlencode({**options, "prefer_warm": "true", "include_blocked": "true"})
     quote = await op.request(f"managed-runs/{args.run_id}/serve?{params}")
     if UUID(quote["run_id"]) != args.run_id:
         raise Problem("Serving quote refers to a different model.")
     action = quote["action"]
+    review_blocks(quote, action == "blocked")
     source = {
         "training_run_id": str(args.run_id),
         "action": action,
@@ -259,7 +261,7 @@ async def serving_plan(op, args):
             "additional_compute_hold_usd": "0.000000",
             "run_id": None,
         }
-    if action != "start" or any(
+    if action not in {"start", "blocked"} or any(
         quote.get(k, 0) != v for k, v in options.items() if k != "idle_seconds" or v != 0
     ):
         raise Problem("Review changed serving limits in Studio.")
@@ -268,7 +270,7 @@ async def serving_plan(op, args):
     compute = money(quote["max_serving_usd"])
     if per_request <= 0:
         raise Problem("Missing serving request allowance.")
-    return {
+    plan = {
         **source,
         **fields(
             quote,
@@ -277,22 +279,64 @@ async def serving_plan(op, args):
             "original_startup_ms cleanup_seconds inference_reserve_per_request_usd "
             "gpu_rates",
         ),
-        "quote_sha256": TypeAdapter(Digest).validate_python(quote["quote_sha256"]),
         "compute_hold_usd": dollars(compute),
         "inference_hold_usd": dollars(inference),
         "total_hold_usd": dollars(compute + inference),
     }
+    if action == "blocked":
+        checks = quote.get("launch_blockers")
+        required = {"compute": compute, "requests": inference}
+        if (
+            not checks
+            or quote.get("reserved") is not False
+            or "quote_sha256" in quote
+            or quote.get("inference_hold_usd") != plan["inference_hold_usd"]
+            or quote.get("total_hold_usd") != plan["total_hold_usd"]
+            or any(
+                Decimal(check["required_usd"]) != required.get(check["reason"], compute + inference)
+                for check in checks
+                if check["reason"] != "active_runs"
+            )
+        ):
+            raise Problem("Unexpected serving limits. Check the model again.")
+        return {**plan, **fields(quote, "launch_blocked launch_blockers reserved")}
+    return {**plan, "quote_sha256": TypeAdapter(Digest).validate_python(quote["quote_sha256"])}
 
 
 async def quote_serving(op, args):
     """Prefer reuse of a warm model. Use the original training run ID. Only start needs approval.
     No compute is reserved. Review the idle limit, optional ready_at (Unix seconds), and holds.
-    A start over the host limit returns an inspection without an approval digest.
+    Blocked plans have no approval digest. Review launch_blockers and host_limit.
+    If request_fit is present, confirm the smaller count and call quote_serving again.
     """
     plan = await serving_plan(op, args)
-    if plan["action"] != "start":
+    if plan["action"] in {"wait", "reuse"}:
         return plan
-    return _preview(op, "serving", args, plan)
+    limit = host_limit(op.max_hold, plan["total_hold_usd"])
+    if plan["action"] == "start" and limit["status"] == "within_limit":
+        return _preview(op, "serving", args, plan)
+    # Neither an operator refusal nor a host refusal is an approvable start.
+    plan.pop("quote_sha256", None)
+    checks = plan.get("launch_blockers", [])
+    if any(check["reason"] != "active_runs" for check in checks):
+        plan["studio_path"] = op.budget_path
+    if limit["status"] != "starts_disabled":
+        fit = serving_fit(
+            args.serving_requests,
+            money(plan["inference_hold_usd"]),
+            money(plan["compute_hold_usd"]),
+            checks,
+            host_cap=op.max_hold,
+        )
+        if fit:
+            plan["request_fit"] = fit
+    return {
+        **plan,
+        "host_limit": limit,
+        "inspect_only": True,
+        "next_action": "recheck_capacity" if checks else "review_host_limit",
+        "run_id": None,
+    }
 
 
 def _preview(op, kind, args, plan):

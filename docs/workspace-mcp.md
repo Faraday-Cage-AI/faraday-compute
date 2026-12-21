@@ -1243,7 +1243,11 @@ for latency units, receipt checks and the scope of the cost estimate.
 - Find the original training run with `list_models` and `model_status`. Call
   `quote_serving` with that ID, `serving_seconds`, `serving_requests` and an
   optional `idle_seconds`. On `reuse` or `wait` use the existing session and its
-  remaining limits. Only `start` offers a new approval. Confirm the quoted
+  remaining limits. On `blocked` or `inspect_only`, check `launch_blockers`
+  and `host_limit`. If present, `request_fit` gives the largest smaller
+  request count that fits both. Confirm the change and call `quote_serving`
+  again, preserving the model, schedule, GPU selection and time limits.
+  Only a fresh `start` with an `approval_digest` can be approved. Confirm the
   limits and holds before `start_serving`. Check the returned run ID via
   `training_status`. Use `stop_training` on the serving run ID to request cleanup.
 - `endpoint_readiness` makes no model requests. AWS adds identity, entitlement

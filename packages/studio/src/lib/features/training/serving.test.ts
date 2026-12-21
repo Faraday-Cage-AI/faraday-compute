@@ -187,8 +187,8 @@ describe("openSavedServing", () => {
         expect(writesOf(h.calls)).toHaveLength(0);
         const reads = h.calls.filter((call) => call.path.startsWith(path));
         expect(reads.map((call) => call.path)).toEqual([
-            `${path}?serving_seconds=900&serving_requests=5&idle_seconds=120&prefer_warm=true`,
-            `${path}?serving_seconds=900&serving_requests=3&idle_seconds=120&prefer_warm=true`,
+            `${path}?serving_seconds=900&serving_requests=5&idle_seconds=120&prefer_warm=true&include_blocked=true`,
+            `${path}?serving_seconds=900&serving_requests=3&idle_seconds=120&prefer_warm=true&include_blocked=true`,
         ]);
 
         await expect(
