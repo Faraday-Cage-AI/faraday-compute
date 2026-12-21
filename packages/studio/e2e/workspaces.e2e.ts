@@ -1,8 +1,10 @@
 import { openConnected, uniqueName } from "./helpers.ts";
 import { expect, test } from "./fixtures.ts";
+import { verifyStorageReserve } from "./retained-storage.ts";
 
 test("create a workspace, generate reviewed examples and keep its evals separate", async ({
     page,
+    request,
 }) => {
     const name = uniqueName("lab");
     await openConnected(page, "/evals");
@@ -104,6 +106,15 @@ test("create a workspace, generate reviewed examples and keep its evals separate
     await button("Open studio-e2e").click();
     await expect(button("Workspaces · studio-e2e")).toBeVisible();
     await expect(page.getByText("Grader checked")).toHaveCount(0);
+    await test.step("Measure the saved files and confirm the reserve in the same workspace", async () => {
+        await verifyStorageReserve(
+            page,
+            request,
+            name,
+            new URL(saved.url()).pathname,
+            posted,
+        );
+    });
 });
 
 test("paste spreadsheet rows locally without a file or an API write", async ({

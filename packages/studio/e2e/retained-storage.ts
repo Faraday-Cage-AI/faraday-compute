@@ -1,38 +1,25 @@
-import { expect, test } from "./fixtures.ts";
-import { callApi, openConnected, uniqueName } from "./helpers.ts";
+import type { APIRequestContext, Page } from "@playwright/test";
+import { expect } from "./fixtures.ts";
+import { callApi, openConnected } from "./helpers.ts";
 
-test("a saved upload informs only its own workspace's reviewed reserve", async ({
-    page,
-    request,
-}) => {
-    const name = uniqueName("volume");
-    const { id } = await callApi<{ id: string }>(request, "/v1/workspaces", {
-        name,
-    });
-    const prefix = "/w/" + id + "/v1";
-    const budget = prefix + "/workspace-budget";
+// Use the workspace the operator just populated. Desktop and mobile
+// projects share a server with the same workspace limit as production.
+export async function verifyStorageReserve(
+    page: Page,
+    request: APIRequestContext,
+    name: string,
+    suitePath: string,
+    body: unknown,
+) {
+    const budget = suitePath.replace(
+        /\/data\/eval-suites$/,
+        "/workspace-budget",
+    );
     const storage = budget + "/storage";
-    const body = {
-        name: uniqueName("orders"),
-        project: "workspace",
-        approved_by: "reviewer",
-        rights_ref: "Synthetic test",
-        principals: ["test"],
-        evidence_kind: "synthetic",
-        approved_for_training_and_evaluation: true,
-        approve_retained_copy: true,
-        rows: Array.from({ length: 60 }, (_, i) => ({
-            row: i + 1,
-            group: (i + 1).toString(16).padStart(64, "0"),
-            prompt: "Review order " + i,
-            answer: "Ship " + i,
-        })),
-    };
-    await callApi(request, prefix + "/data/eval-suites", body);
     const first = await callApi<{ bytes: number }>(request, storage);
     expect(first.bytes).toBeGreaterThan(0);
     // Resubmitting the same content must not count the same physical files twice.
-    await callApi(request, prefix + "/data/eval-suites", body);
+    await callApi(request, suitePath, body);
     const button = (name: string) =>
         page.getByRole("button", { name, exact: true });
     const writes: string[] = [];
@@ -81,4 +68,4 @@ test("a saved upload informs only its own workspace's reviewed reserve", async (
     expect(reads).toEqual([storage]);
     await button("Cancel").click();
     expect(writes).toEqual([budget]);
-});
+}
