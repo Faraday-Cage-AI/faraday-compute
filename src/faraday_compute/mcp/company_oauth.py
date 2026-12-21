@@ -164,6 +164,42 @@ class StudioOAuth:
                 raise ValueError
         return meta
 
+    def _check_resource(self, http):
+        # Check the app as well as the team. Enabling OAuth on a different app
+        # in the same Zero Trust organization is insufficient.
+        response = http.get(self.origin + "/.well-known/oauth-protected-resource")
+        if response.status_code != 200:
+            raise SystemExit("Studio did not advertise Managed OAuth. Check the Access app.")
+        data = response.json()
+        if data.get("resource") not in (self.origin, self.origin + "/") or data.get(
+            "authorization_servers"
+        ) not in ([self.issuer], [self.issuer + "/"]):
+            raise SystemExit("Studio advertised a different OAuth resource or Access team.")
+
+    def _check_identity(self, http, data):
+        res = http.get(
+            self.origin + "/v1/workspaces",
+            headers={
+                "Authorization": "Bearer " + data["access"],
+                "Origin": self.origin,
+                "X-Faraday-CSRF": "1",
+            },
+        )
+        if res.status_code == 401:
+            if "resource_metadata=" in res.headers.get("www-authenticate", ""):
+                raise SystemExit(
+                    "Cloudflare rejected the issued OAuth token. Check Access events "
+                    "and the application session settings. No new login saved."
+                )
+            raise SystemExit(
+                "Studio rejected the company identity. Check the Access assertion and "
+                "origin header configuration. No new login saved."
+            )
+        res.raise_for_status()
+        directory = res.json()
+        if directory.get("company_sign_in") is not True or directory.get("email") != self.email:
+            raise SystemExit("Company identity did not match. No new login saved.")
+
     def _exchange(self, http, meta, client_id, **grant):
         r = http.post(
             str(meta.token_endpoint),
@@ -187,6 +223,7 @@ class StudioOAuth:
     def login(self):
         with self._locked(), httpx.Client(trust_env=False, follow_redirects=False) as http:
             meta = self._metadata(http)
+            self._check_resource(http)
             if not meta.registration_endpoint:
                 raise SystemExit("Managed OAuth registration unavailable on the configured team.")
             r = http.post(
@@ -235,18 +272,7 @@ class StudioOAuth:
                 redirect_uri=CALLBACK,
                 code_verifier=pkce.code_verifier,
             )
-            res = http.get(
-                self.origin + "/v1/workspaces",
-                headers={
-                    "Authorization": "Bearer " + data["access"],
-                    "Origin": self.origin,
-                    "X-Faraday-CSRF": "1",
-                },
-            )
-            res.raise_for_status()
-            directory = res.json()
-            if directory.get("company_sign_in") is not True or directory.get("email") != self.email:
-                raise SystemExit("Company identity did not match. No new login saved.")
+            self._check_identity(http, data)
             self._store(data)
 
     def token(self):

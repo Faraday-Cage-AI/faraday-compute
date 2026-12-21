@@ -121,6 +121,9 @@ def test_public_client_login_refresh_and_identity_pin(session, monkeypatch, caps
 
     def exchange(r):
         calls.append(str(r.url))
+        if r.url.path == "/.well-known/oauth-protected-resource":
+            assert r.url.host == "studio.example.com" and "authorization" not in r.headers
+            return httpx.Response(200, json={"resource": ORIGIN, "authorization_servers": [ISSUER]})
         if r.url.path == "/v1/workspaces":
             assert r.url.host == "studio.example.com"
             assert r.headers["Authorization"] == "Bearer " + ACCESS
@@ -161,17 +164,64 @@ def test_public_client_login_refresh_and_identity_pin(session, monkeypatch, caps
     login.main()
     assert (session.path.stat().st_mode & 0o777) == 0o600
     assert not session.path.parent.stat().st_mode & 0o077
-    assert session.token() == ACCESS and len(calls) == 4
+    assert session.token() == ACCESS and len(calls) == 5
     session._store({**session._read(), "expires": 0})
     assert session.token() == UPDATED
     assert session._read()["refresh"] == REFRESH + "-rotated"
-    assert session.token() == UPDATED and len(calls) == 6
+    assert session.token() == UPDATED and len(calls) == 7
     authorized[0] = "wrong@example.com"
     with pytest.raises(SystemExit, match="identity"):
         login.main()
     assert session.token() == UPDATED
     out = str(capsys.readouterr())
     assert all(value not in out for value in (ACCESS, REFRESH, UPDATED, "test-code"))
+
+
+@pytest.mark.parametrize(
+    "status,resource,servers",
+    [
+        (302, ORIGIN, [ISSUER]),
+        (404, ORIGIN, [ISSUER]),
+        (200, "https://wrong.example.com", [ISSUER]),
+        (200, ORIGIN, ["https://other.cloudflareaccess.com"]),
+        (200, ORIGIN, [ISSUER, "https://other.cloudflareaccess.com"]),
+    ],
+)
+def test_app_discovery_rejects_unsupported_targets_before_registration(
+    session, monkeypatch, status, resource, servers
+):
+    def exchange(r):
+        assert r.method == "GET" and "authorization" not in r.headers
+        if r.url.path == "/.well-known/oauth-authorization-server":
+            return metadata()
+        assert str(r.url) == ORIGIN + "/.well-known/oauth-protected-resource"
+        return httpx.Response(status, json={"resource": resource, "authorization_servers": servers})
+
+    http_stub(monkeypatch, exchange)
+    with pytest.raises(SystemExit, match="Studio"):
+        session.login()
+    assert not session.path.exists()
+
+
+@pytest.mark.parametrize(
+    "challenge,reason",
+    [
+        (
+            'Bearer resource_metadata="https://studio.example.com/.well-known/oauth-protected-resource"',
+            "Cloudflare rejected",
+        ),
+        ("Bearer", "Studio rejected"),
+    ],
+)
+def test_rejection_identifies_layer_without_echoing_credentials(session, challenge, reason):
+    def exchange(r):
+        assert r.url.path == "/v1/workspaces"
+        return httpx.Response(401, headers={"www-authenticate": challenge}, text=ACCESS)
+
+    with httpx.Client(transport=httpx.MockTransport(exchange)) as http:
+        with pytest.raises(SystemExit, match=reason) as error:
+            session._check_identity(http, {"access": ACCESS})
+    assert ACCESS not in str(error.value) and not session.path.exists()
 
 
 @pytest.mark.parametrize(
@@ -231,14 +281,19 @@ def test_expired_grant_does_not_open_browser_or_fall_back(session, monkeypatch):
         session.token()
 
 
-def test_oauth_account_checks_live_identity_before_workspace_calls(access, session, monkeypatch):
+@pytest.mark.parametrize("forward_bearer", [True, False])
+def test_oauth_account_checks_live_identity_before_workspace_calls(
+    access, session, monkeypatch, forward_bearer
+):
     settings, sign, *_ = access
     real = account.Account
     current = [ACCESS]
 
     class Edge(httpx.ASGITransport):
         async def handle_async_request(self, request):
-            assert request.headers.pop("Authorization") == "Bearer " + current[0]
+            assert request.headers["Authorization"] == "Bearer " + current[0]
+            if not forward_bearer:
+                del request.headers["Authorization"]
             assert "Cf-Access-Token" not in request.headers
             assert "Cf-Access-Jwt-Assertion" not in request.headers
             assert request.headers["Origin"] == ORIGIN
@@ -254,6 +309,13 @@ def test_oauth_account_checks_live_identity_before_workspace_calls(access, sessi
         try:
             with session._locked():
                 session._store(dict(access=current[0], expires=10**10))
+            if forward_bearer:
+                # Studio never falls back from invalid API credentials to a browser identity.
+                response = await host.call("list_workspaces", {})
+                assert response.is_error and "OAuth session" in str(response)
+                assert current[0] not in str(response)
+                assert (await host.call("workspace", dict(workspace_id="home"))).is_error
+                return
             directory = await read(host, "list_workspaces")
             assert directory["read_only"] and directory["identity"] == "company"
             preview = await read(

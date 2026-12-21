@@ -132,7 +132,7 @@ browser once per grant. The MCP server can refresh short-lived access tokens
 without seeing browser cookies or opening a browser from a tool call.
 
 The Access administrator must enable [Managed OAuth](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/)
-on the Studio application. Keep the existing identity policy and cookie binding.
+on the Studio application. Keep the existing identity policy.
 Allow the exact redirect URI `http://127.0.0.1:49363/callback` and leave
 unrestricted localhost, loopback and device registration off. Choose a short
 access-token lifetime and a grant within the organization's sign-in policy.
@@ -156,6 +156,20 @@ After sign-in, launch `faraday-studio-mcp` from the MCP client. Call
 Discovery alone does not confirm access. If sign-in fails, first verify that
 your Access team advertises public client registration and the exact callback.
 Check the browser login separately. Never supply a login link or token in chat.
+
+The login command checks the protected resource and its Access team before
+registration. It also reads `/v1/workspaces` before saving a new session.
+For a failed login, identify which service returned the error.
+
+- A Cloudflare challenge with `resource_metadata` after token issuance means
+  Access rejected the request before Studio could verify it. Check Access
+  events and [binding cookie compatibility](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/#binding-cookie).
+  Keep browser protections in place unless the administrator approves a change.
+- If Studio rejects the identity, confirm the team, audience, email and origin.
+  Access must consume the OAuth bearer and deliver the signed
+  `Cf-Access-Jwt-Assertion` to Studio. If a proxy also sends the bearer to
+  Studio, Studio treats it as an explicit API credential and rejects it.
+  Preserve Studio's checks for explicit credentials.
 
 The login command listens only on IPv4 loopback during authorization, uses
 PKCE, verifies the Studio company email and writes the session to an owner-only
