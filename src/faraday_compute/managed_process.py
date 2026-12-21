@@ -51,9 +51,20 @@ def supervise(folder: Path, role: str, deadline: int, command: list[str]):
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, stopping)
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        # An existing start record is not an invitation to launch optimization again.
-        started = os.open(folder / f"{role}.started", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        marker = folder / f"{role}.started"
+        # LocalQualification.observe briefly takes the same lock to verify an
+        # exit receipt. Allow up to 310 ms for that reader before the first
+        # claim. Never wait for an existing worker or retry its command.
+        for attempt in range(6):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if attempt == 5 or marker.exists():
+                    raise
+                time.sleep(0.01 * (2**attempt))
+        # Another supervisor could have claimed the role during the wait.
+        started = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(started)
         monotonic_deadline = time.monotonic() + max(0, deadline - time.time())
         environment = {
