@@ -535,6 +535,8 @@ storage, shared infrastructure and provider billing must be accounted for separa
 Inference continues to use the existing request-budget ledger and has no automatic
 retry. The current portable worker supports bounded non-streaming text completions.
 
+<a name="check-aws-billing-for-one-hold"></a>
+
 ### Check AWS billing for a run
 
 From a compute-blocked preview, a signed-in workspace admin can select
