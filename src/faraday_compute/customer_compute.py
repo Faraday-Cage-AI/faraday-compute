@@ -10,8 +10,9 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from .kubernetes import ClusterError
+from .kubernetes import ClusterError, Kubernetes
 from .models import StrictModel
+from .store import Conflict
 
 Provider = Literal["aws", "azure", "gcp", "kubernetes"]
 Workspace = r"^(home|ws-[0-9a-f]{16})$"
@@ -102,7 +103,23 @@ def check_cluster(driver, profile):
             observed = cluster_binding(
                 driver, profile, cloud.workspace, cloud.provider, cloud.account
             )
-        except (KeyError, TypeError, ValueError, ClusterError):
+        except (AttributeError, KeyError, TypeError, ValueError, ClusterError):
             raise ClusterError("Could not verify the customer cluster and GPU pools") from None
         if observed != cloud:
             raise ClusterError("Customer namespace or storage changed. Review the connection.")
+
+
+def verify_data_target(settings, profile):
+    """Recheck the bound destination before saving rows or staging any training file."""
+    if not profile.customer_cloud or profile.compute.backend != "kubernetes":
+        return
+    if (
+        settings.context != profile.compute.context
+        or not settings.network_policy_verified
+        or not settings.apply_enabled
+    ):
+        raise Conflict("Check the customer cluster context and isolation before continuing")
+    try:
+        check_cluster(Kubernetes(settings), profile)
+    except ClusterError:
+        raise Conflict("Customer cluster verification failed. Review the connection.") from None

@@ -8,6 +8,7 @@ import os
 import stat
 from pathlib import Path
 
+from .customer_compute import verify_data_target
 from .model_snapshot import inspect_model, plain_path
 from .reward_artifact import verify_reward
 from .source_data import SourceStore, encode, sha
@@ -84,6 +85,8 @@ class ManagedFiles:
         return self.model_folder(registered.model_dump()), registered.model_dump()
 
     def stage(self, run):
+        # The namespace or PVC can be replaced after preflight, before job creation.
+        verify_data_target(self.settings, self.profile)
         source = run["source"]
         manifest = self.sources.load(source["kind"], source["id"])
         if manifest["files"].get(source["file"]) != source["sha256"]:

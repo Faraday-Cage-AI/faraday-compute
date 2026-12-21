@@ -65,11 +65,14 @@ An empty pool or mismatched provider ID blocks new work. Keep
    GPU pools. Private uploads require explicit permission on that cluster.
    While the cluster is synthetic-only, use a synthetic example instead.
 
-For direct uploads, pass the catalog's `compute.profile_sha256` in
+For company data on a customer account, direct uploads require the catalog's
+`compute.profile_sha256` in
 `X-Faraday-Profile-SHA256` on `POST /v1/data/reviewed-uploads` or
 `POST /v1/data/eval-suites`. Studio sends it on managed uploads. MCP uses
 the checked catalog for company rows. A stale or repeated header returns
-HTTP 409. Refresh the destination and review again before retrying.
+HTTP 409. Refresh the destination and review again before retrying. The operator
+rechecks the bound namespace, volume and cloud pools before saving company rows
+and again before copying the training file to shared storage.
 
 ## Review a run
 
