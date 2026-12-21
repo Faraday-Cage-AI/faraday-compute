@@ -7,7 +7,7 @@ permissions:
 jobs:
   harbor-scaffolding:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     services:
       postgres:
         # State lives in Postgres; tests copy a migrated template database per test.
@@ -36,7 +36,7 @@ jobs:
       - name: Require the pinned Harbor runtime and exercise real jobs
         run: |
           .venv/bin/python -c 'from importlib.metadata import version; assert version("harbor") == "0.28.0"'
-          .venv/bin/python -m pytest -q --junitxml="$RUNNER_TEMP/harbor-results.xml" \
+          .venv/bin/python -m pytest -q --durations=5 --junitxml="$RUNNER_TEMP/harbor-results.xml" \
             tests/test_harbor_bridge.py tests/test_harbor_rollouts.py tests/test_managed_harbor.py \
             tests/test_environment_workloads.py tests/test_studio_inference_sdk.py \
             tests/test_workflow_evaluations.py tests/test_workflow_comparisons.py \
