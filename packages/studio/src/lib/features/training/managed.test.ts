@@ -470,6 +470,13 @@ describe("managed run list", () => {
             dpo.id,
         ]);
         expect(matchingManagedRuns(managed, "eeee")).toHaveLength(1);
+        expect(
+            matchingManagedRuns(
+                managed,
+                " EEEEEEEE-EEEE-EEEE-EEEE-EEEEEEEEEEEE ",
+            ),
+        ).toEqual([dpo]);
+        expect(matchingManagedRuns(managed, "ee-ee")).toHaveLength(0);
         managed.model = "alpha";
         expect(managedModelChoices(managed)).toEqual(["alpha", "tiny", "zeta"]);
     });

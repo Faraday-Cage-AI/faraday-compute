@@ -2,6 +2,7 @@
     import TriangleAlertIcon from "@lucide/svelte/icons/triangle-exclamation-point";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import * as Alert from "#lib/components/ui/alert/index.js";
+    import { copyText } from "#lib/features/developer/clipboard.ts";
     import { useStudio } from "#lib/state/context.ts";
     import {
         managedPendingNotice,
@@ -28,13 +29,14 @@
 </script>
 
 {#if pending && notice}
+    {@const id = pending.id}
     <Alert.Root>
         <TriangleAlertIcon />
         <Alert.Title>{notice.title}</Alert.Title>
         <Alert.Description>
             <p>{notice.message}</p>
             <p class="max-w-full min-w-0">
-                Run ID <code class="break-all select-all">{pending.id}</code>
+                Run ID <code class="break-all select-all">{id}</code>
             </p>
             <div class="my-2 flex flex-wrap gap-2">
                 <ActionButton
@@ -55,6 +57,19 @@
                     {pending.operation === "retrying"
                         ? "Retrying…"
                         : "Retry same request"}
+                </ActionButton>
+                <ActionButton
+                    variant="ghost"
+                    size="sm"
+                    requiresConnection={false}
+                    action={() =>
+                        copyText(
+                            studio,
+                            id,
+                            "Run ID copied. Paste it in Search runs.",
+                        )}
+                >
+                    Copy run ID
                 </ActionButton>
             </div>
             <small class="text-xs">{notice.hint}</small>

@@ -42,6 +42,15 @@ it("finds a single saved model by name, method, base or ID before the Models pag
     }
 });
 
+it("finds the run or its saved model by the original submission UUID", () => {
+    const uuid = "12345678-A345-4E12-A321-212345678901";
+    const id = "12345678a3454e12a321212345678901";
+    for (const run of [managedRun(), servableRun()]) {
+        const work = workIndex([{ ...run, id }], []);
+        expect(searchWorkspace(empty, uuid, work)).toMatchObject([{ id }]);
+    }
+});
+
 it("merges inventory with runs, keeps generated endpoints searchable, and separates identically named models", () => {
     const run = servableRun();
     const a = {

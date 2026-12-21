@@ -247,6 +247,16 @@ export function managedAllowance(
     };
 }
 
+const runIdentity = (id: string) => id.replaceAll("-", "").toLowerCase();
+
+/** A copied submission UUID has dashes. Stored run and model IDs are compact. */
+export function managedIdQuery(query: string): string {
+    const text = query.trim().toLowerCase();
+    return /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(text)
+        ? runIdentity(text)
+        : text;
+}
+
 /** Runs matching the search text, the base model and the status filters together. */
 export function matchingManagedRuns(
     managed: ManagedState,
@@ -256,7 +266,7 @@ export function matchingManagedRuns(
         managed.items,
         (r) =>
             `${r.request?.name ?? ""} ${r.request?.model ?? ""} ${r.id} ${r.request?.recipe?.method ?? ""}`,
-        filter,
+        managedIdQuery(filter),
     ).filter(
         (r) =>
             (!managed.model || r.request?.model === managed.model) &&
@@ -920,8 +930,6 @@ const statusOf = (error: unknown): number | undefined => {
     const status = (error as { status?: unknown } | null)?.status;
     return typeof status === "number" ? status : undefined;
 };
-
-const runIdentity = (id: string) => id.replaceAll("-", "").toLowerCase();
 
 const changedProfile =
     "Compute settings changed. Refresh Studio and review the run again.";

@@ -1533,6 +1533,12 @@ it.each(["found", "check", "retry"] as const)(
                 .toHaveTextContent("qwen · Approved limit $2.69");
             await expect.element(button("Check status")).toBeEnabled();
             await expect.element(button("Retry same request")).toBeEnabled();
+            const clipboard = vi.fn().mockResolvedValue(undefined);
+            vi.stubGlobal("navigator", { clipboard: { writeText: clipboard } });
+            await button("Copy run ID").click();
+            expect(clipboard).toHaveBeenCalledExactlyOnceWith(id);
+            expect(attempts).toBe(1);
+            expect(checks).toBe(1);
             expect(detail).not.toHaveBeenCalled();
             expect(close).not.toHaveBeenCalled();
             expect(attempts).toBe(1);

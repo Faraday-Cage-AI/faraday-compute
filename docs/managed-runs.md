@@ -35,9 +35,13 @@ without reserving anything. The same controls are available in **Training**.
 Only **Retry same request** resends the approved request. It keeps the same
 ID, settings and review hashes. If the first request never arrived, a retry
 can start the run and reserve its budget. Status checks and retries run one
-at a time. Reloading clears the saved request in this tab. Check the
-run list before starting over. Stop disables inference immediately, with
-worker cleanup and unreconciled compute holds shown separately.
+at a time. Reloading clears the saved request in this tab. Choose **Copy run ID**
+before reloading and paste it in **Search runs** to check the latest 100
+runs. Search accepts the ID with or without hyphens. If the run is missing,
+check `GET /v1/managed-runs/{id}` before starting over.
+
+Stop disables inference immediately. Studio shows worker cleanup and
+unreconciled compute holds separately.
 
 Drafts and advanced job plans remain accessible below the run list. If managed
 compute is unavailable, Studio offers data preparation and learning drafts without

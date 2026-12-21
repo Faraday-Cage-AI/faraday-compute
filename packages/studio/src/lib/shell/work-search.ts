@@ -6,6 +6,7 @@ import {
 import { modelMethodLabel } from "#lib/features/models/session.ts";
 import type { TrainedModel } from "#lib/features/models/types.ts";
 import {
+    managedIdQuery,
     managedMethodLabel,
     managedRunTitle,
     managedStatusLabel,
@@ -124,8 +125,9 @@ export function findWork(
 ): WorkResult[] {
     const phrase = normalized(needle);
     if (!phrase) return [];
+    const idQuery = managedIdQuery(needle);
     const rank = (item: WorkResult) =>
-        item.id.toLowerCase() === needle || normalized(item.name) === phrase
+        item.id.toLowerCase() === idQuery || normalized(item.name) === phrase
             ? 0
             : normalized(item.name).includes(phrase)
               ? 1
@@ -133,7 +135,7 @@ export function findWork(
     return index
         .filter(
             (item) =>
-                item.id.toLowerCase().includes(needle) ||
+                item.id.toLowerCase().includes(idQuery) ||
                 item.keywords.includes(phrase),
         )
         .sort((a, b) => rank(a) - rank(b));
