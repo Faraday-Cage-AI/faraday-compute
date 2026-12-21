@@ -423,7 +423,8 @@ it("saves a workspace and project limit on Billing without enrolling or creating
     const projects = [{ project: "lab", limit_usd: "4" }];
     const saved = {
         ...noLimit,
-        revision: 1,
+        // A rolled-back write consumed the first identity value.
+        revision: 2,
         limit_usd: "12",
         available_usd: "9",
         status: "ok",

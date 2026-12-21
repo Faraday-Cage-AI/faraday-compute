@@ -76,6 +76,7 @@ export type Summary = Amounts &
 export const amountPattern = "[0-9]{1,10}([.][0-9]{1,6})?";
 const amount = new RegExp("^" + amountPattern + "$");
 export function checkDraft(draft: Policy) {
+    if (draft.projects.length > 32) return "Choose at most 32 project limits.";
     if (
         draft.archive_usd_per_gib_month != null &&
         !storageRate(draft.archive_usd_per_gib_month)

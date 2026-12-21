@@ -8,6 +8,16 @@ same editor on [Billing](workspace-billing.md) even when online payments are off
 The balance updates automatically while the page is visible. Choose **Refresh**
 to check immediately. Admins can review the last ten revisions in **Budget history**.
 
+If the connection drops while saving, Studio checks the saved limits. **Check
+again** only reads the budget. If no newer version appears, **Keep editing**
+returns to your draft. Changes require another explicit save.
+
+When two admins edit the same budget, Studio shows the saved values alongside
+the draft. Select only the draft values to keep, choose **Review edits** and
+check the new balance before choosing **Save budget**. Unchecked values stay
+as saved. Choose **View saved budget** to discard the draft. This also works
+when an admin edits limits from Billing.
+
 A workspace starts without a monthly cap. Existing operator allowances, endpoint
 limits and application permissions continue to apply. Setting the cap to zero
 blocks new paid reservations. Lowering the cap preserves charges, holds and

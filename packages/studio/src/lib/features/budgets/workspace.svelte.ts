@@ -118,10 +118,14 @@ export function workspaceBudget({ history }: { history: boolean }) {
         });
     });
 
-    function saved(summary: Summary) {
+    function saved(summary: Summary, verified: boolean) {
         editing = false;
         setSummary(summary);
-        studio.notify("Monthly budget saved.");
+        studio.notify(
+            verified
+                ? "The saved budget matches your changes."
+                : "Monthly budget saved.",
+        );
     }
 
     return {
@@ -146,8 +150,9 @@ export function workspaceBudget({ history }: { history: boolean }) {
         edit() {
             if (admin && record && !loading && !stale && !error) editing = true;
         },
-        cancel() {
+        cancel(reload = false) {
             editing = false;
+            if (reload) void refresh();
         },
         refresh,
         saved,
