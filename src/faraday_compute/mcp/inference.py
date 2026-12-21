@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 from pydantic import Field, TypeAdapter
 
-from .. import compute_holds, request_holds
+from .. import compute_holds, request_holds, workspace_storage
 from ..evaluator import prompt_order
 from ..inference_capacity import MAX_BATCH_SIZE
 from ..inference_monitor import Monitor
@@ -16,7 +16,7 @@ from ..reviewed_uploads import CONTACT, CONTROL, MARKER
 from ..source_data import encode, sha
 from ..trace_redaction import redact
 from .benchmarks import destination
-from .operator import Problem, dollars, fields, money
+from .operator import Page, Problem, dollars, fields, money
 
 
 class Inference(Contract):
@@ -95,9 +95,17 @@ def _usage(record):
     }
 
 
+class BudgetQuery(Page):
+    measure_storage: bool = Field(default=False, strict=True)
+    storage_usd_per_gib_month: workspace_storage.Rate | None = None
+
+
 async def list_budgets(op, args):
     """Read shared inference budgets and the workspace monthly cap.
     Inspect reservations with list_compute_holds or list_request_holds. No billing changes.
+    Admins can set measure_storage to count retained data and private saves, or pass
+    storage_usd_per_gib_month to also estimate one month. Excludes model archives.
+    A measurement does not change the fixed reserve or report a provider charge.
     """
     page = args.select([allowance(b) for b in await op.request("inference/budgets")])
     monthly = await op.request("workspace-budget")
@@ -134,6 +142,15 @@ async def list_budgets(op, args):
                 "usage": _usage(item),
             }
         page["workspace"]["project_usage"] = projects
+    rate = args.storage_usd_per_gib_month
+    if args.measure_storage or rate is not None:
+        path = "workspace-budget/storage"
+        if rate:
+            path += "?" + urlencode({"usd_per_gib_month": rate})
+        result = workspace_storage.Measurement.model_validate(await op.request(path))
+        if result.usd_per_gib_month != rate:
+            raise Problem("Storage rate changed. Check storage in Studio.")
+        page["retained_storage"] = result.model_dump(mode="json")
     return page
 
 

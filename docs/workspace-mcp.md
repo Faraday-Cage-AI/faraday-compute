@@ -694,6 +694,12 @@ request. Use `training_catalog`, `list_budgets` and `list_endpoints` to find out
 what the workspace can actually run. The `workspace` field in `list_budgets`
 shows the [monthly balance and project limits](workspace-budgets.md) separately
 from the endpoint allowances. Revision zero means no monthly limit is configured.
+Admins can opt into `list_budgets(measure_storage=true)` for retained data and
+private checkpoint sizes. For a one-month estimate, pass a decimal USD rate
+with `list_budgets(storage_usd_per_gib_month="0.08")`. Review `retained_storage`
+separately from the model archive reserve. This reads file sizes only and
+leaves the fixed monthly reserve unchanged. See [storage coverage](workspace-budgets.md#measure-uploads-and-private-checkpoints).
+
 Use `faraday-budgets` or call `next_step` with `goal="budgets"` to review
 commitments. The returned `studio_path` opens Budgets in the connected
 workspace. Sign in there as an admin to edit a limit. The MCP task is read-only.

@@ -27,6 +27,7 @@
         type Difference,
     } from "./confirmation.ts";
     import BudgetConflict from "./budget-conflict.svelte";
+    import RetainedStorage from "./retained-storage.svelte";
 
     let {
         initial,
@@ -323,6 +324,14 @@
                         Fixed amount for uploads and other storage. Model
                         archives can be added separately.
                     </p>
+                    {#key original.revision}
+                        <RetainedStorage
+                            reserve={draft.storage_reserve_usd}
+                            {active}
+                            onuse={(amount) =>
+                                (draft.storage_reserve_usd = amount)}
+                        />
+                    {/key}
                 </div>
                 {#if original.archive_accounting_unavailable}
                     <p class="text-sm text-muted-foreground">

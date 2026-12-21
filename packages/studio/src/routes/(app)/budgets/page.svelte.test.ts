@@ -1044,3 +1044,85 @@ it("ignores a late compute report after an admin role change", async () => {
     await expect.element(open).not.toBeInTheDocument();
     await expect.element(page.getByText(/aaaaaaaaaa/)).not.toBeInTheDocument();
 });
+
+const storagePath = "/v1/workspace-budget/storage";
+const measured = {
+    measured_at: "2026-12-21T12:00:00Z",
+    files: 3,
+    bytes: 2 ** 30 + 1,
+    snapshots: { files: 1, bytes: 1 },
+    datasets: { files: 1, bytes: 2 ** 29 },
+    environments: { files: 0, bytes: 0 },
+    checkpoints: { files: 1, bytes: 2 ** 29 },
+    receipts: { files: 0, bytes: 0 },
+    usd_per_gib_month: null,
+    estimate_usd: null,
+};
+
+it("measures storage on demand and applies the amount only to the draft", async () => {
+    await page.viewport(320, 760);
+    const h = show("admin", { ...empty, archive_bytes: 2 ** 30 });
+    await button("Set monthly budget").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabelText("Monthly limit (USD)").fill("10");
+    const reserve = dialog.getByLabelText("Monthly storage reserve (USD)");
+    const archive = dialog.getByLabelText("Archive rate (USD per GiB-month)");
+    await archive.fill("1");
+    await expect.element(button("Measure storage")).toBeVisible();
+    const reads = () => h.calls.filter((c) => c.path === storagePath);
+    expect(reads()).toHaveLength(0);
+    h.route = () => response(200, measured);
+    await button("Measure storage").click();
+    await expect.element(dialog.getByText("Private checkpoints")).toBeVisible();
+    const rate = dialog.getByLabelText("Volume rate (USD per GiB-month)");
+    await rate.fill("0.08");
+    await expect.element(dialog.getByText("$0.080001 per month")).toBeVisible();
+    await expect.element(reserve).toHaveValue("0");
+    await button("Use estimate").click();
+    await expect.element(reserve).toHaveValue("0.080001");
+    await expect.element(archive).toHaveValue("1");
+    await expect.element(dialog.getByText(/\$5.919999/)).toBeVisible();
+    await reserve.fill("3");
+    await expect.element(button("Use estimate")).not.toBeInTheDocument();
+    await rate.fill("1e3");
+    await expect
+        .element(dialog.getByText(/Enter a positive volume rate/))
+        .toBeVisible();
+    await rate.fill("4");
+    await expect.element(button("Use estimate")).toBeEnabled();
+    expect(reads()).toHaveLength(1);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
+        innerWidth,
+    );
+    h.route = () => response(409, { detail: "internal failure" });
+    await button("Measure again").click();
+    await expect.element(dialog.getByText(/Could not measure/)).toBeVisible();
+    await expect
+        .element(dialog.getByText("Private checkpoints"))
+        .not.toBeInTheDocument();
+    await expect.element(button("Use estimate")).not.toBeInTheDocument();
+    await expect.element(reserve).toHaveValue("3");
+    await button("Cancel").click();
+    expect(h.calls.some((c) => c.options.method === "POST")).toBe(false);
+});
+
+it("rejects inconsistent byte totals and ignores measurements after closing", async () => {
+    const h = show("admin", empty);
+    await button("Set monthly budget").click();
+    h.route = () => response(200, { ...measured, bytes: 1 });
+    await button("Measure storage").click();
+    await expect.element(page.getByText(/Could not measure/)).toBeVisible();
+    const reply = deferred<Response>();
+    h.route = () => reply.wait();
+    await button("Measure storage").click();
+    await until(() => reply.requested);
+    await expect.element(button("Measuring…")).toBeDisabled();
+    await button("Cancel").click();
+    await button("Set monthly budget").click();
+    reply.resolve(response(200, measured));
+    await tick();
+    await expect.element(button("Measure storage")).toBeEnabled();
+    await expect
+        .element(page.getByText("Private checkpoints"))
+        .not.toBeInTheDocument();
+});
