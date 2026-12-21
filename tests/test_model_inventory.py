@@ -26,6 +26,10 @@ def saved_model(managed, output, *, name="owned-model", serving=False, iam=False
     runs, request = managed
     request = request.model_copy(update={"id": uuid4(), "name": name})
     identifier = runs.submit(request, "tester")["id"]
+    return finish_export(runs, output, identifier, serving=serving, iam=iam)
+
+
+def finish_export(runs, output, identifier, *, serving=False, iam=False):
     template, _, evidence = output
     run = runs.journal.get(identifier)
     folder = runs.files.folder(identifier) / "output"

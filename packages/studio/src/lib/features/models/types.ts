@@ -35,7 +35,16 @@ export interface TrainedModelServing {
     [key: string]: unknown;
 }
 
+export interface CheckpointMetadata {
+    project: string;
+    owner: "mine" | "member" | "operator" | "unknown";
+    lora_rank: number | null;
+    evidence_kind: "synthetic" | "customer";
+    starting_point: "base" | "checkpoint";
+}
+
 export interface TrainedModel {
+    metadata?: CheckpointMetadata;
     id: string;
     name: string;
     source: {
@@ -90,7 +99,14 @@ export interface TrainedModel {
 }
 
 export type ModelFilters = Partial<
-    Record<"kind" | "base_model" | "method" | "evaluation", string>
+    Record<
+        | "kind"
+        | "base_model"
+        | "method"
+        | "evaluation"
+        | keyof CheckpointMetadata,
+        string
+    >
 >;
 
 export interface ModelInventory {

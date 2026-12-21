@@ -132,17 +132,25 @@ class WorkspaceDirectory:
             (self.realm, space, email),
         ).fetchone()
 
-    def _role(self, db, space, email):
+    def _membership(self, db, space, email):
         if email is None:  # Only the installation bearer credential has no email.
-            return "admin"
-        if space == HOME and self.configured and email == self.configured[0]:
-            return "admin"
+            return "admin", None
         row = self._member(db, space, email)
-        return row["role"] if self._status(row) == "active" else None
+        active = self._status(row) == "active"
+        if space == HOME and self.configured and email == self.configured[0]:
+            return "admin", row["id"] if active else None
+        return (row["role"], row["id"]) if active else (None, None)
+
+    def _role(self, db, space, email):
+        return self._membership(db, space, email)[0]
+
+    def membership(self, space, email):
+        """Resolve role and membership together. A re-invitation has a new ID."""
+        with self.store.connection() as db:
+            return self._membership(db, space, email)
 
     def role(self, space, email):
-        with self.store.connection() as db:
-            return self._role(db, space, email)
+        return self.membership(space, email)[0]
 
     def name(self, space):
         with self.store.connection() as db:

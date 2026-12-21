@@ -201,10 +201,10 @@ class OperatorAuthentication:
             raise HTTPException(403, "Reload Studio before changing this workspace.")
         principal = {"method": "cloudflare_access", "email": email, "expires_at": claims["exp"]}
         path = request.url.path
-        role = (
-            self.directory.role(self.space, email)
+        role, member_id = (
+            self.directory.membership(self.space, email)
             if self.directory
-            else ("admin" if email in self.emails else None)
+            else ("admin" if email in self.emails else None, None)
         )
         can_choose = False
         if self.directory and self.space == HOME and binding is None:
@@ -234,6 +234,8 @@ class OperatorAuthentication:
                         headers={"X-Faraday-Permission": "role"},
                     )
             request.state.workspace_role = role
+            # Keep the internal binding out of the public session response.
+            request.state.workspace_member_id = member_id
             return principal
         if self.inference_credentials is not None and self.space == HOME:
             try:
