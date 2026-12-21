@@ -70,6 +70,10 @@ export const modelColumnNames = [
     "Project",
     "Archive size",
     "Training steps",
+    "Owner",
+    "LoRA rank",
+    "Data origin",
+    "Starting weights",
 ] as const;
 export type ModelColumn = (typeof modelColumnNames)[number];
 export const defaultModelColumns: ModelColumn[] = [

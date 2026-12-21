@@ -1,5 +1,10 @@
 import type { Studio } from "#lib/state/studio.svelte.ts";
-import type { ModelFilters, ModelInventory, TrainedModel } from "./types.ts";
+import type {
+    CheckpointMetadata,
+    ModelFilters,
+    ModelInventory,
+    TrainedModel,
+} from "./types.ts";
 
 /** Milliseconds between typing in the model search and reading the first page. */
 export const modelSearchDelay = 250;
@@ -31,6 +36,41 @@ export function newModelInventory(): ModelInventory {
     };
 }
 
+const namePattern = /^[a-z][a-z0-9-]{0,62}$/;
+const scope = [
+    "project",
+    "owner",
+    "lora_rank",
+    "evidence_kind",
+    "starting_point",
+] as const;
+export const isScoped = (filters: ModelFilters) =>
+    scope.some((k) => filters[k]);
+
+function validMetadata(m: CheckpointMetadata) {
+    return (
+        typeof m?.project === "string" &&
+        namePattern.test(m.project) &&
+        ["mine", "member", "operator", "unknown"].includes(m.owner) &&
+        ["synthetic", "customer"].includes(m.evidence_kind) &&
+        ["base", "checkpoint"].includes(m.starting_point) &&
+        (m.lora_rank === null ||
+            (Number.isInteger(m.lora_rank) &&
+                m.lora_rank >= 1 &&
+                m.lora_rank <= 128))
+    );
+}
+
+export function inScope(model: TrainedModel, filters: ModelFilters) {
+    return scope.every(
+        (key) =>
+            !filters[key] ||
+            (model.access.allowed === true &&
+                model.metadata &&
+                String(model.metadata[key]) === filters[key]),
+    );
+}
+
 export function validateInventoryModel(model: unknown): TrainedModel {
     const m = model as Partial<TrainedModel> | null;
     if (
@@ -40,6 +80,8 @@ export function validateInventoryModel(model: unknown): TrainedModel {
         !m.source ||
         !m.access ||
         !m.serving ||
+        (m.metadata !== undefined &&
+            (m.access.allowed !== true || !validMetadata(m.metadata))) ||
         typeof m.name !== "string" ||
         typeof m.serving.available !== "boolean"
     )
@@ -48,15 +90,15 @@ export function validateInventoryModel(model: unknown): TrainedModel {
 }
 
 interface InventoryPage {
-    filters?: ModelFilters;
-    items: unknown[];
+    filters?: Omit<ModelFilters, "lora_rank"> & { lora_rank?: number };
+    items: TrainedModel[];
     errors: unknown[];
     query: string;
     next_cursor: number | null;
     checked_at: unknown;
 }
 
-function validInventoryPage(
+export function validInventoryPage(
     page: unknown,
     query: string,
     filters: ModelFilters,
@@ -69,14 +111,19 @@ function validInventoryPage(
         p.query !== query ||
         // An older operator may silently ignore unfamiliar query parameters.
         Object.keys(p.filters ?? {}).length !== Object.keys(filters).length ||
-        Object.entries(filters).some(
-            ([key, value]) => p.filters?.[key as keyof ModelFilters] !== value,
+        Object.entries(filters).some(([key, value]) =>
+            key === "lora_rank"
+                ? p.filters?.lora_rank !== Number(value)
+                : p.filters?.[key as keyof ModelFilters] !== value,
         ) ||
         (p.next_cursor !== null &&
             (!Number.isInteger(p.next_cursor) || (p.next_cursor as number) < 1))
     )
         throw new Error("Incomplete inventory response");
-    return p as InventoryPage;
+    const items = p.items.map(validateInventoryModel);
+    if (items.some((m) => !inScope(m, filters)))
+        throw new Error("Checkpoint scope changed");
+    return { ...p, items } as InventoryPage;
 }
 
 /** Returns true only when this page was applied to the current inventory. */
@@ -102,12 +149,22 @@ export async function refreshModelInventory(
     s.error = "";
     s.sessionError = false;
     try {
-        if (
-            filters.base_model &&
-            !/^[a-z][a-z0-9-]{0,62}$/.test(filters.base_model)
-        ) {
+        if (filters.base_model && !namePattern.test(filters.base_model)) {
             s.error =
                 "Use the registered base model name, such as qwen-4b. Use search for partial names.";
+            return false;
+        }
+        if (filters.project && !namePattern.test(filters.project)) {
+            s.error =
+                "Enter an exact project name using lowercase letters, numbers and hyphens.";
+            return false;
+        }
+        if (
+            filters.lora_rank &&
+            (!/^[1-9][0-9]{0,2}$/.test(filters.lora_rank) ||
+                Number(filters.lora_rank) > 128)
+        ) {
+            s.error = "Choose a LoRA rank from 1 to 128.";
             return false;
         }
         const page = await studio.api(
@@ -115,7 +172,9 @@ export async function refreshModelInventory(
         );
         if (!current()) return false;
         const valid = validInventoryPage(page, query, filters);
-        const models = valid.items.map(validateInventoryModel);
+        if (before && valid.next_cursor && valid.next_cursor >= before)
+            throw new Error("Invalid next page");
+        const models = valid.items;
         s.items = [
             ...new Map(
                 [...(append ? s.items : []), ...models].map((m) => [m.id, m]),
@@ -127,6 +186,12 @@ export async function refreshModelInventory(
         s.loaded = true;
         return true;
     } catch {
+        if (current() && isScoped(filters)) {
+            s.items = [];
+            s.next_cursor = null;
+            s.checked_at = null;
+            s.errors = [];
+        }
         if (current())
             s.error = s.items.length
                 ? "Refresh failed. Showing the last saved list; open a model to check its current status."
@@ -253,14 +318,20 @@ export function watchModelSessions(studio: Studio): void {
                 );
                 if (!tick.active || !current()) return null;
                 if (item.id !== m.id) throw new Error("Unexpected model");
-                if (!sameStatus(item, m))
+                if (!inScope(item, s.filters)) {
+                    s.items = s.items.filter((old) => old.id !== m.id);
+                } else if (!sameStatus(item, m))
                     s.items = s.items.map((old) =>
                         old.id === m.id ? item : old,
                     );
                 s.sessionError = false;
             } catch {
                 if (!tick.active || !current()) return null;
-                s.sessionError = true;
+                if (isScoped(s.filters)) {
+                    s.items = s.items.filter((old) => old.id !== m.id);
+                    s.error =
+                        "Couldn’t verify checkpoint access. Refresh models to try again.";
+                } else s.sessionError = true;
             } finally {
                 if (tick.active) {
                     s.watching = false;

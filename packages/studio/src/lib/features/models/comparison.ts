@@ -1,14 +1,25 @@
 import type { Studio } from "#lib/state/studio.svelte.ts";
-import type { TrainedModel } from "./types.ts";
-import { validateInventoryModel } from "./inventory.ts";
+import type { TrainedModel, ModelInventory } from "./types.ts";
+import { validateInventoryModel, validInventoryPage } from "./inventory.ts";
 
 export function openModelComparison(studio: Studio, id = "", base = false) {
+    showComparison(studio, base ? { id, base: "true" } : { id });
+}
+
+export function openInventoryComparison(
+    studio: Studio,
+    [id = "", candidate = ""]: string[],
+) {
+    showComparison(studio, { inventory: "true", id, candidate });
+}
+
+function showComparison(studio: Studio, params: Record<string, string>) {
     studio.openDetail({
-        key: `compare-models:${id}`,
+        key: `compare-models:${params.id}`,
         title: "Compare saved models",
         label: "Models",
         view: "compare-models",
-        params: base ? { id, base: "true" } : { id },
+        params,
     });
 }
 
@@ -60,37 +71,36 @@ const issues = new Map([
 export const reasonText = (reason: string) =>
     issues.get(reason) ?? "The evaluations could not be matched.";
 
-export async function readChoices(studio: Studio, before: number | null) {
-    const page = (await studio.api(
-        `/v1/trained-models?kind=causal-lm&limit=50${before ? `&before=${before}` : ""}`,
-    )) as {
-        filters?: { kind?: string };
-        items: unknown[];
-        errors: unknown[];
-        next_cursor: number | null;
-    };
-    const cursor = page?.next_cursor;
+export async function readChoices(
+    studio: Studio,
+    before: number | null,
+    inventory?: Pick<ModelInventory, "query" | "filters">,
+) {
+    const filters = { ...inventory?.filters, kind: "causal-lm" };
+    const query = inventory?.query.trim() ?? "";
+    const params = new URLSearchParams(filters);
+    params.set("limit", "50");
+    if (query) params.set("query", query);
+    if (before) params.set("before", String(before));
+    const data = await studio.api<Record<string, unknown>>(
+        "/v1/trained-models?" + params,
+    );
+    const page = validInventoryPage({ query: "", ...data }, query, filters);
+    const cursor = page.next_cursor;
     if (
-        page?.filters?.kind !== "causal-lm" ||
-        !Array.isArray(page.items) ||
-        !Array.isArray(page.errors) ||
-        (cursor !== null &&
-            (!Number.isSafeInteger(cursor) ||
-                cursor < 1 ||
-                (before !== null && cursor >= before)))
+        cursor !== null &&
+        (!Number.isSafeInteger(cursor) || (before !== null && cursor >= before))
     )
         throw new Error("Refresh the model inventory.");
     return {
         cursor,
         errors: page.errors.length,
-        choices: page.items
-            .map(validateInventoryModel)
-            .filter(
-                (m) =>
-                    m.kind === "causal-lm" &&
-                    m.access.allowed === true &&
-                    !m.serving_from,
-            ),
+        choices: page.items.filter(
+            (m) =>
+                m.kind === "causal-lm" &&
+                m.access.allowed === true &&
+                !m.serving_from,
+        ),
     };
 }
 

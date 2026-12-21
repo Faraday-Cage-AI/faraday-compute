@@ -25,7 +25,35 @@
             ),
         ).sort(),
     );
-    const fields = [
+    const projects = $derived(
+        Array.from(
+            new Set(
+                inventory.items.flatMap((m) =>
+                    m.access.allowed && m.metadata ? [m.metadata.project] : [],
+                ),
+            ),
+        ).sort(),
+    );
+    const fields = $derived([
+        {
+            key: "owner",
+            label: "Owner",
+            all: "All owners",
+            options: [
+                ...(studio.session ? [["mine", "My checkpoints"]] : []),
+                ["operator", "Operator key"],
+                ["unknown", "Unknown owner"],
+            ],
+        },
+        {
+            key: "evidence_kind",
+            label: "Data origin",
+            all: "All data",
+            options: [
+                ["customer", "Customer data"],
+                ["synthetic", "Synthetic data"],
+            ],
+        },
         {
             key: "kind",
             label: "Model type",
@@ -58,9 +86,20 @@
                 ["unscored", "Not scored"],
             ],
         },
-    ] as const;
+        {
+            key: "starting_point",
+            label: "Starting weights",
+            all: "All starting weights",
+            options: [
+                ["base", "Base model"],
+                ["checkpoint", "Saved checkpoint"],
+            ],
+        },
+    ] as const);
 
     function summary(key: string, value: string) {
+        if (key === "project") return "Project · " + value;
+        if (key === "lora_rank") return "Rank " + value;
         const field = fields.find((f) => f.key === key);
         return field?.options.find(([v]) => v === value)?.[1] ?? value;
     }
@@ -75,7 +114,31 @@
 
 <div {id} hidden={!expanded}>
     {#if expanded}
-        <div class="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="grid min-w-0 gap-3 min-[380px]:grid-cols-2 lg:grid-cols-3">
+            <div class="grid min-w-0 gap-1.5">
+                <label class="text-sm font-medium" for="{id}-project">
+                    Project
+                </label>
+                <Input
+                    id="{id}-project"
+                    list="{id}-projects"
+                    placeholder="Exact project name"
+                    spellcheck={false}
+                    autocapitalize="none"
+                    maxlength={63}
+                    value={inventory.filters.project ?? ""}
+                    oninput={(e) =>
+                        change(
+                            "project",
+                            e.currentTarget.value.trim().toLowerCase(),
+                        )}
+                />
+                <datalist id="{id}-projects">
+                    {#each projects as project (project)}
+                        <option value={project}></option>
+                    {/each}
+                </datalist>
+            </div>
             <div class="grid min-w-0 gap-1.5">
                 <label class="text-sm font-medium" for="{id}-model">
                     Base model
@@ -99,6 +162,20 @@
                         <option value={name}></option>
                     {/each}
                 </datalist>
+            </div>
+            <div class="grid min-w-0 gap-1.5">
+                <label class="text-sm font-medium" for="{id}-rank">
+                    LoRA rank
+                </label>
+                <Input
+                    id="{id}-rank"
+                    inputmode="numeric"
+                    maxlength={3}
+                    placeholder="Any rank"
+                    value={inventory.filters.lora_rank ?? ""}
+                    oninput={(e) =>
+                        change("lora_rank", e.currentTarget.value.trim())}
+                />
             </div>
             {#each fields as field (field.key)}
                 <div class="grid min-w-0 gap-1.5">

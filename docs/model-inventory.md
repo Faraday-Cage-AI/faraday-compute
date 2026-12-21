@@ -3,7 +3,8 @@
 Studio **Models** lists exported models, their measured evaluation results and
 current inference eligibility. Search by name, base model, run ID, dataset name or ID, or part
 of the artifact or weight digest. Open **Filters** to narrow the full list by
-exact base model, model type, training method and evaluation result. Use
+owner, project, LoRA rank, data origin, starting weights, base model, model type,
+training method and evaluation result. Use
 **Load more** to read older matches and **Clear search and filters** to reset. **Model files** verifies the
 export and offers merged weights, the LoRA adapter and their manifest. Large
 files use a download command so the browser does not buffer them in memory.
@@ -103,6 +104,27 @@ From MCP use `list_models` with the same fields.
 | `kind` | `causal-lm`, `reward-model` |
 | `method` | `sft`, `sft_env`, `dpo`, `reward`, `grpo`, `grpo_env` |
 | `evaluation` | `passed`, `failed`, `unscored` |
+| `project` | Exact project from the original compute profile |
+| `owner` | `mine` with company sign-in, `operator` for a shared operator key, `unknown` for unassigned exports |
+| `lora_rank` | An integer from 1 through 128 |
+| `evidence_kind` | `synthetic`, `customer` |
+| `starting_point` | `base`, `checkpoint` |
+
+In Studio, choose **Owner → My checkpoints** to see your own runs. Use
+**Choose model columns** to show project, owner or LoRA rank. You can type
+the exact project name even if it is missing from the current page.
+
+The operator records the submitting workspace membership at admission.
+A retry preserves the original owner. Other members appear as `member`
+without their names, emails or IDs. Older runs without a recorded identity
+remain `unknown`. A shared operator key cannot select `mine`.
+
+These five filters use verified export metadata within existing workspace
+permissions. They grant no additional access. The operator omits metadata
+when source approval or integrity cannot be verified and skips those rows
+when any of the five filters are active. For example, to find rank 16
+exports from synthetic data on the operator host, run
+`faraday managed models --evidence-kind synthetic --lora-rank 16`.
 
 A recorded true or false gate determines passed or failed. Unscored means no
 boolean gate was recorded. These results describe the original evaluation.
@@ -111,8 +133,8 @@ include exported models only. Private optimizer state stays out of this list.
 
 The response echoes `query` and `filters`. Pass the returned `next_cursor` as
 `before` and keep all filters and search terms unchanged for each page. A page
-can include `errors`; these records are not silently treated as missing, and
-the cursor advances past them. `checked_at` is the status snapshot time.
+without metadata filters can include `errors` for unreadable records. The
+cursor advances past them. `checked_at` is the status snapshot time.
 
 The inventory checks recorded model identity and current source approval. It
 does not rehash every weight file, run inference, or launch compute. Accordingly,
@@ -127,9 +149,12 @@ It does not contain resumable optimizer state.
 
 ## Compare two saved language models
 
-Choose **Models → Compare** or open a saved model and select **Compare**.
-Select a baseline and a candidate. Studio reads existing evaluations without
-starting a session or using the compute budget. You can also use the workspace
+In **Models**, select your baseline first. Use **Load more** if the second
+model is on an older page. Select the candidate and choose **Compare models**.
+Changing the search or filters clears both selections. You can also use
+**Compare** to pick models from the filtered list or from a model's details.
+Studio reads existing evaluations without starting a session or using the
+compute budget. You can also use the workspace
 MCP tool `compare_models` with `baseline` and `candidate` set to training run IDs.
 
 ```sh

@@ -377,7 +377,13 @@ class ManagedRuns:
             raise Conflict("Compute settings changed. Refresh Studio and review the run again.")
 
     def submit(
-        self, request: ManagedRunCreate, actor, reviewed_profile=None, reviewed_workflow=None
+        self,
+        request: ManagedRunCreate,
+        actor,
+        reviewed_profile=None,
+        reviewed_workflow=None,
+        *,
+        submitted_by=None,
     ):
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -388,7 +394,9 @@ class ManagedRuns:
             if existing:
                 check_version(reviewed_workflow, existing.get("workflow"))
                 return self.public(existing)
-            run = self._admit(db, request, actor, reviewed_workflow=reviewed_workflow)
+            run = self._admit(
+                db, request, actor, reviewed_workflow=reviewed_workflow, submitted_by=submitted_by
+            )
         self.controller.wake()
         return self.public(run)
 
@@ -804,6 +812,7 @@ class ManagedRuns:
         *,
         draft=None,
         link=None,
+        submitted_by=None,
         serving_from=None,
         reviewed_workflow=None,
     ):
@@ -841,6 +850,7 @@ class ManagedRuns:
             model,
             actor,
             workflow=plan,
+            submitted_by=submitted_by,
             gpu_rates=self.rates,
             serving_digest=self.serving_digest,
             reward_binding=reward,
@@ -911,7 +921,15 @@ class ManagedRuns:
                 "truncated": truncated,
             }
 
-    def submit_draft(self, identifier, body: ManagedDraftRunCreate, actor, reviewed_profile=None):
+    def submit_draft(
+        self,
+        identifier,
+        body: ManagedDraftRunCreate,
+        actor,
+        reviewed_profile=None,
+        *,
+        submitted_by=None,
+    ):
         # Per Datta, Compute build chat, 10 December 2026: resume saved learning
         # choices without requiring the customer to rebuild infrastructure setup.
         launch_digest = sha(
@@ -949,7 +967,7 @@ class ManagedRuns:
             )
             link = {k: draft[k] for k in ("id", "digest", "revision")}
             link.update(name=spec["name"], submission_sha256=launch_digest)
-            run = self._admit(db, request, actor, draft=draft, link=link)
+            run = self._admit(db, request, actor, draft=draft, link=link, submitted_by=submitted_by)
             self.drafts._event(
                 db,
                 identifier,

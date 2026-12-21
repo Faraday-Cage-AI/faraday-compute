@@ -34,6 +34,11 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     def actor(request):
         return request.state.principal.get("email") or "operator-token"
 
+    def submitter(request):
+        if request.state.principal.get("method") == "operator_token":
+            return "operator"
+        return getattr(request.state, "workspace_member_id", None)
+
     def call(fn, *args, **kwargs):
         try:
             return fn(*args, **kwargs)
@@ -95,6 +100,7 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
             actor(request),
             profile_header(request),
             versions[0] if versions else None,
+            submitted_by=submitter(request),
         )
 
     @router.get("/drafts/{identifier}")
@@ -104,7 +110,12 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     @router.post("/drafts/{identifier}", status_code=202)
     def submit_draft(identifier: UUID, body: ManagedDraftRunCreate, request: Request):
         return call(
-            runs.submit_draft, str(identifier), body, actor(request), profile_header(request)
+            runs.submit_draft,
+            str(identifier),
+            body,
+            actor(request),
+            profile_header(request),
+            submitted_by=submitter(request),
         )
 
     @router.get("/{identifier}")

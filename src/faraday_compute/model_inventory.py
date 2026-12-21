@@ -8,8 +8,8 @@ import time
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import TypeAdapter
+from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import Field, TypeAdapter
 
 from .checkpoint_comparison import BaseCheck, Comparison, compare_base, compare_models
 from .db import DatabaseError
@@ -30,12 +30,53 @@ DIGEST = TypeAdapter(Digest)
 
 
 class ModelFilters(Contract):
-    """Exact filters over the recorded export, independent of current access and availability."""
+    """Exact constraints. Membership and project come from the operator."""
 
     base_model: Name | None = None
     kind: Literal["causal-lm", "reward-model"] | None = None
     method: TrainingMethod | None = None
     evaluation: Literal["passed", "failed", "unscored"] | None = None
+    project: Name | None = None
+    owner: Literal["mine", "operator", "unknown"] | None = None
+    lora_rank: Annotated[int, Field(ge=1, le=128)] | None = None
+    evidence_kind: Literal["synthetic", "customer"] | None = None
+    starting_point: Literal["base", "checkpoint"] | None = None
+
+
+class InventoryQuery(ModelFilters):
+    before: Annotated[int, Field(ge=1, lt=2**63)] | None = None
+    limit: Annotated[int, Field(ge=1, le=100)] = 50
+    query: Annotated[str, Field(max_length=120)] = ""
+
+
+class CheckpointMetadata(Contract):
+    project: Name
+    owner: Literal["mine", "member", "operator", "unknown"]
+    lora_rank: Annotated[int, Field(strict=True, ge=1, le=128)] | None
+    evidence_kind: Literal["synthetic", "customer"]
+    starting_point: Literal["base", "checkpoint"]
+
+
+def _metadata(run, profile, member_id):
+    # Only use the original admission. A retry, download or serving session
+    # never transfers ownership. Historical actor strings are not identities.
+    submitter = run.get("submitted_by")
+    if submitter is None:
+        owner = "unknown"
+    elif submitter == "operator":
+        owner = "operator"
+    else:
+        owner = "mine" if member_id and submitter == member_id else "member"
+    return CheckpointMetadata(
+        owner=owner,
+        project=profile.project,
+        lora_rank=run["request"]["recipe"].get("lora_rank"),
+        evidence_kind=run["source"]["evidence_kind"],
+        starting_point="checkpoint" if run["request"].get("weights_from") else "base",
+    ).model_dump()
+
+
+_SCOPED = {"owner", "project", "lora_rank", "evidence_kind", "starting_point"}
 
 
 # Only these fixed expressions are interpolated. All user input is bound separately.
@@ -43,6 +84,16 @@ _FILTER_COLUMNS = {
     "base_model": "json_extract(body, '$.request.model')",
     "kind": "json_extract(body, '$.result.artifact.kind')",
     "method": "json_extract(body, '$.request.recipe.method')",
+    "lora_rank": "json_extract(body, '$.request.recipe.lora_rank')",
+    "evidence_kind": "json_extract(body, '$.source.evidence_kind')",
+    "starting_point": (
+        "CASE WHEN json_type(body, '$.request.weights_from')='object' "
+        "THEN 'checkpoint' ELSE 'base' END"
+    ),
+    "project": (
+        "SELECT CASE WHEN json_valid(p.body) THEN json_extract(p.body, '$.project') END "
+        "FROM managed_profiles p WHERE p.name=managed_runs.profile AND p.tenant=managed_runs.tenant"
+    ),
     # json_extract alone treats boolean true and integer 1 as equivalent.
     "evaluation": (
         "CASE json_type(body, '$.result.evaluation.gate_passed') "
@@ -60,8 +111,9 @@ _SEARCH_FIELDS = (
 
 
 class ModelInventory:
-    def __init__(self, runs):
+    def __init__(self, runs, *, member_id=None):
         self.runs = runs
+        self.member_id = member_id
 
     def serving(self, db, run, source_usable, funding=None):
         endpoint = run["result"].get("endpoint", {}).get("model")
@@ -194,9 +246,11 @@ class ModelInventory:
             "state": "unavailable",
             "detail": "Source approval could not be checked.",
         }
-        storage = None
+        storage = metadata = None
         try:
             profile = self.runs.artifact_access(run, db=db)
+            if "serving_from" not in run:
+                metadata = _metadata(run, profile, self.member_id)
             storage = self._storage(run, db, profile)
             access = {
                 "allowed": True,
@@ -252,6 +306,7 @@ class ModelInventory:
             "source": {key: run["source"][key] for key in ("id", "kind", "name", "evidence_kind")},
             "access": access,
             **({"storage": storage} if storage else {}),
+            **({"metadata": metadata} if metadata and access["allowed"] else {}),
             "evaluation": evaluation,
             "original_startup_ms": run["result"].get("endpoint_startup_ms"),
             "serving": self.serving(db, active, access["allowed"], funding),
@@ -287,9 +342,19 @@ class ModelInventory:
         if before is not None:
             where += " AND rowid<?"
             parameters.append(before)
+        scoped = {k: v for k, v in selected.items() if k in _SCOPED}
         for name, value in selected.items():
-            conditions.append(f"({_FILTER_COLUMNS[name]})=?")
-            parameters.append(value)
+            if name == "owner":
+                if value == "unknown":
+                    conditions.append("json_type(body, '$.submitted_by') IS NULL")
+                else:
+                    if value == "mine" and not self.member_id:
+                        raise Conflict("Sign in to Studio to find your own checkpoints.")
+                    conditions.append("json_extract(body, '$.submitted_by')=?")
+                    parameters.append(self.member_id if value == "mine" else "operator")
+            else:
+                conditions.append(f"({_FILTER_COLUMNS[name]})=?")
+                parameters.append(str(value))
         if query:
             fields = ["id", *(f"json_extract(body, '{path}')" for path in _SEARCH_FIELDS)]
             # A substring search is literal, including percent signs and underscores.
@@ -301,29 +366,53 @@ class ModelInventory:
             " AND (CASE WHEN json_valid(body) THEN " + " AND ".join(conditions) + " ELSE true END)"
         )
         items, errors = [], []
+        cursor = None
         with self.runs.store.connection() as db:
             db.execute("BEGIN")
-            rows = db.execute(
-                "SELECT rowid, id FROM managed_runs WHERE "
-                + where
-                + " ORDER BY rowid DESC LIMIT ?",
-                (*parameters, limit + 1),
-            ).fetchall()
             funding = FundingPreview(db)
-            for row in rows[:limit]:
-                try:
-                    items.append(self.describe(self.runs.journal.get(row["id"], db), db, funding))
-                except (Conflict, ValueError, KeyError, TypeError, OSError):
-                    errors.append(
-                        {
-                            "id": row["id"],
-                            "detail": "Model record failed its integrity or availability check.",
-                        }
-                    )
+            # A scoped page may contain gaps after source withdrawal. Fill it
+            # from the same snapshot and signal a next page only on a real match.
+            last = last_included = None
+            while True:
+                rows = db.execute(
+                    "SELECT rowid, id FROM managed_runs WHERE "
+                    + where
+                    + (" AND rowid<?" if last is not None else "")
+                    + " ORDER BY rowid DESC LIMIT ?",
+                    (*parameters, *([last] if last is not None else []), limit + 1),
+                ).fetchall()
+                for row in rows:
+                    try:
+                        item = self.describe(self.runs.journal.get(row["id"], db), db, funding)
+                        if scoped and any(
+                            item.get("metadata", {}).get(k) != v for k, v in scoped.items()
+                        ):
+                            continue
+                    except (Conflict, ValueError, KeyError, TypeError, OSError):
+                        if scoped:
+                            continue
+                        item = None
+                    if len(items) + len(errors) == limit:
+                        cursor = last_included
+                        break
+                    last_included = row["rowid"]
+                    if item is not None:
+                        items.append(item)
+                    else:
+                        errors.append(
+                            {
+                                "id": row["id"],
+                                "detail": "Model record failed its integrity or availability "
+                                "check.",
+                            }
+                        )
+                if cursor is not None or len(rows) <= limit:
+                    break
+                last = rows[-1]["rowid"]
         return {
             "items": items,
             "errors": errors,
-            "next_cursor": rows[limit - 1]["rowid"] if len(rows) > limit else None,
+            "next_cursor": cursor,
             "query": query,
             "filters": selected,
             "checked_at": now(),
@@ -334,7 +423,9 @@ def model_inventory_router(runs):
     from uuid import UUID
 
     router = APIRouter(prefix="/v1/trained-models", tags=["Trained models"])
-    inventory = ModelInventory(runs)
+
+    def inventory(request):
+        return ModelInventory(runs, member_id=getattr(request.state, "workspace_member_id", None))
 
     def read(fn, *args, **kwargs):
         try:
@@ -345,17 +436,19 @@ def model_inventory_router(runs):
             ) from None
 
     @router.get("")
-    def listing(
-        filters: Annotated[ModelFilters, Depends()],
-        before: int | None = Query(default=None, ge=1, lt=2**63),
-        limit: int = Query(default=50, ge=1, le=100),
-        query: str = Query(default="", max_length=120),
-    ):
-        return read(inventory.list, before=before, limit=limit, query=query, filters=filters)
+    def listing(request: Request, params: Annotated[InventoryQuery, Query()]):
+        filters = ModelFilters(**params.model_dump(include=set(ModelFilters.model_fields)))
+        return read(
+            inventory(request).list,
+            before=params.before,
+            limit=params.limit,
+            query=params.query,
+            filters=filters,
+        )
 
     @router.get("/{identifier}")
-    def detail(identifier: UUID):
-        return read(inventory.get, identifier.hex)
+    def detail(request: Request, identifier: UUID):
+        return read(inventory(request).get, identifier.hex)
 
     @router.get("/{identifier}/compare/base", response_model=BaseCheck)
     def base_check(identifier: UUID, latest: bool = False):

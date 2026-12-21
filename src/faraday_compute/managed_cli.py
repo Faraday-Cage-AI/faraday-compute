@@ -2,7 +2,7 @@
 
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 import typer
@@ -156,6 +156,11 @@ def models(
     method: Annotated[str | None, typer.Option(help="Training method, e.g. sft or dpo.")] = None,
     kind: Annotated[str | None, typer.Option(help="causal-lm or reward-model.")] = None,
     evaluation: Annotated[str | None, typer.Option(help="passed, failed or unscored.")] = None,
+    project: Annotated[str | None, typer.Option(help="Exact project name.")] = None,
+    owner: Annotated[Literal["operator", "unknown"] | None, typer.Option()] = None,
+    lora_rank: Annotated[int | None, typer.Option(min=1, max=128)] = None,
+    evidence_kind: Annotated[Literal["synthetic", "customer"] | None, typer.Option()] = None,
+    starting_point: Annotated[Literal["base", "checkpoint"] | None, typer.Option()] = None,
 ):
     """List saved models on this operator host; no active compute is required."""
     output(
@@ -164,7 +169,15 @@ def models(
             limit=limit,
             before=before,
             filters=ModelFilters(
-                base_model=base_model, method=method, kind=kind, evaluation=evaluation
+                base_model=base_model,
+                method=method,
+                kind=kind,
+                evaluation=evaluation,
+                project=project,
+                owner=owner,
+                lora_rank=lora_rank,
+                evidence_kind=evidence_kind,
+                starting_point=starting_point,
             ),
         )
     )

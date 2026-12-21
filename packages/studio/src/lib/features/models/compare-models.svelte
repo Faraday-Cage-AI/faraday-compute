@@ -1,6 +1,8 @@
 <script lang="ts">
     import { distinguish, modelChoice, modelName } from "./identity.ts";
-    import { onMount, onDestroy } from "svelte";
+    import { onMount, onDestroy, untrack } from "svelte";
+    import { ApiError } from "#lib/api/errors.ts";
+    import { inScope } from "./inventory.ts";
     import ArrowLeftRight from "@lucide/svelte/icons/arrow-left-right";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import { Button } from "#lib/components/ui/button/index.js";
@@ -30,6 +32,18 @@
     const studio = useStudio();
     const epoch = studio.epoch;
     const key = $props.id();
+    const inventory = untrack(() =>
+        detail.params?.inventory
+            ? {
+                  query: studio.modelInventory.query,
+                  filters: { ...studio.modelInventory.filters },
+              }
+            : undefined,
+    );
+    const filtered = !!(
+        inventory &&
+        (inventory.query || Object.keys(inventory.filters).length)
+    );
     let choices = $state<TrainedModel[]>([]);
     const qualifiers = $derived(distinguish(choices, modelName));
     let before = $state<number | null>(null);
@@ -60,29 +74,67 @@
         void load();
     });
 
+    function clearChoices() {
+        request++;
+        choices = [];
+        before = null;
+        skipped = 0;
+        result = null;
+        baseline = candidate = "";
+        pending = false;
+        checking = null;
+        if (inventory) {
+            const list = studio.modelInventory;
+            const selected = [
+                detail.params?.id,
+                detail.params?.candidate,
+            ].filter(Boolean);
+            list.items = list.items.filter((m) => !selected.includes(m.id));
+        }
+        listError =
+            "Couldn’t load saved models. Check workspace access and try again.";
+    }
+
     async function load() {
         loading = true;
         listError = "";
         try {
-            const page = await readChoices(studio, before);
-            const fixed = detail.params?.id;
-            if (!before && fixed && !page.choices.some((m) => m.id === fixed))
-                page.choices.unshift(await readModel(studio, fixed));
+            const page = await readChoices(studio, before, inventory);
             if (!current()) return;
+            const fixed = detail.params?.id;
+            const right = detail.params?.candidate;
+            // A selected checkpoint may be several pages back. Never silently
+            // replace it with another run of the same name.
+            const ids = before ? [baseline, candidate] : [fixed, right];
+            const missing = ids.filter(
+                (id): id is string =>
+                    !!id &&
+                    id !== baseId &&
+                    !page.choices.some((m) => m.id === id),
+            );
+            const selected = await Promise.all(
+                missing.map((id) => readModel(studio, id)),
+            );
+            if (!current()) return;
+            if (
+                inventory &&
+                selected.some((m) => !inScope(m, inventory.filters))
+            )
+                throw new Error("Checkpoint access changed.");
+            page.choices.unshift(...selected);
             if (!before && fixed) baseline = fixed;
             choices = [
                 ...new Map(
                     [...choices, ...page.choices].map((m) => [m.id, m]),
                 ).values(),
             ];
-            if (!before && fixed && detail.params?.base === "true")
+            if (!before && fixed && right) void compare(fixed, right);
+            else if (!before && fixed && detail.params?.base === "true")
                 void compare(baseId, fixed, true);
             before = page.cursor;
             skipped += page.errors;
         } catch {
-            if (current())
-                listError =
-                    "Couldn’t load saved models. Check workspace access and try again.";
+            if (current()) clearChoices();
         } finally {
             if (current()) loading = false;
         }
@@ -106,10 +158,18 @@
                 ? await readComparison(studio, a, b, useLatest)
                 : await readBase(studio, b, useLatest);
             if (current() && sequence === request) result = data;
-        } catch {
-            if (current() && sequence === request)
-                error =
-                    "The saved results couldn’t be verified. Check access to both models or retry.";
+        } catch (e) {
+            if (!current() || sequence !== request) return;
+            if (
+                inventory &&
+                e instanceof ApiError &&
+                [403, 404, 409].includes(e.status ?? 0)
+            ) {
+                clearChoices();
+                return;
+            }
+            error =
+                "The saved results couldn’t be verified. Check access to both models or retry.";
         } finally {
             if (current() && sequence === request) pending = false;
         }
@@ -145,7 +205,7 @@
             id="{key}-{label}"
             class="w-full min-w-0"
             value={first ? baseline : candidate}
-            disabled={!choices.length}
+            disabled={!choices.length || loading}
             onchange={(e) =>
                 first
                     ? compare(e.currentTarget.value, candidate, latest)
@@ -197,6 +257,11 @@
 {/snippet}
 
 <div class="flex min-w-0 flex-col gap-4">
+    {#if filtered}
+        <p class="text-xs text-muted-foreground">
+            Showing matches from Models.
+        </p>
+    {/if}
     {#if choices.some((m) => m.base_sha256)}
         <div
             class="flex flex-wrap gap-1"

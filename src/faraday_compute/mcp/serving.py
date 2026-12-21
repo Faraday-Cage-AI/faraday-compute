@@ -10,7 +10,7 @@ from pydantic import Field, StrictBool, TypeAdapter
 from ..checkpoint_comparison import BaseCheck, Comparison
 from ..learning_models import Contract, Digest
 from ..managed_models import EvaluateSavedModel, ServeSavedModel
-from ..model_inventory import ModelFilters
+from ..model_inventory import CheckpointMetadata, ModelFilters
 from ..source_data import encode, sha
 from ..training_metrics import MetricsSnapshot
 from .operator import Problem, dollars, fields, host_limit, money
@@ -26,6 +26,7 @@ SESSION = (
 
 
 class Inventory(ModelFilters):
+    lora_rank: int | None = Field(None, strict=True, ge=1, le=128)
     query: str = Field("", max_length=120)
     before: int | None = Field(None, strict=True, ge=1, le=2**63 - 1)
     limit: int = Field(20, strict=True, ge=1, le=50)
@@ -55,7 +56,11 @@ class Serving(Run):
 
 
 def model_info(info):
+    metadata = None
+    if info["access"].get("allowed") is True and "metadata" in info:
+        metadata = CheckpointMetadata.model_validate(info["metadata"]).model_dump()
     return {
+        **({"metadata": metadata} if metadata else {}),
         **fields(
             info,
             "id name created_at updated_at phase base_model base_sha256 method kind "
@@ -81,6 +86,8 @@ def model_info(info):
 
 async def list_models(op, args):
     """Find saved weights by run, name, dataset or digest. Combine exact filters across pages.
+    Use project, lora_rank, evidence_kind and starting_point for approved checkpoints.
+    owner=mine requires personal Studio sign-in. Shared API submissions use owner=operator.
     Keep the same filters with before=next_cursor. A passed evaluation does not imply current
     access or a live session. Storage covers recorded serving archives only. No GPU start.
     """
@@ -91,8 +98,13 @@ async def list_models(op, args):
     wanted = args.model_dump(include=set(ModelFilters.model_fields), exclude_none=True)
     if result.get("filters", {}) != wanted or result.get("query", "") != args.query:
         raise Problem("The compute target did not confirm these filters. Refresh the operator.")
+    items = [model_info(m) for m in result["items"]]
+    for item in items:
+        for key in wanted.keys() & CheckpointMetadata.model_fields.keys():
+            if item.get("metadata", {}).get(key) != wanted[key]:
+                raise Problem("Checkpoint metadata changed. Refresh the model list.")
     return {
-        "items": [model_info(m) for m in result["items"]],
+        "items": items,
         "integrity_errors": len(result["errors"]),
         **fields(result, "next_cursor checked_at query filters"),
     }

@@ -9,7 +9,7 @@
     } from "#lib/storage.ts";
     import SlidersHorizontalIcon from "@lucide/svelte/icons/sliders-horizontal";
     import { modelName, distinguish } from "#lib/features/models/identity.ts";
-    import { openModelComparison } from "#lib/features/models/comparison.ts";
+    import { openInventoryComparison } from "#lib/features/models/comparison.ts";
     import ArchiveStorage from "#lib/features/models/archive-storage.svelte";
     import CheckpointFilters from "#lib/features/models/checkpoint-filters.svelte";
     import Refresh from "@lucide/svelte/icons/refresh-cw";
@@ -77,6 +77,39 @@
     const catalog = $derived(studio.managed.catalog);
     const models = $derived(sortModelsBySession(inventory.items));
     const qualifiers = $derived(distinguish(models, modelName));
+    const comparable = $derived(
+        models.filter(
+            (m) =>
+                m.kind === "causal-lm" && m.access.allowed && !m.serving_from,
+        ),
+    );
+    let selection = $state<string[]>([]);
+    function toggleComparison(id: string) {
+        if (selection.includes(id))
+            selection = selection.filter((p) => p !== id);
+        else if (selection.length < 2) selection = [...selection, id];
+    }
+    $effect(() => {
+        void [
+            studio.epoch,
+            studio.workspaceId,
+            studio.session?.email,
+            studio.workspace?.workspace_role,
+            inventory.filters,
+            inventory.query,
+        ];
+        selection = [];
+    });
+    $effect(() => {
+        const rows = comparable;
+        const failed = inventory.error;
+        untrack(() => {
+            const keep = failed
+                ? []
+                : selection.filter((id) => rows.some((m) => m.id === id));
+            if (keep.length !== selection.length) selection = keep;
+        });
+    });
     const servingPlans = $derived(
         studio.plans.filter((plan) => plan.spec.kind === "model"),
     );
@@ -193,7 +226,9 @@
             onclick={() => (expanded = !expanded)}
         >
             <SlidersHorizontalIcon class="size-4" />
-            Filters{filterCount ? ` (${filterCount})` : ""}
+            <span class="max-sm:sr-only">Filters</span>{filterCount
+                ? ` (${filterCount})`
+                : ""}
         </Button>
         {#key studio.workspaceId}
             <ColumnMenu {columns} change={changeColumns} />
@@ -214,8 +249,12 @@
 {/snippet}
 
 {#snippet actions()}
-    {#if models.some((m) => m.kind === "causal-lm" && m.access.allowed)}
-        <Button variant="outline" onclick={() => openModelComparison(studio)}>
+    {#if comparable.length && !selection.length}
+        <Button
+            variant="outline"
+            disabled={!!inventory.error || inventory.loading}
+            onclick={() => openInventoryComparison(studio, selection)}
+        >
             Compare
         </Button>
     {/if}
@@ -246,6 +285,43 @@
     <section class="flex flex-col gap-3" aria-labelledby="{searchId}-heading">
         <h2 id="{searchId}-heading" class="sr-only">Trained models</h2>
         <CheckpointFilters {expanded} id="{searchId}-filters" />
+        {#if selection.length}
+            <div
+                class="sticky top-0 z-10 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border bg-background px-3 py-2 text-sm shadow-sm"
+            >
+                <span
+                    role="status"
+                    class="mr-auto min-w-0 [overflow-wrap:anywhere]"
+                >
+                    {selection.length === 1 ? "Baseline" : "Comparing"} · {selection
+                        .map((id) => {
+                            const m = comparable.find((m) => m.id === id);
+                            return m
+                                ? [modelName(m), qualifiers.get(id)]
+                                      .filter(Boolean)
+                                      .join(" · ")
+                                : "";
+                        })
+                        .join(" → ")}
+                </span>
+                <Button
+                    size="sm"
+                    variant="ghost"
+                    onclick={() => (selection = [])}
+                >
+                    Clear selection
+                </Button>
+                <Button
+                    size="sm"
+                    disabled={!!inventory.error || inventory.loading}
+                    onclick={() => openInventoryComparison(studio, selection)}
+                >
+                    {selection.length === 2
+                        ? "Compare models"
+                        : "Choose second model"}
+                </Button>
+            </div>
+        {/if}
         <div role="status" class="flex flex-col gap-2 empty:hidden">
             {#each inventory.awaiting as id (id)}
                 {@const run = studio.managed.items.find(
@@ -332,7 +408,9 @@
                                 !columns.includes("Base model") &&
                                     model.base_model !== name &&
                                     model.base_model,
-                                model.source.evidence_kind === "synthetic" &&
+                                !columns.includes("Data origin") &&
+                                    model.source.evidence_kind ===
+                                        "synthetic" &&
                                     "Synthetic data",
                             ]
                                 .filter(Boolean)
@@ -347,32 +425,57 @@
                             >
                                 <Table.Cell data-wide>
                                     <div
-                                        class="flex flex-col items-start [overflow-wrap:anywhere] whitespace-normal"
+                                        class="flex min-w-0 items-start gap-2.5"
                                     >
-                                        <Button
-                                            variant="link"
-                                            class="h-auto max-w-full flex-wrap justify-start gap-x-2 gap-y-0 px-0 text-left whitespace-normal text-foreground hover:text-primary"
-                                            data-id={model.id}
-                                            data-action="open"
-                                            onclick={() =>
-                                                openTrainedModel(studio, model)}
-                                        >
-                                            {name}
-                                            {#if qualifier}
-                                                <span
-                                                    class="text-xs font-normal text-muted-foreground tabular-nums"
-                                                >
-                                                    {qualifier}
-                                                </span>
-                                            {/if}
-                                        </Button>
-                                        {#if subtitle}
-                                            <small
-                                                class="text-xs text-muted-foreground"
-                                            >
-                                                {subtitle}
-                                            </small>
+                                        {#if (comparable.length > 1 || inventory.next_cursor) && comparable.includes(model)}
+                                            <input
+                                                type="checkbox"
+                                                class="mt-0.5 size-4 shrink-0 cursor-pointer accent-primary disabled:cursor-default disabled:opacity-50"
+                                                aria-label="Select {label} for comparison"
+                                                title="Select for comparison"
+                                                checked={selection.includes(
+                                                    model.id,
+                                                )}
+                                                disabled={!!inventory.error ||
+                                                    (selection.length === 2 &&
+                                                        !selection.includes(
+                                                            model.id,
+                                                        ))}
+                                                onchange={() =>
+                                                    toggleComparison(model.id)}
+                                            />
                                         {/if}
+                                        <div
+                                            class="flex min-w-0 flex-col items-start [overflow-wrap:anywhere] whitespace-normal"
+                                        >
+                                            <Button
+                                                variant="link"
+                                                class="h-auto max-w-full flex-wrap justify-start gap-x-2 gap-y-0 px-0 text-left whitespace-normal text-foreground hover:text-primary"
+                                                data-id={model.id}
+                                                data-action="open"
+                                                onclick={() =>
+                                                    openTrainedModel(
+                                                        studio,
+                                                        model,
+                                                    )}
+                                            >
+                                                {name}
+                                                {#if qualifier}
+                                                    <span
+                                                        class="text-xs font-normal text-muted-foreground tabular-nums"
+                                                    >
+                                                        {qualifier}
+                                                    </span>
+                                                {/if}
+                                            </Button>
+                                            {#if subtitle}
+                                                <small
+                                                    class="text-xs text-muted-foreground"
+                                                >
+                                                    {subtitle}
+                                                </small>
+                                            {/if}
+                                        </div>
                                     </div>
                                 </Table.Cell>
                                 {#each columns as column (column)}
@@ -440,12 +543,45 @@
                                             {@const archive = inventory.error
                                                 ? null
                                                 : modelArchive(model)}
+                                            {@const metadata =
+                                                !inventory.error &&
+                                                model.access.allowed
+                                                    ? model.metadata
+                                                    : undefined}
                                             {#if column === "Project"}
                                                 <span
                                                     class="block max-w-44 [overflow-wrap:anywhere] whitespace-normal"
                                                 >
-                                                    {archive?.project ?? "—"}
+                                                    {metadata?.project ??
+                                                        archive?.project ??
+                                                        "—"}
                                                 </span>
+                                            {:else if column === "Owner"}
+                                                {metadata
+                                                    ? {
+                                                          mine: "You",
+                                                          member: "Member",
+                                                          operator:
+                                                              "Operator key",
+                                                          unknown: "Unknown",
+                                                      }[metadata.owner]
+                                                    : "—"}
+                                            {:else if column === "LoRA rank"}
+                                                {metadata?.lora_rank ?? "—"}
+                                            {:else if column === "Data origin"}
+                                                {metadata
+                                                    ? metadata.evidence_kind ===
+                                                      "customer"
+                                                        ? "Customer"
+                                                        : "Synthetic"
+                                                    : "—"}
+                                            {:else if column === "Starting weights"}
+                                                {metadata
+                                                    ? metadata.starting_point ===
+                                                      "base"
+                                                        ? "Base model"
+                                                        : "Checkpoint"
+                                                    : "—"}
                                             {:else if column === "Archive size"}
                                                 {archive
                                                     ? archiveSize(

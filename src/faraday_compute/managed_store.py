@@ -279,6 +279,7 @@ class ManagedStore:
         actor,
         *,
         workflow,
+        submitted_by=None,
         learning_draft=None,
         serving_from=None,
         reward_binding=None,
@@ -315,6 +316,10 @@ class ManagedStore:
             "stop_requested": False,
             "result": {},
         }
+        # Part of the immutable submission, never supplied by a run request.
+        # Keep the project, LoRA rank and data origin in their bound records.
+        if submitted_by and not serving_from:
+            body["submitted_by"] = submitted_by
         if serving_digest:
             body["serving_digest"] = serving_digest
         if gpu_rates:

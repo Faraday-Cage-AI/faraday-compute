@@ -18,6 +18,7 @@ import DetailHost from "#lib/shell/detail-host.svelte";
 import { studioContext } from "#lib/state/context.ts";
 import { gotoCalls } from "#lib/test/app-navigation.ts";
 import {
+    companySession,
     connectHarness,
     createHarness,
     deferred,
@@ -1005,4 +1006,139 @@ it("keeps visible checkpoint columns in this workspace and only shows verified a
     await expect.element(header("Project")).not.toBeInTheDocument();
     await expect.element(header("Method")).toBeVisible();
     expect(h.calls).toHaveLength(reads);
+});
+
+const scopedModel = (id: string): TrainedModel => ({
+    ...trainedModel(id),
+    metadata: {
+        owner: "mine",
+        project: "inventory-review",
+        lora_rank: 16,
+        evidence_kind: "synthetic",
+        starting_point: "base",
+    },
+});
+const choice = (id: string) =>
+    page.getByRole("checkbox", { name: `Select owned-${id} for comparison` });
+
+it("compares the exact selected rows across pages within the signed-in member's project", async () => {
+    const root = "/v1/trained-models";
+    const a = scopedModel("a"),
+        b = scopedModel("b");
+    const filters = {
+        owner: "mine",
+        project: "inventory-review",
+        lora_rank: 16,
+    };
+    const compare = root + "/" + a.id + "/compare/" + b.id + "?latest=false";
+    const h = await show({
+        items: [a],
+        details: true,
+        setup({ studio }) {
+            studio.token = "";
+            studio.session = companySession();
+        },
+        route(url) {
+            if (url === root + "/" + b.id) return response(200, b);
+            if (url === compare)
+                return response(503, { detail: "Temporary error" });
+            if (!url.startsWith(root + "?") || !url.includes("owner=mine"))
+                return;
+            const q = new URL(url, "https://studio.test").searchParams;
+            const second = q.get("before") === "9";
+            return response(200, {
+                ...inventoryPage(second ? [b] : [a], "", second ? null : 9),
+                filters: q.has("kind")
+                    ? { ...filters, kind: "causal-lm" }
+                    : filters,
+            });
+        },
+    });
+    await expect
+        .element(page.getByRole("button", { name: "owned-a", exact: true }))
+        .toBeVisible();
+    await page.getByRole("button", { name: "Filters", exact: true }).click();
+    await page.getByRole("combobox", { name: "Owner" }).selectOptions("mine");
+    await page
+        .getByRole("combobox", { name: "Project" })
+        .fill("inventory-review");
+    await page.getByLabelText("LoRA rank").fill("16");
+    await runTimer(h.timers, modelSearchDelay);
+    await choice("a").click();
+    await page.getByRole("button", { name: "Load more", exact: true }).click();
+    await choice("b").click();
+    await expect.element(choice("a")).toBeChecked();
+    await page
+        .getByRole("button", { name: "Compare models", exact: true })
+        .click();
+    await expect
+        .element(page.getByRole("combobox", { name: "Baseline" }))
+        .toHaveValue(a.id);
+    await expect
+        .element(page.getByRole("combobox", { name: "Candidate" }))
+        .toHaveValue(b.id);
+    await expect
+        .element(page.getByText(/saved results couldn.t be verified/i))
+        .toBeVisible();
+    const paths = h.calls.map((c) => c.path);
+    expect(paths).toContain(compare);
+    const filtered = paths.filter(
+        (path) => path.startsWith(root + "?") && path.includes("owner=mine"),
+    );
+    expect(filtered).toHaveLength(3);
+    for (const path of filtered) {
+        const params = new URL(path, "https://studio.test").searchParams;
+        expect(Object.fromEntries(params)).toMatchObject({
+            ...filters,
+            lora_rank: "16",
+        });
+    }
+    expect(filtered[2]).toContain("kind=causal-lm");
+    expect(writesOf(h.calls)).toEqual([]);
+});
+
+it("clears the selection and results on a mismatched project response", async () => {
+    const a = scopedModel("a"),
+        b = scopedModel("b");
+    let mismatch = false;
+    const h = await show({
+        items: [a, b],
+        route(url) {
+            if (!url.includes("project=inventory-review")) return;
+            const items = mismatch
+                ? [{ ...a, metadata: { ...a.metadata, project: "other" } }]
+                : [a, b];
+            return response(200, {
+                ...inventoryPage(items),
+                filters: { project: "inventory-review" },
+            });
+        },
+    });
+    await expect.element(choice("a")).toBeVisible();
+    await choice("a").click();
+    await page.getByRole("button", { name: "Filters", exact: true }).click();
+    await page
+        .getByRole("combobox", { name: "Project" })
+        .fill("inventory-review");
+    await runTimer(h.timers, modelSearchDelay);
+    await expect.element(choice("a")).not.toBeChecked();
+    await choice("b").click();
+    await expect
+        .element(page.getByRole("button", { name: "Clear selection" }))
+        .toBeVisible();
+    mismatch = true;
+    await page.getByRole("button", { name: "Refresh models" }).click();
+    await expect
+        .element(
+            page.getByText(
+                "Models could not be loaded. Refresh to try again.",
+                { exact: true },
+            ),
+        )
+        .toBeVisible();
+    expect(h.studio.modelInventory.items).toEqual([]);
+    await expect
+        .element(page.getByRole("button", { name: "Clear selection" }))
+        .not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toEqual([]);
 });
