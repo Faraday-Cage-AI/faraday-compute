@@ -94,7 +94,7 @@ def stdio(api, settings, workspace="home", *, max_hold="0.05"):
                 "FARADAY_URL": str(api.base_url),
                 "FARADAY_API_TOKEN": settings.token,
                 "FARADAY_WORKSPACE": workspace,
-                "FARADAY_MCP_MAX_HOLD_USD": max_hold,
+                **({"FARADAY_MCP_MAX_HOLD_USD": max_hold} if max_hold is not None else {}),
                 **({"FARADAY_CLOUD_ONLY": "1"} if cloud_only() else {}),
             },
         )
