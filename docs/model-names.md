@@ -202,6 +202,16 @@ The API reports `p95_ms`, `service_p50_ms`, `service_p95_ms` and the count
 missing, both server percentiles stay empty. This blocks advancement when
 the server limit is set. Older receipts keep their original dispatch timing.
 
+### Monitor a release through MCP
+
+In Home, pass `{"name":"orders"}` to [`monitor_release`](workspace-mcp.md)
+to see the observed stage (`no_rollout`, `shadow`, `canary` or `full`), whether
+the name is enabled and the current revision. Include that revision as
+`expected_revision` on later checks to detect changes such as a rollback.
+For a staged release, compare `metrics` with `policy` and inspect `blockers`.
+An empty server percentile means missing timing, never zero latency.
+Monitoring is read-only. Use Studio or the API to review and apply changes.
+
 ### Release API
 
 Use the operator API or a signed-in workspace admin or operator. Append the

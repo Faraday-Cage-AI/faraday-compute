@@ -312,7 +312,7 @@ def receipt(record):
     return {
         **fields(
             record,
-            "id endpoint model status elapsed_ms usage estimated_token_cost_usd "
+            "id endpoint model status elapsed_ms service_ms usage estimated_token_cost_usd "
             "token_cost_basis finish_reason failure_code batch_id batch_size",
         ),
         "budget": fields(
