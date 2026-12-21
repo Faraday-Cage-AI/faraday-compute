@@ -1,0 +1,128 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private PostgreSQL 17 database for the Faraday Studio operator. No application cutover.
+Parameters:
+  Vpc:
+    Type: AWS::EC2::VPC::Id
+    Description: The existing Studio VPC
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet::Id
+    Description: First private subnet without an internet gateway route
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet::Id
+    Description: Second private subnet in another availability zone of the same VPC
+Rules:
+  DifferentSubnets:
+    Assertions:
+      - Assert: !Not [!Equals [!Ref PrivateSubnetA, !Ref PrivateSubnetB]]
+        AssertDescription: Select two different private subnets.
+  SameNetwork:
+    Assertions:
+      - Assert:
+          Fn::EachMemberEquals:
+            - Fn::ValueOfAll: ['AWS::EC2::Subnet::Id', VpcId]
+            - !Ref Vpc
+        AssertDescription: Both subnets must belong to the Studio VPC.
+      - Assert:
+          Fn::Not:
+            - Fn::Equals:
+                - Fn::ValueOf: [PrivateSubnetA, AvailabilityZone]
+                - Fn::ValueOf: [PrivateSubnetB, AvailabilityZone]
+        AssertDescription: Select subnets in two separate availability zones.
+Resources:
+  PrivateSubnets:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Faraday Studio private database subnets
+      SubnetIds: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
+  DatabaseAccess:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId: !Ref Vpc
+      GroupDescription: Faraday Studio database connections
+      SecurityGroupEgress:
+        - IpProtocol: '-1'
+          CidrIp: 127.0.0.1/32
+          Description: Suppress the default allow-all egress rule
+  StudioClients:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId: !Ref Vpc
+      GroupDescription: Faraday Studio private PostgreSQL client for Studio only
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          DestinationSecurityGroupId: !GetAtt DatabaseAccess.GroupId
+  StudioAccess:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt DatabaseAccess.GroupId
+      SourceSecurityGroupId: !GetAtt StudioClients.GroupId
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      Description: Dedicated Studio clients only
+  MigrationClients:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId: !Ref Vpc
+      GroupDescription: Faraday Studio private PostgreSQL client for Migration only
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          DestinationSecurityGroupId: !GetAtt DatabaseAccess.GroupId
+  MigrationAccess:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt DatabaseAccess.GroupId
+      SourceSecurityGroupId: !GetAtt MigrationClients.GroupId
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      Description: Dedicated Migration clients only
+  PostgresSettings:
+    Type: AWS::RDS::DBParameterGroup
+    Properties:
+      Family: postgres17
+      Description: Require TLS for Studio connections
+      Parameters:
+        rds.force_ssl: '1'
+  StudioDatabase:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      Engine: postgres
+      EngineVersion: '17.9'
+      DBInstanceClass: db.t4g.small
+      DBName: faraday_studio
+      MasterUsername: studio_bootstrap
+      ManageMasterUserPassword: true
+      DBSubnetGroupName: !Ref PrivateSubnets
+      DBParameterGroupName: !Ref PostgresSettings
+      VPCSecurityGroups: [!GetAtt DatabaseAccess.GroupId]
+      Port: '5432'
+      AllocatedStorage: '20'
+      StorageType: gp3
+      EnablePerformanceInsights: false
+      MultiAZ: true
+      StorageEncrypted: true
+      PubliclyAccessible: false
+      DeletionProtection: true
+      AutoMinorVersionUpgrade: true
+      BackupRetentionPeriod: 7
+      CopyTagsToSnapshot: true
+      Tags:
+        - Key: Application
+          Value: Faraday-Studio
+Outputs:
+  RuntimeClientGroup:
+    Description: Reserved for the Studio operator
+    Value: !GetAtt StudioClients.GroupId
+  MigrationClientGroup:
+    Description: Reserved for one-off migration jobs
+    Value: !GetAtt MigrationClients.GroupId
+  Instance:
+    Description: Dedicated PostgreSQL instance
+    Value: !Ref StudioDatabase

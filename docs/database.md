@@ -52,6 +52,8 @@ make db
 Tests need `FARADAY_TEST_DATABASE_URL`, a connection that may create databases.
 Each test gets its own database copied from a migrated template.
 
+For a private AWS deployment, see the [RDS template and verification steps](../deploy/aws/studio/postgres.md).
+
 ## Migrate
 
 `faraday db migrate` applies numbered SQL files from
