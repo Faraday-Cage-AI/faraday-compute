@@ -1,6 +1,81 @@
 import { expect, test } from "./fixtures.ts";
 import { openConnected } from "./helpers.ts";
 
+test("review paired order decisions and keep all four variants together", async ({
+    page,
+}) => {
+    await openConnected(page, "/evals");
+    const button = (name: string) =>
+        page.getByRole("button", { name, exact: true });
+    await button("Generate data").click();
+    await page
+        .getByRole("combobox", { name: "Task", exact: true })
+        .selectOption("order_release");
+    await page
+        .getByRole("checkbox", { name: "Test four versions of each order" })
+        .check();
+    const preference = page.getByRole("checkbox", {
+        name: /Include a rejected answer/,
+    });
+    await expect(preference).not.toBeChecked();
+    await button("Preview 480 examples").click();
+    await expect(button("Review all 480 examples")).toBeVisible();
+    await preference.check();
+    await expect(button("Review all 480 examples")).toHaveCount(0);
+    const first = page.waitForResponse((r) =>
+        r.url().endsWith("/record-practice"),
+    );
+    await button("Preview 480 examples").click();
+    const preview = await first;
+    expect(preview.request().postDataJSON()).toEqual({
+        task: "order_release",
+        seed: 42,
+        count: 480,
+        offset: 0,
+        pairs: true,
+    });
+    const data = await preview.json();
+    expect(data.model_requests).toBe(0);
+    expect(data.rows).toHaveLength(480);
+    await button("Review all 480 examples").click();
+    await expect(page.getByText("120 groups", { exact: true })).toBeVisible();
+    await expect(button("Save and build evals")).toBeDisabled();
+    await page.getByRole("spinbutton", { name: "Rows to add" }).fill("20");
+    const append = page.waitForResponse((r) =>
+        r.url().endsWith("/record-practice"),
+    );
+    await button("Generate more").click();
+    const more = await append;
+    expect(more.request().postDataJSON()).toMatchObject({
+        offset: 480,
+        count: 20,
+        pairs: true,
+    });
+    await expect(page.getByText("125 groups", { exact: true })).toBeVisible();
+    await page
+        .getByRole("checkbox", { name: /I reviewed these examples/ })
+        .check();
+    const saving = page.waitForResponse((r) =>
+        r.url().endsWith("/eval-suites"),
+    );
+    await button("Save and build evals").click();
+    const response = await saving;
+    const rows = response.request().postDataJSON().rows;
+    expect(rows).toEqual([...data.rows, ...(await more.json()).rows]);
+    expect(
+        rows.every(
+            (r: { answer: string; rejected: string }) =>
+                r.rejected === (r.answer === "ship" ? "hold" : "ship"),
+        ),
+    ).toBe(true);
+    const { evaluation } = await response.json();
+    for (const split of ["train", "dev", "test"]) {
+        expect(evaluation.counts[split]).toBe(
+            4 * evaluation.group_counts[split],
+        );
+    }
+});
+
 test("review order notes with separate wording and verify the saved development split", async ({
     page,
 }) => {

@@ -30,10 +30,14 @@ export type PracticeRecipe = {
     count: number;
     seed: number;
     varied_wording?: true;
+    pairs?: true;
 };
 export type PracticeSet = { recipe: PracticeRecipe | Recipe; data: Generated };
+function isPractice(recipe: Recipe | PracticeRecipe): recipe is PracticeRecipe {
+    return !("edge_percent" in recipe);
+}
 export function matchedOrders(recipe: Recipe | PracticeRecipe | undefined) {
-    return recipe?.task === "order_release" && !("pairs" in recipe);
+    return recipe?.task === "order_release" && isPractice(recipe);
 }
 export const stockRecipe: Recipe = {
     task: "compare",
@@ -142,7 +146,7 @@ export async function requestExamples(
     offset = 0,
 ) {
     const { count, task } = recipe;
-    const practice = !("pairs" in recipe);
+    const practice = isPractice(recipe);
     const matched = matchedOrders(recipe);
     const notes = practice && recipe.varied_wording === true;
     const practiceVersion = notes
@@ -151,7 +155,9 @@ export async function requestExamples(
           ? "order-checks-v1"
           : "record-practice-v1";
     const edge_percent = practice ? 50 : recipe.edge_percent;
-    const pairs = practice ? false : recipe.pairs;
+    const pairs = recipe.pairs === true;
+    if (practice && pairs && !matched)
+        throw new Error("Choose stock and QA decisions for paired practice.");
     const extra = !practice ? (recipe.wording_test?.count ?? 0) : 0;
     const data = await studio.post<
         Generated & {
@@ -192,6 +198,7 @@ export async function requestExamples(
         (practice &&
             (data.version !== practiceVersion ||
                 data.recipe?.varied_wording !== recipe.varied_wording ||
+                data.recipe?.pairs !== recipe.pairs ||
                 data.recipe?.task !== task ||
                 data.recipe.seed !== recipe.seed ||
                 data.recipe.offset !== offset ||
@@ -209,7 +216,10 @@ export async function requestExamples(
                 !r.group ||
                 !r.prompt ||
                 !r.answer ||
-                !!r.rejected !== pairs,
+                !!r.rejected !== pairs ||
+                (matched &&
+                    pairs &&
+                    r.rejected !== (r.answer === "ship" ? "hold" : "ship")),
         )
     )
         throw new Error("The preview is incomplete. Try again.");
