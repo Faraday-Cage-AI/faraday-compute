@@ -91,6 +91,11 @@ export async function submitComparison(
             } else {
                 const known =
                     accepted || (ours && admission?.state === "existing");
+                studio.retitleDetail(
+                    key,
+                    "Review comparison",
+                    known ? "Comparison saved" : "Status unconfirmed",
+                );
                 show({
                     kind: known ? "saved" : "unknown",
                     message: failure.message ?? String(error),
