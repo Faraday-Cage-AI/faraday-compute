@@ -1,12 +1,22 @@
 """Release health is derived from admitted requests, never client-supplied counts."""
 
 import json
+from dataclasses import dataclass
 from uuid import UUID
 
 from pydantic import Field
 
 from .learning_models import Contract, Digest
 from .store import Conflict, now
+
+
+@dataclass(frozen=True, repr=False)
+class ShadowReview:
+    """Only held in memory for one invocation. Never serialize the expected answer."""
+
+    stage_id: str
+    expected: str
+    actor: str
 
 
 class Grade(Contract):

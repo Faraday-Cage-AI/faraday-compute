@@ -474,3 +474,75 @@ def test_late_failure_after_preview_blocks_approval(pair, monkeypatch):
     assert not replay(api, stage).json()["passed"]
     assert api.post(ROOT + "/apply", json=approval).status_code == 409
     assert api.get(ROOT).json()["observed"]["percent"] == 0
+
+
+def test_shadow_verdict_and_settlement_are_atomic(pair, monkeypatch):
+    from faraday_compute import rollout_health
+    from faraday_compute.store import Conflict
+
+    api, runs, primary, new, calls = pair
+    stage = transition(api, new, "shadow")
+    rid = str(uuid4())
+    request = dict(
+        id=rid,
+        expected_digest=stage["digest"],
+        prompt="private input",
+        expected="private reference",
+        max_tokens=4,
+    )
+    save = rollout_health.record_grade
+
+    def interrupted(*args):
+        assert save(*args)["passed"] is False
+        raise Conflict("Interrupted before commit")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(rollout_health, "record_grade", interrupted)
+        response = api.post(ROOT + "/shadow", json=request)
+        assert response.status_code == 409 and "Interrupted" in response.text
+    record = runs.inference.request(rid)
+    assert record["status"] == "pending" and record["budget"]
+    assert "private input" not in str(record) and "private reference" not in str(record)
+    with runs.store.connection() as db:
+        assert (
+            db.execute(
+                "SELECT verdict FROM rollout_observations WHERE request_id=?", (rid,)
+            ).fetchone()["verdict"]
+            is None
+        )
+    health = api.get(ROOT).json()["health"]
+    assert health["metrics"]["shadow"]["pending"] == 1 and health["blockers"]
+    assert api.post(ROOT + "/shadow", json=request).status_code == 409
+    assert calls == [(new, "private input")]
+
+
+def test_shadow_commit_survives_a_lost_reply(pair, monkeypatch):
+    from faraday_compute.store import Conflict
+
+    api, runs, primary, new, calls = pair
+    stage = transition(api, new, "shadow")
+    rid = str(uuid4())
+    request = dict(
+        id=rid,
+        expected_digest=stage["digest"],
+        prompt="private input",
+        expected="answer",
+        max_tokens=4,
+    )
+    complete = runs.inference.complete
+
+    def lost(*args, **kwargs):
+        assert complete(*args, **kwargs)["passed"]
+        raise Conflict("Lost reply")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(runs.inference, "complete", lost)
+        response = api.post(ROOT + "/shadow", json=request)
+        assert response.status_code == 409 and "Lost reply" in response.text
+    assert api.post(ROOT + "/shadow", json=request).status_code == 409
+    assert runs.inference.request(rid)["status"] == "completed"
+    view = api.get(ROOT).json()
+    assert view["health"]["metrics"]["shadow"]["correct"] == 1
+    assert view["health"]["blockers"] == []
+    assert transition(api, new)["observed"]["percent"] == 10
+    assert calls == [(new, "private input")]

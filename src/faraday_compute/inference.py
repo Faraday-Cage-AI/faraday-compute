@@ -8,7 +8,7 @@ import uuid
 from contextlib import nullcontext
 from decimal import Decimal
 
-from . import inference_daily
+from . import inference_daily, rollout_health
 from .aws_inference import AwsCompleter, AwsFailure, access_plan, readiness
 from .config import Settings
 from .inference_aliases import InferenceAliases
@@ -422,13 +422,13 @@ class InferenceService:
         expected_alias_digest=None,
         admission_check=None,
         provider_key=None,
-        shadow=False,
+        shadow_review: rollout_health.ShadowReview | None = None,
     ) -> dict:
         if request.stream:
             raise InferenceError(422, "Use the streaming response path for this request")
         request_id = str(uuid.UUID(request_id)) if request_id else str(uuid.uuid4())
         request, alias = self.route_request(
-            request, expected_alias_digest, request_id, shadow=shadow
+            request, expected_alias_digest, request_id, shadow=shadow_review is not None
         )
         if provider_key and alias:
             raise InferenceError(422, "Choose the direct provider endpoint to use your own key")
@@ -437,7 +437,14 @@ class InferenceService:
         try:
             with self.recovery.guard(request_id):
                 return self._complete_guarded(
-                    request, request_id, parent, application, alias, admission_check, provider_key
+                    request,
+                    request_id,
+                    parent,
+                    application,
+                    alias,
+                    admission_check,
+                    provider_key,
+                    shadow_review,
                 )
         except RunnerActive:
             raise InferenceError(
@@ -459,12 +466,15 @@ class InferenceService:
         alias=None,
         admission_check=None,
         provider_key=None,
+        shadow_review=None,
     ):
         endpoint, complete, expected = self._prepare(
             request, request_id, application, alias, admission_check, provider_key
         )
         with self.traces.capture(endpoint, request, request_id, parent=parent) as trace:
-            return self._dispatch(endpoint, request, request_id, complete, trace, expected)
+            return self._dispatch(
+                endpoint, request, request_id, complete, trace, expected, shadow_review
+            )
 
     def _prepare(
         self,
@@ -516,7 +526,9 @@ class InferenceService:
             raise
         return endpoint, complete, decisions[0]
 
-    def _dispatch(self, endpoint, request, request_id, complete, trace, expected=None):
+    def _dispatch(
+        self, endpoint, request, request_id, complete, trace, expected=None, shadow_review=None
+    ):
         started = time.perf_counter()
         try:
             options = {"tools": [t.model_dump() for t in request.tools]} if request.tools else {}
@@ -556,6 +568,16 @@ class InferenceService:
                 code=failure_code,
             ) from None
         withheld = withhold_order(expected, response)
+        if shadow_review is not None and not withheld:
+            # A successful shadow request must always carry its exact-match verdict.
+            # Commit both or leave the original hold pending for normal crash recovery.
+            passed = (response.text or "").strip() == shadow_review.expected.strip()
+            with self.store.connection() as db:
+                inference_daily.begin_write(db)
+                self._finish(endpoint, request_id, response, trace, started, transaction=db)
+                return rollout_health.record_grade(
+                    db, shadow_review.stage_id, request_id, "shadow", passed, shadow_review.actor
+                )
         result = self._finish(endpoint, request_id, response, trace, started, withheld=withheld)
         if withheld:
             raise order_review_error(request_id)

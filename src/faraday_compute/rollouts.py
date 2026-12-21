@@ -328,15 +328,12 @@ class Rollouts:
             messages=[{"role": "user", "content": body.prompt}],
             max_tokens=body.max_tokens,
         )
-        result = self.service.complete(
-            prompt, request_id=str(body.id), expected_alias_digest=body.expected_digest, shadow=True
+        return self.service.complete(
+            prompt,
+            request_id=str(body.id),
+            expected_alias_digest=body.expected_digest,
+            shadow_review=rollout_health.ShadowReview(stage["stage_id"], body.expected, actor),
         )
-        passed = (result["choices"][0]["message"]["content"] or "").strip() == body.expected.strip()
-        with self.store.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
-            return rollout_health.record_grade(
-                db, stage["stage_id"], str(body.id), "shadow", passed, actor
-            )
 
     def grade(self, name, body, actor):
         with self.store.connection() as db:
