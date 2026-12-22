@@ -50,9 +50,9 @@ class CapacityBlocked(Conflict):
 
 
 class ManagedStore:
-    def __init__(self, store, tenant):
+    def __init__(self, store, tenant, *, backfill_archives=True):
         self.store, self.tenant = store, tenant
-        if not store.read_only:
+        if backfill_archives and not store.read_only:
             with store.connection() as db:
                 archive_budget.backfill(db, self, TERMINAL)
 
@@ -603,6 +603,13 @@ class ManagedStore:
         return operation
 
     def reconcile(self, identifier, stage, charge: Decimal, evidence, revision, actor):
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self.reconcile_in(db, identifier, stage, charge, evidence, revision, actor)
+        return self.get(identifier)
+
+    def reconcile_in(self, db, identifier, stage, charge: Decimal, evidence, revision, actor):
+        """Record one stage and its audit event under the caller's workspace write lock."""
         if (
             stage not in {"training", "serving"}
             or not isinstance(evidence, str)
@@ -615,30 +622,27 @@ class ManagedStore:
             or revision < 0
         ):
             raise ValueError("Use a nonnegative measured charge with billing evidence")
-        with self.store.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
-            run, _ = self._row(db, identifier)
-            if not run["result"].get("cleanup_complete") or run["phase"] not in TERMINAL:
-                raise Conflict("Confirm resource cleanup before settling compute charges")
-            row = db.execute(
-                "SELECT * FROM managed_compute_holds WHERE run_id=? AND stage=?",
-                (identifier, stage),
-            ).fetchone()
-            if row is None or row["revision"] != revision:
-                raise Conflict("Compute charge changed; refresh its revision before reconciling")
-            db.execute(
-                "UPDATE managed_compute_holds SET held_micro=0,charge_micro=?,revision=revision+1 "
-                "WHERE run_id=? AND stage=?",
-                (micro(charge), identifier, stage),
-            )
-            self.event(
-                db,
-                identifier,
-                "charge_reconciled",
-                actor,
-                {"stage": stage, "charge_usd": str(charge), "evidence_ref": evidence},
-            )
-        return self.get(identifier)
+        run, _ = self._row(db, identifier)
+        if not run["result"].get("cleanup_complete") or run["phase"] not in TERMINAL:
+            raise Conflict("Confirm resource cleanup before settling compute charges")
+        row = db.execute(
+            "SELECT * FROM managed_compute_holds WHERE run_id=? AND stage=?",
+            (identifier, stage),
+        ).fetchone()
+        if row is None or row["revision"] != revision:
+            raise Conflict("Compute charge changed; refresh its revision before reconciling")
+        db.execute(
+            "UPDATE managed_compute_holds SET held_micro=0,charge_micro=?,revision=revision+1 "
+            "WHERE run_id=? AND stage=?",
+            (micro(charge), identifier, stage),
+        )
+        self.event(
+            db,
+            identifier,
+            "charge_reconciled",
+            actor,
+            {"stage": stage, "charge_usd": str(charge), "evidence_ref": evidence},
+        )
 
     def list(self, *, active=False, db=None):
         if db is None:

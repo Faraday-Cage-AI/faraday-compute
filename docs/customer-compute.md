@@ -540,6 +540,13 @@ the [recorded charge](model-inventory.md#compare-recorded-charges) when availabl
 shows its whole charge because it can include inference. The operator does
 not query cloud invoices or apply a customer's credits during comparison.
 
+For a stopped AWS run, open **Budgets → Review compute holds**, select
+the current profile and choose **Check AWS billing**. Copy the query and
+review commands to the connected operator. The [operator checks the final
+amounts](managed-runs.md#record-approved-aws-charges) on the customer's
+account before recording them. Keep payer files on that host. Refresh
+Budgets and reopen the comparison after approval.
+
 ## Read serving costs
 
 In Playground, choose the model and check the account suffix and hourly rate.

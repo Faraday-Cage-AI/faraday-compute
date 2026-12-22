@@ -2,7 +2,7 @@
     import { onMount } from "svelte";
     import { SvelteURLSearchParams } from "svelte/reactivity";
     import { Button } from "#lib/components/ui/button/index.js";
-    import { copyText } from "#lib/features/developer/clipboard.ts";
+    import AwsChargeCommands from "#lib/features/budgets/aws-charge-commands.svelte";
     import { openInferenceRequest } from "#lib/features/inference/open.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
     import { budgetMoney, timestamp } from "#lib/format/index.ts";
@@ -47,16 +47,6 @@
     let loading = $state(false);
     let failed = $state(false);
     let billing = $state(false);
-
-    async function copy(command: string) {
-        try {
-            await copyText(studio, command, "Billing command copied");
-        } catch {
-            studio.notify(
-                "Open the review steps and select the command to copy it.",
-            );
-        }
-    }
 
     const projects = $derived(
         (summary.project_usage ?? []).filter((row) =>
@@ -295,49 +285,8 @@
                                 {entries.length} of {report.items.length} stages on
                                 this page eligible · {budgetMoney(held)} reserved
                             </p>
-                            {#if entries.length >= 2}
-                                {@const command =
-                                    "faraday managed aws-billing-batch " +
-                                    entries.join(" ")}
-                                <p class="text-xs text-muted-foreground">
-                                    Prepare one private query on the operator
-                                    host. Sending it to AWS may incur a fee.
-                                    Holds stay in place.
-                                </p>
-                                <Button
-                                    size="sm"
-                                    variant="outline"
-                                    onclick={() => copy(command)}
-                                >
-                                    Copy billing command
-                                </Button>
-                                <details class="max-w-full min-w-0 text-xs">
-                                    <summary
-                                        class="cursor-pointer py-1 font-medium"
-                                    >
-                                        Show command and review steps
-                                    </summary>
-                                    <code
-                                        class="my-2 block rounded bg-muted p-2 break-all select-all"
-                                    >
-                                        {command}
-                                    </code>
-                                    <p class="text-muted-foreground">
-                                        Save the output privately as <code>
-                                            request.json
-                                        </code>. Once the payer returns
-                                        <code>response.json</code>, repeat with
-                                        <code>
-                                            --request request.json --response
-                                            response.json
-                                        </code>.
-                                    </p>
-                                </details>
-                            {:else if entries.length === 1}
-                                <p class="text-xs text-muted-foreground">
-                                    Open the eligible run to check a single
-                                    stage.
-                                </p>
+                            {#if entries.length}
+                                <AwsChargeCommands {entries} />
                             {/if}
                         {/if}
                     </div>

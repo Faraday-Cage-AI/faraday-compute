@@ -1082,6 +1082,12 @@ it("hands off a private billing command per outstanding AWS stage without a netw
     expect(clipboard).toHaveBeenLastCalledWith(
         `faraday managed aws-billing ${runId} both`,
     );
+    await view
+        .getByRole("button", { name: "Copy combined review command" })
+        .click();
+    expect(clipboard).toHaveBeenLastCalledWith(
+        `faraday managed settle-aws ${runId}:training ${runId}:serving --request request.json --response response.json`,
+    );
     await view.getByText("Check one stage").click();
     for (const stage of ["training", "serving"]) {
         const command = `faraday managed aws-billing ${runId} ${stage}`;
@@ -1090,12 +1096,21 @@ it("hands off a private billing command per outstanding AWS stage without a netw
             .getByRole("button", { name: `Copy ${stage} command` })
             .click();
         expect(clipboard).toHaveBeenLastCalledWith(command);
+        await view
+            .getByRole("button", { name: `Copy ${stage} review command` })
+            .click();
+        expect(clipboard).toHaveBeenLastCalledWith(
+            `faraday managed settle-aws ${runId}:${stage} --request request.json --response response.json`,
+        );
     }
     expect(writesOf(h.calls)).toHaveLength(0);
     if (!h.studio.workspace) throw new Error("Missing test workspace");
     h.studio.workspace.workspace_role = "operator";
     await expect
         .element(view.getByText("Check AWS billing"))
+        .not.toBeInTheDocument();
+    await expect
+        .element(view.getByText(/faraday managed settle-aws/))
         .not.toBeInTheDocument();
     await expect
         .element(view.getByText(/faraday managed aws-billing/))

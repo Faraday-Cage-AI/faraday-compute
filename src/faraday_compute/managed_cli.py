@@ -1,5 +1,6 @@
 """Host-side inspection and explicit compute charge reconciliation."""
 
+from dataclasses import replace
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Annotated, Literal
@@ -125,17 +126,15 @@ def connect(
     )
 
 
-@managed.command("training-minimum")
-@handled
-def training_minimum():
-    """Read GPU and monthly limits for a new text run on this operator. No reservations."""
+def _operator_ledger():
+    """Use the connected customer's workspace for both quotes and final charges."""
     from .compute_policy import CLOUD_REQUIRED, cloud_only
     from .db import workspace_schema
     from .managed_files import read_file
 
     settings = Settings.from_env()
     if not settings.managed_profile:
-        raise ValueError("Set FARADAY_MANAGED_PROFILE to the operator's connected profile")
+        return settings, None
     try:
         profile = ManagedProfile.model_validate_json(read_file(settings.managed_profile))
     except (ValueError, OSError):
@@ -148,8 +147,28 @@ def training_minimum():
     if space == "home" and settings.tenant != profile.tenant:
         raise ValueError("Managed compute profile must belong to this workspace")
     # Named customer operators use the child ledger, never the Home balance.
-    schema = workspace_schema(space) if space != "home" else settings.database_schema
-    store = Store(settings, schema=schema, read_only=True)
+    if space != "home":
+        schema = workspace_schema(space)
+        if settings.database_schema not in ("home", schema):
+            raise ValueError("The operator and database target different workspaces")
+        settings = replace(
+            settings,
+            tenant=profile.tenant,
+            database_schema=schema,
+            data_dir=settings.data_dir / "workspaces" / space,
+        )
+    return settings, profile
+
+
+@managed.command("training-minimum")
+@handled
+def training_minimum():
+    """Read GPU and monthly limits for a new text run on this operator. No reservations."""
+    settings, profile = _operator_ledger()
+    if not profile:
+        raise ValueError("Set FARADAY_MANAGED_PROFILE to the operator's connected profile")
+    space = profile.customer_cloud.workspace if profile.customer_cloud else "home"
+    store = Store(settings, read_only=True)
     journal = ManagedStore(store, profile.tenant)
     with store.connection() as db:
         db.execute("BEGIN")
@@ -454,7 +473,7 @@ def review_charges(
     """List open compute reservations for provider review without modifying the journal."""
     from .managed_charge_review import review_holds
 
-    output(review_holds(Settings.from_env(), profile))
+    output(review_holds(_operator_ledger()[0], profile))
 
 
 @managed.command("aws-billing-batch")
@@ -471,7 +490,7 @@ def aws_billing_batch(
     """Prepare or review one private query across runs. No AWS calls or ledger writes."""
     from .managed_billing_batch import billing_batch
 
-    output(billing_batch(Settings.from_env(), holds, request, response))
+    output(billing_batch(_operator_ledger()[0], holds, request, response))
 
 
 @managed.command("aws-billing")
@@ -486,7 +505,42 @@ def aws_billing(
     """Check one stage or both in a single private query. No AWS calls or ledger writes."""
     from .managed_aws_billing import billing_review
 
-    output(billing_review(Settings.from_env(), identifier.hex, stage, response))
+    output(billing_review(_operator_ledger()[0], identifier.hex, stage, response))
+
+
+@managed.command("settle-aws")
+@handled
+def settle_aws_command(
+    holds: Annotated[
+        list[str],
+        typer.Argument(help="One to 50 RUN_ID:training or RUN_ID:serving entries in query order."),
+    ],
+    request: Annotated[Path, typer.Option(help="Original private AWS query JSON.")],
+    response: Annotated[Path, typer.Option(help="Matching private Cost Explorer response JSON.")],
+    approve_final_charges: Annotated[
+        str | None,
+        typer.Option(
+            help=(
+                "Record every stage together. Supply approval_sha256 only after "
+                "verifying the final payer evidence and amounts."
+            )
+        ),
+    ] = None,
+):
+    """Preview charges. Writes only with explicit approval. Never calls AWS."""
+    from .aws_settlement import settle_aws
+
+    settings, profile = _operator_ledger()
+    output(
+        settle_aws(
+            settings,
+            holds,
+            request,
+            response,
+            approve_final_charges=approve_final_charges,
+            connected_profile=profile,
+        )
+    )
 
 
 @managed.command("reconcile-charge")
@@ -499,7 +553,7 @@ def reconcile_charge(
     expected_revision: Annotated[int, typer.Option()],
 ):
     """Set a measured charge after confirmed cleanup. Estimates never release a hold."""
-    service = ManagedRuns(Settings.from_env())
+    service = ManagedRuns(_operator_ledger()[0])
     output(
         service.public(
             service.journal.reconcile(

@@ -206,6 +206,8 @@ async def list_compute_holds(op, args):
     Continue with next_after as after. Inspect a run_id with training_status.
     Set aws_billing=true with a profile for AWS receipt eligibility. Ready entries on this
     page can be passed together to faraday managed aws-billing-batch (minimum two).
+    An operator can preview final charges with faraday managed settle-aws. Keep payer
+    files and approval on that host. MCP cannot settle charges.
     On older Studio versions, request the current profile without status or after.
     finished_stages covers up to ten finished runs. billing_available=false means
     cleanup and AWS eligibility are unknown. Never submit these rows as charges.

@@ -131,6 +131,12 @@ outside recent history, use the numbered link to open it. Under **Run reference*
 you can find the full ID for [provider reconciliation](managed-runs.md#find-outstanding-compute-reservations).
 Opening a receipt never starts a job or settles a charge.
 
+For AWS, choose **Check AWS billing** on the current profile. Copy the billing
+command for the eligible stages on this page. With the original files,
+**Copy review command** previews those charges on the operator host. Follow
+[Record approved AWS charges](managed-runs.md#record-approved-aws-charges)
+before refreshing balances. Neither button submits a query or releases funds.
+
 The operator sets this allowance across the life of the profile. It does not
 reset each month. If the workspace has $40 left but the profile has $3,
 a $5 compute reservation still fails. A lower project limit or a separate
