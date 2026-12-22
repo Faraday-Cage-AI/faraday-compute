@@ -43,6 +43,24 @@ export function sagemakerCatalog(
 }
 
 /** A stopped run whose evaluation passed, with chat weights: it can be served again. */
+export function savedExamples() {
+    return {
+        id: "d".repeat(64),
+        project: "orders",
+        name: "company-examples",
+        kind: "datasets",
+        evidence_kind: "customer",
+        reviewed_upload: true,
+        counts: { train: 37, dev: 10, test: 12 },
+        metric: "exact_match",
+        files: {
+            "train.sft.jsonl": "1".repeat(64),
+            "dev.eval.jsonl": "e".repeat(64),
+            "test.eval.jsonl": "3".repeat(64),
+        },
+    };
+}
+
 export function servableRun(): CheckedManagedRun {
     return {
         ...managedRun("stopped"),

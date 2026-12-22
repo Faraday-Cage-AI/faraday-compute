@@ -43,6 +43,7 @@ interface TrainingVariants {
 
 /** A source snapshot or dataset as `GET /v1/data/workspace` lists it. */
 export interface DataArtifact {
+    reviewed_upload?: boolean;
     training_review?: {
         version: number;
         added: number;

@@ -268,6 +268,12 @@ export function acceptsDataset(
     );
 }
 
+/** Training labels have a shorter, stricter format than dataset names. */
+export function runLabel(sourceName: string) {
+    const label = sourceName.replace(/-+/g, "-").slice(0, 20).replace(/-$/, "");
+    return /^[a-z][a-z0-9-]*$/.test(label) ? label : "training";
+}
+
 /** The spec a new draft starts from: the selected data's name, or a previous draft's spec. */
 export function startingSpec(
     previous: Pick<DraftRecord, "spec"> | null | undefined,
@@ -278,7 +284,7 @@ export function startingSpec(
     if (previous) return previous.spec;
     const selected = sources.find((s) => s.id === datasetId);
     return {
-        name: selected ? selected.name.slice(0, 20).replace(/-+$/, "") : "",
+        name: selected ? runLabel(selected.name) : "",
         method,
         source: selected ? { kind: selected.kind, id: selected.id } : null,
         model_choice: null,

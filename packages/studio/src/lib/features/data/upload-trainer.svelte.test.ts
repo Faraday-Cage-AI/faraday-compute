@@ -8,6 +8,7 @@ import {
     createHarness,
 } from "#lib/test/studio-harness.ts";
 import {
+    savedExamples,
     budgetReview,
     sagemakerCatalog,
     managedRun,
@@ -310,6 +311,152 @@ function connectedCluster(provider: "azure" | "gcp" | "kubernetes") {
     };
     return context;
 }
+
+function savedCluster(pairs = false, name = "company-examples") {
+    const { h } = connectedCluster("gcp");
+    const row = { ...savedExamples(), name };
+    if (pairs) Object.assign(row.files, { "train.dpo.jsonl": "b".repeat(64) });
+    h.studio.workspace!.artifacts = [row];
+    const policy = {
+        tenant: h.studio.workspace!.tenant,
+        project: row.project,
+        rights_ref: "reviewed",
+        allowed_uses: ["training", "evaluation"],
+    };
+    const manifest = {
+        ...row,
+        files: { ...row.files },
+        spec: { name: row.name, metric: row.metric },
+        policy,
+        sources: [{ policy }],
+        source_eligibility: { usable: true },
+    };
+    const route = h.route;
+    h.route = (url, opts) =>
+        url === "/v1/data/artifacts/datasets/" + row.id
+            ? Promise.resolve(h.response(200, manifest))
+            : route(url, opts);
+    const pick = () =>
+        page.getByLabelText("Saved dataset").selectOptions(row.id);
+    return { h, row, manifest, pick, check: button("Check evals and cost") };
+}
+
+it.each([
+    ["customer-support-classification", "customer-support-cla"],
+    ["orders--west---", "orders-west"],
+    ["order-identifiers-ab-c", "order-identifiers-ab"],
+])(
+    "uses a valid run label for saved dataset %s without changing its ID",
+    async (name, label) => {
+        const { h, pick, check, row } = savedCluster(false, name);
+        await pick();
+        await check.click();
+        await expect
+            .element(button("Start training on Google Cloud GKE"))
+            .toBeEnabled();
+        const call = writesOf(h.calls).at(-1);
+        expect(JSON.parse(String(call?.options.body))).toMatchObject({
+            name: label,
+            dataset: row.id,
+        });
+        expect(row.name).toBe(name);
+    },
+);
+
+it("keeps reviewed preferences as pairs for the DPO quote", async () => {
+    const { h, pick, check } = savedCluster(true);
+    await pick();
+    await check.click();
+    await expect
+        .element(button("Start training on Google Cloud GKE"))
+        .toBeEnabled();
+    expect(
+        JSON.parse(String(writesOf(h.calls).at(-1)?.options.body)),
+    ).toMatchObject({
+        model: "preference",
+        method: "dpo",
+    });
+});
+
+it("stops before eval if the compute account changes while reading a saved upload", async () => {
+    const { h, pick, check } = savedCluster();
+    const read = h.route;
+    h.route = async (url, opts) => {
+        const response = await read(url, opts);
+        if (url.includes("/artifacts/datasets/"))
+            h.studio.managed.catalog!.customer_compute!.reference_suffix =
+                "1234";
+        return response;
+    };
+    await pick();
+    await check.click();
+    await expect
+        .element(page.getByText(/data or connection changed/))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("keeps saved training data unavailable for a viewer", async () => {
+    const { h, check } = savedCluster();
+    await expect.element(check).toBeVisible();
+    h.studio.workspace!.workspace_role = "viewer";
+    await expect.element(check).not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("rechecks the original split and quotes without uploading or submitting a saved dataset", async () => {
+    const { h, row, pick, check } = savedCluster();
+    await expect.element(check).toBeDisabled();
+    await pick();
+    await check.click();
+    await expect
+        .element(button("Start training on Google Cloud GKE"))
+        .toBeEnabled();
+    const calls = writesOf(h.calls);
+    expect(calls.map((c) => c.path)).toEqual([
+        "/v1/data/datasets/" + row.id + "/eval-check",
+        "/v1/managed-runs/prepare?include_blocked=true",
+    ]);
+    expect(JSON.parse(String(calls[1].options.body)).dataset).toBe(row.id);
+});
+
+it.each(["permissions", "tenant", "file", "rights"])(
+    "blocks changed %s before checking a saved dataset",
+    async (cause) => {
+        const { h, manifest, pick, check } = savedCluster();
+        if (cause === "permissions") manifest.source_eligibility.usable = false;
+        if (cause === "tenant") manifest.policy.tenant = "neighbor";
+        if (cause === "file") manifest.files["dev.eval.jsonl"] = "0".repeat(64);
+        if (cause === "rights") manifest.policy.allowed_uses = ["evaluation"];
+        await pick();
+        await check.click();
+        await expect
+            .element(
+                page.getByText(/Review source permissions|Saved data changed/),
+            )
+            .toBeVisible();
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);
+
+it("does not copy saved data to another project or a synthetic-only operator", async () => {
+    const { h, pick, check } = savedCluster();
+    const catalog = h.studio.managed.catalog!;
+    catalog.project = "another";
+    await pick();
+    await expect
+        .element(page.getByText(/belongs to another project/))
+        .toBeVisible();
+    await expect.element(check).toBeDisabled();
+    catalog.project = "orders";
+    catalog.customer_uploads = false;
+    await pick();
+    await expect
+        .element(page.getByText(/does not allow company data/))
+        .toBeVisible();
+    await expect.element(check).toBeDisabled();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
 
 async function reviewClusterFile() {
     await pick();

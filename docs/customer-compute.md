@@ -47,6 +47,21 @@ For an attachment, it checks the endpoint itself. **Check status** repeats
 the check without resending the change. Keep your upload open. If the saved
 settings differ, review the existing budget before approving a run.
 
+## Use examples you saved before setup
+
+In **Training → Bring your own compute**, choose **Project for training**
+before downloading the profile. Use `workspace` for examples saved with
+**Save and build evals** before any operator was connected. Both copied
+commands include `--project` when you pick a project. They reject a profile
+for another project before contacting the provider.
+
+After setup, open **Training → Upload and train → Use saved data**. Pick the
+dataset by name, project and ID. **Check evals and cost** rechecks source
+permissions and the original split, then requests a fresh quote. This step
+makes no model calls and reserves no compute. Review the account, budget
+and limits before starting training. If the projects differ, connect the
+operator for the original project. Studio leaves the data where you saved it.
+
 ## Check the first training quote
 
 Per Datta's Dec 21, 2026 request after the customer engineering call, the

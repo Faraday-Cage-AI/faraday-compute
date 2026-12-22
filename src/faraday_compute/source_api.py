@@ -102,6 +102,7 @@ def data_router(
             "source_kind": source.get("kind"),
             "metric": manifest.get("spec", {}).get("metric"),
             "group_counts": manifest.get("group_counts"),
+            **({"reviewed_upload": True} if manifest.get("reviewed_upload") is True else {}),
             **(
                 {
                     "training_review": {

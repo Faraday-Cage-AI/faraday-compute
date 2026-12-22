@@ -95,7 +95,7 @@ def check_prices(path, template):
     }
 
 
-def profile_for_destination(path, provider, workspace, tenant, account):
+def profile_for_destination(path, provider, workspace, tenant, account, *, project=None):
     """Validate the file and requested placement before any operator or provider access."""
     profile = reviewed_profile(path)
     if profile.customer_cloud:
@@ -104,6 +104,8 @@ def profile_for_destination(path, provider, workspace, tenant, account):
         raise ValueError("Choose Home or an existing workspace ID")
     if tenant != profile.tenant or (workspace != "home" and tenant != workspace):
         raise ValueError("Profile tenant does not match the selected workspace")
+    if project is not None and profile.project != project:
+        raise ValueError("Profile project does not match the saved data project")
     compute = profile.compute
     if provider == "aws":
         if not compute.aws or (account is not None and account != compute.aws.account_id):
@@ -126,9 +128,9 @@ def profile_for_destination(path, provider, workspace, tenant, account):
     return profile
 
 
-def check_local_profile(path, provider, workspace, tenant, account):
+def check_local_profile(path, provider, workspace, tenant, account, *, project=None):
     """Offline file review only. No tokens, rate files, cloud clients or database."""
-    profile = profile_for_destination(path, provider, workspace, tenant, account)
+    profile = profile_for_destination(path, provider, workspace, tenant, account, project=project)
     return {
         "status": "profile_checked",
         "provider": provider,
@@ -144,8 +146,10 @@ def check_local_profile(path, provider, workspace, tenant, account):
     }
 
 
-def connect_profile(settings, path, provider, workspace, tenant, account, output_file):
-    profile = profile_for_destination(path, provider, workspace, tenant, account)
+def connect_profile(
+    settings, path, provider, workspace, tenant, account, output_file, *, project=None
+):
+    profile = profile_for_destination(path, provider, workspace, tenant, account, project=project)
     if workspace == "home" and settings.tenant != tenant:
         raise ValueError("Check FARADAY_TENANT for this operator")
     compute = profile.compute
