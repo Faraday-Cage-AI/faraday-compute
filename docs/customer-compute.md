@@ -30,6 +30,38 @@ Home uses `--workspace home` and the operator's `FARADAY_TENANT`. A named
 workspace must already exist. Use its ID as both workspace and tenant. The
 named connection does not give Home or another workspace its compute rights.
 
+## Add AWS hourly prices
+
+In the AWS connection panel, expand **Add GPU prices (optional)**. On the
+dedicated operator, generate a blank rate file from your edited profile.
+For an existing connection use `customer.json` in both commands.
+
+```sh
+faraday managed rates ./profile.json --template ./rates.json
+```
+
+Fill in the review date and both hourly USD prices for each instance before
+credits. Use your approved [SageMaker price table](managed-aws.md#prefer-lower-hourly-prices).
+The template contains only the region, approved instance types and placeholders.
+The command keeps an existing edited file intact.
+
+```sh
+export FARADAY_SAGEMAKER_RATES="$PWD/rates.json"
+faraday managed rates ./profile.json
+```
+
+This local check validates the file against your profile without a provider
+request. Run `faraday managed connect` in the same shell. A configured file
+that fails validation blocks connection before AWS is contacted. Mount the
+file read-only and set the variable to its path in the operator environment
+at startup as well. Refresh the connection. **GPU prices loaded** shows the
+date and rates in use. New jobs prefer lower rates when capacity allows.
+Budget holds still use the approved ceiling.
+
+Without the file, AWS connection and usage tracking still work. Session
+prices remain unavailable until a charge is recorded. Cluster operators use
+their own approved full hourly rate and need no AWS price file.
+
 ## What the operator checks
 
 | Choice | Existing infrastructure and checks |

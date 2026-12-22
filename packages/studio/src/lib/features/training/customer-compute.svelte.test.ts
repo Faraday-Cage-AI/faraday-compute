@@ -27,7 +27,21 @@ it("prepares a workspace-specific operator command without changing any destinat
             view.getByText(/--provider aws --workspace home --tenant demo/),
         )
         .toBeVisible();
+    await view.getByText(/Add GPU prices/).click();
+    await expect
+        .element(
+            view.getByText(
+                "faraday managed rates ./profile.json --template ./rates.json",
+            ),
+        )
+        .toBeVisible();
+    await expect
+        .element(view.getByText(/export FARADAY_SAGEMAKER_RATES/))
+        .toBeVisible();
     await view.getByRole("radio", { name: /Azure/ }).click();
+    await expect
+        .element(view.getByText(/Add GPU prices/))
+        .not.toBeInTheDocument();
     await expect
         .element(view.getByText(/--provider azure --account/))
         .toBeVisible();
@@ -58,6 +72,36 @@ it("shows the connected account without exposing operator credentials", async ()
     await expect
         .element(view.getByText(/faraday managed connect/))
         .not.toBeInTheDocument();
+    await view.getByText("GPU prices missing").click();
+    await expect
+        .element(
+            view.getByText(
+                "faraday managed rates ./customer.json --template ./rates.json",
+            ),
+        )
+        .toBeVisible();
+    h.studio.managed.catalog = sagemakerCatalog({
+        compute: { profile_sha256: pin },
+        customer_compute: owner,
+        compute_rate: {
+            hourly_usd: "2",
+            gpu_rates: {
+                reviewed_on: "2026-12-01",
+                training: { "ml.g6.xlarge": "1.127" },
+                serving: { "ml.g6.xlarge": "1.1267" },
+            },
+        },
+    });
+    await expect.element(view.getByText("GPU prices loaded")).toBeVisible();
+    await expect.element(view.getByText(/Reviewed 2026-12-01/)).toBeVisible();
+    await expect
+        .element(
+            view.getByText(
+                /ml\.g6\.xlarge · Training \$1\.127\/h · Serving \$1\.1267\/h/,
+            ),
+        )
+        .toBeVisible();
+    await expect.element(view.getByText(/--template/)).not.toBeInTheDocument();
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 it("refuses missing and changed payer information even on an otherwise matching quote", () => {

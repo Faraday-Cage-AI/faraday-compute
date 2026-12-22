@@ -72,6 +72,7 @@ export interface ManagedComputeRate {
     scope?: string;
     /** Hourly rates by GPU instance. The allowance uses `hourly_usd`, the highest. */
     gpu_rates?: {
+        reviewed_on?: string;
         training: Record<string, string>;
         serving: Record<string, string>;
     };
