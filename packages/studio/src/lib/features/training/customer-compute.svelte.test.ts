@@ -11,7 +11,7 @@ import {
     writesOf,
 } from "./testing/fixtures.ts";
 
-it("offers only reviewed projects and pins the selected project for both operator commands", async () => {
+it("offers reviewed projects and pins the selection for all three operator commands", async () => {
     const h = connectHarness(createHarness());
     const row = savedExamples();
     Object.assign(h.studio.workspace!, {
@@ -31,7 +31,22 @@ it("offers only reviewed projects and pins the selected project for both operato
         name: "Project for training",
     });
     expect((projects.element() as HTMLSelectElement).options.length).toBe(2);
+    const manual = view.getByText("Set up manually");
+    await expect.element(manual).toBeVisible();
+    await manual.click();
+    await expect
+        .element(view.getByRole("button", { name: "Download profile.json" }))
+        .toBeVisible();
+    await manual.click();
     await projects.selectOptions("orders");
+    await expect
+        .element(
+            view.getByText(
+                "faraday managed init-profile --provider aws --workspace home --tenant demo --project orders",
+            ),
+        )
+        .toBeVisible();
+    await view.getByRole("radio", { name: "Check file" }).click();
     await expect
         .element(view.getByText(/--project orders.*--check-local/))
         .toBeVisible();
@@ -39,6 +54,14 @@ it("offers only reviewed projects and pins the selected project for both operato
     await expect
         .element(view.getByText(/--project orders.*--out/))
         .toBeVisible();
+    await projects.selectOptions("");
+    await expect
+        .element(view.getByRole("radio", { name: "Create profile" }))
+        .toBeChecked();
+    await expect
+        .element(view.getByText(/--project orders/))
+        .not.toBeInTheDocument();
+    await projects.selectOptions("orders");
     expect(JSON.parse(profileTemplate("aws", "demo", "orders")).project).toBe(
         "orders",
     );
@@ -50,6 +73,34 @@ it("offers only reviewed projects and pins the selected project for both operato
         .toBeVisible();
     expect(writesOf(h.calls)).toHaveLength(0);
 });
+
+it.each([
+    ["aws", ""],
+    ["azure", ' --account "$AZURE_SUBSCRIPTION_ID"'],
+    ["gcp", ' --account "$GOOGLE_CLOUD_PROJECT"'],
+    ["kubernetes", ""],
+] as const)(
+    "creates a local command for %s without cloud credentials or activation",
+    (provider, account) => {
+        const id = "ws-1234567890abcdef";
+        expect(connectCommand(provider, id, id, "create", "inventory")).toBe(
+            "faraday managed init-profile --provider " +
+                provider +
+                account +
+                " --workspace " +
+                id +
+                " --tenant " +
+                id +
+                " --project inventory",
+        );
+        expect(connectCommand(provider, id, "demo", "create", "orders")).toBe(
+            "",
+        );
+        expect(connectCommand(provider, id, id, "create", "orders & id")).toBe(
+            "",
+        );
+    },
+);
 
 const pin = "a".repeat(64);
 const owner = {
@@ -71,6 +122,17 @@ it("prepares a workspace-specific operator command without changing any destinat
             view.getByText(/--provider aws --workspace home --tenant demo/),
         )
         .toBeVisible();
+    await expect
+        .element(view.getByRole("radio", { name: "Create profile" }))
+        .toBeChecked();
+    await expect
+        .element(
+            view.getByRole("button", {
+                name: "Copy command to create profile",
+            }),
+        )
+        .toBeVisible();
+    await view.getByRole("radio", { name: "Check file" }).click();
     await expect.element(view.getByText(/--check-local/)).toBeVisible();
     await expect.element(view.getByText(/--out/)).not.toBeInTheDocument();
     await view.getByRole("radio", { name: "Connect operator" }).click();
@@ -98,6 +160,17 @@ it("prepares a workspace-specific operator command without changing any destinat
     await expect
         .element(view.getByText(/--provider azure --account/))
         .toBeVisible();
+    await expect
+        .element(view.getByRole("radio", { name: "Create profile" }))
+        .toBeChecked();
+    await expect
+        .element(
+            view.getByRole("button", {
+                name: "Copy command to create profile",
+            }),
+        )
+        .toBeVisible();
+    await view.getByRole("radio", { name: "Check file" }).click();
     await expect.element(view.getByText(/--check-local/)).toBeVisible();
     await expect
         .element(view.getByText("FARADAY_NETWORK_POLICY_VERIFIED"))

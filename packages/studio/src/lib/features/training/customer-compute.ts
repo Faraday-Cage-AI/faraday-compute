@@ -113,7 +113,7 @@ export function connectCommand(
     provider: CloudName,
     workspace: string,
     tenant: string,
-    mode: "local" | "connect" = "connect",
+    mode: "create" | "local" | "connect" = "connect",
     project = "",
 ) {
     if (
@@ -132,7 +132,9 @@ export function connectCommand(
               ? ' --account "$GOOGLE_CLOUD_PROJECT"'
               : "";
     return (
-        "faraday managed connect ./profile.json --provider " +
+        (mode === "create"
+            ? "faraday managed init-profile --provider "
+            : "faraday managed connect ./profile.json --provider ") +
         provider +
         account +
         " --workspace " +
@@ -140,7 +142,11 @@ export function connectCommand(
         " --tenant " +
         tenant +
         (project ? " --project " + project : "") +
-        (mode === "local" ? " --check-local" : " --out ./customer.json")
+        (mode === "create"
+            ? ""
+            : mode === "local"
+              ? " --check-local"
+              : " --out ./customer.json")
     );
 }
 
