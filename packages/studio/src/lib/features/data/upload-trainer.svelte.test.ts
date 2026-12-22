@@ -418,6 +418,9 @@ it("keeps reviewed preferences as pairs for the DPO quote", async () => {
     await pick();
     await check.click();
     await expect
+        .element(page.getByText(/Exact match can fail a good paraphrase/))
+        .toBeVisible();
+    await expect
         .element(button("Start training on Google Cloud GKE"))
         .toBeEnabled();
     expect(

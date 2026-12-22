@@ -748,7 +748,8 @@ export function openManagedRunForm(
     const review = new FormState({ blocked: false, reviewed: false });
     const needsPreview = (values: FormValues) =>
         !review.values.reviewed &&
-        (Boolean(catalog.customer_compute && catalog.compute_rate?.gpu_rates) ||
+        (Boolean(catalog.compute_rate?.gpu_rates) ||
+            (catalog.execution === "kubernetes" && !!catalog.compute_rate) ||
             (runFormMethod(values, draft) === "sft" &&
                 Number(values["recipe.sample_every_steps"]) > 0));
     let reviewedVersion: string | undefined;
