@@ -4,18 +4,36 @@
     import LaunchBlockers from "./launch-blockers.svelte";
     import { managedMoney } from "./managed.ts";
     import type { BlockedSession } from "./serving.ts";
+    import type { ManagedServeQuote } from "./types.ts";
+    import SessionPricing from "./session-pricing.svelte";
+    import { sessionPrices } from "./session-pricing.ts";
+    import { useStudio } from "#lib/state/context.ts";
+    const studio = useStudio();
 
     let {
-        blocked,
+        reviewed,
+        expired,
         recheck,
     }: {
-        blocked: Readable<BlockedSession | null>;
-        recheck: (review: BlockedSession, reduce: boolean) => void;
+        reviewed: Readable<BlockedSession | ManagedServeQuote | null>;
+        expired: Readable<boolean>;
+        recheck: (
+            review: BlockedSession | ManagedServeQuote,
+            reduce: boolean,
+        ) => void;
     } = $props();
 </script>
 
-{#if $blocked}
-    {@const review = $blocked}
+{#if $reviewed}
+    {@const snapshot = $reviewed}
+    <SessionPricing
+        quote={snapshot}
+        expired={$expired}
+        recheck={() => recheck(snapshot, false)}
+    />
+{/if}
+{#if $reviewed?.action === "blocked" && sessionPrices(studio.managed.catalog, $reviewed) !== false}
+    {@const review = $reviewed}
     {@const fit = review.request_fit}
     <div class="grid min-w-0 gap-2 text-sm">
         <LaunchBlockers

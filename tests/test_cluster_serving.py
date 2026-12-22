@@ -224,6 +224,13 @@ def test_operator_quotes_a_cluster_checkpoint_without_reserving(cluster):
             assert quote["customer_compute"] == runs.profile.customer_cloud.summary()
             check = await tool(client, "quote_recheck", **options, target="checkpoint")
             assert check["total_hold_usd"] == "0.600000" and check["serving_requests"] == 0
+            assert quote["session_pricing"] == check["session_pricing"]
+            assert quote["session_pricing"]["options"] == [
+                {
+                    "hourly_usd": str(runs.profile.compute.full_hourly_usd),
+                    "full_session_usd": "0.600000",
+                }
+            ]
             await refused(client, "quote_recheck", **options, target="base")
 
     with operator(runs.settings, active_app=api.app) as remote:

@@ -16,19 +16,27 @@ CONTRACT_TAG = "faraday.compute/contract-sha256"
 
 def instance_order(aws, run, stage):
     # Existing runs retain their original priority, including after a controller restart.
-    allowed = aws.instance_types
-    if stage == "serving" and run.get("serving_from", {}).get("l4_only"):
+    return placement_order(
+        aws.instance_types,
+        selected=run.get("request", {}).get("instance_type"),
+        l4_only=stage == "serving" and run.get("serving_from", {}).get("l4_only"),
+        prices=run["gpu_rates"][stage] if "gpu_rates" in run else None,
+    )
+
+
+def placement_order(allowed, *, selected, l4_only, prices):
+    """Use the same eligible instances and tie order for review and dispatch."""
+    if l4_only:
         allowed = [name for name in allowed if name in L4_TYPES]
         if not allowed:
             raise Conflict("This workspace has no approved L4 instance")
-    if selected := run.get("request", {}).get("instance_type"):
+    if selected:
         if selected not in allowed:
             raise Conflict("The requested GPU instance is not approved for this run")
         return [selected]
-    if "gpu_rates" not in run:
+    if prices is None:
         return allowed
-    rates = run["gpu_rates"][stage]
-    return sorted(allowed, key=lambda name: Decimal(rates[name]))
+    return sorted(allowed, key=lambda name: Decimal(prices[name]))
 
 
 def check_run(backend, run):

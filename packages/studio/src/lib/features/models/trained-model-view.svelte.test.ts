@@ -172,6 +172,11 @@ it("reopens a verified cluster checkpoint and reviews its held-out tests without
                     profile_sha256: destination.profile_sha256,
                     serve_saved: true,
                 },
+                compute_rate: {
+                    hourly_usd: "2",
+                    run_overhead_usd: "0.10",
+                    cleanup_seconds: 0,
+                },
                 evaluation_only: { base: false, checkpoint: true },
             });
         },
@@ -183,6 +188,13 @@ it("reopens a verified cluster checkpoint and reviews its held-out tests without
                 artifact_sha256: record.artifact_sha256,
                 quote_sha256: "a".repeat(64),
                 max_serving_usd: "0.600000",
+                hourly_usd: "2",
+                session_pricing: {
+                    overhead_usd: "0.10",
+                    options: [
+                        { hourly_usd: "2", full_session_usd: "0.600000" },
+                    ],
+                },
                 cleanup_seconds: 0,
             };
             if (p.startsWith(prefix + "/recheck?"))
@@ -212,6 +224,9 @@ it("reopens a verified cluster checkpoint and reviews its held-out tests without
         .element(page.getByText("Google Cloud GKE · Project ending in d-a1"))
         .toBeVisible();
     await expect.element(page.getByText(/0.600000 maximum hold/)).toBeVisible();
+    await expect
+        .element(page.getByRole("region", { name: "Session cost estimate" }))
+        .toHaveTextContent(/Cluster pool.*\$2\/h.*\$0\.6/);
     await expect
         .element(page.getByRole("button", { name: "Review base check" }))
         .not.toBeInTheDocument();

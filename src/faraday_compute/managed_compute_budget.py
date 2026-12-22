@@ -17,6 +17,30 @@ def stage_amounts(training, serving, *, rate, overhead, cleanup, serving_only=Fa
     return {k: v.quantize(Decimal("0.000001"), rounding=ROUND_CEILING) for k, v in amounts.items()}
 
 
+def session_pricing(*, seconds, cleanup, overhead, hourly, instances, prices, selected, l4_only):
+    """Full-window estimates before credits, separate from the ceiling used for holds."""
+    from .managed_sagemaker_contracts import placement_order
+
+    if instances and not prices:
+        # An AWS safety ceiling is not a quoted instance rate.
+        return None
+    order = placement_order(instances, selected=selected, l4_only=l4_only, prices=prices)
+    options = []
+    for name in order or [None]:  # One operator-priced pool on Kubernetes.
+        rate = Decimal(prices[name]) if name else hourly
+        amount = stage_amounts(
+            0, seconds, rate=rate, overhead=overhead, cleanup=cleanup, serving_only=True
+        )["serving"]
+        options.append(
+            {
+                **({"instance_type": name} if name else {}),
+                "hourly_usd": str(rate),
+                "full_session_usd": format(amount, ".6f"),
+            }
+        )
+    return {"overhead_usd": str(overhead), "options": options}
+
+
 def serving_preview_limit(*, available, seconds, rate, overhead, cleanup):
     """Suggest a shorter saved-model preview within the current compute allowance.
 
