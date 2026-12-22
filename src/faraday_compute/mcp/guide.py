@@ -698,17 +698,12 @@ async def next_step(op, args):
         title, detail, page, calls = inspect_run(args.run_id)
     else:
         title, detail, page, calls = await plan(op, args.goal)
-    studio_path = f"/studio/{page}"
-    if page == "budgets":
-        studio_path = op.budget_path
-    elif page == "training":
-        studio_path += f"?workspace={op.workspace}"
     return {
         **({"dataset_check": selected} if selected else {}),
         **({"model_check": checkpoint} if checkpoint else {}),
         "title": title,
         "detail": detail,
-        "studio_path": studio_path,
+        "studio_path": op.studio_path(page),
         "calls": [
             {"tool": name, "arguments": {**inputs, "compute_target": op.target}}
             for name, inputs in calls

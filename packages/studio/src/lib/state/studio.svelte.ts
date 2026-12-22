@@ -117,6 +117,7 @@ export class Studio {
     reopeningSession = $state(false);
     sessionIssue = $state("");
     connectionIssue = $state("");
+    invalidLink = $state(false);
     /** Increments whenever the connection changes, so older responses are discarded. */
     epoch = $state(0);
     page = $state<PageId>("overview");
@@ -251,6 +252,7 @@ export class Studio {
             const link = checkpointLink(params);
             if (link === false) {
                 this.checkingSession = false;
+                this.invalidLink = true;
                 this.connectionIssue =
                     "Invalid checkpoint link. Ask the owner for a new link.";
                 return Promise.resolve();
@@ -263,22 +265,19 @@ export class Studio {
         const invite = params.get("invite");
         if (invite && /^[a-f0-9]{32}$/.test(invite)) this.invitation = invite;
         this.workspaceId = this.invitation ? "home" : currentWorkspace();
-        // Authenticate the linked workspace before loading its finances or compute.
-        // A link never grants access or accepts an invitation.
-        if (
-            (accountPage(this.page) || this.page === "training") &&
-            !this.invitation &&
-            params.has("workspace")
-        ) {
+        // Select the linked workspace before the session request. Even the first
+        // data upload can determine which account pays for subsequent training.
+        if (params.has("workspace")) {
             const ids = params.getAll("workspace");
-            if (ids.length !== 1 || !workspaceIdPattern.test(ids[0])) {
+            if (
+                params.has("invite") ||
+                ids.length !== 1 ||
+                !workspaceIdPattern.test(ids[0])
+            ) {
                 this.checkingSession = false;
+                this.invalidLink = true;
                 this.connectionIssue =
-                    this.page === "billing"
-                        ? "Invalid billing link. Open Billing from Studio."
-                        : this.page === "training"
-                          ? "Invalid training link. Open Training from Studio."
-                          : "Invalid budget link. Open Budgets from Studio.";
+                    "Invalid workspace link. Open Studio and choose a workspace.";
                 return Promise.resolve();
             }
             this.workspaceId = ids[0];
@@ -286,17 +285,19 @@ export class Studio {
         return this.connectCompanySession();
     }
 
-    async switchWorkspace(id: string): Promise<void> {
-        if (!workspaceIdPattern.test(id)) throw new Error("Unknown workspace.");
-        if (
-            this.writes ||
+    get workspaceSwitchIssue(): string {
+        return this.writes ||
             this.inference.pending ||
             this.openForms ||
             this.form
-        )
-            throw new Error(
-                "Finish the current request or form before switching.",
-            );
+            ? "Finish the current request or form before switching."
+            : "";
+    }
+
+    async switchWorkspace(id: string): Promise<void> {
+        if (!workspaceIdPattern.test(id)) throw new Error("Unknown workspace.");
+        if (this.workspaceSwitchIssue)
+            throw new Error(this.workspaceSwitchIssue);
         const token = this.token;
         this.disconnect(false);
         // Tear down page components, old timers and cached form state before reconnecting.
@@ -308,6 +309,8 @@ export class Studio {
     }
 
     connectCompanySession(): Promise<void> {
+        // Retrying a malformed link must never open the last workspace.
+        if (this.invalidLink) return Promise.resolve();
         return this.#company.connect();
     }
 
@@ -405,7 +408,8 @@ export class Studio {
     }
 
     async gateAction(action: GateActionName): Promise<void> {
-        if (action === "connect") this.requireConnection();
+        if (action === "open-studio") this.env.assign("/studio/");
+        else if (action === "connect") this.requireConnection();
         else if (action === "connection-retry")
             await this.connectCompanySession();
         else if (action === "connection-reload") this.env.reload();
@@ -493,13 +497,13 @@ export class Studio {
         };
     }
 
-    #checkWorkspace(workspace: Workspace, account = this.accountOnly) {
+    #checkWorkspace(workspace: Workspace) {
         if (
             this.workspaceId !== "home" &&
             workspace.tenant !== this.workspaceId
         )
             throw new Error("The server returned a different workspace.");
-        if (account && workspace.tenant !== this.session?.tenant)
+        if (this.session && workspace.tenant !== this.session.tenant)
             throw new Error("The session and workspace do not match.");
     }
 
@@ -514,7 +518,7 @@ export class Studio {
         ) {
             const workspace = await this.api<Workspace>("/v1/data/workspace");
             if (epoch !== this.epoch) return;
-            this.#checkWorkspace(workspace, true);
+            this.#checkWorkspace(workspace);
             // Navigation can finish before the access check returns.
             if (accountPage(this.page) && !this.workspace) {
                 this.accountOnly = true;

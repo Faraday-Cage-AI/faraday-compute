@@ -18,6 +18,15 @@ afterEach(() => {
 });
 
 const run = () => 1000;
+const workflowPages = [
+    "data",
+    "environments",
+    "training",
+    "models",
+    "evals",
+    "inference",
+] as const;
+const linkedPages = ["budgets", "billing", ...workflowPages] as const;
 
 function startPolls(h: Harness) {
     const { polls } = h.studio;
@@ -87,38 +96,41 @@ describe("Studio", () => {
         },
     );
 
-    it("loads the named training workspace and its records before checking its GPUs", async () => {
-        const h = createHarness();
-        const space = "ws-0123012301230123";
-        const prefix = "/w/" + space;
-        h.storage.set("faraday.studio.workspace", "ws-1010101010101010");
-        vi.stubGlobal("location", { search: "?workspace=" + space });
-        h.studio.pageChanged("training");
-        h.route = async (path) => {
-            if (path === prefix + "/v1/session")
-                return response(200, { ...h.session, tenant: space });
-            if (path === prefix + "/v1/data/workspace")
-                return response(200, {
-                    tenant: space,
-                    errors: [],
-                    artifacts: [],
-                });
-            return h.normal(path.slice(prefix.length));
-        };
-        await h.studio.start();
-        expect(h.studio.workspace?.tenant).toBe(space);
-        expect(h.calls[0].path).toBe(prefix + "/v1/session");
-        expect(h.calls.map((c) => c.path)).toContain(
-            prefix + "/v1/managed-runs/catalog",
-        );
-        expect(
-            h.calls
-                .filter((c) => c.path.includes("/v1/"))
-                .every((c) => c.path.startsWith(prefix + "/")),
-        ).toBe(true);
-    });
+    it.each(workflowPages)(
+        "loads %s in the linked workspace before reading any records",
+        async (page) => {
+            const h = createHarness();
+            const space = "ws-0123012301230123";
+            const prefix = "/w/" + space;
+            h.storage.set("faraday.studio.workspace", "ws-1010101010101010");
+            vi.stubGlobal("location", { search: "?workspace=" + space });
+            h.studio.pageChanged(page);
+            h.route = async (path) => {
+                if (path === prefix + "/v1/session")
+                    return response(200, { ...h.session, tenant: space });
+                if (path === prefix + "/v1/data/workspace")
+                    return response(200, {
+                        tenant: space,
+                        errors: [],
+                        artifacts: [],
+                    });
+                return h.normal(path.slice(prefix.length));
+            };
+            await h.studio.start();
+            expect(h.studio.workspace?.tenant).toBe(space);
+            expect(h.calls[0].path).toBe(prefix + "/v1/session");
+            expect(h.calls.map((c) => c.path)).toContain(
+                prefix + "/v1/managed-runs/catalog",
+            );
+            expect(
+                h.calls
+                    .filter((c) => c.path.includes("/v1/"))
+                    .every((c) => c.path.startsWith(prefix + "/")),
+            ).toBe(true);
+        },
+    );
 
-    it.each(["budgets", "billing", "training"] as const)(
+    it.each(linkedPages)(
         "never reads Home after denied access to a %s link",
         async (page) => {
             const h = createHarness();
@@ -135,30 +147,31 @@ describe("Studio", () => {
         },
     );
 
-    it.each(["budgets", "billing", "training"] as const)(
+    it.each(linkedPages)(
         "rejects invalid %s links before loading data",
         async (page) => {
             for (const search of [
                 "?workspace=../admin",
                 "?workspace=home&workspace=home",
+                "?workspace=ws-0123012301230123&invite=" + "b".repeat(32),
             ]) {
                 const h = createHarness();
                 vi.stubGlobal("location", { search });
                 h.studio.pageChanged(page);
                 await h.studio.start();
+                await h.studio.gateAction("connection-retry");
+                expect(h.studio.requireConnection()).toBe(false);
                 expect(h.calls).toHaveLength(0);
                 expect(h.studio.connectionIssue).toContain(
-                    page === "billing"
-                        ? "Invalid billing link"
-                        : page === "training"
-                          ? "Invalid training link"
-                          : "Invalid budget link",
+                    "Invalid workspace link",
                 );
+                await h.studio.gateAction("open-studio");
+                expect(h.assigned).toEqual(["/studio/"]);
             }
         },
     );
 
-    it.each(["budgets", "billing", "training"] as const)(
+    it.each(linkedPages)(
         "respects an explicit Home %s link over a previous named workspace",
         async (page) => {
             const h = createHarness();
@@ -170,6 +183,34 @@ describe("Studio", () => {
             expect(h.studio.workspace?.tenant).toBe("synthetic");
         },
     );
+
+    it("rejects a named session mismatch before requesting workspace records", async () => {
+        const h = createHarness();
+        const space = "ws-0123012301230123";
+        vi.stubGlobal("location", { search: "?workspace=" + space });
+        h.studio.pageChanged("data");
+        h.route = async () => response(200, h.session);
+        await h.studio.start();
+        expect(h.calls.map((c) => c.path)).toEqual([
+            "/w/" + space + "/v1/session",
+        ]);
+        expect(h.studio.workspace).toBeNull();
+        expect(h.studio.session).toBeNull();
+        expect(h.studio.sessionIssue).toContain("account or workspace changed");
+    });
+
+    it("blocks Home records if the company session belongs to another tenant", async () => {
+        const h = createHarness();
+        vi.stubGlobal("location", { search: "?workspace=home" });
+        h.studio.pageChanged("inference");
+        h.route = async (path) =>
+            path === "/v1/data/workspace"
+                ? response(200, { tenant: "other", artifacts: [], errors: [] })
+                : h.normal(path);
+        await h.studio.start();
+        expect(h.studio.workspace).toBeNull();
+        expect(h.studio.connectionIssue).toContain("Could not open");
+    });
 
     it("keeps both account pages usable without reports and waits for records before showing training", async () => {
         const h = createHarness();
@@ -879,6 +920,7 @@ it("never falls back to Home for an ambiguous checkpoint link", async () => {
         h.studio.pageChanged("models");
         await h.studio.start();
         expect(h.studio.connectionIssue).toContain("Invalid checkpoint link");
+        await h.studio.gateAction("connection-retry");
         expect(h.calls).toHaveLength(0);
     }
 });

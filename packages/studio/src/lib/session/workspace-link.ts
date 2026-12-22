@@ -1,27 +1,33 @@
-import { onMount } from "svelte";
+import { untrack } from "svelte";
 import { replaceState } from "$app/navigation";
 import { page } from "$app/state";
-import type { Studio } from "#lib/state/studio.svelte.ts";
 import { rememberWorkspace } from "#lib/storage.ts";
 
-// Only consume a link after its authorized workspace loads.
-// Keep the link usable on reload if the browser blocks tab storage.
-export function rememberLinkedWorkspace(studio: Studio) {
-    onMount(() => {
-        if (!studio.session || studio.invitation) return;
-        const target = new URL(location.href);
-        const ids = target.searchParams.getAll("workspace");
-        if (ids.length > 1) return;
-        const id = studio.workspaceId;
-        if (rememberWorkspace(id)) {
-            if (!ids.length) return;
-            target.searchParams.delete("workspace");
-        }
-        // A manual workspace switch remounts the page. Don't let a reload
-        // take the admin back to the first workspace when storage is blocked.
-        else if (ids[0] !== id) target.searchParams.set("workspace", id);
-        else return;
-        // eslint-disable-next-line svelte/no-navigation-without-resolve -- same page, sync the workspace parameter.
-        replaceState(target, page.state);
-    });
+// Only consume a link after its authorized workspace loads. Invitations and
+// shared checkpoints have their own URL and must stay shareable as issued.
+export function rememberLinkedWorkspace(id: string) {
+    // Shallow navigation updates the address bar while page.url still
+    // refers to the original page. Read the current address on each visit.
+    const target = new URL(location.href);
+    if (
+        target.searchParams.has("checkpoint") ||
+        target.searchParams.has("invite")
+    )
+        return;
+    const ids = target.searchParams.getAll("workspace");
+    if (ids.length > 1) return;
+    if (rememberWorkspace(id)) {
+        if (!ids.length) return;
+        target.searchParams.delete("workspace");
+    } else {
+        // With storage disabled, keep the active project across page changes
+        // and manual switches so a reload cannot silently return to Home.
+        if (ids[0] === id) return;
+        target.searchParams.set("workspace", id);
+    }
+    // eslint-disable-next-line svelte/no-navigation-without-resolve -- same page, sync the workspace parameter.
+    replaceState(
+        target,
+        untrack(() => page.state),
+    );
 }

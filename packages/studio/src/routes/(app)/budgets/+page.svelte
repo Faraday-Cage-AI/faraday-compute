@@ -3,7 +3,6 @@
     import ComputeAccount from "#lib/features/budgets/compute-account.svelte";
     import CustomerBudget from "#lib/features/training/customer-budget.svelte";
     import { resolve } from "$app/paths";
-    import { rememberLinkedWorkspace } from "#lib/session/workspace-link.ts";
     import RefreshIcon from "@lucide/svelte/icons/refresh-cw";
     import Panel from "#lib/components/studio/panel.svelte";
     import PageHeading from "#lib/components/studio/page-heading.svelte";
@@ -39,7 +38,6 @@
         )
             return { epoch: studio.epoch, workspace: studio.workspaceId };
     });
-    rememberLinkedWorkspace(studio);
     const budget = workspaceBudget({ history: true });
     let refreshKey = $state(0);
     const record = $derived(budget.record);

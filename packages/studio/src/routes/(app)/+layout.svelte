@@ -2,7 +2,8 @@
     import "../layout.css";
     import "./studio.css";
     import { onMount } from "svelte";
-    import { afterNavigate } from "$app/navigation";
+    import { afterNavigate, beforeNavigate } from "$app/navigation";
+    import { rememberLinkedWorkspace } from "#lib/session/workspace-link.ts";
     import { page } from "$app/state";
     import FormHost from "#lib/components/studio/form-host.svelte";
     import * as Sidebar from "#lib/components/ui/sidebar/index.js";
@@ -33,6 +34,36 @@
     onMount(() => {
         studio.pageChanged(routePage());
         void studio.start();
+    });
+
+    // Client-side navigation keeps this layout alive. A different workspace
+    // must go through start() again, including when following browser history.
+    beforeNavigate(({ to, willUnload, cancel }) => {
+        if (willUnload || !to?.route.id) return;
+        const ids = to.url.searchParams.getAll("workspace");
+        if (
+            !ids.length ||
+            (ids.length === 1 &&
+                ids[0] === studio.workspaceId &&
+                !to.url.searchParams.has("invite"))
+        )
+            return;
+        cancel();
+        if (studio.workspaceSwitchIssue) {
+            studio.notify(studio.workspaceSwitchIssue, true);
+            return;
+        }
+        location.assign(to.url.href);
+    });
+
+    $effect(() => {
+        if (
+            studio.workspace &&
+            studio.session &&
+            !studio.invitation &&
+            studio.canShowRecords(routePage())
+        )
+            rememberLinkedWorkspace(studio.workspaceId);
     });
 
     afterNavigate(({ from }) => {
