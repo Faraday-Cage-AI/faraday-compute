@@ -25,9 +25,7 @@ export function rememberLinkedWorkspace(id: string) {
         if (ids[0] === id) return;
         target.searchParams.set("workspace", id);
     }
+    const state = untrack(() => page.state);
     // eslint-disable-next-line svelte/no-navigation-without-resolve -- same page, sync the workspace parameter.
-    replaceState(
-        target,
-        untrack(() => page.state),
-    );
+    replaceState(target, state);
 }
