@@ -1,6 +1,7 @@
 """Create one tenant-bound operator profile using read-only provider checks."""
 
 import json
+import re
 from types import SimpleNamespace
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -8,7 +9,7 @@ from pydantic import ValidationError
 
 from .compute_policy import cloud_only
 from .connectors import strict_json
-from .customer_compute import CustomerCloud, cluster_binding
+from .customer_compute import SCOPE, CustomerCloud, Workspace, cluster_binding
 from .kubernetes import ClusterError, Kubernetes
 from .managed_files import read_file, write_once
 from .managed_models import ManagedProfile
@@ -27,7 +28,14 @@ def reviewed_profile(path):
     except (OSError, ValueError, Conflict, RecursionError):
         raise ValueError("Check the profile path and JSON, including duplicate keys") from None
     if pending:
-        raise ValueError("Fill in every REPLACE_ value in profile.json before connecting")
+        # Only show known section names, never field values or unknown input keys.
+        sections = sorted(
+            key
+            for key in ManagedProfile.model_fields
+            if isinstance(data, dict) and key in data and b'"REPLACE_' in encode(data[key])
+        )
+        where = ", ".join(sections) or "profile.json"
+        raise ValueError(f"Fill in every REPLACE_ value before connecting. Check {where}")
     try:
         return ManagedProfile.model_validate(data)
     except ValidationError as exc:
@@ -87,20 +95,63 @@ def check_prices(path, template):
     }
 
 
-def connect_profile(settings, path, provider, workspace, tenant, account, output_file):
+def profile_for_destination(path, provider, workspace, tenant, account):
+    """Validate the file and requested placement before any operator or provider access."""
     profile = reviewed_profile(path)
     if profile.customer_cloud:
         raise ValueError("Choose an unbound profile with a new name")
+    if not re.fullmatch(Workspace, workspace):
+        raise ValueError("Choose Home or an existing workspace ID")
     if tenant != profile.tenant or (workspace != "home" and tenant != workspace):
         raise ValueError("Profile tenant does not match the selected workspace")
+    compute = profile.compute
+    if provider == "aws":
+        if not compute.aws or (account is not None and account != compute.aws.account_id):
+            raise ValueError("Use a SageMaker profile for this account")
+    else:
+        if compute.backend != "kubernetes":
+            raise ValueError("Use a Kubernetes profile for this destination")
+        if provider == "kubernetes":
+            if account is not None:
+                raise ValueError("Omit --account for private Kubernetes")
+        elif provider not in ("azure", "gcp") or not re.fullmatch(SCOPE[provider], account or ""):
+            if provider == "azure":
+                raise ValueError("Use --account with the lowercase Azure subscription UUID")
+            raise ValueError("Use --account with the Google Cloud project ID")
+        if not compute.network_policy_verified:
+            raise ValueError(
+                "Verify cluster isolation before confirming compute.network_policy_verified "
+                "in the profile and FARADAY_NETWORK_POLICY_VERIFIED on the operator"
+            )
+    return profile
+
+
+def check_local_profile(path, provider, workspace, tenant, account):
+    """Offline file review only. No tokens, rate files, cloud clients or database."""
+    profile = profile_for_destination(path, provider, workspace, tenant, account)
+    return {
+        "status": "profile_checked",
+        "provider": provider,
+        "workspace": workspace,
+        "model_count": len(profile.models),
+        "provider_checked": False,
+        "profile_written": False,
+        "next": (
+            "Run the connection command on the operator to check AWS identity and storage."
+            if provider == "aws"
+            else "Match FARADAY_KUBE_CONTEXT and verify operator isolation before connecting."
+        ),
+    }
+
+
+def connect_profile(settings, path, provider, workspace, tenant, account, output_file):
+    profile = profile_for_destination(path, provider, workspace, tenant, account)
     if workspace == "home" and settings.tenant != tenant:
         raise ValueError("Check FARADAY_TENANT for this operator")
     compute = profile.compute
     raw = profile.model_dump(mode="json")
     try:
         if provider == "aws":
-            if not compute.aws or (account is not None and account != compute.aws.account_id):
-                raise ValueError("Use a SageMaker profile for this account")
             binding = CustomerCloud(
                 workspace=workspace, provider=provider, account=compute.aws.account_id
             )
@@ -109,12 +160,12 @@ def connect_profile(settings, path, provider, workspace, tenant, account, output
                 raise ValueError(
                     "This operator only allows SageMaker. Choose a Kubernetes operator."
                 )
-            if compute.backend != "kubernetes" or settings.context != compute.context:
+            if settings.context != compute.context:
                 raise ValueError("Match FARADAY_KUBE_CONTEXT to a reviewed Kubernetes profile")
-            if not (settings.network_policy_verified and compute.network_policy_verified):
-                raise ValueError("Verify network isolation on the operator and in the profile")
-            if provider in ("azure", "gcp") and not account:
-                raise ValueError("Supply --account with your subscription or project ID")
+            if not settings.network_policy_verified:
+                raise ValueError(
+                    "Verify operator isolation before setting FARADAY_NETWORK_POLICY_VERIFIED"
+                )
             binding = cluster_binding(Kubernetes(settings), profile, workspace, provider, account)
         bound = ManagedProfile.model_validate({**raw, "customer_cloud": binding})
         costs = pricing(compute)

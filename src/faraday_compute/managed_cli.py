@@ -45,14 +45,26 @@ def connect(
     provider: Annotated[Provider, typer.Option()],
     workspace: Annotated[str, typer.Option()],
     tenant: Annotated[str, typer.Option()],
-    output_file: Annotated[Path, typer.Option("--out")],
+    output_file: Annotated[Path | None, typer.Option("--out")] = None,
+    check_local: Annotated[
+        bool,
+        typer.Option(
+            "--check-local",
+            help="Check the file and placement offline without writing a connection.",
+        ),
+    ] = False,
     account: Annotated[
         str | None, typer.Option(help="Azure subscription ID or Google Cloud project ID")
     ] = None,
 ):
-    """Check your cloud and write a private profile. No provisioning or service changes."""
-    from .customer_connect import connect_profile
+    """Check the file locally or verify the cloud and write a private profile with --out."""
+    from .customer_connect import check_local_profile, connect_profile
 
+    if check_local == (output_file is not None):
+        raise ValueError("Choose either --check-local or --out ./customer.json")
+    if check_local:
+        output(check_local_profile(profile, provider, workspace, tenant, account))
+        return
     output(
         connect_profile(
             Settings.from_env(), profile, provider, workspace, tenant, account, output_file

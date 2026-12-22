@@ -27,6 +27,15 @@ it("prepares a workspace-specific operator command without changing any destinat
             view.getByText(/--provider aws --workspace home --tenant demo/),
         )
         .toBeVisible();
+    await expect.element(view.getByText(/--check-local/)).toBeVisible();
+    await expect.element(view.getByText(/--out/)).not.toBeInTheDocument();
+    await view.getByRole("radio", { name: "Connect operator" }).click();
+    await expect
+        .element(view.getByText(/--out .\/customer.json/))
+        .toBeVisible();
+    await expect
+        .element(view.getByText(/--check-local/))
+        .not.toBeInTheDocument();
     await view.getByText(/Add GPU prices/).click();
     await expect
         .element(
@@ -45,6 +54,11 @@ it("prepares a workspace-specific operator command without changing any destinat
     await expect
         .element(view.getByText(/--provider azure --account/))
         .toBeVisible();
+    await expect.element(view.getByText(/--check-local/)).toBeVisible();
+    await expect
+        .element(view.getByText("FARADAY_NETWORK_POLICY_VERIFIED"))
+        .toBeVisible();
+    await expect.element(view.getByText(/--out/)).not.toBeInTheDocument();
     await view.getByRole("radio", { name: /Google Cloud/ }).click();
     await expect
         .element(view.getByText(/--provider gcp --account/))

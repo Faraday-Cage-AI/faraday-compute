@@ -15,19 +15,26 @@ your team controls. Each operator accepts one reviewed placement at a time.
    full hourly rate, inference budget, spend limit and approval reference.
    Keep credentials, tokens and kubeconfigs out of the file and browser.
    The template cannot run with placeholders. Start with synthetic data.
-3. Run the command on that operator with its own workload identity. This checks
-   the destination and writes a local `customer.json`. It does not create a
-   cluster, allocate a GPU, move a dataset or activate the profile.
-4. Mount the file read-only and set `FARADAY_MANAGED_PROFILE` to its path.
+3. Choose **Check file** and run the copied command beside `profile.json`.
+   For AKS or GKE, set the subscription or project variable in each shell.
+   Check the [operator requirements](#what-the-operator-checks) before confirming
+   cluster isolation. The `--check-local` command validates the edited file
+   and workspace offline. It leaves credentials, cloud resources and files
+   untouched. A `profile_checked` result still requires a live account check.
+4. Choose **Connect operator**. Run that command on the dedicated operator
+   with its workload identity. This checks the destination and writes a
+   private `customer.json` via `--out`. It does not create a cluster, allocate
+   a GPU, move a dataset or activate the profile.
+5. Mount the file read-only and set `FARADAY_MANAGED_PROFILE` to its path.
    Use the existing workspace data directory. Enable `FARADAY_APPLY_ENABLED=true`
    only on the qualified operator. Restart it and use **Refresh connection** in
    Studio. Confirm the account suffix and policy before approving a run.
-5. Confirm the inference budget in **Training** or **Budgets**. If it is missing,
+6. Confirm the inference budget in **Training** or **Budgets**. If it is missing,
    choose **Set up budget** and enter the approved allowance, per-request hold,
    concurrency and review reference. Studio uses the profile's project and budget
    name. Creating this budget starts no jobs. The allowance is immutable and
    separate from GPU time and any monthly cap.
-6. Review a small synthetic job and its full estimate. With explicit budget
+7. Review a small synthetic job and its full estimate. With explicit budget
    approval, test training, evaluation, inference and Stop. Confirm resource
    removal and reconcile the hold before enabling customer data.
 

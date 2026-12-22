@@ -34,11 +34,13 @@
     );
     const canSetUp = $derived(studio.workspace?.workspace_role !== "viewer");
     let provider = $state<CloudName>("aws");
+    let mode = $state<"local" | "connect">("local");
     const cmd = $derived(
         connectCommand(
             provider,
             studio.workspaceId,
             studio.workspace?.tenant ?? "",
+            mode,
         ),
     );
     const choices = Object.keys(destinations) as CloudName[];
@@ -124,6 +126,7 @@
                                         class="size-3.5 accent-primary"
                                         name="cloud-choice"
                                         bind:group={provider}
+                                        onchange={() => (mode = "local")}
                                         value={key}
                                     />
                                     {destinations[key].name}
@@ -137,8 +140,11 @@
                 </fieldset>
                 <p>{destinations[provider].setup}</p>
                 {#if provider !== "aws"}<p class="text-muted-foreground">
-                        Set FARADAY_KUBE_CONTEXT on the operator. Verify network
-                        isolation and mount the shared volume first.
+                        Match <code>FARADAY_KUBE_CONTEXT</code> and mount the
+                        shared volume. Verify isolation before confirming
+                        <code>network_policy_verified</code>
+                        in the profile and
+                        <code>FARADAY_NETWORK_POLICY_VERIFIED</code> on the operator.
                     </p>{/if}
                 {#if cmd}
                     <div class="flex flex-wrap items-center gap-2">
@@ -159,11 +165,39 @@
                         <div
                             class="flex flex-wrap items-center justify-between gap-2"
                         >
-                            <h3 class="font-medium">Check the connection</h3>
+                            <fieldset class="flex flex-wrap gap-3">
+                                <legend class="sr-only">Setup command</legend>
+                                <label
+                                    class="flex cursor-pointer items-center gap-1.5"
+                                >
+                                    <input
+                                        class="accent-primary"
+                                        type="radio"
+                                        name="setup-command"
+                                        value="local"
+                                        bind:group={mode}
+                                    />
+                                    Check file
+                                </label>
+                                <label
+                                    class="flex cursor-pointer items-center gap-1.5"
+                                >
+                                    <input
+                                        class="accent-primary"
+                                        type="radio"
+                                        name="setup-command"
+                                        value="connect"
+                                        bind:group={mode}
+                                    />
+                                    Connect operator
+                                </label>
+                            </fieldset>
                             <ActionButton
                                 size="sm"
                                 variant="outline"
-                                aria-label="Copy command Check the connection"
+                                aria-label={mode === "local"
+                                    ? "Copy command to check file"
+                                    : "Copy command to connect operator"}
                                 action={() =>
                                     copyText(studio, cmd, "Command copied.")}
                             >
@@ -171,19 +205,29 @@
                             </ActionButton>
                         </div>
                         <p class="text-xs text-muted-foreground">
-                            Run on your dedicated operator. This checks the
-                            profile without starting a GPU.
+                            {#if mode === "local"}
+                                Run beside <code>profile.json</code>. This
+                                checks the file offline. Choose
+                                <strong>Connect operator</strong> when it passes.
+                            {:else}
+                                Run on your dedicated operator. This checks
+                                cloud access and saves <code>
+                                    customer.json
+                                </code> without starting a GPU.
+                            {/if}
                         </p>
                         <CodeBlock
-                            class="break-all whitespace-pre-wrap"
+                            class="[overflow-wrap:anywhere] whitespace-pre-wrap"
                             code={cmd}
                         />
                     </section>
-                    <p>
-                        Mount <code>customer.json</code> read-only, point
-                        <code>FARADAY_MANAGED_PROFILE</code> to it and restart the
-                        operator. Refresh here to confirm the account.
-                    </p>
+                    {#if mode === "connect"}
+                        <p>
+                            Mount <code>customer.json</code> read-only, point
+                            <code>FARADAY_MANAGED_PROFILE</code> to it and restart
+                            the operator. Refresh here to confirm the account.
+                        </p>
+                    {/if}
                 {:else}
                     <p role="status">
                         Reconnect to confirm this workspace before setting up
