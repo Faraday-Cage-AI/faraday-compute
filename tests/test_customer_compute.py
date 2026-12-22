@@ -60,10 +60,101 @@ def connect(runs, cloud, monkeypatch, tmp_path, space="home", method="container-
     return path, res
 
 
+def test_aws_rate_template_matches_pool_and_hides_profile(aws_managed, monkeypatch, tmp_path):
+    runs, _, cloud, _ = aws_managed
+    monkeypatch.delenv("FARADAY_SAGEMAKER_RATES", raising=False)
+    path = tmp_path / "profile.json"
+    sheet = tmp_path / "rates.json"
+    path.write_bytes(encode(runs.profile.model_dump(mode="json")))
+
+    def check(*args):
+        return CliRunner().invoke(managed, ["rates", str(path), *args])
+
+    assert check().exit_code != 0
+    made = check("--template", str(sheet))
+    assert made.exit_code == 0 and json.loads(made.output)["status"] == "template"
+    assert ACCOUNT not in made.output + sheet.read_text()
+    assert not sheet.stat().st_mode & 0o077
+    price = json.loads(sheet.read_text())
+    placeholders = {k: "REPLACE_USD_PER_HOUR" for k in runs.profile.compute.aws.instance_types}
+    assert price == {
+        "region": runs.profile.compute.aws.region,
+        "reviewed_on": "REPLACE_YYYY-MM-DD",
+        "training": placeholders,
+        "serving": placeholders,
+    }
+    monkeypatch.setenv("FARADAY_SAGEMAKER_RATES", str(sheet))
+    assert check().exit_code != 0
+    price.update(
+        reviewed_on="2026-12-01",
+        training={k: "1.2" for k in placeholders},
+        serving={k: "1.1" for k in placeholders},
+    )
+    sheet.write_text(json.dumps(price))
+    assert check("--template", str(sheet)).exit_code != 0
+    assert json.loads(sheet.read_text()) == price
+    verified = check()
+    assert verified.exit_code == 0 and not cloud.calls
+    assert json.loads(verified.output) == {
+        "basis": "reviewed_rates",
+        "instances": 2,
+        "reviewed_on": "2026-12-01",
+    }
+    output, connected = connect(runs, cloud, monkeypatch, tmp_path)
+    assert connected.exit_code == 0 and output.is_file()
+    assert json.loads(connected.output)["pricing"] == json.loads(verified.output)
+    assert json.loads(CliRunner().invoke(managed, ["rates", str(output)]).output) == json.loads(
+        verified.output
+    )
+    assert "reviewed_on" not in output.read_text()
+
+
+@pytest.mark.parametrize(
+    "fault", ["missing", "secret", "wrong_pool", "over_ceiling", "region", "duplicate"]
+)
+def test_aws_rejects_bad_price_file_before_connect(aws_managed, monkeypatch, tmp_path, fault):
+    runs, _, cloud, _ = aws_managed
+    sheet = tmp_path / "sensitive-operator-path"
+    table = {k: "1.2" for k in runs.profile.compute.aws.instance_types}
+    price = {
+        "region": runs.profile.compute.aws.region,
+        "reviewed_on": "2026-12-01",
+        "training": table,
+        "serving": table,
+    }
+    if fault == "secret":
+        price["private-material"] = "sensitive-text"
+    elif fault == "wrong_pool":
+        price["training"] = {"ml.g5.xlarge": "1"}
+    elif fault == "over_ceiling":
+        price["serving"] = {k: "999" for k in table}
+    elif fault == "region":
+        price["region"] = "us-west-2"
+    if fault != "missing":
+        data = json.dumps(price)
+        sheet.write_text(data if fault != "duplicate" else '{"region":"bad",' + data[1:])
+    monkeypatch.setenv("FARADAY_SAGEMAKER_RATES", str(sheet))
+    output, result = connect(runs, cloud, monkeypatch, tmp_path)
+    assert result.exit_code != 0 and "FARADAY_SAGEMAKER_RATES" in result.output
+    assert not cloud.calls and not output.exists()
+    assert "private-material" not in result.output and "sensitive-" not in result.output
+
+
+def test_no_sagemaker_file_for_cluster(settings, tmp_path):
+    backend, driver, _ = setup(settings)
+    path = tmp_path / "cluster.json"
+    path.write_bytes(encode(backend.profile.model_dump(mode="json")))
+    sheet = tmp_path / "rates.json"
+    result = CliRunner().invoke(managed, ["rates", str(path), "--template", str(sheet)])
+    assert result.exit_code != 0 and "profile hourly rate" in result.output
+    assert not sheet.exists() and not driver.objects
+
+
 def test_connect_and_dispatch_only_with_reviewed_identity(aws_managed, monkeypatch, tmp_path):
     runs, backend, cloud, request = aws_managed
     path, result = connect(runs, cloud, monkeypatch, tmp_path)
     assert result.exit_code == 0, (result.output, result.exception)
+    assert json.loads(result.output)["pricing"] == {"basis": "unpriced"}
     assert not path.stat().st_mode & 0o077
     assert [call[0] for call in cloud.calls] == [
         "get_caller_identity",

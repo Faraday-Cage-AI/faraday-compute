@@ -27,7 +27,21 @@ it("prepares a workspace-specific operator command without changing any destinat
             view.getByText(/--provider aws --workspace home --tenant demo/),
         )
         .toBeVisible();
+    await view.getByText(/Add GPU prices/).click();
+    await expect
+        .element(
+            view.getByText(
+                "faraday managed rates ./profile.json --template ./rates.json",
+            ),
+        )
+        .toBeVisible();
+    await expect
+        .element(view.getByText(/export FARADAY_SAGEMAKER_RATES/))
+        .toBeVisible();
     await view.getByRole("radio", { name: /Azure/ }).click();
+    await expect
+        .element(view.getByText(/Add GPU prices/))
+        .not.toBeInTheDocument();
     await expect
         .element(view.getByText(/--provider azure --account/))
         .toBeVisible();
@@ -42,24 +56,78 @@ it("prepares a workspace-specific operator command without changing any destinat
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 
-it("shows the connected account without exposing operator credentials", async () => {
-    const h = connectHarness(createHarness());
-    h.studio.managed.catalog = sagemakerCatalog({
-        compute: { profile_sha256: pin },
-        customer_compute: owner,
-    });
-    const view = await render(CustomerCompute, {
-        context: studioContext(h.studio),
-    });
-    await view.getByText(/AWS SageMaker · Account ending in 1234/).click();
-    await expect
-        .element(view.getByText(/Your provider determines which credits apply/))
-        .toBeVisible();
-    await expect
-        .element(view.getByText(/faraday managed connect/))
-        .not.toBeInTheDocument();
-    expect(writesOf(h.calls)).toHaveLength(0);
-});
+it.each(["operator", "viewer"] as const)(
+    "shows reviewed prices and limits setup for the connected %s",
+    async (role) => {
+        const h = connectHarness(createHarness());
+        h.studio.workspace!.workspace_role = role;
+        h.studio.managed.catalog = sagemakerCatalog({
+            compute: { profile_sha256: pin },
+            customer_compute: owner,
+        });
+        const view = await render(CustomerCompute, {
+            context: studioContext(h.studio),
+        });
+        await view.getByText(/AWS SageMaker · Account ending in 1234/).click();
+        await expect
+            .element(
+                view.getByText(/Your provider determines which credits apply/),
+            )
+            .toBeVisible();
+        await expect
+            .element(view.getByText(/faraday managed connect/))
+            .not.toBeInTheDocument();
+        if (role === "viewer") {
+            await expect
+                .element(view.getByText(/GPU prices missing/))
+                .not.toBeInTheDocument();
+            await expect
+                .element(view.getByText(/faraday managed rates/))
+                .not.toBeInTheDocument();
+            await expect
+                .element(view.getByText(/FARADAY_SAGEMAKER_RATES/))
+                .not.toBeInTheDocument();
+        } else {
+            await view.getByText("GPU prices missing").click();
+            await expect
+                .element(
+                    view.getByText(
+                        "faraday managed rates ./customer.json --template ./rates.json",
+                    ),
+                )
+                .toBeVisible();
+        }
+        h.studio.managed.catalog = sagemakerCatalog({
+            compute: { profile_sha256: pin },
+            customer_compute: owner,
+            compute_rate: {
+                hourly_usd: "2",
+                gpu_rates: {
+                    reviewed_on: "2026-12-01",
+                    training: { "ml.g6.xlarge": "1.127" },
+                    serving: { "ml.g6.xlarge": "1.1267" },
+                },
+            },
+        });
+        await expect.element(view.getByText("GPU prices loaded")).toBeVisible();
+        if (role === "viewer")
+            await view.getByText("GPU prices loaded").click();
+        await expect
+            .element(view.getByText(/Reviewed 2026-12-01/))
+            .toBeVisible();
+        await expect
+            .element(
+                view.getByText(
+                    /ml\.g6\.xlarge · Training \$1\.127\/h · Serving \$1\.1267\/h/,
+                ),
+            )
+            .toBeVisible();
+        await expect
+            .element(view.getByText(/--template/))
+            .not.toBeInTheDocument();
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);
 it("refuses missing and changed payer information even on an otherwise matching quote", () => {
     const catalog = sagemakerCatalog({
         compute: { profile_sha256: pin },

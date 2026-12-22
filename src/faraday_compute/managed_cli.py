@@ -24,6 +24,20 @@ from .store import Store
 managed = typer.Typer(help="Prepare managed compute, inspect runs and reconcile verified charges.")
 
 
+@managed.command("rates")
+@handled
+def rates(
+    profile: Path,
+    template: Annotated[
+        Path | None, typer.Option(help="Write a blank price file for the approved instances.")
+    ] = None,
+):
+    """Check FARADAY_SAGEMAKER_RATES against the profile offline or create a template."""
+    from .customer_connect import check_prices
+
+    output(check_prices(profile, template))
+
+
 @managed.command("connect")
 @handled
 def connect(

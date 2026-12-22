@@ -1,5 +1,6 @@
 """Create one tenant-bound operator profile using read-only provider checks."""
 
+import json
 from types import SimpleNamespace
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -12,6 +13,7 @@ from .kubernetes import ClusterError, Kubernetes
 from .managed_files import read_file, write_once
 from .managed_models import ManagedProfile
 from .managed_sagemaker import SageMakerBackend
+from .managed_sagemaker_models import reviewed_rates
 from .source_data import encode, sha
 from .store import Conflict
 
@@ -36,6 +38,53 @@ def reviewed_profile(path):
         }
         section = ", ".join(sorted(fields)) or "profile settings"
         raise ValueError(f"Check {section} against the managed profile format") from None
+
+
+def pricing(compute, *, required=False):
+    """Use the same local rate validation as startup, without disclosing operator data."""
+    if not compute.aws:
+        return {"basis": "cluster_rate", "hourly_usd": str(compute.full_hourly_usd)}
+    try:
+        rates = reviewed_rates(compute)
+    except (OSError, ValueError, RecursionError, OverflowError):
+        raise ValueError(
+            "Check FARADAY_SAGEMAKER_RATES. Use a readable JSON file with the profile region, "
+            "review date and both price tables. Match the approved pool and hourly ceiling."
+        ) from None
+    if not rates:
+        if required:
+            raise ValueError("Set FARADAY_SAGEMAKER_RATES to the reviewed price file")
+        return {"basis": "unpriced"}
+    return {
+        "basis": "reviewed_rates",
+        "instances": len(compute.aws.instance_types),
+        "reviewed_on": rates["reviewed_on"],
+    }
+
+
+def check_prices(path, template):
+    """Create an incomplete price sheet, or check the operator's configured one offline."""
+    compute = reviewed_profile(path).compute
+    if not compute.aws:
+        raise ValueError("Use a SageMaker profile. Clusters use the profile hourly rate.")
+    if template is None:
+        return pricing(compute, required=True)
+    table = {instance: "REPLACE_USD_PER_HOUR" for instance in compute.aws.instance_types}
+    document = {
+        "region": compute.aws.region,
+        "reviewed_on": "REPLACE_YYYY-MM-DD",
+        "training": table,
+        "serving": table,
+    }
+    try:
+        write_once(template.absolute(), (json.dumps(document, indent=2) + "\n").encode())
+    except (OSError, Conflict, ValueError):
+        raise ValueError("Choose a new private output path for the price template") from None
+    return {
+        "status": "template",
+        "instances": len(table),
+        "next": "Fill in the review date and both USD rates per GPU instance before credits.",
+    }
 
 
 def connect_profile(settings, path, provider, workspace, tenant, account, output_file):
@@ -68,6 +117,7 @@ def connect_profile(settings, path, provider, workspace, tenant, account, output
                 raise ValueError("Supply --account with your subscription or project ID")
             binding = cluster_binding(Kubernetes(settings), profile, workspace, provider, account)
         bound = ManagedProfile.model_validate({**raw, "customer_cloud": binding})
+        costs = pricing(compute)
         if compute.aws:
             backend = SageMakerBackend(SimpleNamespace(profile=bound, settings=settings))
             backend.verify_destination()
@@ -84,6 +134,7 @@ def connect_profile(settings, path, provider, workspace, tenant, account, output
         raise ValueError("Choose a new private output path for the connection") from None
     return {
         "status": "checked",
+        "pricing": costs,
         "customer_compute": binding.summary(),
         "profile_sha256": sha(body),
         "next": "Mount read-only as FARADAY_MANAGED_PROFILE and restart the dedicated operator.",

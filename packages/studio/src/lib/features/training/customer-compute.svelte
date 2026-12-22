@@ -5,6 +5,7 @@
     import { copyText } from "#lib/features/developer/clipboard.ts";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import { useStudio } from "#lib/state/context.ts";
+    import AwsPrices from "./aws-prices.svelte";
     import { refreshManagedRuns } from "./managed.ts";
     import {
         type CloudName,
@@ -97,6 +98,9 @@
                           ? "Customer uploads allowed"
                           : "Check data permissions"}
                 </p>
+                {#if bound.provider === "aws" && (canSetUp || catalog?.compute_rate?.gpu_rates)}
+                    <AwsPrices connected rate={catalog?.compute_rate} />
+                {/if}
                 {#if !catalog?.available}<p role="status">
                         This connection is unavailable. Jobs stay on this
                         account. Check the operator before trying again.
@@ -149,6 +153,7 @@
                             Keep credentials out of this file.
                         </span>
                     </div>
+                    {#if provider === "aws"}<AwsPrices />{/if}
                     <section class="min-w-0 space-y-2">
                         <div
                             class="flex flex-wrap items-center justify-between gap-2"
