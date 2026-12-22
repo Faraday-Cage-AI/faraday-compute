@@ -13,7 +13,7 @@ from .evaluator import load_cases
 from .inference import InferenceService
 from .inference_economics import inference_economics
 from .managed_compute_budget import minimum_text_compute, stage_amounts, stage_budget
-from .managed_files import ManagedFiles
+from .managed_files import ManagedFiles, ModelFilesUnavailable
 from .managed_models import (
     ManagedDraftRunCreate,
     ManagedProfile,
@@ -472,7 +472,7 @@ class ManagedRuns:
         ):
             raise Conflict("Compute settings changed. Refresh Studio and review the run again.")
 
-    def verify_customer_connection(self, pin):
+    def verify_customer_connection(self, pin, *, model=None):
         from .customer_connect import verify_connection
 
         self.check_profile(pin)
@@ -491,6 +491,7 @@ class ManagedRuns:
             profile.customer_cloud.workspace,
             pin,
             backend=self.controller.backend,
+            model=model,
         )
         self.check_profile(pin)
         return result
@@ -792,6 +793,20 @@ class ManagedRuns:
             count = 0 if request.recipe.method == "reward" else request.serving_requests
             plan = workflow(self, request, model, source, budget, reward, check, test_sha, db=db)
             aws = self.profile.compute.aws
+            # A complete checkpoint is independent of the input files for a fresh run.
+            # Allow read-only previews to surface it while keeping approval fail-closed.
+            if self.profile.customer_cloud:
+                try:
+                    self.files.check_training_files(request, model, reward, None)
+                except ModelFilesUnavailable:
+                    if not include_blocked:
+                        raise
+                    files = {"reason": "model_files"}
+                    blocked = {
+                        "launch_blocked": files,
+                        "launch_blockers": [files, *blocked.get("launch_blockers", [])],
+                        "next_action": "restore_model_files",
+                    }
             if blocked and self.profile.serve_saved and not (check and check.minimum is None):
                 if fit := request_fit(plan, blocked["launch_blockers"]):
                     blocked["request_fit"] = fit
@@ -992,6 +1007,8 @@ class ManagedRuns:
         if request.weights_from and not serving_from and not reviewed_workflow:
             raise Conflict("Review the workflow and starting weights before training")
         model, source, budget, reward = self._validate(db, request, serving_from, draft=draft)
+        if self.profile.customer_cloud:
+            self.files.check_training_files(request, model, reward, serving_from)
         for issue in self._request_blocks(db, request, budget, reuse=serving_from is not None):
             raise issue
         test_sha, check = review_split(self, source, request.model_dump(mode="json"))

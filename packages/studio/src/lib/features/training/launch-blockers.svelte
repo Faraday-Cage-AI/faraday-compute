@@ -25,7 +25,8 @@
     );
     const gaps = $derived(
         (checks?.length ? checks : [first]).filter(
-            (item) => item.reason !== "active_runs",
+            (item) =>
+                item.reason !== "active_runs" && item.reason !== "model_files",
         ).length,
     );
 </script>
@@ -41,7 +42,7 @@
         <ul class="mt-2 space-y-2">
             {#each checks as check (check.reason)}
                 <li>
-                    {#if check.reason === "active_runs"}
+                    {#if check.reason === "active_runs" || check.reason === "model_files"}
                         {capacityNotice(check)}
                     {:else}
                         <div

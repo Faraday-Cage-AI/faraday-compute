@@ -227,11 +227,14 @@ async def describe(op):
 
 class VerifyConnection(StrictModel):
     profile_sha256: Digest
+    model: Name | None = None
 
 
 async def verify_compute_connection(op, args):
     """Recheck a customer operator with the compute.profile_sha256 from training_catalog.
-    Reads provider identity and storage only. No GPU, uploads, budget holds or credit checks.
+    Set model to a registered name to check the operator's local file layout too.
+    If model_unavailable, restore the approved files or pick a different model.
+    This does not hash weights, start a GPU, upload data, hold budget or check credits.
     Keep compute_target fixed. Capacity and data permissions are checked separately.
     """
     catalog = await training.training_catalog(op, None)
@@ -243,8 +246,13 @@ async def verify_compute_connection(op, args):
         or catalog.get("compute", {}).get("profile_sha256") != args.profile_sha256
     ):
         raise Problem("Refresh training_catalog and choose the connected customer profile.")
+    if args.model is not None and not any(m.get("name") == args.model for m in catalog["models"]):
+        raise Problem("Choose a model from training_catalog on the same target.")
     result = await op.request(
-        "managed-runs/verify-connection", method="POST", profile_sha256=args.profile_sha256
+        "managed-runs/verify-connection",
+        {"model": args.model} if args.model else None,
+        method="POST",
+        profile_sha256=args.profile_sha256,
     )
     checked_at = datetime.fromisoformat(result["checked_at"])
     expected = {
@@ -255,6 +263,14 @@ async def verify_compute_connection(op, args):
         "customer_compute": binding,
         "checks": destination_checks(binding["provider"]),
     }
+    if args.model:
+        files = result.get("model_files")
+        status = files.get("status") if isinstance(files, dict) else None
+        if status not in ("present", "unavailable", "oversized"):
+            raise Problem("The operator did not confirm model files. Check the Studio version.")
+        expected["model_files"] = {"model": args.model, "status": status}
+        if status != "present":
+            expected["status"] = "model_unavailable"
     if checked_at.tzinfo != UTC or result != expected:
         raise Problem("The connection check did not match the selected compute target.")
     return expected

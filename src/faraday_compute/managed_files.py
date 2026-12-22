@@ -5,12 +5,14 @@ receive individual read-only subdirectories, never the whole artifact mount.
 """
 
 import os
+import re
 import stat
 from pathlib import Path
 
+from .connectors import strict_json
 from .customer_compute import verify_data_target
-from .model_snapshot import inspect_model, plain_path
-from .reward_artifact import verify_reward
+from .model_snapshot import MAX_BYTES, inspect_model, plain_path, require_components, snapshot_files
+from .reward_artifact import verify_reward, verify_reward_manifest
 from .source_data import SourceStore, encode, sha
 from .store import Conflict
 from .training_artifact import TrainingBinding, binding_for, verify, verify_adapter
@@ -27,6 +29,85 @@ def read_file(path: Path, limit=1024 * 1024):
     if len(data) > limit:
         raise ValueError("Managed input exceeds its byte limit")
     return data
+
+
+AWS_INPUT_LIMIT = 5 * 1024**3
+
+
+class ModelFilesUnavailable(Conflict):
+    """The operator rejected local files before starting a worker."""
+
+
+def model_file_status(directory: Path, *, aws: bool, reward_sha256=None) -> str:
+    """Inspect the selected folder, without hashing weights while reviewing a quote."""
+    try:
+        sizes = {}
+        total = 0
+        for name, path in snapshot_files(directory):
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or (
+                name.endswith(".safetensors") and not info.st_size
+            ):
+                return "unavailable"
+            if aws and info.st_size > AWS_INPUT_LIMIT:
+                return "oversized"
+            total += info.st_size
+            if total > MAX_BYTES:
+                return "unavailable"
+            sizes[name] = info.st_size
+        require_components({name for name, size in sizes.items() if size})
+        if reward_sha256 is not None:
+            verify_reward_manifest(directory, reward_sha256)
+        # Sharded Transformers models require their weight map. Bound the total
+        # index reads even if a broken snapshot contains many different indexes.
+        index_limit = 4 * 1024**2
+        for name in sizes:
+            if (
+                re.fullmatch(r"model-[0-9]{5}-of-[0-9]{5}\.safetensors", name)
+                and "model.safetensors.index.json" not in sizes
+            ):
+                return "unavailable"
+            if name.endswith(".safetensors.index.json"):
+                raw = read_file(directory / name, index_limit)
+                index_limit -= len(raw)
+                data = strict_json(raw.decode("utf-8"))
+                weights = data.get("weight_map") if isinstance(data, dict) else None
+                if not isinstance(weights, dict) or not weights:
+                    return "unavailable"
+                if any(
+                    not isinstance(shard, str)
+                    or not shard.endswith(".safetensors")
+                    or not sizes.get(shard)
+                    for shard in weights.values()
+                ):
+                    return "unavailable"
+    except (OSError, ValueError, RecursionError):
+        # Never forward mount paths, index contents or filenames to the client.
+        return "unavailable"
+    return "present"
+
+
+def require_model_files(directory, *, aws, role, reward_sha256=None):
+    status = model_file_status(directory, aws=aws, reward_sha256=reward_sha256)
+    if status == "oversized":
+        raise ModelFilesUnavailable(
+            f"The {role} model has a file over 5 GiB. Use smaller shards on SageMaker."
+        )
+    if status != "present":
+        raise ModelFilesUnavailable(
+            f"The {role} model files are missing or incomplete. "
+            "Restore the approved snapshot on the operator or select another model."
+        )
+
+
+def verify_staged_model(root, digest):
+    # A local snapshot failure is distinct from a lost response to a provider create.
+    try:
+        return inspect_model(root, digest)
+    except (ValueError, OSError) as exc:
+        raise ModelFilesUnavailable(
+            "Model file mismatch. Restore the approved snapshot and review a new run."
+        ) from exc
 
 
 def write_once(path: Path, data: bytes, mode=0o600):
@@ -66,7 +147,12 @@ class ManagedFiles:
         return plain_path(self.root / "runs" / identifier)
 
     def model_folder(self, model):
-        return plain_path(self.root / "models" / model["sha256"])
+        try:
+            return plain_path(self.root / "models" / model["sha256"])
+        except (OSError, ValueError) as exc:
+            raise ModelFilesUnavailable(
+                "Restore the approved model directory without links."
+            ) from exc
 
     def starting_folder(self, run):
         start = run["request"].get("weights_from")
@@ -84,6 +170,26 @@ class ManagedFiles:
         )
         return self.model_folder(registered.model_dump()), registered.model_dump()
 
+    def check_training_files(self, request, model, reward, serving_from):
+        # A merged checkpoint session runs from its archive, even after a base is retired.
+        if serving_from and serving_from.get("evaluation_only") != "base":
+            return
+        run = {
+            "id": request.id.hex,
+            "request": request.model_dump(mode="json"),
+            "model": model.model_dump(mode="json"),
+            "reward_binding": reward,
+        }
+        aws = self.profile.compute.aws is not None
+        require_model_files(
+            self.starting_folder(run), aws=aws, role="starting" if request.weights_from else "base"
+        )
+        if request.reward_model and not serving_from:
+            folder, binding = self.reward_input(run)
+            require_model_files(
+                folder, aws=aws, role="reward", reward_sha256=binding["reward_sha256"]
+            )
+
     def stage(self, run):
         # The namespace or PVC can be replaced after preflight, before job creation.
         verify_data_target(self.settings, self.profile)
@@ -96,7 +202,7 @@ class ManagedFiles:
         # SageMakerStorage.inputs hashes the full snapshot against the pinned
         # digest before the first AWS operation. Avoid reading it twice over EFS.
         if not aws:
-            inspect_model(base, run["model"]["sha256"])
+            verify_staged_model(base, run["model"]["sha256"])
         folder = self.folder(run["id"])
         for name in ("inputs", "control", "output", "claims"):
             plain_path(folder / name).mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -136,8 +242,13 @@ class ManagedFiles:
             )
         if request["recipe"]["method"] == "grpo":
             folder_path, reward = self.reward_input(run)
-            inspect_model(folder_path, reward["sha256"])
-            receipt = verify_reward(folder_path, reward["reward_sha256"])
+            verify_staged_model(folder_path, reward["sha256"])
+            try:
+                receipt = verify_reward(folder_path, reward["reward_sha256"])
+            except (OSError, ValueError, RecursionError) as exc:
+                raise ModelFilesUnavailable(
+                    "Reward record mismatch. Restore the approved snapshot."
+                ) from exc
             if "reward_binding" in run and any(
                 receipt[k] != reward[k]
                 for k in ("dataset_sha256", "feedback_origin", "feedback_ref")

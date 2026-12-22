@@ -134,6 +134,8 @@ export function capacityNotice(
     block: import("./types.ts").CapacityBlock,
     admin = false,
 ): string {
+    if (block.reason === "model_files")
+        return "Model files are unavailable for new training. Verify the model in Training or use a matching checkpoint.";
     if (block.reason === "active_runs")
         return "All run slots are in use. Check again when another run finishes.";
     if (block.reason === "workspace" || block.reason === "project")

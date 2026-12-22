@@ -18,7 +18,7 @@ from .customer_compute import (
     destination_checks,
 )
 from .kubernetes import ClusterError, Kubernetes
-from .managed_files import read_file, write_once
+from .managed_files import model_file_status, read_file, write_once
 from .managed_models import ManagedProfile
 from .managed_sagemaker import SageMakerBackend
 from .managed_sagemaker_models import reviewed_rates
@@ -153,7 +153,7 @@ def check_local_profile(path, provider, workspace, tenant, account, *, project=N
     }
 
 
-def verify_connection(settings, profile, workspace, profile_sha256, *, backend=None):
+def verify_connection(settings, profile, workspace, profile_sha256, *, backend=None, model=None):
     """Read the bound identity and storage again without starting or changing a worker."""
     bound = profile.customer_cloud
     if (
@@ -165,6 +165,11 @@ def verify_connection(settings, profile, workspace, profile_sha256, *, backend=N
         raise Conflict("Refresh the customer compute profile for this workspace.")
     if bound.provider != "aws" and cloud_only():
         raise Conflict("This operator only allows SageMaker. Use the dedicated cluster operator.")
+    selected = None
+    if model is not None:
+        selected = next((m for m in profile.models if m.name == model), None)
+        if not selected:
+            raise Conflict("Choose a model registered on this compute profile.")
     try:
         if bound.provider == "aws":
             if backend is None:
@@ -193,13 +198,80 @@ def verify_connection(settings, profile, workspace, profile_sha256, *, backend=N
         raise Conflict(
             "Could not verify the customer cluster, namespace, shared volume or pool accounts."
         ) from None
-    return {
+    result = {
         "status": "verified",
         "checked_at": now(),
         "profile_sha256": profile_sha256,
         "customer_compute": bound.summary(),
         "project": profile.project,
         "checks": destination_checks(bound.provider),
+    }
+    if selected:
+        status = model_file_status(
+            profile.compute.shared_root / "models" / selected.sha256,
+            aws=bound.provider == "aws",
+            reward_sha256=selected.reward_sha256,
+        )
+        result["model_files"] = {"model": selected.name, "status": status}
+        if status != "present":
+            result["status"] = "model_unavailable"
+    return result
+
+
+def install_snapshot(settings, profile, workspace, pin, model, source):
+    """Operator-local only. Never accept a source path or model bytes over HTTP."""
+    from .managed_files import require_model_files
+    from .model_snapshot import inspect_model, plain_path
+    from .training_inputs import copy_tree, separate
+
+    receipt = verify_connection(settings, profile, workspace, pin, model=model)
+    selected = next(m for m in profile.models if m.name == model)
+    compute = profile.compute
+    try:
+        root = plain_path(compute.shared_root)
+        if not root.is_dir():
+            raise Conflict("Mount the operator's shared storage before installing the model.")
+        target = plain_path(root / "models" / selected.sha256)
+        source = plain_path(source)
+        separate([source, target])
+        if target.exists():
+            # Never repair in place or require a second copy of a valid installed snapshot.
+            try:
+                require_model_files(
+                    target,
+                    aws=bool(compute.aws),
+                    role="installed",
+                    reward_sha256=selected.reward_sha256,
+                )
+                checked = inspect_model(target, selected.sha256)
+            except (OSError, ValueError):
+                raise Conflict(
+                    "Existing model files do not match. Have the operator review the installation. "
+                    "Nothing was overwritten."
+                ) from None
+            action = "reused"
+        else:
+            require_model_files(
+                source, aws=bool(compute.aws), role="source", reward_sha256=selected.reward_sha256
+            )
+            checked = inspect_model(source, selected.sha256)
+            action = copy_tree(source, target, selected.sha256, inspect_model)
+    except Conflict:
+        raise
+    except (OSError, ValueError, RecursionError):
+        raise Conflict(
+            "Check the model digest, local files and shared mount. No model was published."
+        ) from None
+    return {
+        "status": action,
+        "workspace": workspace,
+        "customer_compute": receipt["customer_compute"],
+        "project": profile.project,
+        "profile_sha256": pin,
+        "model": model,
+        "sha256": selected.sha256,
+        "bytes": checked["bytes"],
+        "files": checked["file_count"],
     }
 
 

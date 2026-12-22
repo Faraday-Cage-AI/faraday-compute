@@ -6,6 +6,7 @@ import time
 from datetime import datetime
 from decimal import Decimal
 
+from .managed_files import require_model_files
 from .managed_models import EvaluateSavedModel, ManagedRunCreate, ServeSavedModel
 from .managed_request_fit import serving_fit
 from .managed_sagemaker_models import L4_TYPES
@@ -154,6 +155,8 @@ class SavedServing:
                         "A raw base worker cannot reproduce this model's order balance inputs"
                     )
                 require_base_worker(aws, runs.serving_digest)
+                if profile.customer_cloud:
+                    require_model_files(runs.files.starting_folder(parent), aws=True, role="base")
             if not result["evaluation"].get("dataset_sha256"):
                 raise Conflict("No pinned test set is available for this model")
             if parent["model"]["sha256"] == result["artifact"]["model_sha256"]:

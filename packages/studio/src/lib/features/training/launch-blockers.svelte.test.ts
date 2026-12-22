@@ -62,6 +62,15 @@ it("offers a budget check for overlapping limits and removes it on role loss", a
     expect(h.calls).toEqual([]);
 });
 
+it("points to model verification instead of budget changes for missing files", async () => {
+    const h = show({ reason: "model_files" });
+    await expect
+        .element(page.getByText(/Model files are unavailable/))
+        .toBeVisible();
+    await expect.element(link()).not.toBeInTheDocument();
+    expect(h.calls).toEqual([]);
+});
+
 it("does not direct an admin to a spending control for a full queue", async () => {
     show(slot, [slot]);
     await expect

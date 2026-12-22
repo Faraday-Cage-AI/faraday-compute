@@ -14,7 +14,7 @@ from .compute_policy import CLOUD_REQUIRED
 from .evaluator import NoRedirect, evaluate
 from .inference_models import InferenceEndpoint
 from .managed_backend import KubernetesBackend, LocalQualification
-from .managed_files import read_file, write_once
+from .managed_files import ModelFilesUnavailable, read_file, write_once
 from .managed_models import ManagedRunCreate
 from .managed_orders import shipment_check
 from .managed_serving import (
@@ -438,7 +438,7 @@ class ManagedController:
                         self.stopping(identifier, "Serving worker is unavailable")
                     elif getattr(self.backend, "uses_iam", False):
                         self.backend.verify_serving_guard(run)
-        except (ScheduledStartBlocked, PlacementMismatch) as exc:
+        except (ScheduledStartBlocked, PlacementMismatch, ModelFilesUnavailable) as exc:
             self.stopping(identifier, str(exc))
         except ShutdownGuardLost:
             self.stopping(identifier, "The automatic shutdown schedule is missing or changed")

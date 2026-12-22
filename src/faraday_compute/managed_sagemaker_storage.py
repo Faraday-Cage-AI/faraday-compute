@@ -12,9 +12,9 @@ from pathlib import Path, PurePosixPath
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from .managed_files import read_file
+from .managed_files import AWS_INPUT_LIMIT, read_file, verify_staged_model
 from .managed_sagemaker_contracts import check_run
-from .model_snapshot import inspect_model, plain_path, regular_digest
+from .model_snapshot import plain_path, regular_digest
 from .source_data import encode, sha
 from .store import Conflict
 
@@ -161,11 +161,11 @@ class SageMakerStorage:
         ):
             raise Conflict("Only the reviewed base may run on this evaluation lease")
         root = self.runs.files.starting_folder(run)
-        snapshot = inspect_model(root, digest)
+        snapshot = verify_staged_model(root, digest)
         prefix = self.model_prefix(run)
         files = []
         for name, item in snapshot["files"].items():
-            if item["bytes"] > 5 * 1024**3:
+            if item["bytes"] > AWS_INPUT_LIMIT:
                 raise Conflict("AWS input shards must not exceed 5 GiB")
             files.append({"path": str(root / name), "key": prefix + name, **item})
         return {"kind": "Inputs", "run_id": run["id"], "role": "candidate", "files": files}
@@ -178,7 +178,7 @@ class SageMakerStorage:
         def record(path, key, digest, size):
             # Use one conditional PutObject; larger model shards need a separately
             # qualified multipart path, not an implicit unbounded upload.
-            if size > 5 * 1024**3:
+            if size > AWS_INPUT_LIMIT:
                 raise Conflict("AWS input shards must not exceed 5 GiB")
             entries.append({"path": str(path), "key": key, "sha256": digest, "bytes": size})
 
@@ -210,7 +210,7 @@ class SageMakerStorage:
         for root, model, channel in models:
             # inspect_model already streams every shard and checks the pinned snapshot.
             # A cache miss still revalidates the local file immediately before upload.
-            snapshot = inspect_model(root, model["sha256"])
+            snapshot = verify_staged_model(root, model["sha256"])
             for name, item in snapshot["files"].items():
                 record(root / name, channels[channel] + name, item["sha256"], item["bytes"])
         return {"kind": "Inputs", "run_id": run["id"], "role": "training", "files": entries}

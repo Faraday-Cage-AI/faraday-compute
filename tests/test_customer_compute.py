@@ -23,10 +23,11 @@ from faraday_compute.customer_compute import CustomerCloud, check_cluster, clust
 from faraday_compute.customer_connect import connect_profile, reviewed_profile
 from faraday_compute.kubernetes import ClusterError, Kubernetes
 from faraday_compute.managed_cli import managed
-from faraday_compute.managed_models import ManagedProfile
+from faraday_compute.managed_models import ManagedProfile, ManagedRunCreate
 from faraday_compute.managed_serving import SavedServing
 from faraday_compute.mcp.operator import Problem
 from faraday_compute.mcp.serving import Recheck, Serving, _recheck_plan, serving_plan
+from faraday_compute.mcp.training import review_blocks
 from faraday_compute.source_data import encode, sha
 from faraday_compute.store import Conflict
 from faraday_compute.training_draft_models import TrainingDraftCreate
@@ -508,23 +509,56 @@ def test_customer_compute_stays_pinned_through_evaluation_reuse_and_shutdown(
     warm = saved.quote(identifier, 900, 5, prefer_warm=True)
     assert warm["action"] == "reuse" and warm["customer_compute"] == account
     assert warm["additional_compute_hold_usd"] == "0"
+    proposal = ManagedRunCreate.model_validate(runs.journal.get(identifier)["request"])
+    proposal = proposal.model_copy(update={"id": uuid4()})
+    base = runs.files.starting_folder(runs.journal.get(identifier))
+    retired = tmp_path / "retired"
+    base.rename(retired)
+    preview = runs.prepare(proposal, include_blocked=True)
+    assert preview["saved_model"]["action"] == "reuse"
+    assert preview["launch_blocked"] == {"reason": "model_files"}
+    assert preview["reserved"] is False
+    retired.rename(base)
     runs.stop(identifier, "operator")
     runs.controller.tick(identifier)
     cloud.objects.pop(endpoint)
     for _ in range(5):
         runs.controller.tick(identifier)
     assert runs.get(identifier)["phase"] == "stopped"
+    monkeypatch.setenv(
+        "FARADAY_SAGEMAKER_BASE_EVAL_DIGEST",
+        runs.serving_digest or runs.profile.compute.aws.serving_image.split("@")[1],
+    )
+    assert saved.quote_evaluation(identifier, "base", 900)["target"] == "base"
+    base.rename(retired)
+    preview = runs.prepare(proposal, include_blocked=True)
+    assert preview["saved_model"]["action"] == "start"
+    assert preview["saved_model"]["run_id"] == identifier
+    assert preview["launch_blocked"] == {"reason": "model_files"}
+    assert preview["next_action"] == "restore_model_files"
+    assert preview["reserved"] is False
+    review_blocks(preview, True, customer_training=True)
+    with pytest.raises(Problem):
+        review_blocks(preview, False, customer_training=True)
+    with pytest.raises(Problem):
+        review_blocks(preview, True)
+    with pytest.raises(Conflict, match="base model files"):
+        saved.quote_evaluation(identifier, "base", 900)
+    assert saved.quote_evaluation(identifier, "checkpoint", 900)["target"] == "checkpoint"
     again = saved.quote(identifier, 900, 5, prefer_warm=True)
     assert again["action"] == "start" and again["customer_compute"] == account
     request = review_session(runs, identifier)
     before = runs.catalog()
-    monkeypatch.setattr(
-        cloud, "get_bucket_location", lambda **kwargs: {"LocationConstraint": "changed"}
-    )
-    with pytest.raises(Conflict):
-        saved.submit(identifier, request, "operator")
+    with monkeypatch.context() as changed:
+        changed.setattr(
+            cloud, "get_bucket_location", lambda **kwargs: {"LocationConstraint": "changed"}
+        )
+        with pytest.raises(Conflict):
+            saved.submit(identifier, request, "operator")
     assert runs.catalog() == before
     assert len(runs.list()["items"]) == 1
+    restarted = saved.submit(identifier, request, "operator")
+    assert restarted["phase"] == "queued" and restarted["customer_compute"] == account
     assert sum(name == "create_endpoint" for name, _ in cloud.calls) == 1
 
 
@@ -709,6 +743,10 @@ def test_guided_upload_checks_the_bound_profile_before_accepting_rows(
         assert quote.status_code == 200, quote.text
         body = quote.json()
         assert not body["reserved"] and body["profile_sha256"] == pin
+        # This cluster fixture has storage but no model. Keep the data preview
+        # available without presenting the draft as ready for approval.
+        assert body["launch_blocked"] == {"reason": "model_files"}
+        assert body["next_action"] == "restore_model_files"
         assert body["customer_compute"] == profile.customer_cloud.summary()
         assert body["request"]["recipe"]["method"] == "sft"
         assert body["request"]["serving_requests"] > 0
