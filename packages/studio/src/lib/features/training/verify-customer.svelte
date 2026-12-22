@@ -3,6 +3,8 @@
     import type { ManagedCatalogModel } from "./types.ts";
     import CodeBlock from "#lib/components/studio/code-block.svelte";
     import { copyText } from "#lib/features/developer/clipboard.ts";
+    import GPUQuotaTable from "./gpu-quotas.svelte";
+    import { readQuotas, type GPUQuotas } from "./gpu-quotas.ts";
     import { timestamp } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { sameOwner, type CustomerCompute } from "./customer-compute.ts";
@@ -40,6 +42,14 @@
         | "unsupported"
     >("idle");
     let time = $state("");
+    let report = $state<GPUQuotas>();
+    let checkingQuotas = $state(false);
+    const policy = $derived(
+        /^(home|ws-[a-f0-9]{16})$/.test(owner.workspace) &&
+            /^[a-f0-9]{64}$/.test(profile)
+            ? `faraday managed quota-policy ./customer.json --workspace ${owner.workspace} --profile-sha256 ${profile}`
+            : "",
+    );
     const install = $derived(
         /^(home|ws-[a-f0-9]{16})$/.test(owner.workspace) &&
             /^[a-f0-9]{64}$/.test(profile) &&
@@ -65,7 +75,10 @@
               ],
     );
 
-    async function verify() {
+    async function verify(quotas: boolean) {
+        if (status === "checking") return;
+        checkingQuotas = quotas;
+        report = undefined;
         status = "checking";
         time = "";
         const selected = model;
@@ -79,11 +92,16 @@
                 checks: string[];
                 checked_at: string;
                 model_files?: { model: string; status: string };
+                gpu_quotas?: unknown;
             }>("/v1/managed-runs/verify-connection", {
                 method: "POST",
-                body: selected
-                    ? JSON.stringify({ model: selected })
-                    : undefined,
+                body:
+                    selected || quotas
+                        ? JSON.stringify({
+                              ...(selected ? { model: selected } : {}),
+                              ...(quotas ? { gpu_quotas: true } : {}),
+                          })
+                        : undefined,
                 headers: { "X-Faraday-Profile-SHA256": profile },
                 timeoutMs: 90000,
             });
@@ -99,6 +117,12 @@
                 !Number.isFinite(Date.parse(result.checked_at))
             )
                 throw new Error("Unexpected connection response");
+            const limits = quotas
+                ? readQuotas(
+                      result.gpu_quotas,
+                      studio.managed.catalog?.compute_rate,
+                  )
+                : undefined;
             const files = result.model_files;
             if (selected && !files) {
                 status = "unsupported";
@@ -112,6 +136,7 @@
                     files.status === "oversized") &&
                 result.status === "model_unavailable"
             ) {
+                report = limits;
                 status = files.status;
                 return;
             }
@@ -121,6 +146,7 @@
             )
                 throw new Error("Unexpected model check");
             time = timestamp(result.checked_at);
+            report = limits;
             status = "verified";
         } catch {
             status = "failed";
@@ -140,6 +166,7 @@
                     disabled={status === "checking"}
                     onchange={(event) => {
                         choice = event.currentTarget.value;
+                        report = undefined;
                         status = "idle";
                     }}
                 >
@@ -153,9 +180,28 @@
         {:else if model}
             <span class="min-w-0 font-medium break-all">{model}</span>
         {/if}
-        <ActionButton variant="outline" size="sm" action={verify}>
-            {status === "checking" ? "Checking…" : "Verify connection"}
+        <ActionButton
+            variant="outline"
+            size="sm"
+            disabled={status === "checking"}
+            action={() => verify(false)}
+        >
+            {status === "checking" && !checkingQuotas
+                ? "Checking…"
+                : "Verify connection"}
         </ActionButton>
+        {#if aws && studio.managed.catalog?.compute_rate?.instance_types?.length}
+            <ActionButton
+                variant="outline"
+                size="sm"
+                disabled={status === "checking"}
+                action={() => verify(true)}
+            >
+                {status === "checking" && checkingQuotas
+                    ? "Checking quotas…"
+                    : "Check GPU quotas"}
+            </ActionButton>
+        {/if}
     </div>
     {#if status === "unavailable" || status === "oversized"}
         <p role="alert" class="text-sm text-destructive">
@@ -173,11 +219,16 @@
         </p>
     {:else if status === "failed"}
         <p class="text-sm text-destructive" role="alert">
-            Connection unverified. Refresh the profile and check
-            {aws
-                ? "the AWS role and private bucket settings"
-                : "the cluster context, namespace and shared volume"}
-            with your operator.
+            {#if checkingQuotas}
+                GPU quotas unverified. Refresh the profile and check the
+                operator version, or verify the connection separately.
+            {:else}
+                Connection unverified. Refresh the profile and check
+                {aws
+                    ? "the AWS role and private bucket settings"
+                    : "the cluster context, namespace and shared volume"}
+                with your operator.
+            {/if}
         </p>
     {:else}
         <p role="status" class="text-xs text-muted-foreground">
@@ -200,6 +251,9 @@
                     : ""} without starting a GPU.
             {/if}
         </p>
+    {/if}
+    {#if report}
+        <GPUQuotaTable {report} {policy} />
     {/if}
     {#if status === "unavailable" && install}
         <details class="w-full min-w-0 text-xs">

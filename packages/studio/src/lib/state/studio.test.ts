@@ -87,7 +87,38 @@ describe("Studio", () => {
         },
     );
 
-    it.each(["budgets", "billing"] as const)(
+    it("loads the named training workspace and its records before checking its GPUs", async () => {
+        const h = createHarness();
+        const space = "ws-0123012301230123";
+        const prefix = "/w/" + space;
+        h.storage.set("faraday.studio.workspace", "ws-1010101010101010");
+        vi.stubGlobal("location", { search: "?workspace=" + space });
+        h.studio.pageChanged("training");
+        h.route = async (path) => {
+            if (path === prefix + "/v1/session")
+                return response(200, { ...h.session, tenant: space });
+            if (path === prefix + "/v1/data/workspace")
+                return response(200, {
+                    tenant: space,
+                    errors: [],
+                    artifacts: [],
+                });
+            return h.normal(path.slice(prefix.length));
+        };
+        await h.studio.start();
+        expect(h.studio.workspace?.tenant).toBe(space);
+        expect(h.calls[0].path).toBe(prefix + "/v1/session");
+        expect(h.calls.map((c) => c.path)).toContain(
+            prefix + "/v1/managed-runs/catalog",
+        );
+        expect(
+            h.calls
+                .filter((c) => c.path.includes("/v1/"))
+                .every((c) => c.path.startsWith(prefix + "/")),
+        ).toBe(true);
+    });
+
+    it.each(["budgets", "billing", "training"] as const)(
         "never reads Home after denied access to a %s link",
         async (page) => {
             const h = createHarness();
@@ -104,7 +135,7 @@ describe("Studio", () => {
         },
     );
 
-    it.each(["budgets", "billing"] as const)(
+    it.each(["budgets", "billing", "training"] as const)(
         "rejects invalid %s links before loading data",
         async (page) => {
             for (const search of [
@@ -119,13 +150,15 @@ describe("Studio", () => {
                 expect(h.studio.connectionIssue).toContain(
                     page === "billing"
                         ? "Invalid billing link"
-                        : "Invalid budget link",
+                        : page === "training"
+                          ? "Invalid training link"
+                          : "Invalid budget link",
                 );
             }
         },
     );
 
-    it.each(["budgets", "billing"] as const)(
+    it.each(["budgets", "billing", "training"] as const)(
         "respects an explicit Home %s link over a previous named workspace",
         async (page) => {
             const h = createHarness();

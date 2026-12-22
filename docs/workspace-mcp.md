@@ -549,12 +549,20 @@ Discovery makes no model calls and reserves no compute. A connected target can b
 inference-only. Check `list_endpoints` there. Capacity can change after discovery.
 
 For customer compute, call `training_catalog` on the selected `compute_target`.
-Review the account and pass `compute.profile_sha256` as `profile_sha256` to
+The Training link in `next_step` opens the selected workspace. Confirm its
+account suffix and pass `compute.profile_sha256` as `profile_sha256` to
 `verify_compute_connection` on that same target. An operator or admin can use
 this to check the provider and storage before transferring data or requesting
 a quote. The check reserves no budget and grants no approval. It does not test
 GPU availability or credit eligibility. If verification fails, refresh the
 catalog and check the operator configuration before continuing.
+
+On customer AWS, add `gpu_quotas: true` to `verify_compute_connection` for
+[regional SageMaker limits](customer-compute.md#check-gpu-quotas-on-a-customer-aws-account).
+Review `gpu_quotas.instances` for the same profile before choosing a GPU.
+A zero in `training` or `serving` blocks that use. Treat `access_denied` and
+`unavailable` as unknown. Even with a positive limit, other workloads may
+occupy the quota.
 
 For company examples, confirm `customer_uploads` and pass the same
 `profile_sha256` to `preview_paste` with `evidence_kind="customer"`.

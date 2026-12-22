@@ -99,15 +99,18 @@ class SageMakerBackend:
 
     def client(self, service):
         if service not in self.clients:
-            host = "api.sagemaker" if service == "sagemaker" else service
+            quotas = service == "service-quotas"
+            host = {"sagemaker": "api.sagemaker", "service-quotas": "servicequotas"}.get(
+                service, service
+            )
             self.clients[service] = self.session.create_client(
                 service,
                 region_name=self.aws.region,
                 endpoint_url=f"https://{host}.{self.aws.region}.amazonaws.com",
                 config=Config(
                     signature_version="v4",
-                    connect_timeout=5,
-                    read_timeout=30,
+                    connect_timeout=2 if quotas else 5,
+                    read_timeout=4 if quotas else 30,
                     retries={"total_max_attempts": 1},
                     proxies={},
                     ignore_configured_endpoint_urls=True,

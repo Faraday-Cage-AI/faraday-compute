@@ -204,6 +204,55 @@ customer run or saved-model session. An exact retry of an existing submission
 can recover its receipt during a provider outage. On SageMaker the worker also
 rechecks before staging new inputs or submitting a new training job.
 
+## Check GPU quotas on a customer AWS account
+
+In **Training**, open the connected account and select **Check GPU quotas**.
+A direct link such as `/studio/training?workspace=ws-0123012301230123` uses
+the signed-in member's access to that workspace. Replace the example ID
+with the one from your workspace. No link grants access.
+
+The quota check works in setup mode and after activation. It repeats the connection
+check, checks the selected model files and reads two regional SageMaker
+limits for each approved GPU type. A missing model can be fixed separately.
+
+| Result | What to do |
+| --- | --- |
+| Zero | That use is blocked. Pick an approved type with a suitable limit or have the AWS admin review the quota. |
+| Positive count | Check usage and available capacity before depending on that instance. Other jobs may already consume the limit. |
+| No access | Ask the AWS admin to review the workload role's read permission. |
+| Unknown | Check the account and Region in AWS Service Quotas. Retry after resolving connectivity, throttling or an absent value. |
+
+Training jobs and real-time endpoints have [separate SageMaker limits](https://docs.aws.amazon.com/general/latest/gr/sagemaker.html).
+The result shows the [applied account value](https://docs.aws.amazon.com/servicequotas/2019-06-24/apireference/API_GetServiceQuota.html).
+Faraday never substitutes a public default. A verified connection only confirms
+the destination and requested file checks. Inspect the two columns separately.
+The check does not change placement, allocate instances, verify credits or
+request an increase.
+
+Run the first command on the operator for an offline IAM policy preview.
+It prints private, account-specific ARNs. Only the AWS admin should decide
+whether to grant the workload role that access. The second command performs
+the live reads with the existing workload identity.
+
+```sh
+faraday managed quota-policy ./customer.json --workspace home \
+  --profile-sha256 "$PROFILE_SHA256"
+faraday managed verify-connection ./customer.json --workspace home \
+  --profile-sha256 "$PROFILE_SHA256" --gpu-quotas
+```
+
+Allow access to the [regional Service Quotas endpoint](https://docs.aws.amazon.com/general/latest/gr/servicequotas.html)
+and [`servicequotas:GetServiceQuota`](https://docs.aws.amazon.com/service-authorization/latest/reference/list_service-quotas.html)
+on the listed quotas only. Training and model containers need no new permissions.
+The normal connection and submission paths make no extra quota calls.
+
+The API accepts `{"gpu_quotas":true}` on the same pinned verification route.
+Include `"model":"your-model"` to check files too. Read
+`gpu_quotas.region` and each entry in `gpu_quotas.instances`. Each
+`instance_type` has `training` and `serving` values. Each value is an
+integer count, `access_denied` or `unavailable`. No account, role, Region
+or instance selection can be supplied by the caller.
+
 ## Check or install a model
 
 In **Training**, expand the customer account, choose the model if there are

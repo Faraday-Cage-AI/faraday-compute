@@ -399,3 +399,143 @@ it.each(["disconnect", "access", "catalog", "missing policy"] as const)(
         expect(writesOf(h.calls)).toHaveLength(0);
     },
 );
+
+const limits = {
+    region: "us-east-1",
+    instances: [
+        { instance_type: "ml.g6.xlarge", training: 0, serving: 2 },
+        {
+            instance_type: "ml.g5.xlarge",
+            training: "access_denied",
+            serving: "unavailable",
+        },
+    ],
+};
+const rate = {
+    hourly_usd: "2",
+    instance_types: limits.instances.map((r) => r.instance_type),
+};
+
+it("shows independent applied quotas, zero, denied and unavailable on setup without launching", async () => {
+    const { h, view, receipt, button } = await panel("aws", false, true);
+    h.studio.managed.catalog!.compute_rate = rate;
+    const reply = deferred<Response>();
+    h.route = async () => reply.wait();
+    const check = view.getByRole("button", { name: "Check GPU quotas" });
+    await check.click();
+    await until(() => reply.requested);
+    await expect.element(button).toBeDisabled();
+    reply.resolve(
+        response(200, {
+            ...receipt,
+            customer_setup_only: true,
+            gpu_quotas: limits,
+        }),
+    );
+    const table = view.getByRole("table", {
+        name: /SageMaker quotas · us-east-1/,
+    });
+    await expect.element(table).toBeVisible();
+    for (const value of ["0", "2", "No access", "Unknown"]) {
+        await expect
+            .element(view.getByRole("cell", { name: value, exact: true }))
+            .toBeVisible();
+    }
+    await expect.element(view.getByText(/A zero blocks/)).toBeVisible();
+    await expect
+        .element(view.getByText("servicequotas:GetServiceQuota"))
+        .toBeVisible();
+    await expect
+        .element(view.getByRole("button", { name: "Copy policy command" }))
+        .toBeVisible();
+    const writes = writesOf(h.calls);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].path).toBe(url);
+    expect(JSON.parse(String(writes[0].options.body))).toEqual({
+        gpu_quotas: true,
+    });
+    expect(
+        new Headers(writes[0].options.headers).get("X-Faraday-Profile-SHA256"),
+    ).toBe(pin);
+    h.studio.managed.catalog!.customer_compute!.reference_suffix = "2468";
+    await expect.element(table).not.toBeInTheDocument();
+});
+
+it("shows limits when model files are missing, and clears them on a model change", async () => {
+    const { h, view, receipt } = await panel();
+    const data = h.studio.managed.catalog!;
+    data.compute_rate = rate;
+    data.models = [
+        { name: "base", kind: "causal-lm", methods: ["sft"] },
+        { name: "rating", kind: "reward-model", methods: ["reward"] },
+    ];
+    h.route = async () =>
+        response(200, {
+            ...receipt,
+            status: "model_unavailable",
+            model_files: { model: "base", status: "unavailable" },
+            gpu_quotas: limits,
+        });
+    await view.getByRole("button", { name: "Check GPU quotas" }).click();
+    const table = view.getByRole("table", { name: /SageMaker quotas/ });
+    await expect.element(table).toBeVisible();
+    await expect
+        .element(view.getByRole("alert"))
+        .toHaveTextContent(/missing or incomplete/);
+    expect(JSON.parse(String(writesOf(h.calls)[0].options.body))).toEqual({
+        gpu_quotas: true,
+        model: "base",
+    });
+    await view
+        .getByRole("combobox", { name: "Model to check" })
+        .selectOptions("rating");
+    await expect.element(table).not.toBeInTheDocument();
+});
+
+it("drops stale, partial, wrong-region and unrecognized quota reports", async () => {
+    const { h, view, receipt } = await panel();
+    h.studio.managed.catalog!.compute_rate = {
+        ...rate,
+        gpu_rates: { region: "us-east-1", training: {}, serving: {} },
+    };
+    const check = view.getByRole("button", { name: "Check GPU quotas" });
+    const table = view.getByRole("table", { name: /SageMaker quotas/ });
+    h.route = async () => response(200, { ...receipt, gpu_quotas: limits });
+    await check.click();
+    await expect.element(table).toBeVisible();
+    for (const bad of [
+        undefined,
+        { ...limits, region: "us-west-2" },
+        { ...limits, instances: limits.instances.slice(1) },
+        { ...limits, instances: limits.instances.slice().reverse() },
+        {
+            ...limits,
+            instances: [
+                { ...limits.instances[0], training: "internal-reason" },
+                limits.instances[1],
+            ],
+        },
+    ]) {
+        h.route = async () => response(200, { ...receipt, gpu_quotas: bad });
+        await check.click();
+        await expect
+            .element(view.getByText(/GPU quotas unverified/))
+            .toBeVisible();
+        await expect.element(table).not.toBeInTheDocument();
+        await expect
+            .element(view.getByText(/internal-reason/))
+            .not.toBeInTheDocument();
+    }
+});
+
+it.each(["aws", "azure", "gcp", "kubernetes"] as const)(
+    "keeps quota reads off viewer and non-AWS %s panels",
+    async (provider) => {
+        const { h, view } = await panel(provider, provider === "aws");
+        h.studio.managed.catalog!.compute_rate = rate;
+        await expect
+            .element(view.getByRole("button", { name: "Check GPU quotas" }))
+            .not.toBeInTheDocument();
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);

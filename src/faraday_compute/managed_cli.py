@@ -341,6 +341,23 @@ def install_model(
     )
 
 
+@managed.command("quota-policy")
+@handled
+def quota_policy(
+    profile: Path,
+    workspace: Annotated[str, typer.Option(help="Workspace from the saved connection.")],
+    profile_sha256: Annotated[str, typer.Option(help="Digest returned by managed connect.")],
+):
+    """Print the optional AWS quota read policy for local review. No provider calls."""
+    from .customer_connect import check_binding, reviewed_profile
+    from .managed_quotas import quota_policy as render
+
+    reviewed = reviewed_profile(profile)
+    if check_binding(Settings.from_env(), reviewed, workspace, profile_sha256).provider != "aws":
+        raise ValueError("SageMaker quotas require a customer AWS profile.")
+    output(render(reviewed.compute.aws))
+
+
 @managed.command("verify-connection")
 @handled
 def verify_connection(
@@ -350,13 +367,21 @@ def verify_connection(
     model: Annotated[
         str | None, typer.Option(help="Also check the named model's installed files.")
     ] = None,
+    gpu_quotas: Annotated[
+        bool, typer.Option("--gpu-quotas", help="Also read the AWS training and endpoint limits.")
+    ] = False,
 ):
     """Recheck the connected account and storage without writing a file or starting compute."""
     from .customer_connect import reviewed_profile
     from .customer_connect import verify_connection as verify
 
     receipt = verify(
-        Settings.from_env(), reviewed_profile(profile), workspace, profile_sha256, model=model
+        Settings.from_env(),
+        reviewed_profile(profile),
+        workspace,
+        profile_sha256,
+        model=model,
+        gpu_quotas=gpu_quotas,
     )
     output(receipt)
     if receipt["status"] != "verified":

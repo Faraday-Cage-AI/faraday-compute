@@ -4,7 +4,7 @@ import { page } from "$app/state";
 import type { Studio } from "#lib/state/studio.svelte.ts";
 import { rememberWorkspace } from "#lib/storage.ts";
 
-// Only consume a budget alert or portal return after its workspace loads.
+// Only consume a link after its authorized workspace loads.
 // Keep the link usable on reload if the browser blocks tab storage.
 export function rememberLinkedWorkspace(studio: Studio) {
     onMount(() => {

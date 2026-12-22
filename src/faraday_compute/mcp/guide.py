@@ -370,6 +370,8 @@ async def prepare(op, goal):
                 "Training and serving are off. Check the account and model files in Training "
                 "before the operator enables jobs."
             )
+            if (catalog.get("customer_compute") or {}).get("provider") == "aws":
+                detail += " Add gpu_quotas=true to the connection check for SageMaker limits."
             if orders:
                 detail += (
                     " Preview 60 synthetic examples. Review all groups and the destination "
@@ -696,12 +698,17 @@ async def next_step(op, args):
         title, detail, page, calls = inspect_run(args.run_id)
     else:
         title, detail, page, calls = await plan(op, args.goal)
+    studio_path = f"/studio/{page}"
+    if page == "budgets":
+        studio_path = op.budget_path
+    elif page == "training":
+        studio_path += f"?workspace={op.workspace}"
     return {
         **({"dataset_check": selected} if selected else {}),
         **({"model_check": checkpoint} if checkpoint else {}),
         "title": title,
         "detail": detail,
-        "studio_path": op.budget_path if page == "budgets" else f"/studio/{page}",
+        "studio_path": studio_path,
         "calls": [
             {"tool": name, "arguments": {**inputs, "compute_target": op.target}}
             for name, inputs in calls
