@@ -748,3 +748,109 @@ def test_shadeform_reports_only_consistent_single_gpu_offers(cloud, monkeypatch)
     report = targets.shadeform({"key": "fixture-only"})
     assert report["gpus"] == ["A10", "L4"]
     assert report["status"] == "catalog" and "Rental test pending" in report["detail"]
+
+
+def test_mcp_filters_qualified_options_before_ranking_inference(cloud, monkeypatch):
+    from datetime import UTC, datetime
+
+    today = datetime.now(UTC).date().isoformat()
+    option = dict(
+        id="fast",
+        provider="aws",
+        region="us-east-1",
+        sku="a",
+        measured_on=today,
+        qualified=True,
+        isolated=True,
+        workload_id="orders",
+        failures=0,
+        hourly_usd=1,
+        seconds=4,
+        billing_increment_s=1,
+        minimum_s=60,
+        transfer_usd=0,
+        other_usd=0,
+        overhead_s=90,
+        batching="continuous",
+        p95_ms=150,
+        correct=9,
+        unsafe=1,
+    )
+    precise = dict(option, id="precise", sku="b", correct=10, unsafe=0, hourly_usd=3, p95_ms=240)
+    study = dict(
+        id="orders",
+        label="Orders",
+        operation="inference",
+        samples=10,
+        regions=["us-east-1"],
+        min_correct=9,
+        max_unsafe=1,
+        max_p95_ms=250,
+        options=[option, precise],
+    )
+    monkeypatch.setattr(
+        cloud.routing, "study", lambda: [study, dict(study, operation="train", options=[])]
+    )
+    monkeypatch.setattr(cloud.routing, "warm_comparison", lambda: {"id": "retired"})
+    monkeypatch.setattr(
+        cloud,
+        "api",
+        lambda path: {"statusCode": 200, "body": base64.b64encode(b'{"items":[]}').decode()},
+    )
+    monkeypatch.setattr(cloud, "invoke", lambda target, event: {})
+
+    def request(**args):
+        message = dict(
+            jsonrpc="2.0",
+            id=1,
+            method="tools/call",
+            params={"name": "recommend_compute", "arguments": args},
+        )
+        req = event("/mcp", "POST", json.dumps(message))
+        req["headers"].pop("origin")
+        req["requestContext"].update(
+            routeKey="POST /mcp", authorizer=dict(iam=dict(userArn=ROLE + "/session"))
+        )
+        return json.loads(decoded(cloud.dispatch(req)))
+
+    def filtered(**kw):
+        content = request(windows=1000, **kw)["result"]["structuredContent"]
+        assert "warm_comparison" not in content
+        assert not content["launch_enabled"] and content["synthetic_only"]
+        (row,) = content["routes"]
+        assert row["samples_per_window"] == 10 and row["inference_limits"] == kw
+        return row
+
+    original = request()["result"]["structuredContent"]
+    assert len(original["routes"]) == 2 and original["warm_comparison"] == {"id": "retired"}
+    assert original["routes"][0]["choice"]["profile"] == "fast"
+    assert filtered(min_accuracy_bps=9000)["choice"]["profile"] == "fast"
+    assert filtered(min_accuracy_bps=9001)["choice"]["profile"] == "precise"
+    assert filtered(max_false_releases=0)["choice"]["profile"] == "precise"
+    assert filtered(max_false_releases=0, max_p95_ms=240)["choice"]["profile"] == "precise"
+    blocked = filtered(max_false_releases=0, max_p95_ms=239)
+    assert blocked["choice"] is None and blocked["eligible"] == 0
+    assert [r["reason"] for r in blocked["rejected"]] == [
+        "Above requested false release limit",
+        "Above requested p95 limit",
+    ]
+    for key, value in (
+        ("min_accuracy_bps", 10001),
+        ("max_false_releases", False),
+        ("max_false_releases", -1),
+        ("max_p95_ms", 0),
+        ("min_accuracy_bps", 90.5),
+    ):
+        assert request(**{key: value})["error"]["code"] == -32602
+    # The request can never loosen the operator's baseline or override qualification.
+    study["min_correct"] = 10
+    precise["qualified"] = False
+    assert filtered(min_accuracy_bps=0, max_false_releases=100)["choice"] is None
+
+
+def test_fractional_accuracy_is_never_rounded_up_for_an_inference_target(cloud):
+    option = {"correct": 2, "unsafe": 0, "p95_ms": 1}
+    assert cloud.routing.misses_target(option, 3, {"min_accuracy_bps": 6667})
+    assert not cloud.routing.misses_target(option, 3, {"min_accuracy_bps": 6666})
+    with pytest.raises(ValueError):
+        cloud.routing.routes({}, inference_limits={"max_p95_ms": float("nan")})

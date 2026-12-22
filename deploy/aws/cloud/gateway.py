@@ -189,7 +189,7 @@ def snapshot():
     return response(200, items)
 
 
-def roster(probe=None, windows=1, idle=0):
+def roster(probe=None, windows=1, idle=0, *, inference_limits=None):
     saved = api("/v1/improvements")
     if saved["statusCode"] != 200:
         raise RuntimeError("Catalog unavailable")
@@ -223,8 +223,8 @@ def roster(probe=None, windows=1, idle=0):
     return dict(
         providers=resources,
         training=rows,
-        routes=routing.routes(resources, windows, idle),
-        warm_comparison=routing.warm_comparison(),
+        routes=routing.routes(resources, windows, idle, inference_limits=inference_limits),
+        warm_comparison=None if inference_limits else routing.warm_comparison(),
         launch_enabled=False,
         synthetic_only=True,
     )
