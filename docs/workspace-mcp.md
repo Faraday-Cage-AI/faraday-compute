@@ -805,6 +805,14 @@ or omit the filter to include prior profiles. Narrow the rows with
 `after` for the next page. Inspect a `run_id` with `training_status`.
 Each stage keeps its own reservation until reconciliation.
 
+If an older operator returns 404 for the stage report, admins can request the
+current `profile` by name without a cursor or status. MCP can show
+`finished_stages` when the complete list fits in the catalog (at most ten runs),
+all holds are finished, and the run amounts match both budget snapshots.
+An incomplete or changing ledger stops the review. A response with
+`billing_available=false` contains reservations only. It cannot establish
+cleanup, confirm a charge or provide inputs for a settlement batch.
+
 Call `list_request_holds` for a read-only [request breakdown](workspace-budgets.md#find-the-requests-holding-funds).
 For example, pass `project="orders"`, `status="failed"` and `limit=10`.
 The outcome filter narrows the rows while totals still include every outcome.

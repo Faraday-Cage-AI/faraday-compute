@@ -23,6 +23,10 @@ class Problem(Exception):
     """Only messages safe for the MCP client belong here."""
 
 
+class MissingHoldRoute(Problem):
+    """The operator has no stage-level budget report at this path."""
+
+
 class OperatorConflict(Problem):
     """The selected resource exists but its current state blocks the request."""
 
@@ -195,6 +199,11 @@ class Operator(PreviewStore):
                 # Do not forward response text or unknown header values to the client.
                 if response.status_code == 409 and route.split("/", 1)[0] == "local-lora":
                     hint = WORKER_HINTS.get(response.headers.get(WORKER_HEADER, ""), hint)
+                if response.status_code == 404 and route.partition("?")[0] in {
+                    "workspace-budget/compute-holds",
+                    "workspace-budget/aws-billing",
+                }:
+                    raise MissingHoldRoute(f"Operator HTTP 404. {hint}")
                 error = OperatorConflict if response.status_code == 409 else Problem
                 raise error(f"Operator HTTP {response.status_code}. {hint}")
             raw = bytearray()
