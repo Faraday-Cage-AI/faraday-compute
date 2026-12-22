@@ -29,12 +29,14 @@
     import { onDestroy, tick, untrack } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { Input } from "#lib/components/ui/input/index.js";
+    import { ApiError } from "#lib/api/errors.ts";
     import CustomerBudget from "#lib/features/training/customer-budget.svelte";
     import TrainingMinimum from "#lib/features/training/training-minimum.svelte";
     import LaunchBlockers from "#lib/features/training/launch-blockers.svelte";
     import { useStudio } from "#lib/state/context.ts";
     import {
         managedMoney,
+        refreshBudgetCatalog,
         submitManagedRun,
         trainingProfile,
     } from "#lib/features/training/managed.ts";
@@ -449,6 +451,11 @@
     const local = $derived(catalog?.execution === "local-qualification");
     const cluster = $derived(catalog?.execution === "kubernetes");
     const account = $derived(catalog?.customer_compute);
+    const needsBudget = $derived(
+        !!account &&
+            !!catalog?.customer_budget &&
+            catalog.customer_budget.status !== "ready",
+    );
     const profile = $derived(catalog?.compute?.profile_sha256);
     const invalidDestination = $derived(
         !sameOwner(catalog) ||
@@ -480,6 +487,7 @@
             quote &&
             (cluster || account || quote.customer_compute) &&
             (invalidDestination ||
+                needsBudget ||
                 !sameOwner(catalog, quote) ||
                 profile !== quote.profile_sha256)
         ) {
@@ -1019,8 +1027,25 @@
             quote,
         );
     }
+    async function handleRunError(err: unknown) {
+        if (epoch !== studio.epoch || !activeEditor) return;
+        problem = message(err);
+        // A pause can race the dataset check or the quote. Only re-read the
+        // current profile. Retry the quote or start only on another click.
+        if (account && err instanceof ApiError && err.status === 409) {
+            try {
+                await refreshBudgetCatalog(studio);
+                if (epoch === studio.epoch && needsBudget) problem = "";
+            } catch {
+                if (epoch === studio.epoch)
+                    problem =
+                        "Dataset saved. Refresh the connection to check the budget.";
+            }
+        }
+    }
     async function reviewTraining(balance: boolean, reducedFrom?: Quote) {
         if (
+            needsBudget ||
             settingsIssue ||
             !dataset ||
             !checked ||
@@ -1115,7 +1140,7 @@
             balanceDataset = balance ? req.source.id : "";
             quote = result;
         } catch (err) {
-            problem = message(err);
+            await handleRunError(err);
         } finally {
             busy = false;
         }
@@ -1123,6 +1148,7 @@
     async function start() {
         if (
             !quote ||
+            needsBudget ||
             quote.launch_blocked ||
             quote.raw_order_review?.min_score === null ||
             !checked ||
@@ -1165,7 +1191,7 @@
             }
         } catch (err) {
             quote = null;
-            problem = message(err);
+            await handleRunError(err);
         } finally {
             busy = false;
         }
@@ -2385,6 +2411,9 @@
                 <p class="mt-3 text-sm">
                     {displayAccount(account)} · {catalog?.project}
                 </p>
+                {#if !permission && epoch === studio.epoch}
+                    <CustomerBudget />
+                {/if}
             {/if}
             {#if quote}
                 <div
@@ -2600,6 +2629,7 @@
                 <Button
                     class="mt-3"
                     disabled={blocked ||
+                        needsBudget ||
                         busy ||
                         (method === "reward" &&
                             origin === "customer" &&
