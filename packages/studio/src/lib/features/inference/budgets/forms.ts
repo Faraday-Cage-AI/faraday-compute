@@ -1,10 +1,11 @@
 import { confirmation, slugField, type FieldSpec } from "#lib/forms/index.ts";
+import { budgetConfirmation, createAllowance } from "./confirmation.svelte.ts";
 import { budgetMoney, short } from "#lib/format/index.ts";
 import { refreshBudgetCatalog } from "#lib/features/training/managed.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
 import { openInferenceBudget } from "../open.ts";
 import { refreshInference } from "../state.ts";
-import type { InferenceBudget } from "../types.ts";
+import type { InferenceBudget, InferenceEndpoint } from "../types.ts";
 import {
     budgetPath,
     openChargeResult,
@@ -18,6 +19,20 @@ const amount = "[0-9]+(\\.[0-9]{1,6})?";
 // A failed refresh after a saved write must not reopen the form for another submission.
 const refreshAfterWrite = (studio: Studio) =>
     refreshInference(studio).catch(() => {});
+
+async function refreshAllowance(studio: Studio, name: string, epoch: number) {
+    const current = () => studio.epoch === epoch && studio.connected;
+    await refreshAfterWrite(studio);
+    if (current() && studio.managed.catalog?.customer_budget?.name === name) {
+        try {
+            await refreshBudgetCatalog(studio);
+        } catch {
+            if (current())
+                studio.notify("Refresh to check the available requests.", true);
+        }
+    }
+    return current();
+}
 
 const message = (error: unknown) =>
     error instanceof Error ? error.message : String(error);
@@ -68,24 +83,37 @@ export function budgetFields(): FieldSpec[] {
 
 /** Opens "Create an inference budget". Saving opens the new budget's review. */
 export function openCreateBudget(studio: Studio): boolean {
-    if (!studio.requireConnection()) return false;
+    if (
+        !studio.requireConnection() ||
+        studio.workspace?.workspace_role === "viewer"
+    )
+        return false;
+    const epoch = studio.epoch;
     studio.closeDetail();
     return studio.openForm({
         title: "Create an inference budget",
         description:
-            "A local lifetime allowance, shared by the endpoints you attach. No money is transferred and no cloud resources are created.",
-        fields: budgetFields(),
-        submitLabel: "Create budget",
-        onSubmit: async (values) => {
-            const epoch = studio.epoch;
-            const budget = await studio.post<InferenceBudget>(
-                "/v1/inference/budgets",
-                values,
-            );
-            await refreshAfterWrite(studio);
-            if (epoch !== studio.epoch || !studio.connected) return;
-            openInferenceBudget(studio, budget.config.name);
-        },
+            "Share this lifetime allowance across the endpoints you attach. Saving starts no jobs or payments.",
+        ...budgetConfirmation(
+            studio,
+            budgetFields(),
+            "Create budget",
+            (values) => createAllowance(studio, values),
+            async (budget, result) => {
+                if (
+                    !(await refreshAllowance(studio, budget.config.name, epoch))
+                )
+                    return;
+                if (result === "different")
+                    studio.notify(
+                        "The saved budget has different settings. Review the existing budget.",
+                        true,
+                    );
+                else if (result === "verified")
+                    studio.notify("Verified the saved inference budget.");
+                openInferenceBudget(studio, budget.config.name);
+            },
+        ),
     });
 }
 
@@ -98,29 +126,65 @@ export async function openAttachBudget(
     name: string,
     endpoint: string,
 ): Promise<boolean> {
-    if (!studio.requireConnection()) return false;
+    if (
+        !studio.requireConnection() ||
+        studio.workspace?.workspace_role === "viewer"
+    )
+        return false;
     const epoch = studio.epoch;
     const budget = await studio.api<InferenceBudget>(budgetPath(name));
-    if (epoch !== studio.epoch || !studio.connected) return false;
+    if (
+        epoch !== studio.epoch ||
+        !studio.connected ||
+        budget?.config?.name !== name
+    )
+        return false;
+    const path = `/v1/inference/endpoints/${encodeURIComponent(endpoint)}`;
+    const binding = (target: InferenceEndpoint) =>
+        target?.config?.name === endpoint ? (target.budget ?? null) : null;
     studio.closeDetail();
     return studio.openForm({
         title: "Attach budget",
-        description: `Attach ${endpoint} to ${name}: ${budgetMoney(budget.available_usd)} available, ${budgetMoney(budget.config.reserve_per_request_usd)} held per request. This cannot be changed later. Previous requests are not included.`,
-        fields: [
-            confirmation(
-                "I reviewed the allowance and per-request hold for this endpoint.",
-            ),
-        ],
-        submitLabel: "Attach budget",
-        onSubmit: async () => {
-            await studio.post(
-                `/v1/inference/endpoints/${encodeURIComponent(endpoint)}/budget`,
-                { budget: name },
-            );
-            await refreshAfterWrite(studio);
-            if (epoch !== studio.epoch || !studio.connected) return;
-            studio.notify("Budget attached. No request has been sent.");
-        },
+        description: `Attach ${endpoint} to ${name}. ${budgetMoney(budget.available_usd)} available, ${budgetMoney(budget.config.reserve_per_request_usd)} held per request. This cannot be changed later. Previous requests are not included.`,
+        ...budgetConfirmation(
+            studio,
+            [
+                confirmation(
+                    "I reviewed the allowance and per-request hold for this endpoint.",
+                ),
+            ],
+            "Attach budget",
+            () => ({
+                name,
+                send: async () =>
+                    binding(
+                        await studio.post<InferenceEndpoint>(path + "/budget", {
+                            budget: name,
+                        }),
+                    ),
+                readEndpointBudget: async () =>
+                    binding(await studio.api<InferenceEndpoint>(path)),
+                matches: (current) =>
+                    current.config.project === budget.config.project &&
+                    current.digest === budget.digest,
+            }),
+            async (_, result) => {
+                await refreshAfterWrite(studio);
+                if (epoch !== studio.epoch || !studio.connected) return;
+                if (result === "different") {
+                    studio.notify(
+                        "The endpoint has a different allowance. Review it before sending a request.",
+                        true,
+                    );
+                    return;
+                }
+                studio.notify(
+                    result === "verified"
+                        ? "Verified the endpoint’s budget. No request has been sent."
+                        : "Budget attached. No request has been sent.",
+                );
+            },
+        ),
     });
 }
 
@@ -131,42 +195,53 @@ export function openBudgetState(
     enabled: boolean,
     runId = "",
 ): boolean {
-    if (!studio.requireConnection()) return false;
+    if (
+        !studio.requireConnection() ||
+        studio.workspace?.workspace_role === "viewer"
+    )
+        return false;
+    const epoch = studio.epoch;
     const title = enabled ? "Resume budget" : "Pause budget";
     studio.closeDetail();
     return studio.openForm({
         title,
         description:
             "Existing holds and charges stay in place. Reserved requests may still finish and incur charges.",
-        fields: [
-            {
-                name: "reason",
-                label: "Review reference or reason",
-                required: true,
-                maxLength: 500,
+        ...budgetConfirmation(
+            studio,
+            [
+                {
+                    name: "reason",
+                    label: "Review reference or reason",
+                    required: true,
+                    maxLength: 500,
+                },
+            ],
+            title,
+            (values) => ({
+                name,
+                send: () =>
+                    studio.post<InferenceBudget>(`${budgetPath(name)}/state`, {
+                        ...values,
+                        enabled,
+                    }),
+                matches: (budget) => budget.enabled === enabled,
+            }),
+            async (budget, result) => {
+                if (
+                    !(await refreshAllowance(studio, budget.config.name, epoch))
+                )
+                    return;
+                if (result !== "saved")
+                    studio.notify(
+                        budget.enabled
+                            ? "Budget is currently active."
+                            : "Budget is currently paused.",
+                        result === "different",
+                    );
+                openInferenceBudget(studio, name, runId);
             },
-        ],
-        submitLabel: title,
-        onSubmit: async (values) => {
-            const epoch = studio.epoch;
-            await studio.post(`${budgetPath(name)}/state`, {
-                ...values,
-                enabled,
-            });
-            await refreshAfterWrite(studio);
-            if (epoch !== studio.epoch || !studio.connected) return;
-            if (studio.managed.catalog?.customer_budget?.name === name) {
-                await refreshBudgetCatalog(studio).catch(() => {
-                    if (epoch === studio.epoch && studio.connected)
-                        studio.notify(
-                            "Budget saved. Refresh to check the available requests.",
-                            true,
-                        );
-                });
-                if (epoch !== studio.epoch || !studio.connected) return;
-            }
-            openInferenceBudget(studio, name, runId);
-        },
+        ),
     });
 }
 

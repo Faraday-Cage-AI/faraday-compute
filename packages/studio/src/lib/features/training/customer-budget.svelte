@@ -3,7 +3,10 @@
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import { budgetFields } from "#lib/features/inference/budgets/forms.ts";
     import { openInferenceBudget } from "#lib/features/inference/open.ts";
-    import type { InferenceBudget } from "#lib/features/inference/types.ts";
+    import {
+        budgetConfirmation,
+        createAllowance,
+    } from "#lib/features/inference/budgets/confirmation.svelte.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { displayAccount, sameOwner } from "./customer-compute.ts";
     import {
@@ -85,55 +88,78 @@
             )
                 field.value = "";
         }
+        const sameProfile = () =>
+            valid &&
+            !viewer &&
+            budget?.name === name &&
+            catalog?.project === project &&
+            trainingProfile(catalog) === pin;
         studio.openForm({
             title: "Set up inference budget",
             description: `${displayAccount(owner)} · ${project} · ${name}. This lifetime allowance covers requests. GPU time is separate. Saving starts no jobs.`,
-            fields,
-            submitLabel: "Create budget",
-            onSubmit: async (values) => {
-                if (
-                    epoch !== studio.epoch ||
-                    !valid ||
-                    viewer ||
-                    budget?.status !== "missing" ||
-                    budget.name !== name ||
-                    catalog?.project !== project ||
-                    trainingProfile(catalog) !== pin
-                ) {
-                    throw new Error(
-                        "The connection changed. Refresh and review the budget again.",
-                    );
-                }
-                const result = await studio.api<InferenceBudget>(
-                    "/v1/managed-runs/inference-budget",
-                    {
-                        method: "POST",
-                        headers: { "X-Faraday-Profile-SHA256": pin },
-                        body: JSON.stringify({ ...values, name, project }),
-                    },
-                );
-                if (epoch !== studio.epoch || !studio.connected) return;
-                if (
-                    result?.config?.name !== name ||
-                    result.config.project !== project
-                ) {
-                    throw new Error(
-                        "Could not confirm the budget. Refresh before trying again.",
-                    );
-                }
-                try {
-                    await refreshBudgetCatalog(studio);
-                } catch {
-                    if (epoch === studio.epoch && studio.connected)
+            ...budgetConfirmation(
+                studio,
+                fields,
+                "Create budget",
+                (values) => {
+                    if (budget?.status !== "missing")
+                        throw new Error(
+                            "The connection changed. Refresh and review the budget again.",
+                        );
+                    return createAllowance(studio, values, {
+                        name,
+                        project,
+                        pin,
+                    });
+                },
+                async (saved, result) => {
+                    try {
+                        await refreshBudgetCatalog(studio);
+                    } catch {
+                        if (epoch === studio.epoch && studio.connected)
+                            throw new Error(
+                                "Couldn’t refresh the allowance. Check status to verify it without resubmitting.",
+                            );
+                        return;
+                    }
+                    if (epoch !== studio.epoch || !studio.connected) return;
+                    if (!sameProfile() || budget?.status === "missing") {
                         studio.notify(
-                            "Budget saved. Refresh the connection to check it.",
+                            "The connection changed. Review the current budget.",
                             true,
                         );
-                    return;
-                }
-                if (epoch === studio.epoch && studio.connected)
-                    studio.notify("Inference budget created.");
-            },
+                        return;
+                    }
+                    if (
+                        result === "different" ||
+                        saved.config.project !== project ||
+                        budget?.status === "wrong_project"
+                    ) {
+                        studio.notify(
+                            "The saved budget has different settings. Review it before continuing.",
+                            true,
+                        );
+                        if (
+                            saved.config.project === project &&
+                            budget?.status !== "wrong_project"
+                        )
+                            openInferenceBudget(studio, name);
+                        return;
+                    }
+                    if (budget?.status === "paused")
+                        studio.notify(
+                            "The budget is paused. Review it before training.",
+                            true,
+                        );
+                    else
+                        studio.notify(
+                            result === "verified"
+                                ? "Verified the saved inference budget."
+                                : "Inference budget created.",
+                        );
+                },
+                sameProfile,
+            ),
         });
     }
 </script>

@@ -239,7 +239,13 @@ it("an empty budget list says how to start", async () => {
 });
 
 it("creating a budget sends the reviewed allowance once and opens its review", async () => {
-    const created = budget({ config: { ...budget().config, name: "team-a" } });
+    const created = budget({
+        config: {
+            ...budget().config,
+            name: "team-a",
+            approval_ref: "TICKET-9",
+        },
+    });
     const h = harness({
         "POST /v1/inference/budgets": () => h.response(201, created),
         "GET /v1/inference/budgets/team-a": () => h.response(200, created),
@@ -404,13 +410,191 @@ function reviewRoutes(h: () => Harness, b: () => InferenceBudget): Routes {
     };
 }
 
+it("locks the original allowance and only checks status when both the write reply and the first read are lost", async () => {
+    let reads = 0;
+    const h: Harness = harness({
+        ...reviewRoutes(
+            () => h,
+            () => budget(),
+        ),
+        "POST /v1/inference/budgets": () => {
+            throw new TypeError("connection closed");
+        },
+        "GET /v1/inference/budgets/pilot": () =>
+            ++reads === 1 ? h.response(503, {}) : h.response(200, budget()),
+    });
+    mountHosts(h);
+    openInferenceBudgets(h.studio);
+    await detail().getByRole("button", { name: "Create budget" }).click();
+    const form = page.getByRole("dialog", {
+        name: "Create an inference budget",
+    });
+    await form.getByLabelText("Budget name").fill("pilot");
+    await form.getByLabelText("Project").fill("lab");
+    await form.getByLabelText("Budget review reference").fill("TICKET-1");
+    await form.getByRole("button", { name: "Create budget" }).click();
+    await expect
+        .element(form.getByRole("alert"))
+        .toHaveTextContent("Check status");
+    await expect.element(form.getByLabelText("Budget name")).toBeDisabled();
+    await expect
+        .element(form.getByLabelText("Total allowance (USD)"))
+        .toHaveValue("10.00");
+    await form.getByRole("button", { name: "Check status" }).click();
+    await expect
+        .element(page.getByRole("dialog", { name: "pilot" }))
+        .toBeVisible();
+    expect(writes(h)).toHaveLength(1);
+    expect(h.studio.notice.message).toContain("Verified");
+});
+it.each([true, false])(
+    "reads a lost state change once and reports the observed state, initially enabled %s",
+    async (enabled) => {
+        let current = enabled;
+        const h: Harness = harness({
+            ...reviewRoutes(
+                () => h,
+                () => budget({ enabled: current }),
+            ),
+            "POST /v1/inference/budgets/pilot/state": () => {
+                current = !current;
+                throw new TypeError("disconnected");
+            },
+        });
+        mountHosts(h);
+        openInferenceBudget(h.studio, "pilot", "run-1");
+        const action = enabled ? "Pause budget" : "Resume budget";
+        await detail().getByRole("button", { name: action }).click();
+        const form = page.getByRole("dialog", { name: action });
+        await form.getByLabelText("Review reference or reason").fill("Review");
+        await form.getByRole("button", { name: action }).click();
+        await expect
+            .element(
+                detail().getByRole("button", {
+                    name: enabled ? "Resume budget" : "Pause budget",
+                }),
+            )
+            .toBeVisible();
+        expect(h.studio.detail?.params).toEqual({
+            name: "pilot",
+            runId: "run-1",
+        });
+        expect(h.studio.notice.error).toBe(false);
+        expect(h.studio.notice.message).toContain(
+            enabled ? "paused" : "active",
+        );
+        expect(writes(h)).toHaveLength(1);
+    },
+);
+it("keeps all create, attach and state actions out of viewer reviews", async () => {
+    const h: Harness = harness({
+        ...reviewRoutes(
+            () => h,
+            () => budget(),
+        ),
+        "GET /v1/inference/budgets": () => h.response(200, [budget()]),
+    });
+    h.studio.workspace!.workspace_role = "viewer";
+    h.studio.endpoints = [endpoint()];
+    mountHosts(h);
+    openInferenceBudgets(h.studio);
+    await expect
+        .element(detail().getByRole("button", { name: "Review pilot" }))
+        .toBeVisible();
+    await expect
+        .element(
+            detail().getByRole("button", { name: /Create budget|Attach / }),
+        )
+        .not.toBeInTheDocument();
+    await detail().getByRole("button", { name: "Review pilot" }).click();
+    await expect.element(detail().getByText(/Token estimates/)).toBeVisible();
+    await expect
+        .element(
+            detail().getByRole("button", {
+                name: /Pause budget|Resume budget|Attach /,
+            }),
+        )
+        .not.toBeInTheDocument();
+    expect(writes(h)).toEqual([]);
+});
+
+it.each(["pilot", "separate"])(
+    "checks the endpoint itself after losing an attachment reply, observed budget %s",
+    async (bound) => {
+        let reads = 0;
+        const h: Harness = harness({
+            ...reviewRoutes(
+                () => h,
+                () => budget(),
+            ),
+            "POST /v1/inference/endpoints/chat/budget": () => {
+                throw new TypeError("lost");
+            },
+            "GET /v1/inference/endpoints/chat": () => {
+                reads++;
+                return h.response(
+                    200,
+                    endpoint({
+                        config: { name: reads === 1 ? "other" : "chat" },
+                        budget: budget({
+                            config: { ...budget().config, name: bound },
+                        }),
+                    }),
+                );
+            },
+        });
+        h.studio.endpoints = [endpoint()];
+        mountHosts(h);
+        openInferenceBudget(h.studio, "pilot");
+        await detail().getByRole("button", { name: "Attach to chat" }).click();
+        const form = page.getByRole("dialog", { name: "Attach budget" });
+        await form.getByRole("checkbox").click();
+        await form.getByRole("button", { name: "Attach budget" }).click();
+        await expect
+            .element(form.getByRole("alert"))
+            .toHaveTextContent("Check status");
+        await form.getByRole("button", { name: "Check status" }).click();
+        await expect
+            .poll(() => h.studio.notice.message)
+            .toContain(
+                bound === "pilot"
+                    ? "Verified the endpoint"
+                    : "different allowance",
+            );
+        expect(h.studio.notice.error).toBe(bound !== "pilot");
+        expect(reads).toBe(2);
+        expect(writes(h)).toHaveLength(1);
+    },
+);
+
+it("warns if the server still shows the opposite state after losing a pause response", async () => {
+    const h: Harness = harness({
+        ...reviewRoutes(
+            () => h,
+            () => budget(),
+        ),
+        "POST /v1/inference/budgets/pilot/state": () => h.response(504, {}),
+    });
+    mountHosts(h);
+    openInferenceBudget(h.studio, "pilot");
+    await detail().getByRole("button", { name: "Pause budget" }).click();
+    const form = page.getByRole("dialog", { name: "Pause budget" });
+    await form.getByLabelText("Review reference or reason").fill("Review");
+    await form.getByRole("button", { name: "Pause budget" }).click();
+    await expect
+        .poll(() => h.studio.notice.message)
+        .toContain("currently active");
+    expect(h.studio.notice.error).toBe(true);
+    expect(writes(h)).toHaveLength(1);
+});
 it("attaching a budget needs the confirmation and sends the binding once", async () => {
     const h: Harness = harness({
         ...reviewRoutes(
             () => h,
             () => budget(),
         ),
-        "POST /v1/inference/endpoints/chat/budget": () => h.response(200, {}),
+        "POST /v1/inference/endpoints/chat/budget": () =>
+            h.response(200, endpoint({ budget: budget() })),
     });
     h.studio.endpoints = [endpoint()];
     mountHosts(h);
@@ -420,7 +604,7 @@ it("attaching a budget needs the confirmation and sends the binding once", async
     await expect
         .element(
             form.getByText(
-                "Attach chat to pilot: $8.30 available, $0.10 held per request. This cannot be changed later. Previous requests are not included.",
+                "Attach chat to pilot. $8.30 available, $0.10 held per request. This cannot be changed later. Previous requests are not included.",
             ),
         )
         .toBeVisible();

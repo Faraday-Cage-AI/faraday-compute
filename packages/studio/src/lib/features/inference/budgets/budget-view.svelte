@@ -105,22 +105,25 @@
             Failed calls can still hold funds. Token estimates do not release
             funds. Pausing blocks new requests. Reserved calls may finish.
         </p>
-        <div class="flex flex-wrap gap-2">
-            <Button
-                variant="outline"
-                onclick={() => openBudgetState(studio, name, !b.enabled, runId)}
-            >
-                {b.enabled ? "Pause budget" : "Resume budget"}
-            </Button>
-            {#if endpoint && !endpoint.budget}
-                {@const target = endpoint.config.name}
-                <ActionButton
-                    action={() => openAttachBudget(studio, name, target)}
+        {#if studio.workspace?.workspace_role !== "viewer"}
+            <div class="flex flex-wrap gap-2">
+                <Button
+                    variant="outline"
+                    onclick={() =>
+                        openBudgetState(studio, name, !b.enabled, runId)}
                 >
-                    Attach to {modelLabel(target)}
-                </ActionButton>
-            {/if}
-        </div>
+                    {b.enabled ? "Pause budget" : "Resume budget"}
+                </Button>
+                {#if endpoint && !endpoint.budget}
+                    {@const target = endpoint.config.name}
+                    <ActionButton
+                        action={() => openAttachBudget(studio, name, target)}
+                    >
+                        Attach to {modelLabel(target)}
+                    </ActionButton>
+                {/if}
+            </div>
+        {/if}
         {#if b.review_required}
             <p class="font-medium text-destructive">
                 {b.review_required} request(s) exceeded their reserve. Reconcile their

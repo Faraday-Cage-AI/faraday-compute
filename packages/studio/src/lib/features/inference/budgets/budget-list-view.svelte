@@ -56,9 +56,13 @@
         </a>
         also cover training and evaluations. This does not cap your AWS bill.
     </p>
-    <div>
-        <Button onclick={() => openCreateBudget(studio)}>Create budget</Button>
-    </div>
+    {#if studio.workspace?.workspace_role !== "viewer"}
+        <div>
+            <Button onclick={() => openCreateBudget(studio)}>
+                Create budget
+            </Button>
+        </div>
+    {/if}
     {#if failure}
         <Alert.Root variant="destructive">
             <Alert.Title>Budgets could not be loaded.</Alert.Title>
@@ -103,7 +107,7 @@
                         >
                             Review
                         </Button>
-                        {#if endpoint && !endpoint.budget}
+                        {#if studio.workspace?.workspace_role !== "viewer" && endpoint && !endpoint.budget}
                             {@const target = endpoint.config.name}
                             <ActionButton
                                 aria-label={`Attach ${budget.config.name}`}
@@ -123,7 +127,9 @@
         </ul>
     {:else}
         <p class="text-muted-foreground">
-            No budgets yet. Create one, then attach it to an endpoint.
+            {studio.workspace?.workspace_role === "viewer"
+                ? "No budgets yet. Ask an operator to set one up."
+                : "No budgets yet. Create one, then attach it to an endpoint."}
         </p>
     {/if}
 </div>
