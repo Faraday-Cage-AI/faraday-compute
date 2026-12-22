@@ -19,7 +19,7 @@ from ..reviewed_uploads import (
 from ..source_data import SourceStore, encode, sha
 from ..synthetic_examples import SyntheticExamples, synthetic_examples
 from ..synthetic_wording import add_wording_test
-from .intake import project
+from .intake import Paste, project
 from .operator import Page, PreviewStore, Problem, fields
 from .preview_checks import preview_digest, preview_split
 from .training import compute_owner
@@ -31,6 +31,13 @@ class WorkspacePage(Page):
     inventory: Digest | None = Field(
         default=None,
         description="Pass the first inventory with next_offset to detect changes to saved data.",
+    )
+
+
+class BoundPaste(Paste):
+    profile_sha256: Digest | None = Field(
+        default=None,
+        description="For company uploads, confirm compute.profile_sha256 from training_catalog.",
     )
 
 
@@ -115,10 +122,26 @@ def page(op, args):
     }
 
 
+def checked_destination(op, catalog, pin):
+    owner = compute_owner(op, catalog)
+    if (
+        not owner
+        or not isinstance(catalog.get("compute"), dict)
+        or catalog["compute"].get("profile_sha256") != pin
+    ):
+        raise Problem("Check the customer profile in training_catalog before previewing.")
+    return {
+        "project": TypeAdapter(Name).validate_python(catalog.get("project")),
+        "profile_sha256": pin,
+        "customer_compute": owner["customer_compute"],
+    }
+
+
 async def preview_paste(op, args):
     """Preview sanitized rows locally. With clean=true infer columns, chat targets and method.
     Supply extra_columns for structured inputs. Never paste secrets. Only use approved text.
-    Data recommendations describe the rows. Check training_catalog before quoting method auto.
+    On customer compute, pass profile_sha256 from training_catalog before review. Only
+    the catalog is fetched. The rows stay local until you approve save_data.
     """
     rows, excluded, mapping = project(args)
     preview = {
@@ -130,6 +153,19 @@ async def preview_paste(op, args):
     }
     if args.clean:
         preview["excluded_records"] = excluded
+    if pin := getattr(args, "profile_sha256", None):
+        catalog = await op.request("managed-runs/catalog")
+        preview["save_destination"] = checked_destination(op, catalog, pin)
+        if args.evidence_kind == "customer":
+            if (
+                catalog.get("customer_uploads") is not True
+                or catalog.get("synthetic_only") is not False
+            ):
+                raise Problem("Check customer upload permissions on this compute target.")
+            if (catalog.get("customer_sft_only") or catalog.get("reviewed_sft_only")) and any(
+                row.rejected is not None for row in rows
+            ):
+                raise Problem("Use prompts and approved answers only for supervised training.")
     return stage(op, preview)
 
 
@@ -176,18 +212,7 @@ async def preview_record_practice(op, args):
         # The sample contains no operator fields. Keep the reviewed account
         # with the preview so save_data cannot silently follow a new profile.
         catalog = await op.request("managed-runs/catalog")
-        owner = compute_owner(op, catalog)
-        if (
-            not owner
-            or not isinstance(catalog.get("compute"), dict)
-            or catalog["compute"].get("profile_sha256") != pin
-        ):
-            raise Problem("Check the customer profile in training_catalog before previewing.")
-        destination["save_destination"] = {
-            "project": TypeAdapter(Name).validate_python(catalog.get("project")),
-            "profile_sha256": pin,
-            "customer_compute": owner["customer_compute"],
-        }
+        destination["save_destination"] = checked_destination(op, catalog, pin)
     if isinstance(args, PracticePreview):
         args = RecordPractice.model_validate(args.model_dump(exclude={"profile_sha256"}))
     preview = practice_examples(args)
@@ -256,7 +281,13 @@ async def save_data(op, args):
         # Do this before sending the first example, including for a retained eval copy.
         catalog = await op.request("managed-runs/catalog")
         owner = compute_owner(op, catalog)
-        pin = catalog.get("compute", {}).get("profile_sha256")
+        if destination:
+            if destination != checked_destination(op, catalog, pin):
+                raise Problem("Compute changed. Review the rows and destination again.")
+        elif catalog.get("reviewed_sft_only"):
+            raise Problem("Repeat preview_paste with profile_sha256 from training_catalog.")
+        else:
+            pin = catalog.get("compute", {}).get("profile_sha256")
         if (
             catalog.get("synthetic_only")
             or catalog.get("customer_uploads") is False

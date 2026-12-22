@@ -85,7 +85,7 @@ faraday managed connect ./profile.json --provider aws --workspace home --tenant 
 ```
 
 These steps run offline. The first command offers one GPU per run, LoRA SFT
-and synthetic examples. It computes a digest of the local model, leaves the
+and synthetic examples by default. It computes a digest of the local model, leaves the
 files in place, and previews the default compute hold before credits, including
 any cleanup allowance and per-run overhead. Requests and storage are separate.
 A warning about a low limit leaves your limit unchanged. Saving reserves nothing.
@@ -107,6 +107,37 @@ For multiple models, other training methods or custom limits, use **Set up
 manually → Download profile.json** instead. Replace all placeholders, check
 the model license and approval references, then use **Check file** and
 **Connect operator**. A manual template has no destination checksum.
+
+### Train on reviewed company examples
+
+Choose **Allow reviewed company examples** before copying **Create profile**.
+Switching project or provider resets this choice. The operator must confirm the
+project and data path and supply an approval reference covering both compute
+and company data. Use a fresh profile name and directory if upgrading a
+synthetic setup. Finish any active jobs before replacing a connection.
+
+All three copied commands must include `--reviewed-sft`. For example, on AWS
+with an approved `orders` project, after checking the model and rate card,
+the sequence is
+
+```sh
+faraday managed init-profile --provider aws --workspace home --tenant demo --project orders --reviewed-sft
+faraday managed connect ./profile.json --provider aws --workspace home --tenant demo --project orders --reviewed-sft --check-local
+faraday managed connect ./profile.json --provider aws --workspace home --tenant demo --project orders --reviewed-sft --out ./customer.json
+```
+
+The last command checks the provider. Mount the resulting file read-only and
+verify the connection below. Check that the catalog shows `reviewed_sft_only`
+and `customer_uploads` before sending company examples. SageMaker uploads
+recheck the workload identity and storage. AKS, GKE and other Kubernetes
+operators also require enabled jobs, isolation and a matching storage claim.
+
+In **Upload and train**, review each prompt and approved answer, confirm the
+rights to train and evaluate and review the split. Saving a separate evaluation
+copy requires its own approval. This option supports supervised text training.
+Preference pairs, traces and unreviewed sources are excluded. Check the quote
+and account before approving any GPU work. The choice does not grant access to
+other projects or authorize an external model comparison.
 
 ## Check the live connection
 

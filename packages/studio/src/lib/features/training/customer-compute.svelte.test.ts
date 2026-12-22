@@ -11,6 +11,46 @@ import {
     writesOf,
 } from "./testing/fixtures.ts";
 
+it("requires a fresh company data choice when switching project or provider", async () => {
+    const h = connectHarness(createHarness());
+    Object.assign(h.studio.workspace!, {
+        tenant: "demo",
+        artifacts: [savedExamples()],
+    });
+    const view = await render(CustomerCompute, {
+        context: studioContext(h.studio),
+    });
+    await view.getByText("Bring your own compute").click();
+    const optIn = view.getByRole("checkbox", {
+        name: "Allow reviewed company examples",
+    });
+    await expect.element(optIn).not.toBeChecked();
+    await optIn.click();
+    await expect
+        .element(view.getByText(/init-profile.*--reviewed-sft/))
+        .toBeVisible();
+    await expect
+        .element(view.getByText("Set up manually"))
+        .not.toBeInTheDocument();
+    await view.getByRole("radio", { name: "Check file" }).click();
+    await expect
+        .element(view.getByText(/--reviewed-sft --check-local/))
+        .toBeVisible();
+    await view.getByRole("radio", { name: "Connect operator" }).click();
+    await expect.element(view.getByText(/--reviewed-sft --out/)).toBeVisible();
+    await view
+        .getByRole("combobox", { name: "Project for training" })
+        .selectOptions("orders");
+    await expect.element(optIn).not.toBeChecked();
+    await optIn.click();
+    await view.getByRole("radio", { name: /Azure/ }).click();
+    await expect.element(optIn).not.toBeChecked();
+    await expect
+        .element(view.getByText(/--reviewed-sft/))
+        .not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
 it("offers reviewed projects and pins the selection for all three operator commands", async () => {
     const h = connectHarness(createHarness());
     const row = savedExamples();

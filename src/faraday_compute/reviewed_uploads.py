@@ -117,7 +117,7 @@ def partition_rows(name: str, rows: list[Example]):
     raise ValueError("Add more independent groups for the training and test split")
 
 
-def require_company_text(store, identifier, method):
+def require_company_text(store, identifier, method, *, answers_only=False):
     """Check the reviewed upload boundary even for direct runs and saved models."""
     data = store.metadata("datasets", identifier)
     if method == "sft" and (variant := data.get("training_variants")):
@@ -131,6 +131,7 @@ def require_company_text(store, identifier, method):
         or data["evidence_kind"] != "customer"
         or data.get("trace_source")
         or len(data["sources"]) != 1
+        or (answers_only and "train.dpo.jsonl" in data["files"])
         or (method != "sft" and "train.dpo.jsonl" not in data["files"])
     ):
         raise Conflict("Use a reviewed company text upload with the required examples")
@@ -145,7 +146,11 @@ def save_reviewed(body: ReviewedUpload, settings, profile, store):
             raise Conflict("Company uploads are disabled on this Kubernetes target")
         raise Conflict("Company uploads are disabled for this synthetic workspace")
     paired = body.rows[0].rejected is not None
-    if paired and body.evidence_kind == "customer" and aws and aws.customer_sft_only:
+    if (
+        paired
+        and body.evidence_kind == "customer"
+        and (profile.reviewed_sft_only or (aws and aws.customer_sft_only))
+    ):
         raise Conflict("This workspace accepts company examples for supervised training only")
     methods = {"dpo", "reward"} if paired else {"sft"}
     if not any(methods.intersection(m.methods) and m.kind == "causal-lm" for m in profile.models):

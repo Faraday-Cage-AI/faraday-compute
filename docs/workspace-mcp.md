@@ -548,6 +548,16 @@ a quote. The check reserves no budget and grants no approval. It does not test
 GPU availability or credit eligibility. If verification fails, refresh the
 catalog and check the operator configuration before continuing.
 
+For company examples, confirm `customer_uploads` and pass the same
+`profile_sha256` to `preview_paste` with `evidence_kind="customer"`.
+When `reviewed_sft_only` is true, use prompts and approved answers only.
+The preview checks the catalog and keeps the rows local to MCP.
+Review `save_destination`, the split and every page of rows. On approval,
+call `save_data` on the same target with the exact project, preview ID and
+`expected_preview_sha256`. If the project, account or profile changes,
+repeat the preview and review. A local preview without a destination cannot
+be saved to a reviewed-only company profile.
+
 When `customer_setup_only` is true, `available` stays false. You can use
 `verify_compute_connection` to inspect the account and files. A verified
 receipt with this marker still means training and serving are off.

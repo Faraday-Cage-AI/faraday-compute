@@ -217,7 +217,7 @@ def cluster_placement():
     }
 
 
-def init_profile(provider, workspace, tenant, account, project, out):
+def init_profile(provider, workspace, tenant, account, project, out, *, reviewed_sft=False):
     try:
         path = plain_path(out)
         if path.exists() or not path.parent.is_dir():
@@ -247,12 +247,30 @@ def init_profile(provider, workspace, tenant, account, project, out):
             "Check the workspace, tenant, project and account for this provider."
         ) from None
 
-    note("Offline setup · One GPU · LoRA SFT · Synthetic examples only")
+    policy = (
+        "Reviewed company examples and synthetic data"
+        if reviewed_sft
+        else "Synthetic examples only"
+    )
+    note(f"Offline setup · One GPU · LoRA SFT · {policy}")
     note("Use approved local files and infrastructure. Do not enter credentials.")
     project = project or name("Project", "workspace")
+    if reviewed_sft:
+        note(f"Workspace {workspace} · Project {project} · {provider}")
+        note(
+            "Allow approved prompts and answers for training and evaluation. "
+            "Each upload still requires review."
+        )
+        if not confirm("Has your team approved this project and data path for company examples?"):
+            raise ValueError("Company data needs operator approval. No profile saved.")
     profile_name = name("New compute profile name")
     budget = name("Inference budget name", project[:54] + "-requests")
     placement = aws_placement(account) if provider == "aws" else cluster_placement()
+    if reviewed_sft:
+        if provider == "aws":
+            placement["aws"].update(synthetic_only=False, customer_sft_only=True)
+        else:
+            placement["kubernetes_customer_uploads"] = True
 
     def mount(value):
         p = Path(value)
@@ -299,7 +317,9 @@ def init_profile(provider, workspace, tenant, account, project, out):
         note(f"No guided text run fits. The smallest compute hold is ${minimum:.6f}.")
     elif cap < default_hold:
         note("The default hold exceeds the limit. Review a shorter run before approval.")
-    approval = ask("Approval reference")
+    approval = ask(
+        "Approval reference for compute and company data" if reviewed_sft else "Approval reference"
+    )
 
     data = {
         "name": profile_name,
@@ -320,6 +340,7 @@ def init_profile(provider, workspace, tenant, account, project, out):
         "max_reserved_usd": str(cap),
         "max_active_runs": 1,
         "approval_ref": approval,
+        **({"reviewed_sft_only": True} if reviewed_sft else {}),
     }
     try:
         profile = ManagedProfile.model_validate(data)
@@ -330,6 +351,11 @@ def init_profile(provider, workspace, tenant, account, project, out):
     payer = data["setup_destination"]["account"]
     scope = f"ending in {payer[-4:]}" if payer else "private cluster"
     note(f"{provider} {scope} · {workspace} / {project} · {model} · ${cap} compute limit")
+    if reviewed_sft:
+        note(
+            "Reviewed company examples enabled for this profile. "
+            "Keep --reviewed-sft on both connection commands."
+        )
     if not confirm("Save the private profile for review?"):
         raise ValueError("Cancelled. No profile saved.")
     try:
@@ -340,6 +366,7 @@ def init_profile(provider, workspace, tenant, account, project, out):
         ) from None
     return {
         "status": "profile_created",
+        "reviewed_sft_only": reviewed_sft,
         "workspace": workspace,
         "provider": provider,
         "default_compute_hold_usd": f"{default_hold:.6f}",

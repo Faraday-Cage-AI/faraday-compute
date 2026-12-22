@@ -252,7 +252,7 @@ READS = {
     "preview_synthetic": (SyntheticExamples, data.preview_synthetic),
     "preview_record_practice": (data.PracticePreview, data.preview_record_practice),
     "inspect_data": (intake.Export, intake.inspect_data),
-    "preview_paste": (intake.Paste, data.preview_paste),
+    "preview_paste": (data.BoundPaste, data.preview_paste),
     "review_data": (data.Review, data.review_data),
     "check_dataset": (data.Dataset, data.check_dataset),
     "preview_training_variants": (variants.Preview, variants.preview_training_variants),

@@ -51,11 +51,17 @@ def init_profile(
         str | None, typer.Option(help="Azure subscription or Google project ID.")
     ] = None,
     out: Annotated[Path, typer.Option(help="New private file to review.")] = Path("profile.json"),
+    reviewed_sft: Annotated[
+        bool,
+        typer.Option(
+            "--reviewed-sft", help="Request approval for reviewed company prompts and answers."
+        ),
+    ] = False,
 ):
-    """Build a first synthetic training profile interactively, without cloud or database access."""
+    """Build a supervised training profile offline. Defaults to synthetic examples only."""
     from .customer_profile import init_profile as create
 
-    output(create(provider, workspace, tenant, account, project, out))
+    output(create(provider, workspace, tenant, account, project, out, reviewed_sft=reviewed_sft))
 
 
 @managed.command("connect")
@@ -66,6 +72,12 @@ def connect(
     workspace: Annotated[str, typer.Option()],
     tenant: Annotated[str, typer.Option()],
     output_file: Annotated[Path | None, typer.Option("--out")] = None,
+    reviewed_sft: Annotated[
+        bool,
+        typer.Option(
+            "--reviewed-sft", help="Require the reviewed company SFT profile selected during setup."
+        ),
+    ] = False,
     check_local: Annotated[
         bool,
         typer.Option(
@@ -86,7 +98,17 @@ def connect(
     if check_local == (output_file is not None):
         raise ValueError("Choose either --check-local or --out ./customer.json")
     if check_local:
-        output(check_local_profile(profile, provider, workspace, tenant, account, project=project))
+        output(
+            check_local_profile(
+                profile,
+                provider,
+                workspace,
+                tenant,
+                account,
+                project=project,
+                reviewed_sft=reviewed_sft,
+            )
+        )
         return
     output(
         connect_profile(
@@ -98,6 +120,7 @@ def connect(
             account,
             output_file,
             project=project,
+            reviewed_sft=reviewed_sft,
         )
     )
 

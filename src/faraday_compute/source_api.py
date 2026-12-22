@@ -150,6 +150,16 @@ def data_router(
             raise HTTPException(
                 409, "Review the connected compute profile before uploading company data."
             )
+        # A valid file pin alone cannot prove the workload identity still has the
+        # reviewed bucket. Cluster uploads check the namespace and PVC in save_reviewed.
+        if (
+            model in (ReviewedUpload, EvalSuiteUpload)
+            and body.evidence_kind == "customer"
+            and managed.profile
+            and managed.profile.reviewed_sft_only
+            and managed.profile.compute.aws
+        ):
+            await run_in_threadpool(managed.verify_customer_connection, pin, allow_setup=True)
         return body
 
     def trial_gate(request):
