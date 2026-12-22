@@ -313,6 +313,7 @@ it("starts from the chosen source, maps a rejected field and explains text-only 
         .toHaveTextContent(
             "Expected answers must be bounded nonempty text. Choose JSON structure if your expected answers are objects or arrays.",
         );
+    expect(sent(h, "/v1/data/datasets")).not.toHaveProperty("split_seed");
     expect(sent(h, "/v1/data/datasets")).toMatchObject({
         snapshot_ids: [invoicesId],
         rejected_field: "rejected",

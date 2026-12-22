@@ -545,10 +545,11 @@ def data_router(
 
     @router.post("/datasets", status_code=201)
     def build(body: DatasetSpec):
+        """Omit split_seed to find a nonempty split. An explicitly supplied seed is fixed."""
         try:
             for snapshot in body.snapshot_ids:
                 eligibility.require(store.metadata("snapshots", snapshot))
-            return describe(store.build(body))
+            return describe(store.build(body, auto_split="split_seed" not in body.model_fields_set))
         except FileNotFoundError as exc:
             raise HTTPException(404, "Source snapshot not found") from exc
 

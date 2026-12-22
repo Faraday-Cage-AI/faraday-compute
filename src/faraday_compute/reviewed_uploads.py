@@ -106,15 +106,7 @@ def partition_rows(name: str, rows: list[Example]):
         metric="json_match" if all(structured(r.answer) for r in rows) else "exact_match",
         group_field="group",
     )
-    groups = {item.group for item in rows}
-    if len(groups) < 3:
-        raise ValueError("Use at least three independent groups")
-    for i in range(64):
-        if i:
-            spec.split_seed = f"faraday-upload-v1-{i}"
-        if len({SourceStore._split(group, spec) for group in groups}) == 3:
-            return spec
-    raise ValueError("Add more independent groups for the training and test split")
+    return SourceStore.choose_split(spec, {item.group for item in rows})
 
 
 def require_company_text(store, identifier, method, *, answers_only=False):
