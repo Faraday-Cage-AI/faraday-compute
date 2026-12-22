@@ -106,7 +106,8 @@ def budget_sessions(journal, name):
         try:
             for row in rows:
                 run = journal.get(row["id"], db)
-                if not run["request"]["serving_requests"]:
+                request = run["request"]
+                if not request["serving_requests"] or request["recipe"]["method"] == "reward":
                     continue
                 profile = journal.saved_profile(db, run)
                 if profile.inference_budget != name:

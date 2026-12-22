@@ -60,11 +60,13 @@ it("shows a blocked request budget while keeping the exact run available to stop
     const h = connectHarness(createHarness());
     const run = {
         ...managedRun("serving"),
+        progress: { lease_expires_at: Date.now() / 1000 + 600 },
         request_state: "budget_unavailable",
     };
     const view = await show(h, runId, { [runId]: run });
     const status = view.getByRole("region", { name: "Status" });
     await expect.element(status.getByText("Budget unavailable")).toBeVisible();
+    await expect.element(view.getByText(/^Serving ends /)).toBeVisible();
     await expect
         .element(status.getByText(/Compute charges may continue/))
         .toBeVisible();

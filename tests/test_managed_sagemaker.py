@@ -2324,6 +2324,7 @@ def test_concurrent_iam_calls_keep_separate_holds_and_drain_before_auto_stop(
 
 
 def test_reward_then_grpo_uses_only_the_same_reviewed_source(aws_managed):
+    from faraday_compute.budget_sessions import budget_sessions
     from faraday_compute.managed_models import ManagedRunCreate, ManagedRunOptions
     from faraday_compute.reward_artifact import write_manifest
 
@@ -2355,6 +2356,9 @@ def test_reward_then_grpo_uses_only_the_same_reviewed_source(aws_managed):
     assert Decimal(preview["compute_hold_usd"]) == Decimal(preview["request"]["max_training_usd"])
     assert not cloud.calls and not runs.list()["items"]
     rid = runs.submit(ManagedRunCreate.model_validate(preview["request"]), "test")["id"]
+    # Compact reward runs inherit a request count but never publish an endpoint.
+    assert preview["request"]["serving_requests"] > 0
+    assert not budget_sessions(runs.journal, runs.profile.inference_budget).items
     policy = dict(
         name="policy", method="grpo", dataset=request.source.id, reward_model="reward-" + rid
     )

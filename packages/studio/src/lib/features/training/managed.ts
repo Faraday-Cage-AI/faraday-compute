@@ -954,7 +954,7 @@ export function managedTrainingSummary(run: Partial<ManagedRun>): string {
 /** When serving ends and the request allowance, only while the run is serving. */
 export function managedLeaseNotice(run: Partial<ManagedRun>): string {
     const lease = run.progress?.lease_expires_at;
-    if (!managedServing(run) || !lease) return "";
+    if (run.phase !== "serving" || run.stop_requested || !lease) return "";
     return `Serving ends ${timestamp(lease * 1000)}. Request allowance: ${run.request?.serving_requests}.`;
 }
 

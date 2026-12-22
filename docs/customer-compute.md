@@ -375,8 +375,8 @@ repair the original connection. There is no automatic rerouting.
 **Pause budget** blocks new requests. It leaves running jobs, scheduled
 starts and existing holds in place. In **Budgets → Review budget**, check
 **Managed compute**. It lists active runs configured to serve requests
-against that budget. Training or evaluation with zero serving requests and
-external endpoints are outside this list.
+against that budget. It excludes reward models, runs with zero serving
+requests and external endpoints.
 
 1. Check the model, payer, status, serving hold and rate before credits.
    **Up to** shows the profile ceiling when the worker rate is unknown.
