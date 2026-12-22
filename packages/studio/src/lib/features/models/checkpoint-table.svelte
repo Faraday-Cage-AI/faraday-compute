@@ -15,6 +15,7 @@
         points,
         price,
         readTable,
+        recordedPrice,
         reasonText,
         type CheckpointOrder,
         type Comparison,
@@ -69,6 +70,16 @@
     let failed = $state(false);
     let active: AbortController | undefined;
     const matched = $derived(matchedRows(rows, sort));
+    const charges = $derived(
+        !!rows[0]?.baseline.scores?.serving_charge ||
+            matched.some((r) => r.candidate.scores?.serving_charge),
+    );
+    const canRankCharges = (data: Comparison[]) =>
+        data.some(
+            (r) =>
+                r.difference &&
+                r.candidate.scores?.recorded_usd_per_correct != null,
+        );
     const unmatched = $derived(rows.filter((r) => !r.difference));
     function reset() {
         active?.abort();
@@ -97,7 +108,14 @@
                 latest,
                 signal,
             );
-            if (current() && !signal.aborted) rows = data;
+            if (current() && !signal.aborted) {
+                if (
+                    sort === "recorded_usd_per_correct" &&
+                    !canRankCharges(data)
+                )
+                    sort = "accuracy";
+                rows = data;
+            }
         } catch (e) {
             if (signal.aborted || !current()) return;
             if (
@@ -227,6 +245,11 @@
                     >
                         Lowest cost · with startup
                     </NativeSelect.Option>
+                    {#if canRankCharges(rows)}
+                        <NativeSelect.Option value="recorded_usd_per_correct">
+                            Lowest recorded cost / correct
+                        </NativeSelect.Option>
+                    {/if}
                     <NativeSelect.Option value="p50_ms">
                         Lowest P50
                     </NativeSelect.Option>
@@ -247,11 +270,11 @@
                             Correct
                         </th>
                         <th scope="col">P50 / P95</th><th scope="col">
-                            Est. cost / correct
+                            Cost / correct
                             <span
                                 class="block font-normal text-muted-foreground"
                             >
-                                Eval only / With startup
+                                Est. eval only / With startup
                             </span>
                         </th>
                     </tr>
@@ -269,6 +292,9 @@
                 ? "case"
                 : "model request"}. Startup adds the cost of starting the
             endpoint once. A dash means unavailable.
+            {#if charges}
+                Recorded cost per correct answer uses evaluation-only sessions.
+                Open a pair for session totals.{/if}
         </p>
         {#if unmatched.length}
             <section
@@ -384,6 +410,14 @@
                     With startup
                 </span>{price(s?.estimated_usd_per_correct_with_startup)}
             </span>
+            {#if charges}
+                <span class="col-span-full mt-1 block">
+                    <span class="block text-muted-foreground">
+                        Recorded / correct
+                    </span>
+                    {recordedPrice(side)}
+                </span>
+            {/if}
         </td>
     </tr>
 {/snippet}

@@ -27,7 +27,7 @@ const c = { ...trainedModel("c"), model_sha256: "e".repeat(64) };
 const choose = page.getByRole("combobox", { name: "Candidate" });
 const root = "/v1/trained-models";
 const prefix = `${root}/${a.id}/compare/`;
-const bPath = `${prefix}${b.id}?latest=false&include_compute=true`;
+const bPath = `${prefix}${b.id}?latest=false&include_compute=true&include_charges=true`;
 function report(verified = true): Comparison {
     const side = (m: typeof a) => ({
         run_id: m.id,
@@ -106,7 +106,7 @@ it("compares saved scores, keeps unknown cost distinct from zero, and swaps dire
         url === bPath
             ? response(200, first)
             : url ===
-                `${root}/${b.id}/compare/${a.id}?latest=false&include_compute=true`
+                `${root}/${b.id}/compare/${a.id}?latest=false&include_compute=true&include_charges=true`
               ? response(200, reverse)
               : undefined,
     );
@@ -131,6 +131,103 @@ it("compares saved scores, keeps unknown cost distinct from zero, and swaps dire
     await page.getByRole("button", { name: "Swap models" }).click();
     await expect.element(page.getByText("+25 pp")).toBeVisible();
     expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+function record(side: Comparison["candidate"], total: string, unit: string) {
+    side.scores!.serving_charge = {
+        run_id: side.evaluation_run_id,
+        scope: "evaluation",
+        status: "recorded",
+        held_usd: "0.000000",
+        recorded_charge_usd: total,
+        revision: 2,
+    };
+    side.scores!.recorded_usd_per_correct = unit;
+}
+
+it("separates a corrected charge from timed estimates and a confirmed zero", async () => {
+    const result = report();
+    record(result.baseline, "0.120000", "0.03000000000");
+    record(result.candidate, "0.000000", "0.00000000000");
+    result.difference!.recorded_usd_per_correct = "-0.03000000000";
+    show((url) => (url === bPath ? response(200, result) : undefined));
+    await choose.selectOptions(b.id);
+    const row = page.getByRole("row").filter({ hasText: "Recorded / correct" });
+    await expect.element(row).toHaveTextContent("-$0.03");
+    await expect.element(row).toHaveTextContent("$0.00");
+    await page.getByText("Evaluation details").click();
+    await expect
+        .element(page.getByText("Evaluation · $0.12 recorded · Revision 2"))
+        .toBeVisible();
+});
+
+it("keeps reservations and shared traffic out of price changes", async () => {
+    const result = report();
+    result.baseline.scores!.serving_charge = {
+        run_id: a.id,
+        status: "needs_evidence",
+        scope: "evaluation",
+        revision: 0,
+        held_usd: "0.050000",
+        recorded_charge_usd: null,
+    };
+    result.candidate.scores!.serving_charge = {
+        run_id: b.id,
+        status: "recorded",
+        scope: "session",
+        revision: 1,
+        held_usd: "0.000000",
+        recorded_charge_usd: "0.002300",
+    };
+    result.difference!.recorded_usd_per_correct = null;
+    show((url) => (url === bPath ? response(200, result) : undefined));
+    await choose.selectOptions(b.id);
+    await expect.element(page.getByText("Charge pending")).toBeVisible();
+    await expect.element(page.getByText("Session total only")).toBeVisible();
+    await page.getByText("Evaluation details").click();
+    await expect.element(page.getByText("$0.05 reserved")).toBeVisible();
+    await expect
+        .element(
+            page.getByText(
+                /Entire session, including any inference · \$0.0023 recorded/,
+            ),
+        )
+        .toBeVisible();
+});
+
+it("sorts recorded charges without treating an unpriced evaluation as free", async () => {
+    await page.viewport(320, 760);
+    const data = three();
+    const [first, second] = data.rows;
+    record(first.candidate, "0.010000", "0.00500000000");
+    first.difference!.recorded_usd_per_correct = null;
+    second.candidate.scores!.serving_charge = {
+        run_id: b.id,
+        status: "needs_cleanup",
+        scope: "evaluation",
+        revision: 0,
+        held_usd: "0.050000",
+        recorded_charge_usd: null,
+    };
+    const h = show(
+        (url) =>
+            url === byDataset
+                ? group()
+                : url === multiPath
+                  ? response(200, data)
+                  : undefined,
+        dataset,
+    );
+    const row = page.getByRole("table").getByRole("row").nth(2);
+    await expect.element(row).toHaveTextContent("Cleanup pending");
+    await page
+        .getByRole("combobox", { name: "Sort by" })
+        .selectOptions("recorded_usd_per_correct");
+    await expect.element(row).toHaveTextContent("$0.005");
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
+        innerWidth,
+    );
+    expect(h.calls.map((x) => x.path)).toEqual([byDataset, multiPath]);
 });
 
 it("separates timed cost, the signed startup-inclusive change and the startup share", async () => {
@@ -259,7 +356,7 @@ const checkpoint = {
     base_sha256: b.model_sha256,
     evaluation: { ...a.evaluation!, dataset_sha256: "7".repeat(64) },
 };
-const basePath = `${prefix}base?latest=true&include_compute=true`;
+const basePath = `${prefix}base?latest=true&include_compute=true&include_charges=true`;
 const checkPath = `/v1/managed-runs/${a.id}/recheck`;
 const checkButton = page.getByRole("button", { name: "Review base check" });
 const startButton = page.getByRole("button", { name: "Start evaluation" });
@@ -549,7 +646,7 @@ it("keeps latest scores selected when changing the checkpoint against its base",
         name: c.name,
         model_sha256: c.model_sha256,
     };
-    const next = `${root}/${other.id}/compare/base?latest=true&include_compute=true`;
+    const next = `${root}/${other.id}/compare/base?latest=true&include_compute=true&include_charges=true`;
     const h = show((url) => {
         if (url === root + "?kind=causal-lm&limit=50")
             return response(200, {
@@ -667,7 +764,8 @@ it.each([
 });
 
 it("reads the original base comparison for a single checkpoint without buying an evaluation", async () => {
-    const path = prefix + "base?latest=false&include_compute=true";
+    const path =
+        prefix + "base?latest=false&include_compute=true&include_charges=true";
     const h = show((url) => {
         if (url === byDataset) return filtered([{ ...checkpoint, source }]);
         if (url === path)
@@ -680,7 +778,7 @@ it("reads the original base comparison for a single checkpoint without buying an
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 
-const multiPath = `${root}/${a.id}/comparisons?candidate=${c.id}&candidate=${b.id}&latest=false&include_compute=true`;
+const multiPath = `${root}/${a.id}/comparisons?candidate=${c.id}&candidate=${b.id}&latest=false&include_compute=true&include_charges=true`;
 function three(latest = false) {
     const first = report();
     first.baseline.has_recheck = true;
@@ -833,6 +931,12 @@ it.each([
     "other workspace",
     "unmasked account",
     "startup change",
+    "swapped charge",
+    "missing revision",
+    "reserved charge",
+    "mismatched charge",
+    "incorrect change",
+    "mixed session",
     "startup below timed cost",
     "startup without rate",
     "time",
@@ -855,6 +959,29 @@ it.each([
             reference_suffix:
                 issue === "unmasked account" ? "123456789012" : "0123",
         };
+    }
+    if (
+        [
+            "swapped charge",
+            "missing revision",
+            "reserved charge",
+            "mismatched charge",
+            "incorrect change",
+            "mixed session",
+        ].includes(issue)
+    ) {
+        record(data.baseline, "0.010000", "0.0025");
+        record(r.candidate, "0.003000", "0.0015");
+        r.difference!.recorded_usd_per_correct = "-0.001";
+        const receipt = r.candidate.scores!.serving_charge!;
+        if (issue === "swapped charge") receipt.run_id = a.id;
+        if (issue === "missing revision") receipt.revision = 0;
+        if (issue === "reserved charge") receipt.held_usd = "0.000001";
+        if (issue === "mismatched charge")
+            receipt.recorded_charge_usd = "0.002900";
+        if (issue === "incorrect change")
+            r.difference!.recorded_usd_per_correct = "0";
+        if (issue === "mixed session") receipt.scope = "session";
     }
     if (issue === "startup change") {
         data.baseline.scores![combined] = "0.000072";
@@ -899,7 +1026,7 @@ it("changing the reference cancels a stale response even while rechecking", asyn
     waiting.resolve(response(200, three()));
     await expect.element(button("Retry comparison")).toBeVisible();
     expect(h.calls.at(-1)?.path).toBe(
-        `${root}/${c.id}/comparisons?candidate=${a.id}&candidate=${b.id}&latest=false&include_compute=true`,
+        `${root}/${c.id}/comparisons?candidate=${a.id}&candidate=${b.id}&latest=false&include_compute=true&include_charges=true`,
     );
     await expect.element(page.getByRole("table")).not.toBeInTheDocument();
 });

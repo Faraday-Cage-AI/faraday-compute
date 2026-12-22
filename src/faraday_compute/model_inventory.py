@@ -492,6 +492,7 @@ def model_inventory_router(runs):
         candidate: Annotated[list[UUID], Query(min_length=2, max_length=MAX_CANDIDATES)],
         latest: bool = False,
         include_compute: bool = False,
+        include_charges: bool = False,
     ):
         """Repeat candidate for each saved checkpoint. Reads all scores in one snapshot."""
         return read(
@@ -501,14 +502,27 @@ def model_inventory_router(runs):
             [item.hex for item in candidate],
             latest,
             include_compute=include_compute,
+            include_charges=include_charges,
         )
 
     @router.get(
         "/{identifier}/compare/base", response_model=BaseCheck, response_model_exclude_unset=True
     )
-    def base_check(identifier: UUID, latest: bool = False, include_compute: bool = False):
+    def base_check(
+        identifier: UUID,
+        latest: bool = False,
+        include_compute: bool = False,
+        include_charges: bool = False,
+    ):
         """Read the latest graded base and either the original or the rechecked policy."""
-        return read(compare_base, runs, identifier.hex, latest, include_compute=include_compute)
+        return read(
+            compare_base,
+            runs,
+            identifier.hex,
+            latest,
+            include_compute=include_compute,
+            include_charges=include_charges,
+        )
 
     @router.get(
         "/{identifier}/compare/{candidate}",
@@ -516,7 +530,11 @@ def model_inventory_router(runs):
         response_model_exclude_unset=True,
     )
     def comparison(
-        identifier: UUID, candidate: UUID, latest: bool = False, include_compute: bool = False
+        identifier: UUID,
+        candidate: UUID,
+        latest: bool = False,
+        include_compute: bool = False,
+        include_charges: bool = False,
     ):
         """Read saved scores. Only matched evaluations have candidate-minus-baseline changes."""
         return read(
@@ -526,6 +544,7 @@ def model_inventory_router(runs):
             candidate.hex,
             latest,
             include_compute=include_compute,
+            include_charges=include_charges,
         )
 
     return router

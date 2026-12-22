@@ -533,6 +533,13 @@ use the rate saved with that run before credits. **View pair** shows changes
 for the same tasks. **View run** opens the original evidence. Reading and
 sorting results never requests compute or changes a hold.
 
+Choose **Use latest rechecks** for the saved evaluation on that account.
+Choose **Lowest recorded cost / correct** to rank dedicated evaluations by
+the [recorded charge](model-inventory.md#compare-recorded-charges) when available.
+**Evaluation details** shows reservations and revisions. A mixed session
+shows its whole charge because it can include inference. The operator does
+not query cloud invoices or apply a customer's credits during comparison.
+
 ## Read serving costs
 
 In Playground, choose the model and check the account suffix and hourly rate.

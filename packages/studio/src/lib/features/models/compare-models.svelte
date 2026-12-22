@@ -27,6 +27,8 @@
         readModel,
         reasonText,
         startupShare,
+        recordedPrice,
+        chargeDetails,
         type Comparison,
         type Observation,
     } from "./comparison.ts";
@@ -552,6 +554,24 @@
                             </td>{/if}
                     </tr>
                 {/each}
+                {#if a.scores?.serving_charge || b.scores?.serving_charge}
+                    <tr class="cost">
+                        <th scope="row">Recorded / correct</th>
+                        {#each [a, b] as side, i (side.run_id)}
+                            <td>
+                                <span aria-hidden="true">
+                                    {labels[i]}
+                                </span>{recordedPrice(side)}
+                            </td>
+                        {/each}
+                        {#if diff}<td>
+                                <span aria-hidden="true">Change</span>{price(
+                                    diff.recorded_usd_per_correct,
+                                    true,
+                                )}
+                            </td>{/if}
+                    </tr>
+                {/if}
                 <tr>
                     <th scope="row">Evaluation</th>
                     {#each [a, b] as side (side.run_id)}
@@ -591,9 +611,13 @@
             </div>
         {/if}
         <p class="text-xs leading-relaxed text-muted-foreground">
-            Costs include failed attempts. Startup is spread across correct
-            answers. Both estimates exclude training, idle time and cleanup. A
-            dash means unavailable.
+            Eval only and With startup are estimates. Both count failed attempts
+            and exclude training, idle time and cleanup. A dash means
+            unavailable.
+            {#if a.scores?.serving_charge || b.scores?.serving_charge}
+                Recorded cost per correct answer uses only the operator’s charge
+                for a dedicated evaluation.
+            {/if}
             {#if diff}<span>
                     Changes in accuracy use percentage points.
                 </span>{/if}
@@ -617,6 +641,9 @@
                             ? "case"
                             : "model request"}
                     </div>
+                    {#if side.scores?.serving_charge}
+                        <div>{chargeDetails(side.scores.serving_charge)}</div>
+                    {/if}
                     {#if startupShare(side.scores)}
                         <div>
                             Startup share of test cost · {startupShare(

@@ -1406,6 +1406,10 @@ destination when supplied. `estimated_usd_per_correct` covers timed evaluation.
 `estimated_usd_per_correct_with_startup` also includes one measured startup
 spread over the correct answers. Keep both estimates separate from the full
 session bill and from provider credits. Older operators may omit these details.
+Check `scores.serving_charge` for the selected evaluation, including its
+scope, held amount and revision. Only use `recorded_usd_per_correct` when
+present. A session may include other inference. A pending hold is not a
+charge. Refresh after an operator corrects the receipt.
 See [saved model comparisons](model-inventory.md#compare-two-saved-language-models)
 for latency units, receipt checks and the scope of the cost estimate.
 

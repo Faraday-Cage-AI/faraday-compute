@@ -507,3 +507,98 @@ def test_evaluation_limits_include_overhead_overage_and_busy_workers():
         "minimum_hold_usd": "0.133334",
         "minimum_shortfall_usd": "0.233334",
     }
+
+
+def test_comparison_uses_only_the_approved_evaluation_ledger(approved, settings):
+    import asyncio
+
+    from test_workspace_mcp import operator, stdio, tool
+
+    from faraday_compute.checkpoint_comparison import BaseCheck
+
+    runs, cloud, parent = approved
+    base = start(runs, parent, "base")
+    finish(runs, cloud, base)
+    checkpoint = start(runs, parent, "checkpoint")
+    finish(runs, cloud, checkpoint)
+    cloud.calls.clear()
+
+    def latest():
+        return compare_base(runs, parent, True)["comparison"]
+
+    original = latest()
+    s = original["candidate"]["scores"]
+    assert s["recorded_usd_per_correct"] is None
+    pending = s["serving_charge"]
+    assert pending["scope"] == "evaluation" and pending["status"] == "needs_evidence"
+    assert Decimal(pending["held_usd"]) > 0 and pending["recorded_charge_usd"] is None
+    assert original["difference"]["recorded_usd_per_correct"] is None
+    with operator(settings) as api:
+        path = f"/v1/trained-models/{parent}/compare/base?latest=true"
+        for version in ("", "&include_compute=true"):
+            legacy = api.get(path + version)
+            assert legacy.status_code == 200
+            assert (
+                "serving_charge" not in legacy.text
+                and "recorded_usd_per_correct" not in legacy.text
+            )
+        # A mixed session includes inference. Never allocate that spend to grading.
+        reconcile = runs.journal.reconcile
+        for identifier, stage, usd in (
+            (parent, "training", "0.75"),
+            (parent, "serving", "0.51"),
+            (base, "serving", "0.01"),
+            (checkpoint, "serving", "0"),
+        ):
+            reconcile(identifier, stage, Decimal(usd), "synthetic-billing-canary", 0, "reviewer")
+        mixed = compare_base(runs, parent)["comparison"]["candidate"]["scores"]
+        assert mixed["serving_charge"]["scope"] == "session"
+        assert mixed["serving_charge"]["recorded_charge_usd"] == "0.510000"
+        assert mixed["recorded_usd_per_correct"] is None
+        zero = latest()
+        assert Decimal(zero["candidate"]["scores"]["recorded_usd_per_correct"]) == 0
+        assert Decimal(zero["difference"]["recorded_usd_per_correct"]) < 0
+        before = runs.get(checkpoint)
+        reconcile(
+            checkpoint, "serving", Decimal("0.020001"), "synthetic-billing-canary", 1, "reviewer"
+        )
+        balance = workspace_budget.read(runs.store)
+        response = api.get(path + "&include_compute=true&include_charges=true")
+        assert response.status_code == 200 and "canary" not in response.text
+        new = response.json()["comparison"]
+        row = new["candidate"]["scores"]
+        assert new["candidate"]["evaluation_run_id"] == checkpoint
+        assert row["serving_charge"] == dict(
+            run_id=checkpoint,
+            scope="evaluation",
+            status="recorded",
+            held_usd="0.000000",
+            recorded_charge_usd="0.020001",
+            revision=2,
+        )
+        assert Decimal(row["recorded_usd_per_correct"]) == Decimal("0.020001") / row["passed"]
+        assert Decimal(new["difference"]["recorded_usd_per_correct"]) > 0
+        assert new["baseline"] == zero["baseline"]
+        assert before["compute"] != runs.get(checkpoint)["compute"]
+        assert row["estimated_usd_per_correct"] == s["estimated_usd_per_correct"]
+
+        async def check():
+            async with stdio(api, settings) as client:
+                reply = await tool(client, "compare_base", run_id=parent, latest=True)
+                assert reply["comparison"]["candidate"]["scores"] == row
+                assert "canary" not in str(reply)
+
+        asyncio.run(check())
+        assert workspace_budget.read(runs.store) == balance
+        for field, value in (
+            ("run_id", parent),
+            ("revision", 0),
+            ("scope", "session"),
+            ("held_usd", "0.100000"),
+            ("status", "active"),
+        ):
+            damaged = response.json()
+            damaged["comparison"]["candidate"]["scores"]["serving_charge"][field] = value
+            with pytest.raises(ValueError):
+                BaseCheck.model_validate(damaged)
+        assert not cloud.calls

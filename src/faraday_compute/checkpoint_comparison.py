@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, StrictBool, StrictInt, TypeAdapter, model_validator
 
+from .checkpoint_charges import ServingCharge, serving_charge
 from .customer_compute import CustomerCompute
 from .inference_economics import inference_economics
 from .learning_models import Contract, Digest
@@ -32,6 +33,8 @@ class Scores(Contract):
     p95_ms: float | None
     estimated_usd_per_correct: UnitCost | None
     estimated_usd_per_correct_with_startup: UnitCost | None = None
+    serving_charge: ServingCharge | None = None
+    recorded_usd_per_correct: UnitCost | None = None
 
     @model_validator(mode="after")
     def valid_counts(self):
@@ -39,6 +42,9 @@ class Scores(Contract):
             not self.passed and self.estimated_usd_per_correct is not None
         ):
             raise ValueError("Inconsistent evaluation totals")
+        expected = self.serving_charge.per_correct(self.passed) if self.serving_charge else None
+        if self.recorded_usd_per_correct != expected:
+            raise ValueError("Inconsistent recorded cost per correct answer")
         timed, combined = (
             self.estimated_usd_per_correct,
             self.estimated_usd_per_correct_with_startup,
@@ -67,6 +73,13 @@ class Observation(Contract):
     scores: Scores | None
     customer_compute: CustomerCompute | None = None
 
+    @model_validator(mode="after")
+    def charge_matches(self):
+        charge = self.scores and self.scores.serving_charge
+        if charge and (charge.run_id != self.evaluation_run_id or not self.receipt_verified):
+            raise ValueError("Serving charge does not match the verified evaluation")
+        return self
+
 
 class Differences(Contract):
     accuracy_points: float
@@ -74,6 +87,7 @@ class Differences(Contract):
     p95_ms: float | None
     estimated_usd_per_correct: str | None
     estimated_usd_per_correct_with_startup: str | None = None
+    recorded_usd_per_correct: str | None = None
 
 
 class ComparisonRow(Contract):
@@ -279,7 +293,7 @@ def _worker(runs, db, run, backend):
     return sha(encode([backend, image, generation]))
 
 
-def _observe(runs, db, identifier, latest):
+def _observe(runs, db, identifier, latest, include_charges):
     parent = runs.journal.get(identifier, db)
     if "serving_from" in parent or not parent["result"].get("artifact"):
         raise Conflict("Choose the original saved model, not an inference session")
@@ -290,10 +304,10 @@ def _observe(runs, db, identifier, latest):
     run = recheck if latest and recheck else parent
     if run is not parent:
         profile = runs.artifact_access(run, db=db)
-    return _observation(runs, db, run, profile, identifier, recheck is not None)
+    return _observation(runs, db, run, profile, identifier, recheck is not None, include_charges)
 
 
-def _observation(runs, db, run, profile, identifier, has_recheck):
+def _observation(runs, db, run, profile, identifier, has_recheck, include_charges):
     report = run["result"].get("evaluation", {})
     if not isinstance(report, dict):
         raise Conflict("Invalid evaluation record")
@@ -340,6 +354,14 @@ def _observation(runs, db, run, profile, identifier, has_recheck):
     owner = profile.customer_cloud.summary() if profile.customer_cloud else None
     if owner != run.get("customer_compute"):
         raise Conflict("Check the original compute account for this evaluation.")
+    if include_charges and verified and (charge := serving_charge(run)):
+        scores = Scores(
+            **{
+                **scores.model_dump(),
+                "serving_charge": charge,
+                "recorded_usd_per_correct": charge.per_correct(scores.passed),
+            }
+        )
     return Observation(
         customer_compute=owner,
         run_id=identifier,
@@ -411,6 +433,7 @@ def _difference(a, b):
         accuracy_points=round(100 * (b.passed - a.passed) / a.total, 6),
         p50_ms=change("p50_ms"),
         p95_ms=change("p95_ms"),
+        recorded_usd_per_correct=cost_change("recorded_usd_per_correct"),
         estimated_usd_per_correct=cost_change("estimated_usd_per_correct"),
         estimated_usd_per_correct_with_startup=cost_change(
             "estimated_usd_per_correct_with_startup"
@@ -418,12 +441,16 @@ def _difference(a, b):
     )
 
 
-def _snapshot(result, include_compute):
+def _snapshot(result, include_compute, include_charges):
     """Older MCP clients validate a closed response schema, including nested rows."""
-    if include_compute:
-        return result.model_dump(mode="json")
-    price = {"estimated_usd_per_correct_with_startup"}
-    side = {"customer_compute": True, "scores": price}
+    price = set()
+    side = {}
+    if not include_compute:
+        price.add("estimated_usd_per_correct_with_startup")
+        side["customer_compute"] = True
+    if not include_charges:
+        price.add("recorded_usd_per_correct")
+    side["scores"] = price if include_charges else price | {"serving_charge"}
     row = {"candidate": side, "difference": price}
     if isinstance(result, ComparisonTable):
         exclude = {"baseline": side, "rows": {"__all__": row}}
@@ -434,13 +461,15 @@ def _snapshot(result, include_compute):
     return result.model_dump(mode="json", exclude=exclude)
 
 
-def compare_models(runs, baseline, candidate, latest=False, *, include_compute=True):
+def compare_models(
+    runs, baseline, candidate, latest=False, *, include_compute=True, include_charges=True
+):
     if baseline == candidate:
         raise ValueError("Choose two different saved models")
     with runs.store.connection() as db:
         db.execute("BEGIN")
-        a, b = (_observe(runs, db, key, latest) for key in (baseline, candidate))
-        return _snapshot(_compare(a, b, latest), include_compute)
+        a, b = (_observe(runs, db, key, latest, include_charges) for key in (baseline, candidate))
+        return _snapshot(_compare(a, b, latest), include_compute, include_charges)
 
 
 def _row(a, b):
@@ -456,7 +485,9 @@ def _compare(a, b, latest):
     return Comparison(baseline=a, latest=latest, checked_at=now(), **_row(a, b))
 
 
-def compare_many(runs, baseline, candidates, latest=False, *, include_compute=True):
+def compare_many(
+    runs, baseline, candidates, latest=False, *, include_compute=True, include_charges=True
+):
     """Resolve every authorized run once, in request order, in one database snapshot."""
     if not 2 <= len(candidates) <= MAX_CANDIDATES:
         raise ValueError(f"Choose 2 to {MAX_CANDIDATES} candidates")
@@ -464,23 +495,25 @@ def compare_many(runs, baseline, candidates, latest=False, *, include_compute=Tr
         raise ValueError("Choose distinct saved models")
     with runs.store.connection() as db:
         db.execute("BEGIN")
-        original = _observe(runs, db, baseline, latest)
-        rows = [_row(original, _observe(runs, db, key, latest)) for key in candidates]
+        original = _observe(runs, db, baseline, latest, include_charges)
+        rows = [
+            _row(original, _observe(runs, db, key, latest, include_charges)) for key in candidates
+        ]
         table = ComparisonTable(baseline=original, rows=rows, latest=latest, checked_at=now())
-        return _snapshot(table, include_compute)
+        return _snapshot(table, include_compute, include_charges)
 
 
-def compare_base(runs, identifier, latest=False, *, include_compute=True):
+def compare_base(runs, identifier, latest=False, *, include_compute=True, include_charges=True):
     """Always use the most recently admitted graded base. Preserve the original checkpoint."""
     with runs.store.connection() as db:
         db.execute("BEGIN")
-        candidate = _observe(runs, db, identifier, latest)
+        candidate = _observe(runs, db, identifier, latest, include_charges)
         parent = runs.journal.get(identifier, db)
         base = _latest(runs, db, parent, base=True)
         comparison = None
         if base:
             profile = runs.artifact_access(base, db=db)
-            baseline = _observation(runs, db, base, profile, base["id"], False)
+            baseline = _observation(runs, db, base, profile, base["id"], False, include_charges)
             comparison = _compare(baseline, candidate, latest)
         result = BaseCheck(
             run_id=identifier,
@@ -490,4 +523,4 @@ def compare_base(runs, identifier, latest=False, *, include_compute=True):
             latest=latest,
             comparison=comparison,
         )
-        return _snapshot(result, include_compute)
+        return _snapshot(result, include_compute, include_charges)
