@@ -455,6 +455,12 @@ class CheckpointShares:
             request_sha256=sha(encode(body.model_dump(mode="json"))),
         )
         runs = self.runs
+        if runs.profile and runs.profile.customer_cloud:
+            # Verify the grant before any provider read. Recheck under the admission lock.
+            with runs.store.connection() as db:
+                db.execute("BEGIN")
+                self._read(db, identifier, space, member, body.action, lock=False)
+            runs.check_new_destination(body.id.hex)
         with runs.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             row, _, _ = self._read(db, identifier, space, member, body.action)

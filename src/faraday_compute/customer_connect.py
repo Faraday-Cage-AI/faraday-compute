@@ -9,14 +9,21 @@ from pydantic import ValidationError
 
 from .compute_policy import cloud_only
 from .connectors import strict_json
-from .customer_compute import SCOPE, CustomerCloud, Workspace, cluster_binding
+from .customer_compute import (
+    SCOPE,
+    CustomerCloud,
+    Workspace,
+    check_cluster,
+    cluster_binding,
+    destination_checks,
+)
 from .kubernetes import ClusterError, Kubernetes
 from .managed_files import read_file, write_once
 from .managed_models import ManagedProfile
 from .managed_sagemaker import SageMakerBackend
 from .managed_sagemaker_models import reviewed_rates
 from .source_data import encode, sha
-from .store import Conflict
+from .store import Conflict, now
 
 
 def reviewed_profile(path):
@@ -143,6 +150,56 @@ def check_local_profile(path, provider, workspace, tenant, account, *, project=N
             if provider == "aws"
             else "Match FARADAY_KUBE_CONTEXT and verify operator isolation before connecting."
         ),
+    }
+
+
+def verify_connection(settings, profile, workspace, profile_sha256, *, backend=None):
+    """Read the bound identity and storage again without starting or changing a worker."""
+    bound = profile.customer_cloud
+    if (
+        not bound
+        or workspace != bound.workspace
+        or (workspace == "home" and profile.tenant != settings.tenant)
+        or profile_sha256 != sha(encode(profile.model_dump(mode="json")))
+    ):
+        raise Conflict("Refresh the customer compute profile for this workspace.")
+    if bound.provider != "aws" and cloud_only():
+        raise Conflict("This operator only allows SageMaker. Use the dedicated cluster operator.")
+    try:
+        if bound.provider == "aws":
+            if backend is None:
+                backend = SageMakerBackend(SimpleNamespace(profile=profile, settings=settings))
+            # preflight() also clears active shutdown checks. Never call it for inspection.
+            backend.verify_destination()
+        else:
+            if settings.context != profile.compute.context or not settings.network_policy_verified:
+                raise Conflict("Cluster settings changed")
+            check_cluster(Kubernetes(settings), profile)
+    except (
+        BotoCoreError,
+        ClientError,
+        OSError,
+        ClusterError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ):
+        # Provider errors can contain credentials, account IDs, bucket names or cluster details.
+        if bound.provider == "aws":
+            raise Conflict(
+                "Check the AWS workload role, bucket owner, region and storage protection."
+            ) from None
+        raise Conflict(
+            "Could not verify the customer cluster, namespace, shared volume or pool accounts."
+        ) from None
+    return {
+        "status": "verified",
+        "checked_at": now(),
+        "profile_sha256": profile_sha256,
+        "customer_compute": bound.summary(),
+        "project": profile.project,
+        "checks": destination_checks(bound.provider),
     }
 
 

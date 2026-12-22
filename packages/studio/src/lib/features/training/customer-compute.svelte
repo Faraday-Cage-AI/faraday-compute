@@ -8,6 +8,7 @@
     import { useStudio } from "#lib/state/context.ts";
     import AwsPrices from "./aws-prices.svelte";
     import CustomerBudget from "./customer-budget.svelte";
+    import VerifyCustomer from "./verify-customer.svelte";
     import { refreshManagedRuns } from "./managed.ts";
     import {
         type CloudName,
@@ -58,9 +59,12 @@
     );
     const choices = Object.keys(destinations) as CloudName[];
     let checked = $state(false);
+    let refreshId = $state(0);
+    const pin = $derived(catalog?.compute?.profile_sha256);
 
     async function check() {
         checked = false;
+        refreshId++;
         await refreshManagedRuns(studio);
         checked = true;
     }
@@ -87,7 +91,7 @@
             <span class="text-xs text-muted-foreground">
                 {bound
                     ? catalog?.available
-                        ? "Connected"
+                        ? "Configured"
                         : "Unavailable"
                     : "Use your cloud account"}
             </span>
@@ -114,6 +118,15 @@
                           ? "Customer uploads allowed"
                           : "Check data permissions"}
                 </p>
+                {#if canSetUp && studio.connected && !studio.managed.error && catalog?.available && catalog.project && pin && /^[a-f0-9]{64}$/.test(pin)}
+                    {#key JSON.stringify( [studio.epoch, studio.workspaceId, bound.provider, bound.reference_suffix, catalog.project, pin, refreshId] )}
+                        <VerifyCustomer
+                            owner={bound}
+                            profile={pin}
+                            project={catalog.project}
+                        />
+                    {/key}
+                {/if}
                 {#if bound.provider === "aws" && (canSetUp || catalog?.compute_rate?.gpu_rates)}
                     <AwsPrices connected rate={catalog?.compute_rate} />
                 {/if}
@@ -293,7 +306,7 @@
             {/if}
             <div>
                 <ActionButton variant="outline" size="sm" action={check}>
-                    Refresh connection
+                    {bound ? "Refresh profile" : "Refresh connection"}
                 </ActionButton>
             </div>
         </div>

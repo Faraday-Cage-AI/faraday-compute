@@ -472,6 +472,44 @@ class ManagedRuns:
         ):
             raise Conflict("Compute settings changed. Refresh Studio and review the run again.")
 
+    def verify_customer_connection(self, pin):
+        from .customer_connect import verify_connection
+
+        self.check_profile(pin)
+        profile = self.profile
+        if (
+            not profile
+            or not profile.customer_cloud
+            or self.placement_blocked()
+            or not self.controller
+            or not self.controller.accepting()
+        ):
+            raise Conflict("Connect the customer operator and refresh the workspace.")
+        result = verify_connection(
+            self.settings,
+            profile,
+            profile.customer_cloud.workspace,
+            pin,
+            backend=self.controller.backend,
+        )
+        self.check_profile(pin)
+        return result
+
+    def check_new_destination(self, identifier, reviewed_profile=None):
+        """Check a new customer submission outside the budget transaction.
+
+        Exact retries must remain readable during provider outages. The transaction
+        still checks the original digest, authorization and profile for every submission.
+        """
+        if not self.profile or not self.profile.customer_cloud:
+            return
+        with self.store.connection() as db:
+            if db.execute("SELECT 1 FROM managed_runs WHERE id=?", (identifier,)).fetchone():
+                return
+        self.verify_customer_connection(
+            reviewed_profile if reviewed_profile is not None else self.profile_sha256()
+        )
+
     def submit(
         self,
         request: ManagedRunCreate,
@@ -481,6 +519,7 @@ class ManagedRuns:
         *,
         submitted_by=None,
     ):
+        self.check_new_destination(request.id.hex, reviewed_profile)
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             existing = self.journal.existing(
@@ -1080,6 +1119,7 @@ class ManagedRuns:
     ):
         # Per Datta, Compute build chat, 10 December 2026: resume saved learning
         # choices without requiring the customer to rebuild infrastructure setup.
+        self.check_new_destination(body.id.hex, reviewed_profile)
         launch_digest = sha(
             encode({"draft_id": identifier, "request": body.model_dump(mode="json")})
         )

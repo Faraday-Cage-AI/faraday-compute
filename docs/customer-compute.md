@@ -47,6 +47,42 @@ For an attachment, it checks the endpoint itself. **Check status** repeats
 the check without resending the change. Keep your upload open. If the saved
 settings differ, review the existing budget before approving a run.
 
+## Check the live connection
+
+Open **Training**, expand the account and check its provider and account suffix.
+**Refresh profile** reloads the operator's configuration. An operator or admin can
+select **Verify connection** to check provider access now. The result shows when
+the check ran. After a failure, fix the role, storage or cluster settings and
+try again. No examples are uploaded, no budget is reserved and no GPU starts.
+
+- On AWS the operator verifies its account and role, the expected bucket owner,
+  region, public access blocks and default encryption.
+- On Kubernetes it checks the context, isolation requirements, namespace identity
+  and shared volume. For Azure and Google Cloud it also checks the provider
+  account on both GPU pools.
+
+The provider determines credit eligibility and GPU availability separately.
+A successful check does not guarantee either.
+
+To check from the operator host, use the workspace and profile digest returned by
+`faraday managed connect` with the operator's own provider identity.
+
+```sh
+faraday managed verify-connection ./customer.json --workspace home \
+  --profile-sha256 "$PROFILE_SHA256"
+```
+
+For the running service, review `GET /v1/managed-runs/catalog` in the same
+workspace. Send `POST /v1/managed-runs/verify-connection` with an empty body and
+`X-Faraday-Profile-SHA256` set to the reviewed `compute.profile_sha256`. On a
+409, refresh the profile and check the destination before retrying. Never
+supply provider credentials in the request.
+
+The operator checks the destination again before reserving budget for a new
+customer run or saved-model session. An exact retry of an existing submission
+can recover its receipt during a provider outage. On SageMaker the worker also
+rechecks before staging new inputs or submitting a new training job.
+
 ## Use examples you saved before setup
 
 In **Training → Bring your own compute**, choose **Project for training**

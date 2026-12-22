@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from test_access import access as access
 from test_managed_kube import setup
-from test_managed_sagemaker import ACCOUNT, Session, evaluating
+from test_managed_sagemaker import ACCOUNT, Session, evaluating, review_session
 from test_managed_sagemaker import aws_managed as aws_managed
 from test_training_drafts import choice, planning
 from test_training_drafts import sources as sources
@@ -380,6 +380,15 @@ def test_customer_workspace_does_not_lend_its_profile_to_home_or_neighbors(
         assert (
             api.get(f"/w/{a}" + root, headers=login(access, "guest@example.com")).status_code == 403
         )
+        verify = "/v1/managed-runs/verify-connection"
+        pin = {"X-Faraday-Profile-SHA256": catalog.json()["compute"]["profile_sha256"]}
+        seen = list(cloud.calls)
+        for prefix in ("", f"/w/{b}"):
+            assert api.post(prefix + verify, headers=pin).status_code == 409
+        assert cloud.calls == seen
+        verified = api.post(f"/w/{a}" + verify, headers=pin)
+        assert verified.status_code == 200, verified.text
+        assert verified.json()["customer_compute"] == catalog.json()["customer_compute"]
         info = api.get(f"/w/{a}/v1/data/workspace").json()
         assert info["synthetic_only"] and not info["apply_enabled"] and not info["cluster_context"]
         assert not api.app.state.managed_runs.profile
@@ -447,6 +456,19 @@ def test_attest_both_pools_and_detect_recreated_storage(
         result = connect_profile(*args)
         assert result["customer_compute"] == expected.summary()
         assert reviewed_profile(dest).customer_cloud == expected
+        from faraday_compute.customer_compute import destination_checks
+        from faraday_compute.customer_connect import verify_connection
+
+        monkeypatch.setattr("faraday_compute.customer_compute.Kubernetes", lambda _: probe)
+        proof = verify_connection(trusted, reviewed_profile(dest), "home", result["profile_sha256"])
+        assert proof["customer_compute"] == expected.summary()
+        assert proof["checks"] == destination_checks(provider)
+        assert volume not in str(proof) and ns not in str(proof)
+        previous = volume
+        volume = uid()
+        with pytest.raises(Conflict, match="cluster"):
+            verify_connection(trusted, reviewed_profile(dest), "home", result["profile_sha256"])
+        volume = previous
         assert volume not in str(result) and ns not in str(result)
     profile.customer_cloud = expected
     check_cluster(probe, profile)
@@ -494,6 +516,15 @@ def test_customer_compute_stays_pinned_through_evaluation_reuse_and_shutdown(
     assert runs.get(identifier)["phase"] == "stopped"
     again = saved.quote(identifier, 900, 5, prefer_warm=True)
     assert again["action"] == "start" and again["customer_compute"] == account
+    request = review_session(runs, identifier)
+    before = runs.catalog()
+    monkeypatch.setattr(
+        cloud, "get_bucket_location", lambda **kwargs: {"LocationConstraint": "changed"}
+    )
+    with pytest.raises(Conflict):
+        saved.submit(identifier, request, "operator")
+    assert runs.catalog() == before
+    assert len(runs.list()["items"]) == 1
     assert sum(name == "create_endpoint" for name, _ in cloud.calls) == 1
 
 

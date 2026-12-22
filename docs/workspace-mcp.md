@@ -518,6 +518,14 @@ company upload policy and support for workflow training and saved-model serving.
 Discovery makes no model calls and reserves no compute. A connected target can be
 inference-only. Check `list_endpoints` there. Capacity can change after discovery.
 
+For customer compute, call `training_catalog` on the selected `compute_target`.
+Review the account and pass `compute.profile_sha256` as `profile_sha256` to
+`verify_compute_connection` on that same target. An operator or admin can use
+this to check the provider and storage before transferring data or requesting
+a quote. The check reserves no budget and grants no approval. It does not test
+GPU availability or credit eligibility. If verification fails, refresh the
+catalog and check the operator configuration before continuing.
+
 | Operator profile | Where the work runs | Placement |
 | --- | --- | --- |
 | `local-qualification` | Local CPU, synthetic data only | `auto` |
