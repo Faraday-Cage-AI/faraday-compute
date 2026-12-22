@@ -319,6 +319,15 @@ On a connected customer cluster, choose **Save and stop the GPU** in
 **Upload and train** to evaluate the new weights and stop the worker.
 The operator keeps the original training output on the shared volume.
 
+To check a saved language model from your MCP client, open the original
+checkpoint under **Models**. Choose **Use MCP → Copy prompt** and paste it
+into the client connected to this workspace. It checks the same compute
+profile and weights. A running or starting GPU keeps its existing limits
+and billing. If the session has ended, the preview shows the maximum hold
+for a new session with one request. Copying or running the prompt never
+starts a worker or sends an inference request. See
+[the MCP steps](workspace-mcp.md#serve-or-reuse-a-saved-model).
+
 Open a passing checkpoint under **Models**. Choose **Start inference** to
 review the account, serving time and request limit. Starting a new session
 requires a separate approval. The worker reads the original export from a

@@ -34,6 +34,12 @@ export const tasks = {
         "Summarize measured accuracy, latency and serving cost. Separate estimates from measurements.",
     ],
 } as const;
+export type ManagedCheckpoint = {
+    id: string;
+    profile: string;
+    artifact: string;
+};
+
 export type ManagedDataset = {
     id: string;
     profile: string;
@@ -69,7 +75,7 @@ export function handoff(
     tenant: string,
     goal: Goal,
     runId?: string,
-    dataset?: ManagedDataset,
+    selection?: ManagedDataset | ManagedCheckpoint,
 ) {
     if (
         !/^(home|ws-[0-9a-f]{16})$/.test(workspace) ||
@@ -94,6 +100,21 @@ export function handoff(
     )
         return null;
 
+    const checkpoint =
+        selection && "artifact" in selection ? selection : undefined;
+    const dataset = selection && "dev" in selection ? selection : undefined;
+    if (
+        checkpoint &&
+        (goal !== "infer" ||
+            runId !== undefined ||
+            dataset ||
+            !/^[0-9a-f]{32}$/.test(checkpoint.id) ||
+            ![checkpoint.profile, checkpoint.artifact].every(
+                (value) =>
+                    typeof value === "string" && /^[a-f0-9]{64}$/.test(value),
+            ))
+    )
+        return null;
     const pinned = goal === "runs" && runId !== undefined;
     if (
         pinned &&
@@ -116,6 +137,13 @@ export function handoff(
         expected_workspace: workspace,
         expected_tenant: tenant,
         ...(pinned ? { run_id: runId } : {}),
+        ...(checkpoint
+            ? {
+                  run_id: checkpoint.id,
+                  expected_profile_sha256: checkpoint.profile,
+                  expected_artifact_sha256: checkpoint.artifact,
+              }
+            : {}),
         ...(selected
             ? {
                   dataset_id: dataset.id,
@@ -124,11 +152,13 @@ export function handoff(
               }
             : {}),
     };
-    const request = pinned
-        ? "Explain this run’s progress, evaluation score, errors and serving status."
-        : selected
-          ? datasetTasks[goal][1]
-          : tasks[goal][1];
+    const request = checkpoint
+        ? "Check this model and account. Show the current GPU session and requests left, or the maximum hold for a new session with one request."
+        : pinned
+          ? "Explain this run’s progress, evaluation score, errors and serving status."
+          : selected
+            ? datasetTasks[goal][1]
+            : tasks[goal][1];
     const prompt = [
         request,
         "Use Faraday MCP. If several targets are available, ask me to choose one and keep it fixed. Call next_step with " +

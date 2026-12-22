@@ -353,7 +353,7 @@ async def training_catalog(op, args):
 
 def require_profile(catalog, expected):
     if expected is not None and catalog.get("compute", {}).get("profile_sha256") != expected:
-        raise Problem("Compute settings changed. Reopen the dataset on the reviewed operator.")
+        raise Problem("Compute settings changed. Reopen the selection on the reviewed operator.")
 
 
 async def prepare(op, options):

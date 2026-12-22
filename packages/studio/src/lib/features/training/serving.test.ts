@@ -82,6 +82,65 @@ describe("openSavedServing", () => {
         expect(request.canSubmit?.(values)).toBe(false);
         expect(writesOf(h.calls)).toHaveLength(0);
     });
+    it.each(["missing", "artifact", "profile"])(
+        "checks the original selection on the first AWS estimate (%s)",
+        async (reason) => {
+            const h = connectHarness(createHarness());
+            const pin = "1".repeat(64);
+            const owner = {
+                owner: "customer",
+                provider: "aws",
+                workspace: "home",
+                reference_suffix: "4444",
+            } as const;
+            h.studio.managed.catalog = sagemakerCatalog({
+                customer_compute: owner,
+                compute: { profile_sha256: pin, serve_saved: true },
+            });
+            const pending = deferred<Response>();
+            h.route = () => pending.wait();
+            expect(
+                openSavedServing(h.studio, {
+                    id: parentId,
+                    artifact_sha256: "a".repeat(64),
+                }),
+            ).toBe(true);
+            const request = h.studio.form as FormRequest;
+            const values = request.state!.values as FormValues;
+            const current = reason === "profile" ? "2".repeat(64) : pin;
+            h.studio.managed.catalog.compute!.profile_sha256 = current;
+            pending.resolve(
+                response(
+                    200,
+                    quote({
+                        customer_compute: owner,
+                        execution: "aws-sagemaker",
+                        profile_sha256:
+                            reason === "missing" ? undefined : current,
+                        artifact_sha256: (reason === "artifact"
+                            ? "b"
+                            : "a"
+                        ).repeat(64),
+                    }),
+                ),
+            );
+            await settle();
+            const check = h.calls.find((c) => c.path.startsWith(path + "?"))!;
+            expect(
+                new Headers(check.options.headers).get(
+                    "X-Faraday-Profile-SHA256",
+                ),
+            ).toBe(pin);
+            expect(costText(request, values)).toContain(
+                reason === "artifact"
+                    ? "Saved weights changed"
+                    : "Compute account changed",
+            );
+            expect(request.canSubmit?.(values)).toBe(false);
+            expect(writesOf(h.calls)).toHaveLength(0);
+        },
+    );
+
     it("binds a scheduled first request and L4 placement to the review", async () => {
         const h = connectHarness(createHarness());
         h.studio.managed.catalog = sagemakerCatalog();

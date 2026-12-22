@@ -253,6 +253,66 @@ it("offers Start inference for saved weights that passed evaluation on SageMaker
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 
+it.each([false, true])(
+    "hands the exact saved model to MCP without starting a session (warm %s)",
+    async (warm) => {
+        const profile = "1".repeat(64);
+        const model = trainedModel();
+        if (warm) model.serving_session = "d".repeat(32);
+        const { h } = await show({
+            record: model,
+            setup: ({ studio }) => {
+                studio.managed.catalog = sagemakerCatalog({
+                    compute: { profile_sha256: profile, serve_saved: true },
+                    customer_compute: {
+                        owner: "customer",
+                        provider: "aws",
+                        workspace: "home",
+                        reference_suffix: "4321",
+                    },
+                });
+            },
+        });
+        await page.getByRole("button", { name: "Use MCP" }).click();
+        const dialog = page.getByRole("dialog", { name: "Faraday MCP" });
+        await expect.element(dialog).toHaveTextContent("Preview inference");
+        await dialog.getByText("Full prompt").click();
+        await expect.element(dialog).toHaveTextContent(
+            JSON.stringify({
+                goal: "infer",
+                expected_workspace: "home",
+                expected_tenant: h.studio.workspace!.tenant,
+                run_id: id,
+                expected_profile_sha256: profile,
+                expected_artifact_sha256: model.artifact_sha256,
+            }),
+        );
+        await expect.element(dialog).not.toHaveTextContent(model.name);
+        expect(writesOf(h.calls)).toHaveLength(0);
+        h.studio.managed.catalog!.compute!.profile_sha256 = "9".repeat(64);
+        await expect.element(dialog).not.toBeInTheDocument();
+        h.studio.managed.catalog!.customer_compute!.workspace =
+            "ws-" + "7".repeat(16);
+        await expect
+            .element(page.getByRole("button", { name: "Use MCP" }))
+            .not.toBeInTheDocument();
+    },
+);
+
+it("excludes a failed model from the inference handoff", async () => {
+    const record = trainedModel();
+    record.evaluation!.gate_passed = false;
+    await show({
+        record,
+        setup: ({ studio }) => {
+            studio.managed.catalog = sagemakerCatalog({
+                compute: { profile_sha256: "1".repeat(64), serve_saved: true },
+            });
+        },
+    });
+    expect(page.getByRole("button", { name: "Use MCP" }).query()).toBeNull();
+});
+
 it("shows View session instead of Start inference while a session exists", async () => {
     const { h } = await show({
         record: { ...trainedModel(), serving_session: "d".repeat(32) },

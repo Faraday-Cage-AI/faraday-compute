@@ -220,7 +220,7 @@
         else if (studio.managed.catalog?.evaluation_only?.checkpoint)
             throw new Error("This session has ended. Reopen the comparison.");
         else if (canServeTrainedModel(m, studio.managed.catalog))
-            openSavedServing(studio, { id: m.id });
+            openSavedServing(studio, m);
         else
             throw new Error(
                 "This checkpoint is unavailable for a new session.",

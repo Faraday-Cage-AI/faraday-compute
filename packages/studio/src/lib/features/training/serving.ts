@@ -19,7 +19,6 @@ import { checkedFit, type RequestFit } from "./request-fit.ts";
 import { openManagedRun } from "./open.ts";
 import type {
     CapacityBlock,
-    ManagedRun,
     ManagedServeQuote,
     ManagedServeOffer,
     SavedModelMatch,
@@ -165,7 +164,7 @@ const message = (error: unknown) =>
  */
 export function openSavedServing(
     studio: Studio,
-    parent: { id: string } & Partial<ManagedRun>,
+    parent: { id: string; artifact_sha256?: string },
     match?: Extract<SavedModelMatch, { action: "start" }>,
 ): boolean {
     const parentId = parent.id;
@@ -193,7 +192,12 @@ export function openSavedServing(
     const id = crypto.randomUUID();
     const blocked = writable<BlockedSession | null>(null);
     let quote: ManagedServeOffer | null = null;
-    let artifact = match?.artifact_sha256;
+    const pin = studio.managed.catalog?.compute?.profile_sha256;
+    if (pin !== undefined && !/^[a-f0-9]{64}$/.test(pin))
+        throw new Error("Refresh compute before reopening the model.");
+    const sameProfile = () =>
+        pin === studio.managed.catalog?.compute?.profile_sha256;
+    let artifact = match?.artifact_sha256 ?? parent.artifact_sha256;
     let revision = 0;
     let timer: unknown;
 
@@ -323,13 +327,24 @@ export function openSavedServing(
         const update = async () => {
             if (!current() || ticket !== revision) return;
             try {
+                if (!sameProfile()) {
+                    values[costText] =
+                        "Compute account changed. Review this model again.";
+                    return;
+                }
                 const reply = await studio.api<
                     ManagedServeOffer | BlockedSession | null
                 >(
                     `${path}?serving_seconds=${seconds}&serving_requests=${requests}&idle_seconds=${idle}&prefer_warm=true&include_blocked=true${readyAt ? `&ready_at=${readyAt}` : ""}${l4 ? "&l4_only=true" : ""}`,
+                    pin ? { headers: { "X-Faraday-Profile-SHA256": pin } } : {},
                 );
                 if (!current() || ticket !== revision) return;
-                if (reply && !sameServingOwner(studio.managed.catalog, reply)) {
+                if (
+                    !sameProfile() ||
+                    (reply &&
+                        (!sameServingOwner(studio.managed.catalog, reply) ||
+                            (pin && reply.profile_sha256 !== pin)))
+                ) {
                     values[costText] =
                         "Compute account changed. Review this model again.";
                     return;
@@ -502,6 +517,7 @@ export function openSavedServing(
             if (
                 !current() ||
                 !quote ||
+                !sameProfile() ||
                 !sameServingOwner(studio.managed.catalog, quote) ||
                 values[quotedLimits] !== limits(requested)
             )

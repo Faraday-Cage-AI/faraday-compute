@@ -1384,6 +1384,29 @@ Omit `additional_candidates` to keep the original two-model response.
 
 ## Serve or reuse a saved model
 
+In **Models**, open a language model that passed its evaluation on the
+connected operator. Choose **Use MCP → Copy prompt** for a read-only check.
+Paste it into the same workspace's MCP client. The prompt contains identifiers
+and hashes. It leaves out weights, examples and account credentials.
+
+1. Call `next_step` with `goal="infer"`, the original training `run_id` and
+   all the `expected_*` fields from Studio. Follow the suggested calls in order.
+   If the account, workspace or weights change, reopen the model in Studio.
+2. The suggested `quote_serving` call uses `inspect_only=true`. It checks for
+   an existing session first. Waiting and running sessions retain their
+   limits and may still incur charges. Otherwise it checks one request for
+   up to 900 seconds, capped by the operator. A preview reserves nothing and
+   returns no approval digest, even on a client allowed to start jobs.
+3. For a new session, keep `expected_profile_sha256` and
+   `expected_artifact_sha256`, choose the desired limits and request another
+   quote with `inspect_only=false`. Review the destination and maximum holds.
+   A start requires explicit approval and rechecks the same selection.
+
+API clients can send the full compute profile hash in
+`X-Faraday-Profile-SHA256` on `GET /v1/managed-runs/{id}/serve`. Verify the
+returned `profile_sha256` and `artifact_sha256` against the selected profile
+and checkpoint before accepting the quote.
+
 - `training_metrics` reads the operator's bounded numeric history. Inspect
   `state` before using a snapshot. If updates are unavailable the snapshot
   may be the last one saved. Use `training_status` for the evaluation gate.

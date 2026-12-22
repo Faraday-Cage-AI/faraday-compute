@@ -405,6 +405,16 @@ class SavedServing:
                 if not info["access"]["allowed"]:
                     raise Conflict("The saved model is unavailable")
                 if warm := self._warm_offer(info, identifier, ready_at, l4_only):
+                    # A queued session must match the active operator too, even before
+                    # it has an endpoint that can be checked for readiness.
+                    session = self.runs.journal.get(warm["serving"]["session_id"], db)
+                    current = self.runs.profile
+                    if (
+                        current is None
+                        or session["profile_digest"] != self.runs.profile_sha256()
+                        or bool(current.customer_cloud) != bool(parent.get("customer_compute"))
+                    ):
+                        raise Conflict("The serving account changed. Check the active session.")
                     if parent.get("customer_compute"):
                         profile = self.runs.journal.saved_profile(db, parent)
                         if not profile.customer_cloud or (
@@ -413,12 +423,7 @@ class SavedServing:
                             raise Conflict("The serving account changed. Check the saved run.")
                         warm["customer_compute"] = parent["customer_compute"]
                         warm["execution"] = profile.compute.backend
-                        session = self.runs.journal.get(warm["serving"]["session_id"], db)
-                        if (
-                            self.runs.profile is None
-                            or profile.customer_cloud != self.runs.profile.customer_cloud
-                            or session["profile_digest"] != self.runs.profile_sha256()
-                        ):
+                        if profile.customer_cloud != current.customer_cloud:
                             raise Conflict("The serving account changed. Check the active session.")
                         warm["profile_sha256"] = session["profile_digest"]
                     return warm

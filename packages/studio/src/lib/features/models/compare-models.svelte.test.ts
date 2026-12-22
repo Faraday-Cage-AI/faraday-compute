@@ -262,7 +262,9 @@ function checkQuote(
         base_sha256: b.model_sha256,
         checkpoint_sha256: a.model_sha256,
         test_sha256: (mismatch ? "9" : "7").repeat(64),
-        ...(customer ? { customer_compute: payer } : {}),
+        ...(customer
+            ? { customer_compute: payer, profile_sha256: "d".repeat(64) }
+            : {}),
         artifact_sha256: a.artifact_sha256,
         quote_sha256: "4".repeat(64),
         serving_seconds: 900,

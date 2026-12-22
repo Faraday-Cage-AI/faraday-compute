@@ -598,6 +598,87 @@ def test_install_never_replaces_existing_files_or_copies_unapproved_sources(
     assert not runs.list()["items"] and all(op in READS for op, _ in cloud.calls)
 
 
+def test_studio_checkpoint_inference_preview_tracks_reuse_and_release(bound, monkeypatch):
+    from test_managed_sagemaker import evaluating
+    from test_mcp_guide import follow
+
+    app, runs, api, cloud, request = bound
+    run, endpoint = evaluating((runs, runs.controller.backend, cloud, request), monkeypatch)
+    key = run["id"]
+    runs.controller.tick(key)
+    assert runs.get(key)["phase"] == "serving"
+    path = f"{ROOT}/{key}/serve?prefer_warm=true&serving_requests=1"
+    pin = runs.profile_sha256()
+    artifact = api.get(f"/v1/trained-models/{key}").json()["artifact_sha256"]
+    selected = dict(
+        goal="infer",
+        run_id=key,
+        expected_profile_sha256=pin,
+        expected_artifact_sha256=artifact,
+        expected_workspace="home",
+        expected_tenant=runs.settings.tenant,
+    )
+    wrong = "0" * 64
+    assert api.get(path, headers={PIN: wrong}).status_code == 409
+    assert api.get(path, headers=[(PIN, pin), (PIN, pin)]).status_code == 409
+    assert api.get(path, headers={PIN: pin}).json()["action"] == "reuse"
+
+    async def review(action):
+        before = runs.catalog()
+        async with stdio(remote, runs.settings, max_hold="99") as client:
+            for change in (
+                {"expected_profile_sha256": wrong},
+                {"expected_artifact_sha256": wrong},
+                {"expected_dev_sha256": wrong},
+                {"dataset_id": wrong},
+                {"goal": "runs"},
+                {"run_id": None},
+            ):
+                await refused(client, "next_step", **(selected | change))
+            plan = await tool(client, "next_step", **selected)
+            checked = plan["model_check"]
+            assert checked["profile_sha256"] == pin and checked["artifact_sha256"] == artifact
+            assert checked["customer_compute"] == before["customer_compute"]
+            assert plan["model_requests"] == 0 and not plan["reserved"]
+            params = plan["calls"][0]["arguments"]
+            assert params["inspect_only"] and params["serving_requests"] == 1
+            assert params["expected_profile_sha256"] == pin
+            assert params["expected_artifact_sha256"] == artifact
+            for field in ("expected_profile_sha256", "expected_artifact_sha256"):
+                await refused(client, "quote_serving", **(params | {field: wrong}))
+            quote = (await follow(client, plan))["quote_serving"]
+            assert quote["action"] == action and quote["inspect_only"] and not quote["reserved"]
+            assert quote["profile_sha256"] == pin and quote["artifact_sha256"] == artifact
+            assert quote["customer_compute"] == before["customer_compute"]
+            assert (
+                not quote["run_id"]
+                and "approval_digest" not in quote
+                and "quote_sha256" not in quote
+            )
+            assert ACCOUNT not in str(quote)
+            if action == "reuse":
+                assert quote["serving"]["session_id"] == key
+                assert quote["additional_compute_hold_usd"] == "0.000000"
+            else:
+                assert quote["serving_requests"] == 1 and float(quote["total_hold_usd"]) > 0
+                assert quote["host_limit"]["status"] == "within_limit"
+        after = runs.catalog()
+        for name in ("inference_allowance", "compute_allowance"):
+            assert before[name] == after[name]
+        assert len(runs.list()["items"]) == 1
+
+    with operator(runs.settings, active_app=app) as remote:
+        asyncio.run(review("reuse"))
+        runs.stop(key, "operator")
+        runs.controller.tick(key)
+        cloud.objects.pop(endpoint)
+        for _ in range(5):
+            runs.controller.tick(key)
+        assert runs.get(key)["phase"] == "stopped"
+        asyncio.run(review("start"))
+    assert sum(name == "create_endpoint" for name, _ in cloud.calls) == 1
+
+
 def test_mcp_file_check_stays_on_selected_profile(bound):
     app, runs, _, cloud, request = bound
 

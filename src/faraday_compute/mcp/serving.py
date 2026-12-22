@@ -1,5 +1,6 @@
 """Saved model inventory and one-shot, warm-first serving quotes."""
 
+import re
 from decimal import Decimal
 from typing import Literal
 from urllib.parse import urlencode
@@ -17,7 +18,15 @@ from ..model_inventory import CheckpointMetadata, ModelFilters, matches_dataset
 from ..source_data import encode, sha
 from ..training_metrics import MetricsSnapshot
 from .operator import Problem, dollars, fields, host_limit, money
-from .training import CustomerCompute, Run, evaluation_fields, review_blocks, status
+from .training import (
+    CustomerCompute,
+    Run,
+    evaluation_fields,
+    require_profile,
+    review_blocks,
+    status,
+    training_catalog,
+)
 
 SESSION = (
     "session_id session_phase model available state expires_at idle_seconds idle_expires_at "
@@ -59,6 +68,27 @@ class Serving(Run):
     idle_seconds: int = Field(0, ge=0, le=86400, strict=True)
     ready_at: int | None = Field(None, ge=1, le=4102444800, strict=True)
     l4_only: StrictBool = False
+    inspect_only: StrictBool = Field(
+        False, description="Preview without creating a start approval."
+    )
+    expected_artifact_sha256: Digest | None = Field(
+        None, description="Check the exact saved weights from Studio."
+    )
+    expected_profile_sha256: Digest | None = Field(
+        None, description="Check the compute profile from Studio."
+    )
+
+    def session_options(self):
+        # These client checks never become API parameters or a paid run recipe.
+        return self.model_dump(
+            exclude={
+                "run_id",
+                "inspect_only",
+                "expected_artifact_sha256",
+                "expected_profile_sha256",
+            },
+            exclude_none=True,
+        )
 
 
 def model_info(info):
@@ -325,9 +355,27 @@ async def training_metrics(op, args):
 
 
 async def serving_plan(op, args):
-    options = args.model_dump(exclude={"run_id"}, exclude_none=True)
+    options = args.session_options()
     params = urlencode({**options, "prefer_warm": "true", "include_blocked": "true"})
-    quote = await op.request(f"managed-runs/{args.run_id}/serve?{params}")
+    path = f"managed-runs/{args.run_id}/serve?{params}"
+    pin = args.expected_profile_sha256
+    if pin is not None:
+        catalog = await training_catalog(op, None)
+        require_profile(catalog, pin)
+        if catalog.get("available") is not True or not catalog["compute"]["serve_saved"]:
+            raise Problem("Saved inference is off. Check the compute profile in Studio.")
+        quote = await op.request(path, profile_sha256=pin)
+        if quote.get("profile_sha256") != pin or quote.get("customer_compute") != catalog.get(
+            "customer_compute"
+        ):
+            raise Problem("Compute settings changed. Reopen the saved model in Studio.")
+    else:
+        quote = await op.request(path)
+    if (
+        args.expected_artifact_sha256
+        and quote.get("artifact_sha256") != args.expected_artifact_sha256
+    ):
+        raise Problem("Saved weights changed. Reopen the model in Studio.")
     if UUID(quote["run_id"]) != args.run_id:
         raise Problem("Serving quote refers to a different model.")
     action = quote["action"]
@@ -339,11 +387,35 @@ async def serving_plan(op, args):
     }
     warm = action in {"wait", "reuse"}
     source.update(_destination(op, quote, warm=warm))
+    if "profile_sha256" in quote:
+        source["profile_sha256"] = TypeAdapter(Digest).validate_python(quote["profile_sha256"])
+    elif "customer_compute" in quote:
+        raise Problem("The serving estimate is missing its compute profile. Check Studio.")
     if warm:
+        state = quote["serving"]
+        if (
+            quote.get("additional_compute_hold_usd", "0") != "0"
+            or "quote_sha256" in quote
+            or state.get("evaluation_only")
+            or (
+                pin
+                and (
+                    "additional_compute_hold_usd" not in quote
+                    or not re.fullmatch(r"[0-9a-f]{32}", state.get("session_id") or "")
+                    or state.get("available") is not (action == "reuse")
+                    or (
+                        action == "wait"
+                        and state.get("session_phase")
+                        not in {"queued", "staging", "candidate", "evaluating"}
+                    )
+                )
+            )
+        ):
+            raise Problem("Recheck the existing GPU session in Studio.")
         # An existing session keeps its own limits. Do not mint another launch token.
         return {
             **source,
-            "serving": fields(quote["serving"], SESSION),
+            "serving": fields(state, SESSION),
             "additional_compute_hold_usd": "0.000000",
             "run_id": None,
         }
@@ -393,13 +465,19 @@ async def quote_serving(op, args):
     """Prefer reuse of a warm model. Use the original training run ID. Only start needs approval.
     No compute is reserved. Review the idle limit, optional ready_at (Unix seconds), and holds.
     Blocked plans have no approval digest. Review launch_blockers and host_limit.
+    Keep both expected_* values from Studio. inspect_only never creates an approval.
     If request_fit is present, confirm the smaller count and call quote_serving again.
     """
     plan = await serving_plan(op, args)
+    if args.inspect_only:
+        plan.update(inspect_only=True, reserved=False)
     if plan["action"] in {"wait", "reuse"}:
         return plan
     limit = host_limit(op.max_hold, plan["total_hold_usd"])
     if plan["action"] == "start" and limit["status"] == "within_limit":
+        if args.inspect_only:
+            plan.pop("quote_sha256")
+            return {**plan, "host_limit": limit, "next_action": "review_estimate", "run_id": None}
         return _preview(op, "serving", args, plan)
     # Neither an operator refusal nor a host refusal is an approvable start.
     plan.pop("quote_sha256", None)
@@ -459,7 +537,7 @@ async def start_serving(op, args):
         id=args.run_id,
         quote_sha256=current["quote_sha256"],
         max_serving_usd=Decimal(current["compute_hold_usd"]),
-        **options.model_dump(exclude={"run_id"}),
+        **options.session_options(),
     )
     result = await op.request(
         f"managed-runs/{options.run_id}/serve", body.model_dump(mode="json", exclude_none=True)
