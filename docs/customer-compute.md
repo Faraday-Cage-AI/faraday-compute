@@ -156,6 +156,32 @@ one after retiring a base model, use the Studio training preview,
 with `inspect_only`. A `model_files` block prevents new training. If the
 preview includes `saved_model`, review that checkpoint separately.
 
+## Try the default synthetic profile
+
+Open **Training → Upload and train → Use synthetic orders**. You can do this
+before connecting compute, during setup or on a synthetic-only customer
+connection. Studio requests 60 decisions using a fixed recipe. The request
+contains no uploaded rows and uses no model calls. Each of 15 orders has four
+variations. An order can ship when the available stock after reservations
+covers demand and the quality grade is A or B.
+
+Check the labels, data rights and destination. For a model that only supports
+pairs, the sample includes a rejected answer. The rules supply both labels. They do not represent human
+feedback. Approve the dataset and evaluation copy, then select **Save and build
+evals**. The original sample keeps each order in one split. There are 36 training
+rows, 12 development rows and 12 final test rows. This small sample tests your
+setup. Use independent examples to measure production quality.
+
+Once the operator enables jobs, open **Use saved data**, select the same ID and
+choose **Check evals and cost**. Review the quote before approving a run.
+
+Studio treats ordinary CSV uploads as company data, including files named
+after the sample. If you edit any generated or built-in row, Studio also treats
+the edited set as company data. On a restricted connection, undo all edits or
+request a fresh sample. On a connection approved for company data, enter a
+fresh approval reference. The API expects callers to declare accurate data
+provenance.
+
 ## Use examples you saved before setup
 
 In **Training → Bring your own compute**, choose **Project for training**

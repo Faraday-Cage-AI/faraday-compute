@@ -14,7 +14,6 @@ from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..learning_models import Contract
 from ..open_models import Results as OpenModelResults
 from ..open_models import Search as OpenModelSearch
-from ..record_practice import RecordPractice
 from ..source_data import encode
 from ..synthetic_examples import SyntheticExamples
 from ..trace_models import TraceExport
@@ -251,7 +250,7 @@ READS = {
     "cost_plan": (training.Run, workflows.cost_plan),
     "workspace": (data.WorkspacePage, data.workspace),
     "preview_synthetic": (SyntheticExamples, data.preview_synthetic),
-    "preview_record_practice": (RecordPractice, data.preview_record_practice),
+    "preview_record_practice": (data.PracticePreview, data.preview_record_practice),
     "inspect_data": (intake.Export, intake.inspect_data),
     "preview_paste": (intake.Paste, data.preview_paste),
     "review_data": (data.Review, data.review_data),

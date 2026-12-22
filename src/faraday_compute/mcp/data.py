@@ -7,7 +7,7 @@ from pydantic import Field, StrictBool, TypeAdapter
 from .. import cpu_trial
 from ..compute_policy import cloud_only
 from ..learning_models import Actor, Contract, Digest, Name
-from ..record_practice import practice_examples
+from ..record_practice import RecordPractice, practice_examples
 from ..reviewed_uploads import (
     MAX_UPLOAD,
     Example,
@@ -31,6 +31,13 @@ class WorkspacePage(Page):
     inventory: Digest | None = Field(
         default=None,
         description="Pass the first inventory with next_offset to detect changes to saved data.",
+    )
+
+
+class PracticePreview(RecordPractice):
+    profile_sha256: Digest | None = Field(
+        default=None,
+        description="Pin a customer setup sample to the profile from training_catalog.",
     )
 
 
@@ -91,7 +98,7 @@ def page(op, args):
     return {
         **fields(
             preview,
-            "recipe version evidence_kind edge_cases labels metric model_requests "
+            "recipe version evidence_kind edge_cases labels metric model_requests save_destination "
             "excluded_records mapping wording_test preview_sha256 split_preview",
         ),
         "preview_id": str(args.preview_id),
@@ -163,6 +170,26 @@ async def preview_record_practice(op, args):
     Use pairs=true on order_release for synthetic DPO pairs. These are rule labels,
     never human feedback. Review the calculation and all rows before saving. No model calls.
     """
+    pin = getattr(args, "profile_sha256", None)
+    destination = {}
+    if pin is not None:
+        # The sample contains no operator fields. Keep the reviewed account
+        # with the preview so save_data cannot silently follow a new profile.
+        catalog = await op.request("managed-runs/catalog")
+        owner = compute_owner(op, catalog)
+        if (
+            not owner
+            or not isinstance(catalog.get("compute"), dict)
+            or catalog["compute"].get("profile_sha256") != pin
+        ):
+            raise Problem("Check the customer profile in training_catalog before previewing.")
+        destination["save_destination"] = {
+            "project": TypeAdapter(Name).validate_python(catalog.get("project")),
+            "profile_sha256": pin,
+            "customer_compute": owner["customer_compute"],
+        }
+    if isinstance(args, PracticePreview):
+        args = RecordPractice.model_validate(args.model_dump(exclude={"profile_sha256"}))
     preview = practice_examples(args)
     if type(op) is not PreviewStore:
         # Earlier operators serve the same grouped cases without rejected answers.
@@ -172,7 +199,7 @@ async def preview_record_practice(op, args):
         if encode(response) != encode(expected):
             raise Problem("The practice cases did not match the local generator.")
     rows = TypeAdapter(list[Example]).validate_python(preview["rows"])
-    return stage(op, {**preview, "rows": rows})
+    return stage(op, {**preview, "rows": rows, **destination})
 
 
 async def review_data(op, args):
@@ -186,6 +213,7 @@ async def review_data(op, args):
 async def save_data(op, args):
     """After human review, save ALL preview rows. Approve a retained eval copy separately.
     Set expected_preview_sha256 to the digest from the original review when replaying.
+    Use save_destination.project for a pinned preview. If the profile changes, preview again.
     Without a managed profile use project workspace and approve_retained_copy=true.
     """
     preview = op.review("data", args.preview_id)
@@ -220,6 +248,10 @@ async def save_data(op, args):
     if len(encode(payload)) > MAX_UPLOAD:
         raise Problem("Reduce the reviewed upload to at most 2 MiB.")
     pin = None
+    if destination := preview.get("save_destination"):
+        if body.project != destination["project"]:
+            raise Problem("Save these examples in the reviewed compute project.")
+        pin = destination["profile_sha256"]
     if body.evidence_kind == "customer":
         # Do this before sending the first example, including for a retained eval copy.
         catalog = await op.request("managed-runs/catalog")

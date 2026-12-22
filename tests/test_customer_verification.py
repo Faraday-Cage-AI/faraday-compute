@@ -136,6 +136,71 @@ def test_setup_cannot_abandon_approved_work(bound):
     assert not cloud.calls and runs.get(response.json()["id"])["phase"] == "queued"
 
 
+def test_mcp_setup_orders_keep_the_approved_customer_profile(aws_managed, tmp_path, monkeypatch):
+    from test_workspace_mcp import REVIEW
+
+    seed, _, cloud, _ = aws_managed
+    seed.profile.project = "starter-orders"
+    seed.profile.compute.aws.synthetic_only = True
+    path, result = connect(seed, cloud, monkeypatch, tmp_path)
+    assert result.exit_code == 0
+    settings = replace(seed.settings, managed_profile=path, apply_enabled=False)
+    app = create_app(settings)
+    runs = app.state.managed_runs
+    cloud.calls.clear()
+
+    async def exercise(remote):
+        async with stdio(remote, settings) as client:
+            catalog = await tool(client, "training_catalog")
+            pin = catalog["compute"]["profile_sha256"]
+            plan = await tool(client, "next_step", goal="train")
+            preview_call = plan["calls"][-1]
+            assert preview_call["tool"] == "preview_record_practice"
+            args = preview_call["arguments"]
+            assert args["profile_sha256"] == pin
+            await refused(client, preview_call["tool"], **{**args, "profile_sha256": "0" * 64})
+            preview = await tool(client, preview_call["tool"], **args)
+            assert preview["count"] == 60 and preview["groups"] == 15
+            assert preview["version"] == "order-notes-v1"
+            assert preview["split_preview"]["counts"] == {"train": 36, "dev": 12, "test": 12}
+            assert preview["model_requests"] == 0
+            assert preview["save_destination"] == {
+                "customer_compute": catalog["customer_compute"],
+                "profile_sha256": pin,
+                "project": "starter-orders",
+            }
+            assert ACCOUNT not in str(preview)
+            assert "profile_sha256" not in preview["recipe"]
+            review = {**REVIEW, "project": "starter-orders", "preview_id": preview["preview_id"]}
+            await refused(client, "save_data", **{**review, "project": "workspace"})
+            # A changed profile must invalidate a save even in the same project.
+            with monkeypatch.context() as changed:
+                changed.setattr(runs.profile, "approval_ref", "different")
+                await refused(client, "save_data", **review)
+                assert not any(
+                    r.get("project") == "starter-orders"
+                    for r in (await tool(client, "workspace"))["items"]
+                )
+            fresh = await tool(client, preview_call["tool"], **args)
+            saved = await tool(
+                client,
+                "save_data",
+                **{**review, "preview_id": fresh["preview_id"]},
+                expected_preview_sha256=preview["preview_sha256"],
+            )
+            assert saved["dataset"]["evidence_kind"] == "synthetic"
+            assert saved["dataset"]["project"] == "starter-orders"
+            assert saved["evaluation"]["model_requests"] == 0
+            assert saved["evaluation"]["counts"] == preview["split_preview"]["counts"]
+            guide = await tool(client, "next_step", goal="train")
+            assert "preview_record_practice" not in [c["tool"] for c in guide["calls"]]
+
+    with TestClient(app), operator(settings, active_app=app) as remote:
+        asyncio.run(exercise(remote))
+        assert runs.controller.setup_only and not runs.list()["items"]
+    assert not cloud.calls
+
+
 def test_mcp_guides_setup_without_approving_jobs(aws_managed, tmp_path, monkeypatch):
     seed, _, cloud, request = aws_managed
     path, result = connect(seed, cloud, monkeypatch, tmp_path)
