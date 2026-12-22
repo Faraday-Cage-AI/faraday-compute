@@ -26,6 +26,12 @@
     import type { ImportProgress, UploadSource } from "./erp-files.ts";
     import { importErpDataset } from "./erp-import.ts";
     import UploadStart from "./upload-start.svelte";
+    import { loadArtifact } from "./artifact.ts";
+    import {
+        savedIssue,
+        savedUploads,
+        verifySavedUpload,
+    } from "./saved-uploads.ts";
     import { onDestroy, tick, untrack } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { Input } from "#lib/components/ui/input/index.js";
@@ -212,6 +218,7 @@
     let humanReviewed = $state(false);
     let offset = $state(0);
     let dataset = $state<DataArtifact | null>(null);
+    let fromSaved = $state(false);
     let quote = $state<Quote | null>(null);
     let interrupted = $state.raw<Quote | null>(null);
     const fit = $derived(guidedFit(quote, catalog?.save_after_evaluation));
@@ -229,7 +236,9 @@
     const allowPairs = $derived(
         !catalog?.customer_sft_only || origin === "synthetic",
     );
-    const paired = $derived(!!mapping.rejected);
+    const paired = $derived(
+        fromSaved ? !!dataset?.files?.["train.dpo.jsonl"] : !!mapping.rejected,
+    );
     const coverage = $derived(
         parsed &&
             allowPairs &&
@@ -958,6 +967,74 @@
             busy = false;
         }
     }
+    let selectedDataset = $state("");
+    let savedSelection = $state("");
+    const saved = $derived(
+        !draftTarget &&
+            !generate &&
+            !pasting &&
+            !parsed &&
+            !dataset &&
+            !viewer &&
+            !standalone &&
+            !local &&
+            !studio.managed.error &&
+            studio.connected &&
+            studio.epoch === epoch &&
+            catalog?.project &&
+            catalog.available &&
+            !invalidDestination &&
+            (cluster || catalog.execution === "aws-sagemaker")
+            ? savedUploads(studio.workspace)
+            : [],
+    );
+    const candidate = $derived(
+        savedSelection === scope
+            ? saved.find((d) => d.id === selectedDataset)
+            : undefined,
+    );
+    const issue = $derived(
+        candidate && studio.workspace && catalog
+            ? savedIssue(candidate, catalog, studio.workspace)
+            : "",
+    );
+
+    async function reopen() {
+        const entry = candidate;
+        const target = scope;
+        const workspace = studio.workspace;
+        if (!entry || !workspace || issue || busy || studio.managed.pending)
+            return;
+        problem = "";
+        busy = true;
+        try {
+            const manifest = await loadArtifact(studio, entry);
+            if (!activeEditor || epoch !== studio.epoch || !studio.connected)
+                return;
+            if (
+                target !== scope ||
+                issue ||
+                !candidate ||
+                candidate.id !== entry.id ||
+                workspace.tenant !== studio.workspace?.tenant ||
+                studio.managed.pending
+            )
+                throw new Error(
+                    "The data or connection changed. Review the dataset again.",
+                );
+            rights = verifySavedUpload(entry, manifest, workspace.tenant);
+            origin = entry.evidence_kind;
+            name = entry.name;
+            fromSaved = true;
+            dataset = entry;
+            await checkAndQuote(undefined, target);
+        } catch (error) {
+            if (activeEditor && epoch === studio.epoch)
+                problem = message(error);
+        } finally {
+            busy = false;
+        }
+    }
     async function checkAndQuote(completed?: EvalCheck, reviewedScope = scope) {
         if (!dataset || studio.epoch !== epoch || !studio.connected) return;
         const source = dataset;
@@ -967,6 +1044,8 @@
         quote = null;
         try {
             await tick();
+            if (!activeEditor || studio.epoch !== epoch || !studio.connected)
+                return;
             heading?.focus();
             const result = await checkDataset(
                 studio,
@@ -978,9 +1057,19 @@
                 },
                 completed,
             );
-            if (studio.epoch !== epoch || source.id !== dataset?.id) return;
+            if (
+                !activeEditor ||
+                studio.epoch !== epoch ||
+                source.id !== dataset?.id
+            )
+                return;
             await studio.refresh();
-            if (studio.epoch !== epoch || source.id !== dataset?.id) return;
+            if (
+                !activeEditor ||
+                studio.epoch !== epoch ||
+                source.id !== dataset?.id
+            )
+                return;
             report = result;
             if (draftTarget) {
                 await tick();
@@ -1384,6 +1473,58 @@
             ></progress>
         </div>
     {:else if !parsed && !dataset}
+        {#if saved.length}
+            <div class="my-4 grid min-w-0 gap-2 rounded-lg border p-3 text-sm">
+                <div class="flex flex-wrap items-end gap-2">
+                    <label class="grid min-w-0 flex-1 basis-64 gap-1">
+                        <span class="font-medium">Use saved data</span>
+                        <select
+                            aria-label="Saved dataset"
+                            class="h-9 w-full min-w-0 rounded-md border bg-background px-2"
+                            disabled={busy}
+                            value={candidate?.id ?? ""}
+                            onchange={(event) => {
+                                selectedDataset = event.currentTarget.value;
+                                savedSelection = scope;
+                                problem = "";
+                            }}
+                        >
+                            <option value="">Choose reviewed examples</option>
+                            {#each saved as d (d.id)}
+                                <option value={d.id}>
+                                    {d.name} · {d.project} · {d.id.slice(0, 8)}
+                                </option>
+                            {/each}
+                        </select>
+                    </label>
+                    <Button
+                        variant="outline"
+                        disabled={!candidate ||
+                            busy ||
+                            !!issue ||
+                            !!studio.managed.pending}
+                        onclick={reopen}
+                    >
+                        Check evals and cost
+                    </Button>
+                </div>
+                {#if issue}
+                    <p role="alert">{issue}</p>
+                {:else if studio.managed.pending}
+                    <p role="status">
+                        Check your last submission in Training first.
+                    </p>
+                {:else if candidate}
+                    <p role="status" class="text-muted-foreground">
+                        {candidate.evidence_kind === "customer"
+                            ? "Company data"
+                            : "Synthetic data"} · {candidate.counts?.train} train
+                        · {candidate.counts?.dev} dev · {candidate.counts?.test} test.
+                        Checking starts no jobs.
+                    </p>
+                {/if}
+            </div>
+        {/if}
         <UploadStart
             canUseMediaPairs={!catalog?.customer_sft_only &&
                 !!(

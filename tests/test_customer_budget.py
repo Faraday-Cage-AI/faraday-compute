@@ -47,6 +47,68 @@ def customer(aws_managed, monkeypatch, tmp_path):
     runs.inference.close()
 
 
+def test_connect_preserves_a_reviewed_split_saved_before_setup(
+    aws_managed, settings, monkeypatch, tmp_path
+):
+    from test_dataset_checks import endpoint
+    from test_reviewed_uploads import upload
+    from test_source_api import client_for
+
+    runs, _, cloud, _ = aws_managed
+    runs.profile.project = "workspace"
+    runs.profile.inference_budget = NAME
+    with client_for(settings) as before:
+        response = before.post(
+            "/v1/data/eval-suites",
+            json=dict(upload(), project="workspace", approve_retained_copy=True),
+        )
+        assert response.status_code == 201, response.text
+        saved = response.json()
+        assert saved["dataset"]["reviewed_upload"] is True
+        assert saved["evaluation"]["model_requests"] == 0
+    path, result = connect(runs, cloud, monkeypatch, tmp_path)
+    assert result.exit_code == 0
+    seen = list(cloud.calls)
+    app = create_app(replace(runs.settings, managed_profile=path))
+    managed = app.state.managed_runs
+    monkeypatch.setattr(managed.controller, "accepting", lambda: True)
+    api = TestClient(app, headers={"Authorization": "Bearer " + settings.token})
+    try:
+        dataset = saved["dataset"]["id"]
+        data = api.get("/v1/data/workspace").json()
+        assert saved["dataset"] in data["artifacts"]
+        manifest = api.get(f"/v1/data/artifacts/datasets/{dataset}").json()
+        assert manifest["source_eligibility"]["usable"] is True
+        report = api.post(endpoint(dataset)).json()
+        assert report["dev_sha256"] == saved["evaluation"]["dev_sha256"]
+        assert report["model_requests"] == 0
+        initial = api.get(ROOT + "/catalog").json()
+        headers = {PIN: initial["compute"]["profile_sha256"]}
+        budget = dict(
+            name=NAME,
+            project="workspace",
+            max_usd="1",
+            reserve_per_request_usd="0.01",
+            max_concurrency=2,
+            approval_ref="fixture-only",
+        )
+        assert api.post(CREATE, headers=headers, json=budget).status_code == 201
+        quote = api.post(
+            ROOT + "/prepare",
+            headers=headers,
+            json=dict(name="adapter", dataset=dataset, method="sft"),
+        )
+        assert quote.status_code == 200, quote.text
+        assert quote.json()["request"]["source"]["id"] == dataset
+        assert quote.json()["reserved"] is False
+        assert (
+            api.get(ROOT + "/catalog").json()["compute_allowance"] == initial["compute_allowance"]
+        )
+        assert not managed.list()["items"] and cloud.calls == seen
+    finally:
+        managed.inference.close()
+
+
 def test_first_budget_must_match_the_reviewed_profile(customer):
     app, api, request, config = customer
 

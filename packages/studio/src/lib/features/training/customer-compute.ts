@@ -1,3 +1,4 @@
+import { validProject } from "../data/saved-uploads.ts";
 import type { ManagedCatalog } from "./types.ts";
 
 export const destinations = {
@@ -110,12 +111,14 @@ export function connectCommand(
     workspace: string,
     tenant: string,
     mode: "local" | "connect" = "connect",
+    project = "",
 ) {
     if (
         !Object.hasOwn(destinations, provider) ||
         !/^(home|ws-[a-f0-9]{16})$/.test(workspace) ||
         !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(tenant) ||
         tenant.length > 20 ||
+        (project !== "" && !validProject(project)) ||
         (workspace !== "home" && workspace !== tenant)
     )
         return "";
@@ -133,12 +136,19 @@ export function connectCommand(
         workspace +
         " --tenant " +
         tenant +
+        (project ? " --project " + project : "") +
         (mode === "local" ? " --check-local" : " --out ./customer.json")
     );
 }
 
 // Deliberately invalid until the operator supplies its reviewed images, model, rates and limit.
-export function profileTemplate(provider: CloudName, tenant: string) {
+export function profileTemplate(
+    provider: CloudName,
+    tenant: string,
+    project = "",
+) {
+    if (project && !validProject(project))
+        throw new Error("Choose an existing project.");
     const backend =
         provider === "aws"
             ? {
@@ -173,7 +183,7 @@ export function profileTemplate(provider: CloudName, tenant: string) {
             {
                 name: "REPLACE_NEW_PROFILE_NAME",
                 tenant,
-                project: "REPLACE_PROJECT",
+                project: project || "REPLACE_PROJECT",
                 compute: {
                     ...backend,
                     worker_image: "REPLACE_TRAINING_IMAGE_WITH_DIGEST",

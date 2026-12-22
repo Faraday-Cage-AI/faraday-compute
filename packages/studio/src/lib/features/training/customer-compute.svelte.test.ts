@@ -5,7 +5,51 @@ import { createHarness, connectHarness } from "#lib/test/studio-harness.ts";
 import CustomerCompute from "./customer-compute.svelte";
 import { connectCommand, profileTemplate } from "./customer-compute.ts";
 import { trainingProfile } from "./managed.ts";
-import { sagemakerCatalog, writesOf } from "./testing/fixtures.ts";
+import {
+    savedExamples,
+    sagemakerCatalog,
+    writesOf,
+} from "./testing/fixtures.ts";
+
+it("offers only reviewed projects and pins the selected project for both operator commands", async () => {
+    const h = connectHarness(createHarness());
+    const row = savedExamples();
+    Object.assign(h.studio.workspace!, {
+        tenant: "demo",
+        artifacts: [
+            row,
+            { ...row, id: "a".repeat(64) },
+            { ...row, project: "unreviewed", reviewed_upload: false },
+            { ...row, project: "bad input" },
+        ],
+    });
+    const view = await render(CustomerCompute, {
+        context: studioContext(h.studio),
+    });
+    await view.getByText("Bring your own compute").click();
+    const projects = view.getByRole("combobox", {
+        name: "Project for training",
+    });
+    expect((projects.element() as HTMLSelectElement).options.length).toBe(2);
+    await projects.selectOptions("orders");
+    await expect
+        .element(view.getByText(/--project orders.*--check-local/))
+        .toBeVisible();
+    await view.getByRole("radio", { name: "Connect operator" }).click();
+    await expect
+        .element(view.getByText(/--project orders.*--out/))
+        .toBeVisible();
+    expect(JSON.parse(profileTemplate("aws", "demo", "orders")).project).toBe(
+        "orders",
+    );
+    expect(connectCommand("aws", "home", "demo", "local", "bad; id")).toBe("");
+    expect(() => profileTemplate("aws", "demo", "bad; id")).toThrow();
+    h.studio.workspace!.artifacts = [];
+    await expect
+        .element(view.getByText(/Saved projects changed/))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
 
 const pin = "a".repeat(64);
 const owner = {

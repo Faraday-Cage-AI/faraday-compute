@@ -271,6 +271,7 @@ def test_check_local_only_reads_the_profile(
     if account:
         argv += ["--account", account]
     runner = CliRunner()
+    argv += ["--project", profile.project]
     result = runner.invoke(managed, [*argv, "--check-local"])
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
@@ -278,6 +279,14 @@ def test_check_local_only_reads_the_profile(
     assert data["provider_checked"] is False and data["profile_written"] is False
     assert (account or ACCOUNT) not in result.output and profile.approval_ref not in result.output
     out = tmp_path / "connection.json"
+    mismatch = [*argv[:-1], "different-project"]
+    for options in (["--check-local"], ["--out", str(out)]):
+        if "--out" in options:
+            # Connecting loads operator settings, but a mismatch must stop before provider access.
+            monkeypatch.setattr("faraday_compute.managed_cli.Settings.from_env", lambda: settings)
+        error = runner.invoke(managed, [*mismatch, *options])
+        assert error.exit_code == 1 and "project" in error.output
+        assert profile.project not in error.output and not out.exists() and not cloud.calls
     for options in ([], ["--check-local", "--out", str(out)]):
         error = runner.invoke(managed, [*argv, *options])
         assert error.exit_code == 1 and "either" in error.output

@@ -294,7 +294,9 @@ async def prepare(op, goal):
     if datasets[0].get("project") and datasets[0]["project"] != catalog.get("project"):
         return (
             "Choose training data",
-            "The saved dataset belongs to another project. Check the training project first.",
+            "The saved dataset belongs to another project. Check the training project first. "
+            "For customer compute, select the original project in Training > Bring your "
+            "own compute before connecting the operator. Recheck the same dataset ID.",
             "data",
             [("training_catalog", {}), ("workspace", {})],
         )

@@ -56,6 +56,9 @@ def connect(
     account: Annotated[
         str | None, typer.Option(help="Azure subscription ID or Google Cloud project ID")
     ] = None,
+    project: Annotated[
+        str | None, typer.Option(help="Require the existing dataset project.")
+    ] = None,
 ):
     """Check the file locally or verify the cloud and write a private profile with --out."""
     from .customer_connect import check_local_profile, connect_profile
@@ -63,11 +66,18 @@ def connect(
     if check_local == (output_file is not None):
         raise ValueError("Choose either --check-local or --out ./customer.json")
     if check_local:
-        output(check_local_profile(profile, provider, workspace, tenant, account))
+        output(check_local_profile(profile, provider, workspace, tenant, account, project=project))
         return
     output(
         connect_profile(
-            Settings.from_env(), profile, provider, workspace, tenant, account, output_file
+            Settings.from_env(),
+            profile,
+            provider,
+            workspace,
+            tenant,
+            account,
+            output_file,
+            project=project,
         )
     )
 

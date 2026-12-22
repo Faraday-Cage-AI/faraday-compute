@@ -4,6 +4,7 @@
     import CodeBlock from "#lib/components/studio/code-block.svelte";
     import { copyText } from "#lib/features/developer/clipboard.ts";
     import ActionButton from "#lib/components/studio/action-button.svelte";
+    import { savedUploads } from "../data/saved-uploads.ts";
     import { useStudio } from "#lib/state/context.ts";
     import AwsPrices from "./aws-prices.svelte";
     import CustomerBudget from "./customer-budget.svelte";
@@ -18,9 +19,20 @@
     } from "./customer-compute.ts";
 
     const studio = useStudio();
+    const projects = $derived(
+        [
+            ...new Set(savedUploads(studio.workspace).map((d) => d.project)),
+        ].sort(),
+    );
+    let project = $state("");
+    const stale = $derived(!!project && !projects.includes(project));
     function download() {
-        if (!cmd || !studio.workspace) return;
-        const json = profileTemplate(provider, studio.workspace.tenant);
+        if (!cmd || !studio.workspace || stale) return;
+        const json = profileTemplate(
+            provider,
+            studio.workspace.tenant,
+            project,
+        );
         studio.saveBlob(
             new Blob([json], { type: "application/json" }),
             "profile.json",
@@ -41,6 +53,7 @@
             studio.workspaceId,
             studio.workspace?.tenant ?? "",
             mode,
+            project,
         ),
     );
     const choices = Object.keys(destinations) as CloudName[];
@@ -146,7 +159,38 @@
                         in the profile and
                         <code>FARADAY_NETWORK_POLICY_VERIFIED</code> on the operator.
                     </p>{/if}
-                {#if cmd}
+                {#if projects.length || project}
+                    <label class="grid max-w-md gap-1">
+                        <span class="font-medium">Project for training</span>
+                        <select
+                            aria-label="Project for training"
+                            class="h-9 min-w-0 rounded-md border bg-background px-2"
+                            bind:value={project}
+                        >
+                            <option value="">Set in profile.json</option>
+                            {#each projects as p (p)}
+                                <option value={p}>{p}</option>
+                            {/each}
+                        </select>
+                    </label>
+                    <p class="text-xs text-muted-foreground">
+                        {#if project}
+                            The profile and both commands use <strong>
+                                {project}
+                            </strong>. Your examples stay in this workspace.
+                        {:else}
+                            To use saved examples, choose their project.
+                            Evaluations saved before setup use <strong>
+                                workspace
+                            </strong>.
+                        {/if}
+                    </p>
+                {/if}
+                {#if stale}
+                    <p role="alert">
+                        Saved projects changed. Choose the project again.
+                    </p>
+                {:else if cmd}
                     <div class="flex flex-wrap items-center gap-2">
                         <ActionButton
                             size="sm"
