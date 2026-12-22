@@ -54,7 +54,10 @@
         sameOwner,
         supportsSavedServing,
     } from "#lib/features/training/customer-compute.ts";
-    import { gpuOptions } from "#lib/features/training/gpu.ts";
+    import {
+        gpuOptions,
+        quotePricesMatch,
+    } from "#lib/features/training/gpu.ts";
     import {
         openManagedRun,
         openNewLearningDraft,
@@ -85,6 +88,7 @@
     import RunPlan from "#lib/features/training/run-plan.svelte";
     import type {
         ManagedSubmission,
+        ManagedComputeRate,
         SavedModelMatch,
     } from "#lib/features/training/types.ts";
     import type { DataArtifact } from "./types.ts";
@@ -123,6 +127,7 @@
         saved_model?: SavedModelMatch;
         next_action?: string;
         profile_sha256?: string;
+        gpu_rates?: ManagedComputeRate["gpu_rates"];
         customer_compute?: CustomerCompute;
         raw_order_review?: { min_score: number | null };
         recommendation?: { method: string; adapter: string };
@@ -1368,6 +1373,12 @@
             )
                 throw new Error("Settings changed. Review this run again.");
             trainingProfile(catalog, result);
+            if (!quotePricesMatch(catalog, result)) {
+                await refreshBudgetCatalog(studio, undefined, "upload");
+                throw new Error(
+                    "GPU prices changed. Select Review run to see the current prices.",
+                );
+            }
             balanceDataset = balance ? req.source.id : "";
             quote = result;
         } catch (err) {
@@ -1405,6 +1416,10 @@
         const approved = quote;
         try {
             trainingProfile(catalog, approved);
+            if (!quotePricesMatch(catalog, approved))
+                throw new Error(
+                    "GPU prices changed. Select Review run to see the current prices.",
+                );
             const run = await submitManagedRun(
                 studio,
                 approved.request,
@@ -2899,6 +2914,8 @@
                     <div class="mt-3">
                         <RunPlan
                             customer={quote.customer_compute}
+                            rates={quote.gpu_rates}
+                            instance={quote.request.instance_type}
                             plan={quote.workflow}
                             match={quote.saved_model}
                             onleave={close}

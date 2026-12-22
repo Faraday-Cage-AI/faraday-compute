@@ -90,16 +90,22 @@ def _check_access(runs, run, db):
     budget = runs.inference.budgets.summary(db, runs.profile.inference_budget)
     workflow = run["workflow"]
     request = run["request"]
-    expected = budget_version(
+    # Check the recorded rates, never the operator's current prices. Older
+    # receipts had rates but no price binding. Accept those for step access
+    # only, with the same live budget digest, limits and deadlines.
+    terms = (
         budget,
         workflow["limits_usd"],
         request["training_timeout_seconds"],
         request["serving_seconds"],
     )
+    expected = {budget_version(*terms)}
+    if rates := run.get("gpu_rates"):
+        expected.add(budget_version(*terms, gpu_rates=rates))
     if (
         not budget["enabled"]
         or budget["config"]["project"] != runs.profile.project
-        or workflow["stages"]["budget"] != expected
+        or workflow["stages"]["budget"] not in expected
     ):
         raise ValueError()
 

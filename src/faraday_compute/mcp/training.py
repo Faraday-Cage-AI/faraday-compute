@@ -452,6 +452,9 @@ async def prepare(op, options):
         "profile_sha256"
     ):
         raise Problem("Compute settings changed. Check training_catalog and request a new quote.")
+    prices = catalog["compute_rate"].get("gpu_rates")
+    if prices != preview.get("gpu_rates") or (prices and "workflow" not in preview):
+        raise Problem("GPU prices changed. Check training_catalog and request a new quote.")
     # Recompute any suggestion from the reviewed plan and local host cap.
     # Never sign or forward a server's proposed alternative.
     preview.pop("request_fit", None)

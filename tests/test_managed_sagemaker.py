@@ -2440,8 +2440,25 @@ def test_price_first_contracts_keep_capacity_fallback_and_reserve(
     path.write_text(json.dumps(rates))
     runs.rates = reviewed_rates(runs.profile.compute)
     assert runs.catalog()["compute_rate"]["gpu_rates"] == rates
-    assert runs.prepare(request) == {**original, "gpu_rates": rates}
+    priced = runs.prepare(request)
+    assert priced == {**original, "gpu_rates": rates, "workflow": priced["workflow"]}
+    before, after = original["workflow"], priced["workflow"]
+    assert before["limits_usd"] == after["limits_usd"]
+    assert before["profile_sha256"] == after["profile_sha256"]
+    assert before["version_sha256"] != after["version_sha256"]
+    assert [k for k in before["stages"] if before["stages"][k] != after["stages"][k]] == ["budget"]
 
+    with pytest.raises(Conflict, match="workflow changed"):
+        runs.submit(request, "operator", reviewed_workflow=before["version_sha256"])
+    for change in (
+        {"reviewed_on": "2026-12-13"},
+        {"serving": {**rates["serving"], "ml.g6.xlarge": "1.2"}},
+    ):
+        runs.rates = {**rates, **change}
+        with pytest.raises(Conflict, match="workflow changed"):
+            runs.submit(request, "operator", reviewed_workflow=after["version_sha256"])
+    runs.rates = dict(reversed(list(rates.items())))
+    assert runs.prepare(request)["workflow"] == after
     run = staged(aws_managed)
     # Simulate a later reload before AWS reads the journal.
     runs.rates = None

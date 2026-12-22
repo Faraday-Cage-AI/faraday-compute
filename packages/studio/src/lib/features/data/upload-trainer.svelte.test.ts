@@ -9,6 +9,7 @@ import {
 } from "#lib/test/studio-harness.ts";
 import {
     savedExamples,
+    gpuRates,
     budgetReview,
     sagemakerCatalog,
     managedRun,
@@ -1621,6 +1622,69 @@ it("re-quotes each GPU stop choice and submits exactly the reviewed limit", asyn
         training_timeout_seconds: 720,
         serving_seconds: 720,
     });
+});
+
+it("refreshes changed GPU prices without saving the uploaded data twice", async () => {
+    const { h } = show(true);
+    const catalog = h.studio.managed.catalog!;
+    catalog.customer_compute = {
+        owner: "customer",
+        workspace: "home",
+        provider: "aws",
+        reference_suffix: "4321",
+    };
+    catalog.compute_rate!.gpu_rates = gpuRates();
+    const route = h.route;
+    const fresh = gpuRates("1.5");
+    let refreshes = 0;
+    h.route = async (path, options) => {
+        if (path.startsWith("/v1/managed-runs/catalog")) {
+            refreshes++;
+            return h.response(200, {
+                ...catalog,
+                compute_rate: { ...catalog.compute_rate, gpu_rates: fresh },
+            });
+        }
+        const reply = await route(path, options);
+        if (path !== "/v1/managed-runs/prepare?include_blocked=true")
+            return reply;
+        const quote = await reply.json();
+        const n = quote.request.serving_requests;
+        return h.response(200, {
+            ...quote,
+            workflow: budgetReview(n, n).workflow,
+            gpu_rates: fresh,
+        });
+    };
+    await button("Try feedback pairs").click();
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    const start = button("Start training on AWS");
+    await expect.element(page.getByText(/GPU prices changed/)).toBeVisible();
+    await expect.element(start).not.toBeInTheDocument();
+    expect(refreshes).toBe(1);
+    await button("Review run").click();
+    await expect.element(start).toBeEnabled();
+    await page.getByText(/^GPU prices ·/).click();
+    await expect
+        .element(page.getByText(/ml.g5.xlarge · Training \$1\.5\/h/))
+        .toBeVisible();
+    const posts = () => writesOf(h.calls);
+    expect(
+        posts().filter((c) => c.path === "/v1/data/reviewed-uploads"),
+    ).toHaveLength(1);
+    expect(posts().filter((c) => c.path.endsWith("/eval-check"))).toHaveLength(
+        1,
+    );
+    expect(posts().some((c) => c.path === "/v1/managed-runs")).toBe(false);
+    await start.click();
+    const submitted = posts().filter((c) => c.path === "/v1/managed-runs");
+    expect(submitted).toHaveLength(1);
+    expect(
+        new Headers(submitted[0].options.headers).get(
+            "X-Faraday-Workflow-SHA256",
+        ),
+    ).toBe(budgetReview(32, 32).workflow.version_sha256);
 });
 
 it.each([false, true])(

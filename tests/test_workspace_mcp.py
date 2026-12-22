@@ -503,6 +503,11 @@ def test_instance_pin_is_catalog_only_and_rechecked_before_single_submission(set
                 ] == CLOUD_REQUIRED
                 return
             drop_pin = False
+            blocked_plan["gpu_rates"] = {"region": "us-east-1", "training": {pin: "0.80"}}
+            mismatch = await call(op, "quote_training", opts)
+            assert mismatch.is_error and "GPU prices changed" in mismatch.content[0].text
+            assert not op.pending and not submitted
+            blocked_plan.clear()
             # An older operator that ignores an explicit request count must not
             # turn the original, larger serving plan into an approvable quote.
             op.max_hold = Decimal("3")

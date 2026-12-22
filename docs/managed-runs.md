@@ -184,12 +184,18 @@ The values above are examples. To review the run before starting it, send the
 request to `POST /v1/managed-runs/prepare`. This step reserves nothing. Submit the
 returned `request` unchanged with its `profile_sha256` in the
 `X-Faraday-Profile-SHA256` header. Studio requires the header on both direct and
-draft launches. For standard runs without development checks or starting
-weights, operator token clients can still submit directly without a quote.
+draft launches. Operator token clients can still submit standard runs directly
+unless the request includes development checks, starts from saved weights or
+uses a customer AWS account with per-GPU prices. These cases require a
+reviewed workflow version.
 
 For reviewed requests to `POST /v1/managed-runs`, also send
 `workflow.version_sha256` in `X-Faraday-Workflow-SHA256`. Studio sends this pin
-from a checked plan. The server checks it before reserving compute. A retry
+from a checked plan. The server checks it before reserving compute.
+If the catalog includes `compute_rate.gpu_rates`, compare those prices to the
+quote's `gpu_rates`. The workflow version covers the price sheet, including its
+region, review date and both stages. An added, removed or changed sheet
+requires a new review, even if the maximum hold stays the same. A retry
 with the same ID and body checks the original version, even after a rollout.
 Keep both headers on a retry. If settings changed (HTTP 409), refresh the catalog
 and review a new quote.

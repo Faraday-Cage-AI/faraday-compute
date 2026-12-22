@@ -13,7 +13,13 @@ import {
 } from "#lib/test/studio-harness.ts";
 import { openManagedRunForm, runFormContext } from "./run-form.ts";
 import { readyFor, savedDraft } from "./testing/draft-fixtures.ts";
-import { managedRun, sagemakerCatalog, writesOf } from "./testing/fixtures.ts";
+import {
+    budgetReview,
+    gpuRates,
+    managedRun,
+    sagemakerCatalog,
+    writesOf,
+} from "./testing/fixtures.ts";
 import type { LearningDraft } from "./types.ts";
 
 beforeEach(() => {
@@ -373,6 +379,71 @@ it("shows who pays before the optional run check", async () => {
         )
         .toBeVisible();
     expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("requires current customer GPU prices before starting an advanced run", async () => {
+    const h = await host();
+    const account = {
+        owner: "customer",
+        workspace: "home",
+        provider: "aws",
+        reference_suffix: "4321",
+    } as const;
+    h.studio.managed.catalog = {
+        ...catalog,
+        customer_compute: account,
+        compute_rate: {
+            ...catalog.compute_rate!,
+            instance_types: ["ml.g6.xlarge", "ml.g5.xlarge"],
+            gpu_rates: gpuRates(),
+        },
+    };
+    let price = "1.5";
+    h.route = async (url, options) => {
+        if (url !== "/v1/managed-runs/prepare?include_blocked=true")
+            return h.normal(url);
+        const request = JSON.parse(String(options.body));
+        const { workflow } = budgetReview(
+            request.serving_requests,
+            request.serving_requests,
+        );
+        return h.response(200, {
+            request,
+            customer_compute: account,
+            profile_sha256: pin,
+            reserved: false,
+            gpu_rates: gpuRates(price),
+            workflow: { ...workflow, profile_sha256: pin },
+        });
+    };
+    expect(openManagedRunForm(h.studio)).toBe(true);
+    await form().getByRole("textbox", { name: "Run name" }).fill("adapter");
+    await form()
+        .getByRole("combobox", { name: "Dataset" })
+        .selectOptions(datasetRecord.id);
+    const start = form().getByRole("button", { name: "Start run" });
+    const check = form().getByRole("button", {
+        name: "Check run & view API request",
+    });
+    await expect.element(start).toBeDisabled();
+    await check.click();
+    await expect.element(form().getByText(/GPU prices changed/)).toBeVisible();
+    await expect.element(start).toBeDisabled();
+    price = "1.1";
+    await check.click();
+    await expect.element(start).toBeEnabled();
+    await form()
+        .getByText(/^GPU prices ·/)
+        .click();
+    await expect
+        .element(form().getByText(/ml.g5.xlarge · Training \$1\.1\/h/))
+        .toBeVisible();
+    await form().getByRole("spinbutton", { name: "LoRA rank" }).fill("8");
+    await expect.element(start).toBeDisabled();
+    await expect
+        .element(form().getByText(/^GPU prices ·/))
+        .not.toBeInTheDocument();
+    expect(bodies(h, "/v1/managed-runs")).toHaveLength(0);
 });
 
 it("explains a hold above the budget before a run is submitted", async () => {

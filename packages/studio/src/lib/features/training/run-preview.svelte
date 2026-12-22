@@ -12,6 +12,7 @@
         ManagedWorkflow,
         SavedModelMatch,
         ManagedCatalog,
+        ManagedComputeRate,
     } from "./types.ts";
     import { tick, untrack } from "svelte";
     import RequestFitAction from "./request-fit.svelte";
@@ -26,6 +27,7 @@
     } from "#lib/forms/index.ts";
     import LaunchBlockers from "#lib/features/training/launch-blockers.svelte";
     import { useStudio } from "#lib/state/context.ts";
+    import { quotePricesMatch } from "./gpu.ts";
     import { reviewedSamples } from "./samples.ts";
     import { managedMoney, trainingProfile } from "./managed.ts";
     import type { RunFormContext } from "./run-form.ts";
@@ -42,7 +44,12 @@
     let { values, context }: Props = $props();
 
     const studio = useStudio();
-    const idle = "Checking a run uses no GPU time.";
+    const idle = $derived(
+        context.catalog.customer_compute &&
+            context.catalog.compute_rate?.gpu_rates
+            ? "Check the run to confirm GPU prices before starting. This uses no GPU time."
+            : "Checking a run uses no GPU time.",
+    );
     const request = studio.form;
     const workspace = studio.workspaceId;
     const path = $derived(runPath(context.draft));
@@ -53,7 +60,8 @@
     let plan = $state<ManagedWorkflow>();
     let match = $state<SavedModelMatch>();
     let action = $state<string>();
-    let status = $state(idle);
+    let status = $state("");
+    let rates = $state<ManagedComputeRate["gpu_rates"]>();
     let blocked = $state<{ first: CapacityBlock; checks?: CapacityBlock[] }>();
     let fit = $state<RequestFit>();
     let checking = $state(false);
@@ -67,7 +75,8 @@
         context.setReview(false);
         preview = "";
         commands = "";
-        status = idle;
+        status = "";
+        rates = undefined;
         blocked = undefined;
         fit = undefined;
         checking = false;
@@ -153,6 +162,7 @@
                 raw_order_review?: { min_score: number | null };
                 profile_sha256?: string;
                 workflow?: ManagedWorkflow;
+                gpu_rates?: ManagedComputeRate["gpu_rates"];
                 saved_model?: SavedModelMatch;
                 launch_blocked?: CapacityBlock;
                 launch_blockers?: CapacityBlock[];
@@ -197,6 +207,10 @@
             )
                 throw new Error("Check the run again.");
             trainingProfile(context.catalog, result);
+            if (!quotePricesMatch(context.catalog, result))
+                throw new Error(
+                    "GPU prices changed. Refresh Training and reopen this form to review the current prices.",
+                );
             if (
                 context.draft &&
                 (!matchesDraft(
@@ -221,6 +235,7 @@
                     balances.inference_allowance;
             }
             plan = result.workflow;
+            rates = result.gpu_rates;
             match = result.saved_model;
             action = result.next_action;
             if (result.launch_blocked) {
@@ -350,6 +365,10 @@
     {/if}
     {#if plan}<RunPlan
             customer={context.catalog?.customer_compute}
+            {rates}
+            instance={typeof values.instance_type === "string"
+                ? values.instance_type
+                : undefined}
             {plan}
             {action}
             {match}
@@ -368,7 +387,7 @@
         {/if}
     {:else}
         <small role="status" class="text-xs text-muted-foreground">
-            {status}
+            {status || idle}
         </small>
     {/if}
     {#if preview}

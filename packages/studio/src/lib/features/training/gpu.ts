@@ -1,4 +1,4 @@
-import type { ManagedCatalog } from "./types.ts";
+import type { ManagedCatalog, ManagedComputeRate } from "./types.ts";
 
 export function acceleratorLabel(instance: string) {
     if (instance.startsWith("ml.g6.")) return "L4";
@@ -31,4 +31,44 @@ export function gpuOptions(catalog?: ManagedCatalog | null) {
             };
         }),
     ];
+}
+
+/** Prices are reviewed separately from the profile and can change on restart. */
+export function quotePricesMatch(
+    catalog: ManagedCatalog | null | undefined,
+    quote: {
+        gpu_rates?: ManagedComputeRate["gpu_rates"];
+        workflow?: { version_sha256: string };
+    },
+): boolean {
+    const expected = catalog?.compute_rate?.gpu_rates;
+    const offered = quote.gpu_rates;
+    if (!expected && !offered) return true;
+    if (
+        !expected ||
+        !offered ||
+        expected.region !== offered.region ||
+        expected.reviewed_on !== offered.reviewed_on ||
+        !/^[0-9a-f]{64}$/.test(quote.workflow?.version_sha256 ?? "")
+    )
+        return false;
+    const instances = catalog?.compute_rate?.instance_types ?? [];
+    return (
+        instances.length > 0 &&
+        (["training", "serving"] as const).every((stage) => {
+            const before = expected[stage];
+            const next = offered[stage];
+            return (
+                before &&
+                next &&
+                Object.keys(before).length === instances.length &&
+                Object.keys(next).length === instances.length &&
+                instances.every(
+                    (name) =>
+                        typeof next[name] === "string" &&
+                        before[name] === next[name],
+                )
+            );
+        })
+    );
 }
