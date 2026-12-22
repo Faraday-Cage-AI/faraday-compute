@@ -18,6 +18,7 @@ from faraday_compute.source_demo import run_data_demo
 async def follow(client, plan):
     assert plan["model_requests"] == 0 and plan["reserved"] is False
     assert plan["studio_path"].startswith("/studio/")
+    assert plan["studio_path"].endswith(f"?workspace={plan['workspace_id']}")
     replies = {}
     for step in plan["calls"]:
         name, params = step["tool"], step["arguments"]
@@ -49,6 +50,26 @@ def test_budget_handoff_links_only_to_the_connected_workspace(settings):
         before = api.get(path).json()
         asyncio.run(exercise())
         assert before == api.get(path).json()
+
+
+def test_studio_links_follow_the_operator_through_the_workflow(settings):
+    async def exercise(workspace):
+        async with stdio(api, settings, workspace) as client:
+            for goal, page in (
+                ("sample", "data"),
+                ("runs", "training"),
+                ("performance", "inference" if workspace == "home" else "evals"),
+                ("infer", "inference"),
+                ("monitor", "inference"),
+            ):
+                plan = await tool(client, "next_step", goal=goal, expected_workspace=workspace)
+                assert plan["studio_path"] == f"/studio/{page}?workspace={workspace}"
+                assert plan["reserved"] is False and plan["model_requests"] == 0
+
+    with operator(settings) as api:
+        named = api.post("/v1/workspaces", json={"name": "Compute Lab"}).json()["id"]
+        for workspace in ("home", named):
+            asyncio.run(exercise(workspace))
 
 
 def test_inference_budget_guidance_keeps_other_limits_separate(monkeypatch):

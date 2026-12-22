@@ -19,6 +19,17 @@ const idle: HeaderState = {
 };
 
 describe("workspaceGate", () => {
+    it("takes a broken link back to Studio without retrying another project", () => {
+        const state = {
+            ...idle,
+            invalidLink: true,
+            connectionIssue: "Invalid workspace link.",
+        };
+        expect(workspaceGate(state).actions).toEqual([
+            { action: "open-studio", label: "Open Studio", primary: true },
+        ]);
+        expect(connectButton(state).disabled).toBe(true);
+    });
     it("asks for company sign-in after a session issue", () => {
         const gate = workspaceGate({
             ...idle,

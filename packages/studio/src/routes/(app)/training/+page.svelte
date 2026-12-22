@@ -49,12 +49,10 @@
     import { openManagedRun } from "#lib/features/training/open.ts";
     import { openManagedRunForm } from "#lib/features/training/run-form.ts";
     import type { ManagedState } from "#lib/features/training/types.ts";
-    import { rememberLinkedWorkspace } from "#lib/session/workspace-link.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { cn } from "#lib/utils.js";
 
     const studio = useStudio();
-    rememberLinkedWorkspace(studio);
     let editor = $state<{
         epoch: number;
         sample: boolean;

@@ -15,7 +15,6 @@
     import PageHeading from "#lib/components/studio/page-heading.svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { useStudio } from "#lib/state/context.ts";
-    import { rememberLinkedWorkspace } from "#lib/session/workspace-link.ts";
     import WorkspaceLimit from "#lib/features/billing/workspace-limit.svelte";
     import Contact from "#lib/features/billing/contact.svelte";
     import {
@@ -29,7 +28,6 @@
     } from "#lib/features/billing/billing.ts";
 
     const studio = useStudio();
-    rememberLinkedWorkspace(studio);
     let limit = $state<ReturnType<typeof WorkspaceLimit>>();
     const admin = $derived(studio.workspace?.workspace_role === "admin");
     const company = $derived(

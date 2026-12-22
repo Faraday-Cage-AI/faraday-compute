@@ -181,11 +181,16 @@ export class CompanySessionMachine {
             if (!isCompanySession(session))
                 throw new Error("Unexpected session response");
             const previous = host.session;
+            const wrongWorkspace =
+                host.workspaceId &&
+                host.workspaceId !== "home" &&
+                session.tenant !== host.workspaceId;
             if (
-                previous &&
-                (["method", "email", "tenant", "role"] as const).some(
-                    (key) => previous[key] !== session[key],
-                )
+                wrongWorkspace ||
+                (previous &&
+                    (["method", "email", "tenant", "role"] as const).some(
+                        (key) => previous[key] !== session[key],
+                    ))
             ) {
                 this.expire(
                     "Your signed-in account or workspace changed. Reopen Studio to load the new workspace.",

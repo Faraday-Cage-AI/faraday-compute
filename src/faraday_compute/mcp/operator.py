@@ -137,10 +137,13 @@ class Operator(PreviewStore):
                 "and optional FARADAY_MCP_MAX_HOLD_USD."
             ) from None
 
+    def studio_path(self, page: str) -> str:
+        # Include Home explicitly. A browser tab can remember a different project.
+        return f"/studio/{page}?workspace={self.workspace}"
+
     @property
     def budget_path(self):
-        # The validated workspace is the only routing information Studio needs.
-        return f"/studio/budgets?workspace={self.workspace}"
+        return self.studio_path("budgets")
 
     def contains_token(self, encoded):
         return any(encode(op._credential)[1:-1] in encoded for op in self.targets.values())

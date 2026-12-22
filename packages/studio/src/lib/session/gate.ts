@@ -5,6 +5,7 @@ export interface GateState {
     reopeningSession: boolean;
     sessionIssue: string;
     connectionIssue: string;
+    invalidLink?: boolean;
 }
 
 export interface HeaderState extends GateState {
@@ -14,7 +15,7 @@ export interface HeaderState extends GateState {
 }
 
 export type GateActionName =
-    "connection-reload" | "connection-retry" | "connect";
+    "connection-reload" | "connection-retry" | "connect" | "open-studio";
 
 export interface GateAction {
     action: GateActionName;
@@ -31,6 +32,15 @@ export interface WorkspaceGate {
 }
 
 export function workspaceGate(s: GateState): WorkspaceGate {
+    if (s.invalidLink)
+        return {
+            title: "Can’t open this link",
+            description: s.connectionIssue,
+            busy: false,
+            actions: [
+                { action: "open-studio", label: "Open Studio", primary: true },
+            ],
+        };
     const opening = s.checkingSession || s.reopeningSession;
     const title = s.reopeningSession
         ? "Reconnecting your workspace"
@@ -102,7 +112,9 @@ export function connectButton(s: HeaderState): ConnectButton {
                 : s.connectionIssue
                   ? "Retry connection"
                   : "Connect",
-        disabled: (s.checkingSession || s.reopeningSession) && !s.session,
+        disabled:
+            !!s.invalidLink ||
+            ((s.checkingSession || s.reopeningSession) && !s.session),
     };
 }
 

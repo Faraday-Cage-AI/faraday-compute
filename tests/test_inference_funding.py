@@ -124,7 +124,7 @@ def test_real_stdio_rechecks_after_budget_edit(settings, wire):
                 "quote_inference",
             ]
             ready = await tool(client, "endpoint_readiness", model="test-model")
-            assert plan["studio_path"] == "/studio/inference"
+            assert plan["studio_path"] == "/studio/inference?workspace=home"
             assert ready["ready_for_smoke_test"] and ready["funded_requests"] == 2
             assert ready["funding_limit"] == "endpoint"
             await tool(client, "quote_inference", **quote)

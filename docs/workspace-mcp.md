@@ -548,9 +548,14 @@ company upload policy and support for workflow training and saved-model serving.
 Discovery makes no model calls and reserves no compute. A connected target can be
 inference-only. Check `list_endpoints` there. Capacity can change after discovery.
 
+Open the `studio_path` from `next_step` on the same operator. It includes the
+connected workspace, even for Home. Studio checks access there before loading
+data, environments, training runs, models, evaluations, inference or budgets.
+A link cannot grant access or change the compute target. Check the workspace
+name before uploading data. If access fails, check the operator and membership.
+
 For customer compute, call `training_catalog` on the selected `compute_target`.
-The Training link in `next_step` opens the selected workspace. Confirm its
-account suffix and pass `compute.profile_sha256` as `profile_sha256` to
+Confirm the account suffix and pass `compute.profile_sha256` as `profile_sha256` to
 `verify_compute_connection` on that same target. An operator or admin can use
 this to check the provider and storage before transferring data or requesting
 a quote. The check reserves no budget and grants no approval. It does not test
