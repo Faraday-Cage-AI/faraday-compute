@@ -82,6 +82,60 @@ def import_body():
     }
 
 
+def test_unseeded_import_recovers_empty_test_split_without_moving_pinned_groups(settings):
+    endpoint = "/v1/data/datasets"
+    with client_for(settings) as client:
+
+        def dataset(indices, label):
+            source = import_body()
+            source["content"] = "\n".join(
+                json.dumps(
+                    {
+                        "id": str(i),
+                        "entity": f"orders-705952a1-customer-{i % 40}",
+                        "input": f"Review order {i}",
+                        "expected": label,
+                    }
+                )
+                for i in indices
+            )
+            imported = client.post("/v1/data/imports", json=source)
+            assert imported.status_code == 201, imported.text
+            return {
+                "name": "order-evals",
+                "snapshot_ids": [imported.json()["id"]],
+                "input_field": "input",
+                "target_field": "expected",
+                "group_field": "entity",
+            }
+
+        def build(body):
+            response = client.post(endpoint, json=body)
+            assert response.status_code == 201, response.text
+            return response.json()["id"]
+
+        def assignments(identifier):
+            url = f"/v1/data/artifacts/datasets/{identifier}/files/lineage.jsonl"
+            rows = [json.loads(line) for line in client.get(url).text.splitlines()]
+            return {(row["group"], row["split"]) for row in rows}
+
+        body = dataset(range(40), "review")
+        pinned = client.post(endpoint, json={**body, "split_seed": "faraday-v1"})
+        assert pinned.status_code == 422 and "Empty test split" in pinned.text
+        identifier = build(body)
+        manifest = client.get(f"/v1/data/artifacts/datasets/{identifier}").json()
+        assert manifest["counts"] == {"train": 28, "dev": 4, "test": 8}
+        seed = manifest["spec"]["split_seed"]
+        assert seed == "faraday-upload-v1-1"
+        assert build(body) == build({**body, "split_seed": seed}) == identifier
+        # Reverse the order, replace every label and add a second row for one customer.
+        original = assignments(identifier)
+        assert len(original) == 40
+        assert assignments(build(dataset(reversed(range(41)), "hold"))) == original
+        too_few = client.post(endpoint, json=dataset(range(2), "review"))
+        assert too_few.status_code == 422 and "three independent groups" in too_few.text
+
+
 def test_verified_source_preview_and_training_only_rl_export(settings):
     with client_for(settings) as client:
         imported = client.post("/v1/data/imports", json=import_body()).json()
@@ -107,6 +161,7 @@ def test_verified_source_preview_and_training_only_rl_export(settings):
             },
         ).json()
         base = f"/v1/data/artifacts/datasets/{built['id']}/files/"
+        assert client.get(base + "manifest.json").json()["spec"]["split_seed"] == "faraday-v1"
         prompts = [
             json.loads(line)["prompt"]
             for line in client.get(base + "train.rl.jsonl").text.splitlines()

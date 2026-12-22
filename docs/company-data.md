@@ -132,10 +132,16 @@ principals. A synthetic snapshot cannot be mixed with customer evidence. Documen
 reference material; this command never invents approved labels from arbitrary text.
 
 Every entity goes into exactly one split using a deterministic hash of seed and group identity.
-Adding another entity does not move earlier entities across splits. Fractions are expectations rather
-than exact row counts. Use an entity key that groups related business examples across all sources;
-choose the appropriate project/customer/time grouping for the task. Empty splits fail. This version
-does not implement temporal cutoffs or semantic near-duplicate detection.
+Choose a group key that keeps related examples together across sources. Fractions are targets.
+Use at least three independent groups.
+
+In Studio, leave **Split seed** blank for a new dataset, or omit `split_seed` from
+`POST /v1/data/datasets`. If the default would leave a split empty, Faraday tries up to 63 more
+seeds using group IDs alone. The first seed that fills all three splits appears in the dataset
+details and in `manifest.json` under `spec.split_seed`. To keep existing groups in place as you
+add examples, reuse that seed, the same group key and the same fractions. Explicit seeds stay
+fixed. If a split is still empty, the build fails before publishing. The CLI uses a fixed seed.
+This version does not implement temporal cutoffs or semantic near-duplicate detection.
 
 Duplicate normalized prompts are rejected across the entire dataset, including within a split;
 conflicting target labels also fail. Mapping, permissions, leakage and integrity checks complete before

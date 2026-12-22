@@ -408,10 +408,18 @@
                     <KeyValues>
                         <KeyValue label="Tenant" value={policy?.tenant} />
                         <KeyValue label="ID" value={manifest.id} />
-                        {#if isDataset}<KeyValue
+                        {#if isDataset}
+                            <KeyValue
                                 label="Split method"
                                 value={manifest.split_method}
-                            />{/if}
+                            />
+                            {#if typeof manifest.spec?.split_seed === "string"}
+                                <KeyValue
+                                    label="Split seed"
+                                    value={manifest.spec.split_seed}
+                                />
+                            {/if}
+                        {/if}
                         <KeyValue
                             label="Permitted principals"
                             value={policy?.principals?.join(", ")}

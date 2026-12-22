@@ -227,7 +227,7 @@ export function buildBody(values: FieldValues) {
         metric: values.metric,
         train_fraction: Number(values.train_fraction),
         dev_fraction: Number(values.dev_fraction),
-        split_seed: values.split_seed,
+        ...(values.split_seed ? { split_seed: values.split_seed } : {}),
     };
 }
 

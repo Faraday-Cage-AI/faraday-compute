@@ -157,7 +157,9 @@ class SourceStore:
             {"records.jsonl": jsonl(records)},
         )
 
-    def build(self, spec: DatasetSpec, *, reviewed_upload: bool = False) -> dict:
+    def build(
+        self, spec: DatasetSpec, *, reviewed_upload: bool = False, auto_split: bool = False
+    ) -> dict:
         cases, sources, groups, prompts = [], [], {}, {}
         total, boundary, principals, evidence_kind = 0, None, None, None
         for identifier in spec.snapshot_ids:
@@ -202,11 +204,17 @@ class SourceStore:
                 if len(cases) > 10000:
                     raise ValueError("Dataset exceeds 10000 examples")
 
+        if auto_split and len(set(groups.values())) < 3:
+            spec = self.choose_split(spec, set(groups))
+            groups = {group: self._split(group, spec) for group in groups}
+
         files, lineage, counts, group_counts = {}, [], {}, {}
         for split in ("train", "dev", "test"):
             selected = [case for case in cases if groups[case["group"]] == split]
             if not selected:
-                raise ValueError(f"Empty {split} split; provide more independent groups")
+                raise ValueError(
+                    f"Empty {split} split. Add independent groups or choose another split seed."
+                )
             counts[split] = len(selected)
             group_counts[split] = len({case["group"] for case in selected})
             if split == "train":
@@ -258,6 +266,24 @@ class SourceStore:
                 "checks": {"group_overlap": 0, "normalized_prompt_overlap": 0},
             },
             files,
+        )
+
+    @classmethod
+    def choose_split(cls, spec: DatasetSpec, groups: set[str]) -> DatasetSpec:
+        """Keep the first covering seed. Only independent group IDs affect this choice."""
+        if len(groups) < 3:
+            raise ValueError("Use at least three independent groups")
+        for i in range(64):
+            candidate = (
+                spec if not i else spec.model_copy(update={"split_seed": f"faraday-upload-v1-{i}"})
+            )
+            seen = set()
+            for group in groups:
+                seen.add(cls._split(group, candidate))
+                if len(seen) == 3:
+                    return candidate
+        raise ValueError(
+            "Add more independent groups or adjust the training and development fractions"
         )
 
     @staticmethod

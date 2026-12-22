@@ -1,14 +1,14 @@
 import { notice, openConnected, uniqueName } from "./helpers.ts";
 import { expect, test } from "./fixtures.ts";
 
-/** JSONL records with distinct prompts and entities, so that every split gets examples. */
+/** Keep requests unique, but replay the 40 group IDs that left the default test split empty. */
 function records(tag: string): string {
     return Array.from({ length: 40 }, (_, index) =>
         JSON.stringify({
             id: `${tag}-${index}`,
             input: `Where is order ${tag}-${index}?`,
             expected: `Order ${tag}-${index} has shipped.`,
-            entity: `${tag}-customer-${index}`,
+            entity: `orders-705952a1-customer-${index}`,
         }),
     ).join("\n");
 }
@@ -101,7 +101,7 @@ test("import, build and download data", async ({ page }) => {
     await expect(notice(page, "Dataset built and validated.")).toBeVisible();
 
     const detail = page.getByRole("dialog", { name });
-    await expect(detail.getByText(/^\d+ \/ \d+ \/ \d+$/)).toBeVisible();
+    await expect(detail.getByText("28 / 4 / 8", { exact: true })).toBeVisible();
     await detail.getByRole("button", { name: "Check evals" }).click();
     await expect(detail.getByText("Grader checked")).toBeVisible({
         timeout: 15000,

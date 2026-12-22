@@ -228,14 +228,14 @@ function buildFields(sources: DataArtifact[], selected: string): FieldSpec[] {
         {
             name: "split_seed",
             label: "Split seed",
-            value: "faraday-v1",
-            required: true,
+            placeholder: "Automatic",
+            hint: "Leave blank for a new split. Reuse the saved seed to keep groups in the same split.",
             maxLength: 100,
             advanced: true,
         },
         {
             name: "split_note",
-            label: "The remainder is held out for testing. Empty splits and duplicate prompts are rejected.",
+            label: "The remainder is held out for testing. Use at least three independent groups and distinct prompts.",
             type: "note",
             advanced: true,
         },
