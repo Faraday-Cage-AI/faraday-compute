@@ -33,33 +33,48 @@ def plain_path(path: Path) -> Path:
     return path
 
 
-def inspect_model(directory: Path, expected: str | None = None) -> dict:
+def _walk_error(error):
+    raise error
+
+
+def snapshot_files(directory: Path):
+    """Use the same file and path rules for metadata checks and full verification."""
     directory = plain_path(directory)
     if not directory.is_dir():
         raise ValueError("Choose a complete local model directory")
-    files, total = {}, 0
-    for root, dirs, names in os.walk(directory, followlinks=False):
+    count = 0
+    for root, dirs, names in os.walk(directory, followlinks=False, onerror=_walk_error):
         for name in [*dirs, *names]:
             if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9._-]*", name):
                 raise ValueError("Model snapshot contains an unsupported filename")
             if (Path(root) / name).is_symlink():
                 raise ValueError("Model snapshots cannot contain symbolic links")
         for name in sorted(names):
-            if len(files) >= MAX_FILES:
+            count += 1
+            if count > MAX_FILES:
                 raise ValueError("Model snapshot exceeds 4096 files")
             path = Path(root) / name
-            digest, size = regular_digest(path)
-            total += size
-            if total > MAX_BYTES:
-                raise ValueError("Model snapshot exceeds 4 TiB")
-            files[path.relative_to(directory).as_posix()] = {"sha256": digest, "bytes": size}
-    names = set(files)
+            yield path.relative_to(directory).as_posix(), path
+
+
+def require_components(names: set[str]):
     if (
         not {"config.json", "tokenizer_config.json"} <= names
         or not names & {"tokenizer.json", "tokenizer.model", "spiece.model", "vocab.json"}
         or not any("/" not in name and name.endswith(".safetensors") for name in names)
     ):
         raise ValueError("Use a complete model with config, tokenizer and safetensors weights")
+
+
+def inspect_model(directory: Path, expected: str | None = None) -> dict:
+    files, total = {}, 0
+    for name, path in snapshot_files(directory):
+        digest, size = regular_digest(path)
+        total += size
+        if total > MAX_BYTES:
+            raise ValueError("Model snapshot exceeds 4 TiB")
+        files[name] = {"sha256": digest, "bytes": size}
+    require_components(set(files))
     body = {"schema_version": 1, "format": "transformers-safetensors", "files": files}
     digest = sha(encode(body))
     if expected is not None and digest != expected:

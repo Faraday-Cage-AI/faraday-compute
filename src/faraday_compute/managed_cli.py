@@ -194,18 +194,45 @@ def doctor(profile: Path, setup: Path, verify_models: Annotated[bool, typer.Opti
         raise typer.Exit(1)
 
 
+@managed.command("install-model")
+@handled
+def install_model(
+    profile: Path,
+    workspace: Annotated[str, typer.Option(help="Workspace from the reviewed connection.")],
+    profile_sha256: Annotated[str, typer.Option(help="Digest returned by managed connect.")],
+    model: Annotated[str, typer.Option(help="Model name from the reviewed profile.")],
+    source: Annotated[Path, typer.Option(help="Approved, local model snapshot directory.")],
+):
+    """Verify and install a pinned snapshot on the connected operator mount. No GPU."""
+    from .customer_connect import install_snapshot, reviewed_profile
+
+    output(
+        install_snapshot(
+            Settings.from_env(), reviewed_profile(profile), workspace, profile_sha256, model, source
+        )
+    )
+
+
 @managed.command("verify-connection")
 @handled
 def verify_connection(
     profile: Path,
     workspace: Annotated[str, typer.Option(help="Workspace from the saved connection.")],
     profile_sha256: Annotated[str, typer.Option(help="Digest returned by managed connect.")],
+    model: Annotated[
+        str | None, typer.Option(help="Also check the named model's installed files.")
+    ] = None,
 ):
     """Recheck the connected account and storage without writing a file or starting compute."""
     from .customer_connect import reviewed_profile
     from .customer_connect import verify_connection as verify
 
-    output(verify(Settings.from_env(), reviewed_profile(profile), workspace, profile_sha256))
+    receipt = verify(
+        Settings.from_env(), reviewed_profile(profile), workspace, profile_sha256, model=model
+    )
+    output(receipt)
+    if receipt["status"] != "verified":
+        raise typer.Exit(1)
 
 
 @managed.command("list")

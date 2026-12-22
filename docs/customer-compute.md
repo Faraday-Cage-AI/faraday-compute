@@ -83,6 +83,46 @@ customer run or saved-model session. An exact retry of an existing submission
 can recover its receipt during a provider outage. On SageMaker the worker also
 rechecks before staging new inputs or submitting a new training job.
 
+## Check or install a model
+
+In **Training**, expand the customer account, choose the model if there are
+several, and select **Verify connection**. If the model is missing, open
+**Install on the operator** and copy the command. Run it on the dedicated
+operator with its shared storage mounted. No model files or provider credentials
+pass through the browser.
+
+Use an approved local Transformers snapshot with regular files. Review its
+publisher and license, and run `faraday train inspect-model ./model` to obtain
+the digest for the profile. After connecting, substitute your registered name,
+workspace and profile digest below.
+
+```sh
+faraday managed install-model ./customer.json --workspace home \
+  --profile-sha256 "$PROFILE_SHA256" --model orders --source ./model
+faraday managed verify-connection ./customer.json --workspace home \
+  --profile-sha256 "$PROFILE_SHA256" --model orders
+```
+
+The installer checks the operator identity and the connected storage. It verifies
+the source against the registered digest, checks the staged copy and publishes
+under `shared_root/models/<sha256>`. Allow space for a full copy. Repeating the
+command reuses a matching installation. If existing files differ, the operator
+must inspect them before proceeding. The installer never replaces them.
+
+The verification API accepts `{"model":"orders"}` with the same profile header.
+A successful provider check can still return HTTP 200 with
+`status: "model_unavailable"`. Check `model_files.status` for `present`,
+`unavailable` or `oversized`. The CLI exits unsuccessfully if the requested
+files are unavailable. For SageMaker each input file must fit the operator's
+5 GiB upload limit. To change the sharding, review the new digest and reconnect.
+
+Verification, training quotes and admission check the layout, required files,
+index references and sizes. They avoid reading all weight bytes. The worker
+checks the full digest at staging. Missing files block new training before
+reservation. If files change after approval, staging can fail and release the
+run slot. Previously reserved amounts remain subject to charge review.
+A saved merged checkpoint can still serve from its own archive.
+
 ## Use examples you saved before setup
 
 In **Training → Bring your own compute**, choose **Project for training**
@@ -144,7 +184,7 @@ This local check validates the file against your profile without a provider
 request. Run `faraday managed connect` in the same shell. A configured file
 that fails validation blocks connection before AWS is contacted. Mount the
 file read-only and set the variable to its path in the operator environment
-at startup as well. Refresh the connection. **GPU prices loaded** shows the
+at startup as well. Select **Refresh profile**. **GPU prices loaded** shows the
 date and rates in use. New jobs prefer lower rates when capacity allows.
 Budget holds still use the approved ceiling.
 

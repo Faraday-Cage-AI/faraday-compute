@@ -145,3 +145,94 @@ it("keeps live provider reads unavailable to a viewer", async () => {
     await expect.element(button).not.toBeInTheDocument();
     expect(h.calls).toHaveLength(0);
 });
+
+it("checks the chosen model and clears the previous result when selection changes", async () => {
+    const { h, view, receipt, button } = await panel();
+    h.studio.managed.catalog!.models = [
+        { name: "base", kind: "causal-lm", methods: ["sft"] },
+        { name: "rating", kind: "reward-model", methods: ["reward"] },
+    ];
+    const select = view.getByRole("combobox", { name: "Model to check" });
+    h.route = async () =>
+        response(200, {
+            ...receipt,
+            model_files: { model: "base", status: "present" },
+        });
+    await expect.element(select).toHaveValue("base");
+    await button.click();
+    await expect.element(view.getByText(/Model files found/)).toBeVisible();
+    expect(JSON.parse(String(writesOf(h.calls)[0].options.body))).toEqual({
+        model: "base",
+    });
+    await select.selectOptions("rating");
+    await expect
+        .element(view.getByText(/Model files found/))
+        .not.toBeInTheDocument();
+    h.route = async () =>
+        response(200, {
+            ...receipt,
+            status: "model_unavailable",
+            model_files: { model: "rating", status: "unavailable" },
+        });
+    await button.click();
+    await expect
+        .element(view.getByRole("alert"))
+        .toHaveTextContent(/missing or incomplete/);
+    await view.getByText("Install on the operator").click();
+    await expect
+        .element(
+            view.getByText(
+                `faraday managed install-model ./customer.json --workspace home --profile-sha256 ${pin} --model rating --source ./model`,
+            ),
+        )
+        .toBeVisible();
+    expect(JSON.parse(String(writesOf(h.calls)[1].options.body))).toEqual({
+        model: "rating",
+    });
+    await expect
+        .element(view.getByText(/encryption verified/))
+        .not.toBeInTheDocument();
+    h.route = async () =>
+        response(200, {
+            ...receipt,
+            model_files: { model: "rating", status: "present" },
+        });
+    await button.click();
+    await expect.element(view.getByText(/Model files found/)).toBeVisible();
+    await expect.element(view.getByRole("alert")).not.toBeInTheDocument();
+});
+
+it("does not treat an older operator or a mismatched model as ready", async () => {
+    const { h, view, receipt, button } = await panel();
+    h.studio.managed.catalog!.models = [
+        { name: "order", kind: "causal-lm", methods: ["sft"] },
+    ];
+    await expect
+        .element(view.getByText("order", { exact: true }))
+        .toBeVisible();
+    h.route = async () => response(200, receipt);
+    await button.click();
+    await expect
+        .element(view.getByRole("alert"))
+        .toHaveTextContent(/Model check unavailable/);
+    h.route = async () =>
+        response(200, {
+            ...receipt,
+            model_files: { model: "another", status: "present" },
+        });
+    await button.click();
+    await expect
+        .element(view.getByRole("alert"))
+        .toHaveTextContent(/Connection unverified/);
+    h.route = async () =>
+        response(200, {
+            ...receipt,
+            status: "model_unavailable",
+            model_files: { model: "order", status: "oversized" },
+        });
+    await button.click();
+    await expect.element(view.getByRole("alert")).toHaveTextContent(/5 GiB/);
+    await expect
+        .element(view.getByText(/Model files found/))
+        .not.toBeInTheDocument();
+});

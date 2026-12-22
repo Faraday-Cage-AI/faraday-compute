@@ -22,6 +22,7 @@ from .managed_models import (
     ManagedDraftRunCreate,
     ManagedRunCreate,
     ManagedRunOptions,
+    ModelFileCheck,
     ServeSavedModel,
 )
 from .managed_recovery import CheckedStep, StepChoice, StepPage, list_steps, verified_checkpoint
@@ -74,13 +75,13 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     connection_check = Lock()
 
     @router.post("/verify-connection")
-    def verify_connection(request: Request, response: Response):
+    def verify_connection(request: Request, response: Response, body: ModelFileCheck | None = None):
         """Read the customer account and storage. Does not allocate, reserve or submit work."""
         pin = profile_header(request, required=True)
         if not connection_check.acquire(blocking=False):
             raise HTTPException(409, "A connection check is already running. Try again shortly.")
         try:
-            result = runs.verify_customer_connection(pin)
+            result = runs.verify_customer_connection(pin, model=body.model if body else None)
             response.headers["Cache-Control"] = "no-store"
             return result
         finally:

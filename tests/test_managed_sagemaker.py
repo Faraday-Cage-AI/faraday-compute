@@ -436,7 +436,12 @@ def test_changed_base_weights_block_sagemaker_before_any_upload(aws_managed):
     for _ in range(3):
         runs.controller.tick(run_id)
     current = runs.journal.get(run_id)
-    assert current["phase"] == "attention"
+    # No provider intent exists. Refuse the changed snapshot and free the run slot.
+    assert current["phase"] == "stopping"
+    runs.controller.tick(run_id)
+    current = runs.journal.get(run_id)
+    assert current["phase"] == "failed" and current["result"]["cleanup_complete"]
+    assert "mismatch" in current["result"]["reason"]
     assert "training_operations" not in current["result"]
     assert not cloud.calls
 

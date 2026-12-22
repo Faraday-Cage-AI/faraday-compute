@@ -293,6 +293,10 @@ ManagedDraftRunCreate = create_model(
 )
 
 
+class ModelFileCheck(StrictModel):
+    model: Name
+
+
 class ManagedModel(StrictModel):
     name: Name
     repository: Repository | None = None

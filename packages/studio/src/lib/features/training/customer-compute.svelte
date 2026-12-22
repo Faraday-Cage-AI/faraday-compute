@@ -10,6 +10,7 @@
     import CustomerBudget from "./customer-budget.svelte";
     import VerifyCustomer from "./verify-customer.svelte";
     import { refreshManagedRuns } from "./managed.ts";
+    import { isCatalogModel } from "./run-request.ts";
     import {
         type CloudName,
         connectCommand,
@@ -41,6 +42,7 @@
     }
     const catalog = $derived(studio.managed.catalog);
     const bound = $derived(catalog?.customer_compute);
+    const models = $derived((catalog?.models ?? []).filter(isCatalogModel));
     const invalid = $derived(
         !sameOwner(catalog) ||
             (bound && bound.workspace !== studio.workspaceId),
@@ -119,9 +121,10 @@
                           : "Check data permissions"}
                 </p>
                 {#if canSetUp && studio.connected && !studio.managed.error && catalog?.available && catalog.project && pin && /^[a-f0-9]{64}$/.test(pin)}
-                    {#key JSON.stringify( [studio.epoch, studio.workspaceId, bound.provider, bound.reference_suffix, catalog.project, pin, refreshId] )}
+                    {#key JSON.stringify( [studio.epoch, studio.workspaceId, bound.provider, bound.reference_suffix, catalog.project, pin, refreshId, models.map((m) => m.name), catalog.session_defaults?.sft_model] )}
                         <VerifyCustomer
                             owner={bound}
+                            {models}
                             profile={pin}
                             project={catalog.project}
                         />

@@ -14,7 +14,7 @@ import type {
 
 const managedMethodNames = Object.keys(managedMethodLabels) as ManagedMethod[];
 
-function isCatalogModel(model: unknown): model is ManagedCatalogModel {
+export function isCatalogModel(model: unknown): model is ManagedCatalogModel {
     const m = model as Partial<ManagedCatalogModel> | null;
     return (
         typeof m === "object" &&

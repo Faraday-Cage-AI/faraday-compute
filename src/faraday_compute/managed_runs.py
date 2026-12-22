@@ -472,7 +472,7 @@ class ManagedRuns:
         ):
             raise Conflict("Compute settings changed. Refresh Studio and review the run again.")
 
-    def verify_customer_connection(self, pin):
+    def verify_customer_connection(self, pin, *, model=None):
         from .customer_connect import verify_connection
 
         self.check_profile(pin)
@@ -491,6 +491,7 @@ class ManagedRuns:
             profile.customer_cloud.workspace,
             pin,
             backend=self.controller.backend,
+            model=model,
         )
         self.check_profile(pin)
         return result
@@ -973,6 +974,8 @@ class ManagedRuns:
         for stage, required in amounts.items():
             if required > getattr(request, f"max_{stage}_usd"):
                 raise Conflict(f"The {stage} deadline exceeds its declared full compute allowance")
+        if self.profile.customer_cloud:
+            self.files.check_training_files(request, model, reward, serving_from)
         return model, source, budget, reward
 
     def _admit(

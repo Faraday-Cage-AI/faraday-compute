@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -43,6 +44,248 @@ def bound(aws_managed, monkeypatch, tmp_path):
         yield app, runs, api, cloud, request
     finally:
         runs.inference.close()
+
+
+@pytest.mark.parametrize(
+    "damage", ["directory", "tokenizer", "link", "empty", "index", "shards", "fifo", "oversized"]
+)
+def test_check_model_and_refuse_unusable_files_before_any_hold(bound, damage):
+    _, runs, api, cloud, request = bound
+    headers = {PIN: runs.profile_sha256()}
+    before = runs.catalog()
+    selection = {"model": request.model}
+    root = runs.files.model_folder(runs.profile.models[0].model_dump())
+    weight = root / "model.safetensors"
+    body = request.model_dump(mode="json")
+    assert api.post(ROOT + "/prepare", headers=headers, json=body).status_code == 200
+    if damage == "directory":
+        root.rename(root.with_name("absent"))
+    elif damage == "tokenizer":
+        (root / "tokenizer_config.json").unlink()
+    elif damage == "link":
+        weight.rename(root / "hidden-name")
+        weight.symlink_to(root / "hidden-name")
+    elif damage == "empty":
+        weight.write_bytes(b"")
+    elif damage == "shards":
+        weight.rename(root / "model-00001-of-00002.safetensors")
+    elif damage == "index":
+        (root / "model.safetensors.index.json").write_text(
+            json.dumps({"weight_map": {"private-name": "private.safetensors"}})
+        )
+    elif damage == "fifo":
+        os.mkfifo(root / "hidden-name")
+    elif damage == "oversized":
+        with weight.open("wb") as stream:
+            stream.truncate(5 * 1024**3 + 1)
+    checked = api.post(VERIFY, headers=headers, json=selection)
+    assert checked.status_code == 200
+    assert checked.json()["status"] == "model_unavailable"
+    assert checked.json()["model_files"] == {
+        **selection,
+        "status": "oversized" if damage == "oversized" else "unavailable",
+    }
+    for route in (ROOT + "/prepare", ROOT):
+        denied = api.post(route, headers=headers, json=body)
+        assert denied.status_code == 409
+        assert "5 GiB" in denied.text if damage == "oversized" else "model" in denied.text
+        for private in (str(root), "hidden-name", "private-name", "private.safetensors", ACCOUNT):
+            assert private not in checked.text + denied.text
+    assert runs.catalog() == before
+    assert not runs.list()["items"] and not cloud.data
+    assert all(name in READS for name, _ in cloud.calls)
+
+
+def test_only_registered_models_and_approved_local_paths_are_read(bound, monkeypatch):
+    _, runs, api, cloud, request = bound
+    digest = runs.profile_sha256()
+    headers = {PIN: digest}
+    selection = {"model": request.model}
+    assert api.post(VERIFY, headers=headers, json={"model": "unlisted"}).status_code == 409
+    assert api.post(VERIFY, headers=headers, json={"model": "../local-file"}).status_code == 422
+    assert (
+        api.post(VERIFY, headers=headers, json={**selection, "path": "/missing"}).status_code == 422
+    )
+    assert not cloud.calls
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Weight bytes were read during the metadata check")
+
+    monkeypatch.setattr("faraday_compute.model_snapshot.regular_digest", unexpected)
+    receipt = api.post(VERIFY, headers=headers, json=selection).json()
+    assert receipt["model_files"] == {**selection, "status": "present"}
+    assert receipt["status"] == "verified"
+    assert (
+        api.post(
+            ROOT + "/prepare", headers=headers, json=request.model_dump(mode="json")
+        ).status_code
+        == 200
+    )
+    args = [
+        "verify-connection",
+        str(runs.settings.managed_profile),
+        "--workspace",
+        "home",
+        "--profile-sha256",
+        digest,
+        "--model",
+        request.model,
+    ]
+    cli = CliRunner().invoke(managed, args)
+    assert cli.exit_code == 0 and json.loads(cli.output)["model_files"] == receipt["model_files"]
+    runs.files.model_folder(runs.profile.models[0].model_dump()).rename(runs.files.root / "missing")
+    missing = CliRunner().invoke(managed, args)
+    assert missing.exit_code == 1 and json.loads(missing.output)["status"] == "model_unavailable"
+    assert not runs.list()["items"]
+
+
+@pytest.mark.parametrize("change", ["missing", "changed"])
+def test_post_approval_snapshot_failure_skips_gpu_and_frees_concurrency(bound, change):
+    _, runs, api, cloud, request = bound
+    headers = {PIN: runs.profile_sha256()}
+    body = request.model_dump(mode="json")
+    response = api.post(ROOT, headers=headers, json=body)
+    assert response.status_code == 202
+    key = response.json()["id"]
+    hold = runs.catalog()["compute_allowance"]["held_usd"]
+    assert float(hold) > 0
+    weights = runs.files.model_folder(runs.profile.models[0].model_dump()) / "model.safetensors"
+    if change == "missing":
+        weights.unlink()
+    else:
+        weights.write_text("other weights")
+    for _ in range(5):
+        runs.controller.tick(key)
+    end = runs.journal.get(key)
+    assert end["phase"] == "failed" and end["result"]["cleanup_complete"]
+    assert "model" in end["result"]["reason"].lower()
+    assert not cloud.data and all(name in READS for name, _ in cloud.calls)
+    with runs.store.connection() as db:
+        assert runs.journal.operation(db, key, "training/Job") is None
+    # Existing holds still require evidence. Never infer a zero charge from a missing receipt.
+    after = runs.catalog()["compute_allowance"]
+    assert not after["active_runs"] and after["held_usd"] == hold
+    assert api.post(ROOT, headers=headers, json=body).json()["id"] == key
+    assert len(runs.list()["items"]) == 1
+
+
+def install_args(runs, request, source):
+    return [
+        "install-model",
+        str(runs.settings.managed_profile),
+        "--workspace",
+        "home",
+        "--profile-sha256",
+        runs.profile_sha256(),
+        "--model",
+        request.model,
+        "--source",
+        str(source),
+    ]
+
+
+def test_cli_installs_exact_registered_snapshot_once_then_reuses(bound, tmp_path):
+    _, runs, api, cloud, request = bound
+    current = runs.catalog()
+    target = runs.files.model_folder(runs.profile.models[0].model_dump())
+    source = tmp_path / "source-snapshot"
+    target.rename(source)
+    args = install_args(runs, request, source)
+    runner = CliRunner()
+    first = runner.invoke(managed, args)
+    assert first.exit_code == 0, first.output
+    receipt = json.loads(first.output)
+    assert receipt["model"] == request.model and receipt["status"] == "copied"
+    assert receipt["files"] > 0 and receipt["bytes"] > 0 and receipt["sha256"] == target.name
+    assert str(target) not in first.output and ACCOUNT not in first.output
+    inode = target.stat().st_ino
+    source.rename(tmp_path / "removed")
+    second = runner.invoke(managed, args)
+    assert second.exit_code == 0 and json.loads(second.output) == {**receipt, "status": "reused"}
+    assert target.stat().st_ino == inode
+    assert [op for op, _ in cloud.calls] == READS * 2
+    assert runs.catalog() == current and not runs.list()["items"]
+    again = api.post(VERIFY, headers={PIN: runs.profile_sha256()}, json={"model": request.model})
+    assert again.json()["model_files"]["status"] == "present"
+    accepted = api.post(
+        ROOT, headers={PIN: runs.profile_sha256()}, json=request.model_dump(mode="json")
+    )
+    assert accepted.status_code == 202 and not cloud.data
+
+
+@pytest.mark.parametrize(
+    "problem",
+    ["account", "profile", "unregistered", "symlink", "mismatch", "occupied", "mount", "overlap"],
+)
+def test_install_never_replaces_existing_files_or_copies_unapproved_sources(
+    bound, tmp_path, monkeypatch, problem
+):
+    _, runs, _, cloud, request = bound
+    target = runs.files.model_folder(runs.profile.models[0].model_dump())
+    source = tmp_path / "local-private-source"
+    target.rename(source)
+    args = install_args(runs, request, source)
+    if problem == "account":
+        monkeypatch.setattr(
+            cloud, "get_bucket_location", lambda **kw: {"LocationConstraint": "changed"}
+        )
+    elif problem == "profile":
+        args[5] = "a" * 64
+    elif problem == "unregistered":
+        args[7] = "unknown"
+    elif problem == "symlink":
+        (source / "link").symlink_to(source / "model.safetensors")
+    elif problem == "mismatch":
+        (source / "model.safetensors").write_bytes(b"private")
+    elif problem == "occupied":
+        target.mkdir()
+        (target / "marker").write_text("untouched")
+    elif problem == "mount":
+        runs.files.root.rename(tmp_path / "missing-volume")
+    elif problem == "overlap":
+        args[-1] = str(target.parent)
+    result = CliRunner().invoke(managed, args)
+    assert result.exit_code == 1, result.output
+    assert ACCOUNT not in result.output and str(tmp_path) not in result.output
+    if problem in {"profile", "unregistered"}:
+        assert not cloud.calls
+    if problem == "occupied":
+        assert (
+            list(target.iterdir()) == [target / "marker"]
+            and (target / "marker").read_text() == "untouched"
+        )
+    else:
+        assert not target.exists()
+    assert not list(target.parent.glob(".faraday-*"))
+    if problem == "mount":
+        assert not runs.files.root.exists()
+    assert not runs.list()["items"] and all(op in READS for op, _ in cloud.calls)
+
+
+def test_mcp_file_check_stays_on_selected_profile(bound):
+    app, runs, _, cloud, request = bound
+
+    async def exercise(remote):
+        async with stdio(remote, runs.settings) as client:
+            args = {"profile_sha256": runs.profile_sha256()}
+            await refused(client, "verify_compute_connection", model="unlisted", **args)
+            assert not cloud.calls
+            receipt = await tool(client, "verify_compute_connection", model=request.model, **args)
+            assert receipt["model_files"] == {"model": request.model, "status": "present"}
+            runs.files.model_folder(runs.profile.models[0].model_dump()).rename(
+                runs.files.root / "missing"
+            )
+            result = await tool(client, "verify_compute_connection", model=request.model, **args)
+            assert (
+                result["status"] == "model_unavailable"
+                and result["model_files"]["status"] == "unavailable"
+            )
+            assert str(runs.files.root) not in str(result)
+
+    with operator(runs.settings, active_app=app) as remote:
+        asyncio.run(exercise(remote))
+    assert [op for op, _ in cloud.calls] == READS * 2
+    assert not runs.list()["items"]
 
 
 def test_operator_verification_is_pinned_and_reads_only(bound):

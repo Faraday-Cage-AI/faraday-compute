@@ -514,17 +514,29 @@ def test_customer_compute_stays_pinned_through_evaluation_reuse_and_shutdown(
     for _ in range(5):
         runs.controller.tick(identifier)
     assert runs.get(identifier)["phase"] == "stopped"
+    monkeypatch.setenv(
+        "FARADAY_SAGEMAKER_BASE_EVAL_DIGEST",
+        runs.serving_digest or runs.profile.compute.aws.serving_image.split("@")[1],
+    )
+    assert saved.quote_evaluation(identifier, "base", 900)["target"] == "base"
+    runs.files.starting_folder(runs.journal.get(identifier)).rename(tmp_path / "retired")
+    with pytest.raises(Conflict, match="base model files"):
+        saved.quote_evaluation(identifier, "base", 900)
+    assert saved.quote_evaluation(identifier, "checkpoint", 900)["target"] == "checkpoint"
     again = saved.quote(identifier, 900, 5, prefer_warm=True)
     assert again["action"] == "start" and again["customer_compute"] == account
     request = review_session(runs, identifier)
     before = runs.catalog()
-    monkeypatch.setattr(
-        cloud, "get_bucket_location", lambda **kwargs: {"LocationConstraint": "changed"}
-    )
-    with pytest.raises(Conflict):
-        saved.submit(identifier, request, "operator")
+    with monkeypatch.context() as changed:
+        changed.setattr(
+            cloud, "get_bucket_location", lambda **kwargs: {"LocationConstraint": "changed"}
+        )
+        with pytest.raises(Conflict):
+            saved.submit(identifier, request, "operator")
     assert runs.catalog() == before
     assert len(runs.list()["items"]) == 1
+    restarted = saved.submit(identifier, request, "operator")
+    assert restarted["phase"] == "queued" and restarted["customer_compute"] == account
     assert sum(name == "create_endpoint" for name, _ in cloud.calls) == 1
 
 

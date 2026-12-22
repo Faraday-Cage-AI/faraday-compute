@@ -526,6 +526,13 @@ a quote. The check reserves no budget and grants no approval. It does not test
 GPU availability or credit eligibility. If verification fails, refresh the
 catalog and check the operator configuration before continuing.
 
+Pass the optional `model` name from `training_catalog.models` to check its files
+on the operator. Continue only with `status: "verified"` and
+`model_files.status: "present"` when a model was requested. If the files are
+unavailable, have the operator [install the approved snapshot](customer-compute.md#check-or-install-a-model)
+and check again. Do not send file paths or credentials through MCP. The check
+reads file metadata and shard indexes. Staging verifies all model bytes.
+
 | Operator profile | Where the work runs | Placement |
 | --- | --- | --- |
 | `local-qualification` | Local CPU, synthetic data only | `auto` |
