@@ -73,6 +73,7 @@
             const result = await studio.api<{
                 status: string;
                 customer_compute: CustomerCompute;
+                customer_setup_only?: true;
                 project: string;
                 profile_sha256: string;
                 checks: string[];
@@ -89,6 +90,8 @@
             if (
                 selected !== model ||
                 !sameOwner(studio.managed.catalog, result) ||
+                result.customer_setup_only !==
+                    studio.managed.catalog?.customer_setup_only ||
                 result.profile_sha256 !== profile ||
                 result.project !== project ||
                 JSON.stringify(result.checks) !== JSON.stringify(checks) ||
@@ -236,5 +239,17 @@
         <p class="text-xs text-muted-foreground">
             GPU availability and credits remain unconfirmed.
         </p>
+        {#if studio.managed.catalog?.customer_setup_only}
+            <div class="space-y-1 border-t pt-2 text-xs">
+                <p class="font-medium">Next step for your operator</p>
+                <p>
+                    Review isolation, rates and spending limits. When approved,
+                    set <code>FARADAY_APPLY_ENABLED=true</code> on this
+                    dedicated operator and restart it. Select
+                    <strong>Refresh profile</strong>
+                    and verify the account again.
+                </p>
+            </div>
+        {/if}
     {/if}
 </div>

@@ -40,6 +40,11 @@ from .training_draft_models import TrainingDraftSpec
 from .training_drafts import TRAINING_FILES, TrainingDrafts
 from .training_metrics import metrics_summary
 
+SETUP_ONLY = (
+    "Customer compute is in setup mode. Verify the connection in Training. "
+    "An operator must enable provisioning before starting jobs."
+)
+
 
 def _elapsed(start, end):
     try:
@@ -295,6 +300,11 @@ class ManagedRuns:
         return {
             **({"minimum_text_compute_usd": format(minimum, ".6f")} if minimum else {}),
             "available": bool(self.controller and self.controller.accepting()),
+            **(
+                {"customer_setup_only": True, "reason": SETUP_ONLY}
+                if self.customer_setup_only()
+                else {}
+            ),
             "short_answers": bool(
                 self.profile.compute.aws and self.profile.compute.aws.enable_thinking is False
             ),
@@ -472,17 +482,29 @@ class ManagedRuns:
         ):
             raise Conflict("Compute settings changed. Refresh Studio and review the run again.")
 
-    def verify_customer_connection(self, pin, *, model=None):
+    def customer_setup_only(self):
+        return bool(
+            self.profile
+            and self.profile.customer_cloud
+            and not self.settings.apply_enabled
+            and self.controller
+            and self.controller.setup_only
+        )
+
+    def verify_customer_connection(self, pin, *, model=None, allow_setup=False):
         from .customer_connect import verify_connection
 
         self.check_profile(pin)
         profile = self.profile
+        setup = self.customer_setup_only()
+        if setup and not allow_setup:
+            raise Conflict(SETUP_ONLY)
         if (
             not profile
             or not profile.customer_cloud
             or self.placement_blocked()
             or not self.controller
-            or not self.controller.accepting()
+            or not (setup or self.controller.accepting())
         ):
             raise Conflict("Connect the customer operator and refresh the workspace.")
         result = verify_connection(
@@ -494,7 +516,9 @@ class ManagedRuns:
             model=model,
         )
         self.check_profile(pin)
-        return result
+        if setup != self.customer_setup_only():
+            raise Conflict("Compute mode changed. Refresh the workspace.")
+        return {**result, "customer_setup_only": True} if setup else result
 
     def check_new_destination(self, identifier, reviewed_profile=None):
         """Check a new customer submission outside the budget transaction.
@@ -943,6 +967,8 @@ class ManagedRuns:
             raise Conflict(CLOUD_REQUIRED)
         if self.profile is None or self.files is None:
             raise Conflict("Managed compute is not configured; the operator must connect it first")
+        if self.customer_setup_only():
+            raise Conflict(SETUP_ONLY)
         if not self.controller or not self.controller.accepting():
             raise Conflict("Managed run controller is unavailable; no work was submitted")
         model = next((m for m in self.profile.models if m.name == request.model), None)

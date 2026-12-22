@@ -321,5 +321,8 @@ def connect_profile(
         "pricing": costs,
         "customer_compute": binding.summary(),
         "profile_sha256": sha(body),
-        "next": "Mount read-only as FARADAY_MANAGED_PROFILE and restart the dedicated operator.",
+        "next": (
+            "Mount read-only as FARADAY_MANAGED_PROFILE. On a new operator, restart with "
+            "FARADAY_APPLY_ENABLED=false and select Verify connection in Training."
+        ),
     }

@@ -15,7 +15,11 @@ import { displayAccount, type CloudName } from "./customer-compute.ts";
 const pin = "a".repeat(64);
 const url = "/v1/managed-runs/verify-connection";
 
-async function panel(provider: CloudName = "aws", viewer = false) {
+async function panel(
+    provider: CloudName = "aws",
+    viewer = false,
+    setupOnly = false,
+) {
     const h = connectHarness(createHarness(), {
         workspace_role: viewer ? "viewer" : "operator",
     });
@@ -30,6 +34,7 @@ async function panel(provider: CloudName = "aws", viewer = false) {
         project: "orders",
         compute: { profile_sha256: pin },
         customer_compute: owner,
+        ...(setupOnly ? { available: false, customer_setup_only: true } : {}),
     });
     const receipt = {
         profile_sha256: pin,
@@ -53,7 +58,7 @@ async function panel(provider: CloudName = "aws", viewer = false) {
     const view = await render(CustomerCompute, {
         context: studioContext(h.studio),
     });
-    await view.getByText(displayAccount(owner)).click();
+    if (!setupOnly) await view.getByText(displayAccount(owner)).click();
     const button = view.getByRole("button", { name: "Verify connection" });
     return { h, view, receipt, button };
 }
@@ -131,6 +136,7 @@ it("rejects a mismatched receipt or incomplete checks", async () => {
         },
         { checks: [] },
         { checked_at: "invalid" },
+        { customer_setup_only: true },
     ]) {
         h.route = async () => response(200, { ...receipt, ...mismatch });
         await button.click();
@@ -138,6 +144,61 @@ it("rejects a mismatched receipt or incomplete checks", async () => {
             .element(view.getByText(/Connection unverified/))
             .toBeVisible();
     }
+});
+
+it.each(["aws", "gcp", "azure", "kubernetes"] as const)(
+    "checks %s before activation and clears the result after enabling compute",
+    async (provider) => {
+        const { h, view, receipt, button } = await panel(provider, false, true);
+        await expect.element(view.getByText("Setup only")).toBeVisible();
+        await expect
+            .element(view.getByText(/Training and serving are off/))
+            .toBeVisible();
+        await expect
+            .element(view.getByText(/This connection is unavailable/))
+            .not.toBeInTheDocument();
+        expect(writesOf(h.calls)).toHaveLength(0);
+        h.route = async () => response(200, receipt);
+        await button.click();
+        await expect
+            .element(view.getByText(/Connection unverified/))
+            .toBeVisible();
+        h.route = async () =>
+            response(200, { ...receipt, customer_setup_only: true });
+        await button.click();
+        await expect
+            .element(view.getByText(/Next step for your operator/))
+            .toBeVisible();
+        await expect
+            .element(view.getByText("FARADAY_APPLY_ENABLED=true"))
+            .toBeVisible();
+        const catalog = h.studio.managed.catalog!;
+        delete catalog.customer_setup_only;
+        catalog.available = true;
+        await expect.element(view.getByText("Configured")).toBeVisible();
+        await expect
+            .element(view.getByText(/Next step for your operator/))
+            .not.toBeInTheDocument();
+        await expect
+            .element(view.getByText(/GPU availability and credits/))
+            .not.toBeInTheDocument();
+        expect(writesOf(h.calls).map((c) => c.path)).toEqual([url, url]);
+    },
+);
+
+it("hides setup checks for viewers and unavailable controllers", async () => {
+    const { h, button, view } = await panel("aws", true, true);
+    await expect
+        .element(view.getByText(/Training and serving are off/))
+        .toBeVisible();
+    await expect.element(button).not.toBeInTheDocument();
+    h.studio.workspace!.workspace_role = "operator";
+    delete h.studio.managed.catalog!.customer_setup_only;
+    await expect
+        .element(view.getByText("Unavailable", { exact: true }))
+        .toBeVisible();
+    await expect.element(button).not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
 });
 
 it("keeps live provider reads unavailable to a viewer", async () => {

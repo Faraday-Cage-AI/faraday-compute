@@ -123,6 +123,19 @@ function show(
         }
         if (url === "/v1/data/reviewed-uploads")
             return h.response(201, { dataset });
+        if (url === "/v1/data/eval-suites") {
+            const result = await h.route(
+                "/v1/data/datasets/" + dataset.id + "/eval-check",
+                options,
+            );
+            return h.response(201, {
+                dataset,
+                evaluation: {
+                    ...(await result.json()),
+                    environment_id: "a".repeat(64),
+                },
+            });
+        }
         if (
             url ===
             "/v1/data/datasets/" + dataset.id + "/training-variants/preview"
@@ -455,6 +468,53 @@ it("does not copy saved data to another project or a synthetic-only operator", a
         .element(page.getByText(/does not allow company data/))
         .toBeVisible();
     await expect.element(check).toBeDisabled();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("saves an approved eval suite in the bound project during setup without preparing a run", async () => {
+    const { h } = show();
+    const catalog = h.studio.managed.catalog!;
+    catalog.available = false;
+    catalog.customer_setup_only = true;
+    catalog.customer_uploads = true;
+    catalog.customer_compute = {
+        owner: "customer",
+        workspace: "home",
+        provider: "aws",
+        reference_suffix: "1234",
+    };
+    const approval = await reviewClusterFile();
+    await expect
+        .element(approval)
+        .toHaveAccessibleName(/evaluation copy in orders/);
+    await approval.click();
+    catalog.compute!.profile_sha256 = "8".repeat(64);
+    await expect.element(approval).not.toBeChecked();
+    await approval.click();
+    await button("Save and build evals").click();
+    await expect
+        .element(page.getByText("Evaluation ready", { exact: true }))
+        .toBeVisible();
+    await expect.element(page.getByText(/After activation/)).toBeVisible();
+    const posts = writesOf(h.calls);
+    expect(posts.map((p) => p.path)).toEqual(["/v1/data/eval-suites"]);
+    expect(
+        new Headers(posts[0].options.headers).get("X-Faraday-Profile-SHA256"),
+    ).toBe("8".repeat(64));
+    expect(JSON.parse(String(posts[0].options.body))).toMatchObject({
+        project: "orders",
+        approve_retained_copy: true,
+    });
+});
+
+it("keeps data restrictions in setup mode", async () => {
+    const { h } = connectedCluster("gcp");
+    const catalog = h.studio.managed.catalog!;
+    catalog.available = false;
+    catalog.customer_setup_only = true;
+    catalog.customer_uploads = false;
+    const approval = await reviewClusterFile();
+    await expect.element(approval).toBeDisabled();
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 

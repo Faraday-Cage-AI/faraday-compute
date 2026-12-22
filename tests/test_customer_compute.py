@@ -354,8 +354,9 @@ def test_never_write_a_profile_for_static_aws_keys(aws_managed, monkeypatch, tmp
     assert not path.exists() and not cloud.calls
 
 
+@pytest.mark.parametrize("enabled", [False, True])
 def test_customer_workspace_does_not_lend_its_profile_to_home_or_neighbors(
-    access, aws_managed, monkeypatch, tmp_path
+    access, aws_managed, monkeypatch, tmp_path, enabled
 ):
     runs, _, cloud, _ = aws_managed
     settings = access[0]
@@ -368,7 +369,7 @@ def test_customer_workspace_does_not_lend_its_profile_to_home_or_neighbors(
     runs.profile.compute.aws.synthetic_only = True
     path, result = connect(runs, cloud, monkeypatch, tmp_path, space=a)
     assert result.exit_code == 0, (result.output, result.exception)
-    bound = replace(settings, managed_profile=path, apply_enabled=True)
+    bound = replace(settings, managed_profile=path, apply_enabled=enabled)
     with TestClient(create_app(bound), headers=headers) as api:
         root = "/v1/managed-runs/catalog"
         for prefix in ("", f"/w/{b}"):
@@ -377,7 +378,9 @@ def test_customer_workspace_does_not_lend_its_profile_to_home_or_neighbors(
             assert "customer_compute" not in response.json()
         catalog = api.get(f"/w/{a}" + root)
         assert catalog.status_code == 200, catalog.text
-        assert catalog.json()["available"] and catalog.json()["customer_compute"]["workspace"] == a
+        assert catalog.json()["available"] is enabled
+        assert catalog.json().get("customer_setup_only", False) is not enabled
+        assert catalog.json()["customer_compute"]["workspace"] == a
         assert (
             api.get(f"/w/{a}" + root, headers=login(access, "guest@example.com")).status_code == 403
         )
@@ -390,6 +393,7 @@ def test_customer_workspace_does_not_lend_its_profile_to_home_or_neighbors(
         verified = api.post(f"/w/{a}" + verify, headers=pin)
         assert verified.status_code == 200, verified.text
         assert verified.json()["customer_compute"] == catalog.json()["customer_compute"]
+        assert verified.json().get("customer_setup_only", False) is not enabled
         info = api.get(f"/w/{a}/v1/data/workspace").json()
         assert info["synthetic_only"] and not info["apply_enabled"] and not info["cluster_context"]
         assert not api.app.state.managed_runs.profile
@@ -677,6 +681,38 @@ def storage_probe(monkeypatch, profile):
 
     monkeypatch.setattr(Kubernetes, "run", get)
     return ids
+
+
+def test_cluster_setup_only_checks_the_bound_storage_on_an_eligible_host(
+    settings, tmp_path, monkeypatch
+):
+    backend, driver, _ = setup(settings)
+    profile = backend.profile
+    profile.compute.kubernetes_customer_uploads = True
+    profile.customer_cloud = CustomerCloud(
+        workspace="home", provider="kubernetes", namespace_uid=str(uuid4()), claim_uid=str(uuid4())
+    )
+    path = tmp_path / "customer.json"
+    path.write_bytes(encode(profile.model_dump(mode="json")))
+    ids = storage_probe(monkeypatch, profile)
+    cfg = replace(backend.settings, managed_profile=path, apply_enabled=False)
+    with TestClient(create_app(cfg), headers={"Authorization": "Bearer " + cfg.token}) as api:
+        root = "/v1/managed-runs"
+        runs = api.app.state.managed_runs
+        catalog = api.get(root + "/catalog").json()
+        headers = {"X-Faraday-Profile-SHA256": runs.profile_sha256()}
+        assert not catalog["available"] and not runs.controller.accepting()
+        route = root + "/verify-connection"
+        if cloud_only():
+            assert "customer_setup_only" not in catalog
+            assert api.post(route, headers=headers).status_code == 409
+        else:
+            assert catalog["customer_setup_only"] and catalog["synthetic_only"]
+            assert not catalog["customer_uploads"]
+            assert api.post(route, headers=headers).json()["customer_setup_only"] is True
+            ids["pvc"] = str(uuid4())
+            assert api.post(route, headers=headers).status_code == 409
+    assert not driver.creates
 
 
 def test_guided_upload_checks_the_bound_profile_before_accepting_rows(
