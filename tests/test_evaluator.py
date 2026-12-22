@@ -301,6 +301,7 @@ def test_evaluation_over_real_http_counts_failures_and_emits_only_aggregates(tmp
         server.server_close()
         thread.join()
     assert report["total"] == 3 and report["passed"] == 1 and report["errors"] == 1
+    assert report["evaluation_elapsed_ms"] > 0
     assert report["score"] == 1 / 3
     assert report["gate_passed"] is False  # Errors block even if score clears the threshold.
     assert report["tokens"] == {"prompt": 10, "completion": 2}

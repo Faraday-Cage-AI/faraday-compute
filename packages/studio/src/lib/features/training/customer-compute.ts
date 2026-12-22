@@ -36,14 +36,18 @@ export interface CustomerCompute {
     reference_suffix: string;
 }
 
-export function validPlacement(info: CustomerCompute, execution?: string) {
+export function validAccount(info: CustomerCompute) {
     return (
         info?.owner === "customer" &&
         Object.hasOwn(destinations, info.provider) &&
-        execution ===
-            (info.provider === "aws" ? "aws-sagemaker" : "kubernetes") &&
         /^(home|ws-[a-f0-9]{16})$/.test(info.workspace) &&
         /^[a-z0-9-]{4}$/.test(info.reference_suffix)
+    );
+}
+export function validPlacement(info: CustomerCompute, execution?: string) {
+    return (
+        validAccount(info) &&
+        execution === (info.provider === "aws" ? "aws-sagemaker" : "kubernetes")
     );
 }
 export function sameOwner(

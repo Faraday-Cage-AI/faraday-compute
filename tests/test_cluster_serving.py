@@ -4,6 +4,7 @@ import asyncio
 import json
 from dataclasses import replace
 from decimal import Decimal
+from io import BytesIO
 from uuid import uuid4
 
 import pytest
@@ -17,6 +18,7 @@ from test_workspace_mcp import operator, refused, stdio, tool
 from faraday_compute.api import create_app
 from faraday_compute.compute_policy import cloud_only
 from faraday_compute.customer_compute import CustomerCloud
+from faraday_compute.inference_economics import inference_economics
 from faraday_compute.kubernetes import ClusterError, Kubernetes
 from faraday_compute.managed_kube import ROLE, RUN
 from faraday_compute.managed_models import ManagedRunCreate
@@ -259,12 +261,30 @@ def test_customer_restart_and_recheck(cluster, monkeypatch):
     assert not driver.creates
     monkeypatch.setattr(ctl, "candidate_ready", lambda run: True)
 
-    def grade(path, digest, *args, **kwargs):
-        assert digest == parent["result"]["evaluation"]["dataset_sha256"]
-        kwargs["before_request"]()
-        return {"gate_passed": True, "dataset_sha256": digest, "total": 2, "passed": 2}
+    # Exercise the real HTTP evaluation and its timer. Only the model is a fixture.
+    path, digest = runs.files.held_out(parent)
+    assert digest == parent["result"]["evaluation"]["dataset_sha256"]
+    answers = {
+        case["input"]: case["expected"] for case in map(json.loads, path.read_text().splitlines())
+    }
 
-    monkeypatch.setattr("faraday_compute.managed_controller.evaluate", grade)
+    def respond(self, request, timeout):
+        body = json.loads(request.data)
+        expected = answers[body["messages"][0]["content"]]
+        return BytesIO(
+            encode(
+                {
+                    "choices": [
+                        {
+                            "finish_reason": "stop",
+                            "message": {"role": "assistant", "content": expected},
+                        }
+                    ]
+                }
+            )
+        )
+
+    monkeypatch.setattr("urllib.request.OpenerDirector.open", respond)
     for route, options in [(start, {"serving_requests": 3}), (check, {"target": "checkpoint"})]:
         options.update(serving_seconds=900)
         q = api.get(route, params=options)
@@ -321,7 +341,15 @@ def test_customer_restart_and_recheck(cluster, monkeypatch):
         for _ in range(10):
             ctl.tick(identifier)
         assert runs.get(identifier)["phase"] == "stopped"
-        assert runs.get(identifier)["compute_estimates"]["serving"]["seconds"] > 0
+        stopped = runs.get(identifier)
+        assert stopped["compute_estimates"]["serving"]["seconds"] > 0
+        assert stopped["progress"]["evaluation"]["evaluation_elapsed_ms"] > 0
+        graded = inference_economics(None, stopped, evaluation_only=True)["graded"]
+        assert (
+            Decimal(graded["usd_per_1000_passed_with_startup"])
+            >= Decimal(graded["usd_per_1000_passed"])
+            > 0
+        )
         assert not driver.objects
     stale = api.get(start).json()
     next_id = uuid4().hex

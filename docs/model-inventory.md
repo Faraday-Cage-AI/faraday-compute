@@ -304,10 +304,30 @@ Older runs can show totals without enough evidence to rank them. These
 managed reports retain aggregates only. They contain no case answers.
 
 P50 and P95 measure latency per case for text evaluations and per model
-request for Harbor. Estimated cost per correct task uses the recorded serving
-rate and timed evaluation window, including failed work. It excludes startup,
-idle time and training. Cost is unavailable without a measured window, a rate
-or a correct answer. A dash marks unavailable values.
+request for Harbor. The two dollar estimates use the recorded serving rate
+before credits. When customers supply the compute, each result shows the
+provider and masked account, project, subscription or namespace from that
+evaluation. Switching the active profile does not reprice earlier results.
+
+- **Eval only / correct** divides the cost of the timed evaluation, including
+  failed attempts, by the number of correct answers.
+- **With startup / correct** adds the measured startup for this evaluation
+  once before dividing. Open **Evaluation details** for its estimated share.
+  For example, a $1.20/hour cluster with 30 seconds of startup, 6 seconds of
+  evaluation and two correct answers costs $0.001 per correct answer during
+  evaluation and $0.006 including startup.
+
+Both exclude training, later traffic, idle time outside the test and cleanup.
+A missing rate, timed evaluation or correct answer leaves both costs unknown.
+A measured zero startup leaves the prices equal. If startup is missing,
+Studio shows a dash for the second price. These estimates cannot predict
+sustained production costs or establish provider charges.
+
+The CLI and MCP request both estimates. Add `include_compute=true` to the
+pair, base or table HTTP query to include `customer_compute` and
+`estimated_usd_per_correct_with_startup`. The original
+`estimated_usd_per_correct` always covers evaluation alone. Each difference
+uses candidate minus baseline and requires both corresponding prices.
 
 When a grader or receipt is missing, check the latest rechecks first. For
 eligible models, **Review evaluation** quotes a single checkpoint on the
@@ -327,8 +347,8 @@ model, use **Load more** first.
 
 Studio keeps the baseline at the top. Sort the matched candidates by highest
 accuracy, lowest P50 or P95 latency, or lowest estimated cost per correct task.
-Unknown values sort last. Cost covers only the timed evaluation window and
-excludes startup, idle time and training. A shared dataset name does not
+Choose **Lowest cost · eval only** or **Lowest cost · with startup**.
+Unknown values sort last in either view. A shared dataset name does not
 guarantee matching test cases, settings or grader. **Excluded from comparison**
 lists the reason for each mismatch. Use **View pair** for the full evidence
 or **Use latest rechecks** to compare recorded rechecks where available.

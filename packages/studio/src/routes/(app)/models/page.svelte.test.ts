@@ -1030,7 +1030,13 @@ it("compares the exact selected rows across pages within the signed-in member's 
         project: "inventory-review",
         lora_rank: 16,
     };
-    const compare = root + "/" + a.id + "/compare/" + b.id + "?latest=false";
+    const compare =
+        root +
+        "/" +
+        a.id +
+        "/compare/" +
+        b.id +
+        "?latest=false&include_compute=true";
     const h = await show({
         items: [a],
         details: true,

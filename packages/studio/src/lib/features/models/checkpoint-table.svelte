@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onMount, untrack } from "svelte";
+    import { displayAccount } from "#lib/features/training/customer-compute.ts";
     import { ApiError } from "#lib/api/errors.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { Button } from "#lib/components/ui/button/index.js";
@@ -219,7 +220,12 @@
                         Highest accuracy
                     </NativeSelect.Option>
                     <NativeSelect.Option value="estimated_usd_per_correct">
-                        Lowest cost per correct
+                        Lowest cost · eval only
+                    </NativeSelect.Option>
+                    <NativeSelect.Option
+                        value="estimated_usd_per_correct_with_startup"
+                    >
+                        Lowest cost · with startup
                     </NativeSelect.Option>
                     <NativeSelect.Option value="p50_ms">
                         Lowest P50
@@ -242,6 +248,11 @@
                         </th>
                         <th scope="col">P50 / P95</th><th scope="col">
                             Est. cost / correct
+                            <span
+                                class="block font-normal text-muted-foreground"
+                            >
+                                Eval only / With startup
+                            </span>
                         </th>
                     </tr>
                 </thead>
@@ -256,8 +267,8 @@
         <p class="text-xs text-muted-foreground">
             Latency per {baseline.latency_unit === "case"
                 ? "case"
-                : "model request"}. Cost covers timed evaluation only. A dash
-            means the measurement is unavailable.
+                : "model request"}. Startup adds the cost of starting the
+            endpoint once. A dash means unavailable.
         </p>
         {#if unmatched.length}
             <section
@@ -309,6 +320,11 @@
                     Baseline
                 </span>{/if}
             <span class="block">{label(side.run_id)}</span>
+            {#if side.customer_compute}
+                <span class="block font-normal text-muted-foreground">
+                    {displayAccount(side.customer_compute)}
+                </span>
+            {/if}
             {#if side.run_id !== side.evaluation_run_id}<span
                     class="block text-muted-foreground"
                 >
@@ -355,9 +371,19 @@
             <span class="block">{ms(s?.p95_ms)}</span>
         </td>
         <td>
-            <span class="metric" aria-hidden="true">
+            <span class="metric col-span-full" aria-hidden="true">
                 Est. cost / correct
-            </span>{price(s?.estimated_usd_per_correct)}
+            </span>
+            <span class="block">
+                <span class="metric" aria-hidden="true">
+                    Eval only
+                </span>{price(s?.estimated_usd_per_correct)}
+            </span>
+            <span class="block">
+                <span class="metric" aria-hidden="true">
+                    With startup
+                </span>{price(s?.estimated_usd_per_correct_with_startup)}
+            </span>
         </td>
     </tr>
 {/snippet}
@@ -416,11 +442,13 @@
             padding: 0.35rem;
         }
         td:last-child {
-            display: flex;
+            display: grid;
             grid-column: 1/-1;
-            flex-wrap: wrap;
-            gap: 0.25rem;
-            justify-content: space-between;
+            grid-template-columns: subgrid;
+            padding-inline: 0;
+        }
+        td:last-child > span {
+            padding-inline: 0.35rem;
         }
         .metric {
             display: block;

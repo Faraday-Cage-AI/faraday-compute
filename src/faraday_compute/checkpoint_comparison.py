@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, StrictBool, StrictInt, TypeAdapter, model_validator
 
+from .customer_compute import CustomerCompute
 from .inference_economics import inference_economics
 from .learning_models import Contract, Digest
 from .managed_models import ManagedEvaluation
@@ -20,15 +21,17 @@ MAX_CANDIDATES = 9
 RunID = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 
 
+UnitCost = Annotated[str, Field(pattern=r"^[0-9]+(\.[0-9]{1,11})?$", max_length=64)]
+
+
 class Scores(Contract):
     passed: StrictInt = Field(ge=0)
     total: StrictInt = Field(ge=1, le=1000)
     errors: StrictInt = Field(ge=0)
     p50_ms: float | None
     p95_ms: float | None
-    estimated_usd_per_correct: (
-        Annotated[str, Field(pattern=r"^[0-9]+(\.[0-9]+)?$", max_length=64)] | None
-    )
+    estimated_usd_per_correct: UnitCost | None
+    estimated_usd_per_correct_with_startup: UnitCost | None = None
 
     @model_validator(mode="after")
     def valid_counts(self):
@@ -36,6 +39,12 @@ class Scores(Contract):
             not self.passed and self.estimated_usd_per_correct is not None
         ):
             raise ValueError("Inconsistent evaluation totals")
+        timed, combined = (
+            self.estimated_usd_per_correct,
+            self.estimated_usd_per_correct_with_startup,
+        )
+        if combined is not None and (timed is None or Decimal(combined) < Decimal(timed)):
+            raise ValueError("Inconsistent startup estimate")
         if any(t is not None and _duration(t) is None for t in (self.p50_ms, self.p95_ms)) or (
             self.p50_ms is not None and self.p95_ms is not None and self.p50_ms > self.p95_ms
         ):
@@ -56,6 +65,7 @@ class Observation(Contract):
     settings_sha256: Digest
     receipt_verified: StrictBool
     scores: Scores | None
+    customer_compute: CustomerCompute | None = None
 
 
 class Differences(Contract):
@@ -63,6 +73,7 @@ class Differences(Contract):
     p50_ms: float | None
     p95_ms: float | None
     estimated_usd_per_correct: str | None
+    estimated_usd_per_correct_with_startup: str | None = None
 
 
 class ComparisonRow(Contract):
@@ -190,17 +201,20 @@ def _scores(runs, db, run, report):
     p50, p95 = (_duration(latency.get(k)) for k in ("p50", "p95"))
     if p50 is not None and p95 is not None and p50 > p95:
         p50 = p95 = None
-    cost = inference_economics(db, runs.public(run)) or {}
-    per_thousand = cost.get("graded", {}).get("usd_per_1000_passed")
+    cost = inference_economics(db, runs.public(run), evaluation_only=True) or {}
+
+    def per_correct(key):
+        amount = cost.get("graded", {}).get(key)
+        return format(Decimal(amount) / 1000, "f") if amount is not None else None
+
     return Scores(
         passed=passed,
         total=total,
         errors=errors,
         p50_ms=p50,
         p95_ms=p95,
-        estimated_usd_per_correct=(
-            format(Decimal(per_thousand) / 1000, "f") if per_thousand is not None else None
-        ),
+        estimated_usd_per_correct=per_correct("usd_per_1000_passed"),
+        estimated_usd_per_correct_with_startup=per_correct("usd_per_1000_passed_with_startup"),
     )
 
 
@@ -321,7 +335,13 @@ def _observation(runs, db, run, profile, identifier, has_recheck):
         and operation["contract_sha256"] == sha(encode(contract))
         and encode(operation["receipt"]) == encode(report)
     )
+    # Per Datta, Roma FC-63, Dec 22 2026. Use this evaluation's saved
+    # destination even when a different operator is now connected.
+    owner = profile.customer_cloud.summary() if profile.customer_cloud else None
+    if owner != run.get("customer_compute"):
+        raise Conflict("Check the original compute account for this evaluation.")
     return Observation(
+        customer_compute=owner,
         run_id=identifier,
         evaluation_run_id=run["id"],
         model_sha256=artifact["model_sha256"],
@@ -381,24 +401,46 @@ def _difference(a, b):
             return round(y - x, 6)
         return None
 
-    left, right = a.estimated_usd_per_correct, b.estimated_usd_per_correct
+    def cost_change(key):
+        left, right = getattr(a, key), getattr(b, key)
+        if left is None or right is None:
+            return None
+        return format(Decimal(right) - Decimal(left), "f")
+
     return Differences(
         accuracy_points=round(100 * (b.passed - a.passed) / a.total, 6),
         p50_ms=change("p50_ms"),
         p95_ms=change("p95_ms"),
-        estimated_usd_per_correct=(
-            format(Decimal(right) - Decimal(left), "f") if left and right else None
+        estimated_usd_per_correct=cost_change("estimated_usd_per_correct"),
+        estimated_usd_per_correct_with_startup=cost_change(
+            "estimated_usd_per_correct_with_startup"
         ),
     )
 
 
-def compare_models(runs, baseline, candidate, latest=False):
+def _snapshot(result, include_compute):
+    """Older MCP clients validate a closed response schema, including nested rows."""
+    if include_compute:
+        return result.model_dump(mode="json")
+    price = {"estimated_usd_per_correct_with_startup"}
+    side = {"customer_compute": True, "scores": price}
+    row = {"candidate": side, "difference": price}
+    if isinstance(result, ComparisonTable):
+        exclude = {"baseline": side, "rows": {"__all__": row}}
+    else:
+        exclude = {"baseline": side, **row}
+        if isinstance(result, BaseCheck):
+            exclude = {"comparison": exclude}
+    return result.model_dump(mode="json", exclude=exclude)
+
+
+def compare_models(runs, baseline, candidate, latest=False, *, include_compute=True):
     if baseline == candidate:
         raise ValueError("Choose two different saved models")
     with runs.store.connection() as db:
         db.execute("BEGIN")
         a, b = (_observe(runs, db, key, latest) for key in (baseline, candidate))
-        return _compare(a, b, latest).model_dump(mode="json")
+        return _snapshot(_compare(a, b, latest), include_compute)
 
 
 def _row(a, b):
@@ -414,7 +456,7 @@ def _compare(a, b, latest):
     return Comparison(baseline=a, latest=latest, checked_at=now(), **_row(a, b))
 
 
-def compare_many(runs, baseline, candidates, latest=False):
+def compare_many(runs, baseline, candidates, latest=False, *, include_compute=True):
     """Resolve every authorized run once, in request order, in one database snapshot."""
     if not 2 <= len(candidates) <= MAX_CANDIDATES:
         raise ValueError(f"Choose 2 to {MAX_CANDIDATES} candidates")
@@ -424,12 +466,11 @@ def compare_many(runs, baseline, candidates, latest=False):
         db.execute("BEGIN")
         original = _observe(runs, db, baseline, latest)
         rows = [_row(original, _observe(runs, db, key, latest)) for key in candidates]
-        return ComparisonTable(
-            baseline=original, rows=rows, latest=latest, checked_at=now()
-        ).model_dump(mode="json")
+        table = ComparisonTable(baseline=original, rows=rows, latest=latest, checked_at=now())
+        return _snapshot(table, include_compute)
 
 
-def compare_base(runs, identifier, latest=False):
+def compare_base(runs, identifier, latest=False, *, include_compute=True):
     """Always use the most recently admitted graded base. Preserve the original checkpoint."""
     with runs.store.connection() as db:
         db.execute("BEGIN")
@@ -441,11 +482,12 @@ def compare_base(runs, identifier, latest=False):
             profile = runs.artifact_access(base, db=db)
             baseline = _observation(runs, db, base, profile, base["id"], False)
             comparison = _compare(baseline, candidate, latest)
-        return BaseCheck(
+        result = BaseCheck(
             run_id=identifier,
             base_sha256=parent["model"]["sha256"],
             checkpoint_sha256=candidate.model_sha256,
             test_sha256=candidate.test_sha256,
             latest=latest,
             comparison=comparison,
-        ).model_dump(mode="json")
+        )
+        return _snapshot(result, include_compute)

@@ -337,11 +337,9 @@ def evaluate(
             if batch_size > 1
             else {}
         ),
-        **(
-            {"evaluation_elapsed_ms": round((time.perf_counter() - evaluation_started) * 1000, 2)}
-            if completion is not None
-            else {}
-        ),
+        # Time the full window for both cluster HTTP requests and managed batches.
+        # Summing request latencies would count each batch once per answer.
+        "evaluation_elapsed_ms": round((time.perf_counter() - evaluation_started) * 1000, 2),
         **({"usage_incomplete": True} if not complete_usage else {}),
         "model": model,
         "dataset_sha256": dataset_sha256,

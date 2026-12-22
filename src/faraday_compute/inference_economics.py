@@ -166,7 +166,7 @@ def _traffic(rows, run, rate, seconds, recorded):
     return result
 
 
-def inference_economics(db, run, *, cleanup_complete=False):
+def inference_economics(db, run, *, cleanup_complete=False, evaluation_only=False):
     """Separate evaluation, the full lease and delivery to callers. Never write a charge."""
     serving = run.get("compute_estimates", {}).get("serving", {})
     evaluation = run["progress"].get("evaluation") or {}
@@ -174,9 +174,13 @@ def inference_economics(db, run, *, cleanup_complete=False):
     if evaluation.get("model") != model:
         return None
     rate = Decimal(serving["hourly_usd"]) if serving.get("hourly_usd") else None
+    result = _evaluation(run, rate, evaluation, serving) if rate else {}
+    # Saved comparisons only need the evaluation. Avoid reading up to 10,000
+    # unrelated inference receipts for every checkpoint in the table.
+    if evaluation_only:
+        return result or None
     seconds = _duration(serving.get("seconds"))
     recorded = _recorded(run)
-    result = _evaluation(run, rate, evaluation, serving) if rate else {}
     # A completed cleanup supplies the end of the window. Reconciled charges
     # can also price older sessions without a saved duration or price table.
     published = (run["progress"].get("endpoint") or {}).get("model") == model

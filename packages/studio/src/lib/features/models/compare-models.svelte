@@ -1,6 +1,7 @@
 <script lang="ts">
     import { distinguish, modelChoice, modelName } from "./identity.ts";
     import { onMount, onDestroy, untrack } from "svelte";
+    import { displayAccount } from "#lib/features/training/customer-compute.ts";
     import { ApiError } from "#lib/api/errors.ts";
     import { inScope } from "./inventory.ts";
     import ArrowLeftRight from "@lucide/svelte/icons/arrow-left-right";
@@ -25,6 +26,7 @@
         readComparison,
         readModel,
         reasonText,
+        startupShare,
         type Comparison,
         type Observation,
     } from "./comparison.ts";
@@ -258,20 +260,6 @@
     </label>
 {/snippet}
 
-{#snippet amount(value: string | null | undefined, change = false)}
-    {@const label = price(value, change)}
-    {#if label.length > 10 && value}
-        <span class="max-[481px]:sr-only">{label}</span>
-        <span class="min-[481px]:hidden" aria-hidden="true" title={label}>
-            {change && Number(value) > 0 ? "+" : ""}{Number(value) < 0
-                ? "-"
-                : ""}${Math.abs(Number(value)).toExponential(2)}
-        </span>
-    {:else}
-        {label}
-    {/if}
-{/snippet}
-
 {#snippet record(side: Observation, label: string)}
     <Button
         size="sm"
@@ -445,6 +433,9 @@
         {@const a = result.baseline}
         {@const b = result.candidate}
         {@const diff = result.difference}
+        {@const labels = againstBase
+            ? ["Base", "Checkpoint"]
+            : ["Baseline", "Candidate"]}
         {@const rechecked = a.has_recheck || b.has_recheck}
         <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
             <strong>
@@ -539,18 +530,28 @@
                             </td>{/if}
                     </tr>
                 {/each}
-                <tr>
-                    <th scope="row">Est. cost / correct</th><td>
-                        {@render amount(a.scores?.estimated_usd_per_correct)}
-                    </td><td>
-                        {@render amount(b.scores?.estimated_usd_per_correct)}
-                    </td>{#if diff}<td>
-                            {@render amount(
-                                diff.estimated_usd_per_correct,
-                                true,
-                            )}
-                        </td>{/if}
-                </tr>
+                {#each ["estimated_usd_per_correct", "estimated_usd_per_correct_with_startup"] as const as field (field)}
+                    <tr class="cost">
+                        <th scope="row">
+                            {field === "estimated_usd_per_correct"
+                                ? "Eval only / correct"
+                                : "With startup / correct"}
+                        </th>
+                        {#each [a, b] as side, i (side.run_id)}
+                            <td>
+                                <span aria-hidden="true">
+                                    {labels[i]}
+                                </span>{price(side.scores?.[field])}
+                            </td>
+                        {/each}
+                        {#if diff}<td>
+                                <span aria-hidden="true">Change</span>{price(
+                                    diff[field],
+                                    true,
+                                )}
+                            </td>{/if}
+                    </tr>
+                {/each}
                 <tr>
                     <th scope="row">Evaluation</th>
                     {#each [a, b] as side (side.run_id)}
@@ -577,9 +578,22 @@
                 </tr>
             </tbody>
         </table>
+        {#if a.customer_compute || b.customer_compute}
+            <div class="space-y-1 text-xs leading-relaxed">
+                {#each [a, b] as side, i (side.run_id)}
+                    {#if side.customer_compute}
+                        <p>
+                            <strong>{labels[i]}</strong>
+                            · {displayAccount(side.customer_compute)}
+                        </p>
+                    {/if}
+                {/each}
+            </div>
+        {/if}
         <p class="text-xs leading-relaxed text-muted-foreground">
-            Estimates cover evaluation time only and exclude startup, idle time
-            and training. A dash means unavailable.
+            Costs include failed attempts. Startup is spread across correct
+            answers. Both estimates exclude training, idle time and cleanup. A
+            dash means unavailable.
             {#if diff}<span>
                     Changes in accuracy use percentage points.
                 </span>{/if}
@@ -593,13 +607,7 @@
                     class="mt-2 text-xs leading-relaxed [overflow-wrap:anywhere]"
                 >
                     <strong>
-                        {againstBase
-                            ? i
-                                ? "Checkpoint"
-                                : "Base"
-                            : i
-                              ? "Candidate"
-                              : "Baseline"} · {againstBase && !i
+                        {labels[i]} · {againstBase && !i
                             ? find(candidate)?.base_model
                             : find(side.run_id)?.name}
                     </strong>
@@ -609,11 +617,13 @@
                             ? "case"
                             : "model request"}
                     </div>
-                    <div>
-                        Cost per correct task · {price(
-                            side.scores?.estimated_usd_per_correct,
-                        )}
-                    </div>
+                    {#if startupShare(side.scores)}
+                        <div>
+                            Startup share of test cost · {startupShare(
+                                side.scores,
+                            )}
+                        </div>
+                    {/if}
                     <div>Test file · {side.test_sha256 ?? "Unknown"}</div>
                     <div>Grader · {side.grader_sha256 ?? "Unknown"}</div>
                 </div>
@@ -715,7 +725,20 @@
     td {
         text-align: right;
     }
+    .cost td span {
+        display: none;
+    }
     @media (max-width: 480px) {
+        .cost td {
+            grid-column: 1 / -1;
+            display: flex;
+            justify-content: space-between;
+            gap: 0.5rem;
+            padding-block: 0.2rem;
+        }
+        .cost td span {
+            display: inline;
+        }
         table {
             font-size: 0.75rem;
         }
