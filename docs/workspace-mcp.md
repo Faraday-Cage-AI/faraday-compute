@@ -532,6 +532,15 @@ receipt with this marker still means training and serving are off.
 After the operator enables jobs, reload `training_catalog`, match the workspace
 and profile and verify again before requesting any quote.
 
+On a new synthetic-only customer profile, `next_step` with `goal="train"`
+can suggest `preview_record_practice` with the same 60 cases as **Use synthetic
+orders** in Studio. Keep the suggested `profile_sha256` and `compute_target`.
+The preview reports `save_destination` with the masked account, project and
+profile digest. Inspect every page with `review_data`. Use the exact project
+and preview digest in `save_data` only after approval for the examples and any
+retained evaluation copy. If the profile changes, the save fails. Inspect the
+workspace and start a fresh preview before considering another save.
+
 Pass the optional `model` name from `training_catalog.models` to check its files
 on the operator. Continue only with `status: "verified"` and
 `model_files.status: "present"` when a model was requested. If the files are

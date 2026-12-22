@@ -471,6 +471,201 @@ it("does not copy saved data to another project or a synthetic-only operator", a
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 
+function stagingOrders() {
+    const context = show(true);
+    const { h } = context;
+    const catalog = h.studio.managed.catalog!;
+    catalog.available = false;
+    catalog.customer_setup_only = true;
+    catalog.customer_uploads = false;
+    catalog.customer_compute = {
+        owner: "customer",
+        workspace: "home",
+        provider: "aws",
+        reference_suffix: "1234",
+    };
+    const base = h.route;
+    h.route = async (url, options) => {
+        if (url !== "/v1/data/record-practice") return base(url, options);
+        const recipe = JSON.parse(String(options.body));
+        return h.response(200, {
+            version: "order-notes-v1",
+            recipe,
+            evidence_kind: "synthetic",
+            count: 60,
+            edge_cases: 30,
+            model_requests: 0,
+            metric: "exact_match",
+            labels: { ship: 15, hold: 45 },
+            rows: Array.from({ length: 60 }, (_, i) => ({
+                row: i + 1,
+                group: String(Math.floor(i / 4)).padStart(64, "0"),
+                prompt: "Sample order " + i,
+                answer: i % 4 ? "hold" : "ship",
+                ...(recipe.pairs ? { rejected: i % 4 ? "ship" : "hold" } : {}),
+            })),
+        });
+    };
+    return context;
+}
+
+it.each([false, true])(
+    "previews only public settings and saves approved setup orders (pairs %s)",
+    async (pairs) => {
+        const { h } = stagingOrders();
+        const catalog = h.studio.managed.catalog!;
+        if (pairs)
+            catalog.training_options = catalog.training_options!.filter(
+                (o) => o.method !== "sft",
+            );
+        await pick();
+        const confirm = page.getByRole("checkbox", { name: /I reviewed/ });
+        await expect.element(confirm).toBeDisabled();
+        await button("Use synthetic orders").click();
+        await expect.element(confirm).toBeEnabled();
+        await expect.element(confirm).not.toBeChecked();
+        const preview = writesOf(h.calls);
+        expect(preview.map((c) => c.path)).toEqual([
+            "/v1/data/record-practice",
+        ]);
+        expect(JSON.parse(String(preview[0].options.body))).toEqual({
+            count: 60,
+            seed: 42,
+            task: "order_release",
+            varied_wording: true,
+            offset: 0,
+            ...(pairs ? { pairs: true } : {}),
+        });
+        await confirm.click();
+        await button("Save and build evals").click();
+        await expect
+            .element(page.getByText("Evaluation ready", { exact: true }))
+            .toBeVisible();
+        const writes = writesOf(h.calls);
+        expect(writes.map((p) => p.path)).toEqual([
+            "/v1/data/record-practice",
+            "/v1/data/eval-suites",
+        ]);
+        expect(
+            new Headers(writes[1].options.headers).get(
+                "X-Faraday-Profile-SHA256",
+            ),
+        ).toBe(catalog.compute!.profile_sha256);
+        const saved = JSON.parse(String(writes[1].options.body));
+        expect(saved).toMatchObject({
+            name: "order-notes",
+            evidence_kind: "synthetic",
+            project: "orders",
+            approve_retained_copy: true,
+        });
+        expect(saved.rows).toHaveLength(60);
+        expect(saved.rows[0].rejected).toBe(pairs ? "hold" : undefined);
+        expect(String(writes[1].options.body)).not.toContain("private-account");
+    },
+);
+
+it("requires undoing every manual change before a sample can be used as synthetic again", async () => {
+    const { h } = stagingOrders();
+    await button("Try a messy sample").click();
+    const confirm = page.getByRole("checkbox", {
+        name: /sending these synthetic/,
+    });
+    await confirm.click();
+    for (const i of [2, 3]) {
+        await button("Edit row " + i).click();
+        await page
+            .getByRole("textbox", { name: /approved answer/i })
+            .fill("manually added");
+        await button("Apply and recheck").click();
+        await expect
+            .element(page.getByText(/Manual edits count/))
+            .toBeVisible();
+        await expect
+            .element(button("Check sample evals"))
+            .not.toBeInTheDocument();
+        await expect.element(button("Save and build evals")).toBeDisabled();
+    }
+    await button("Undo edit to row 3").click();
+    await expect
+        .element(page.getByRole("checkbox", { name: /I reviewed/ }))
+        .toBeDisabled();
+    await button("Undo edit to row 2").click();
+    await expect.element(confirm).toBeEnabled();
+    await expect.element(confirm).not.toBeChecked();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("keeps edited generated rows off a synthetic operator until fully undone", async () => {
+    const { h } = stagingOrders();
+    await button("Use synthetic orders").click();
+    const approval = page.getByRole("checkbox", { name: /I reviewed/ });
+    await approval.click();
+    await button("Edit row 1").click();
+    await page.getByRole("textbox", { name: /^answer$/i }).fill("hand-written");
+    await button("Apply and recheck").click();
+    await expect.element(approval).not.toBeChecked();
+    await expect.element(approval).toBeDisabled();
+    await expect
+        .element(page.getByLabelText("Approval reference"))
+        .toHaveValue("");
+    await expect.element(page.getByText(/rows · Company data/)).toBeVisible();
+    await button("Undo edit to row 1").click();
+    await expect.element(approval).toBeEnabled();
+    await expect.element(approval).not.toBeChecked();
+    await approval.click();
+    await button("Save and build evals").click();
+    await expect
+        .element(page.getByText("Evaluation ready", { exact: true }))
+        .toBeVisible();
+    const calls = writesOf(h.calls);
+    expect(calls.map((c) => c.path)).toEqual([
+        "/v1/data/record-practice",
+        "/v1/data/eval-suites",
+    ]);
+    expect(String(calls[1].options.body)).not.toContain("hand-written");
+});
+
+it("discards the setup preview when the operator changes during generation", async () => {
+    const { h } = stagingOrders();
+    const base = h.route;
+    h.route = async (url, options) => {
+        const response = await base(url, options);
+        if (url === "/v1/data/record-practice")
+            h.studio.managed.catalog!.compute!.profile_sha256 = "3".repeat(64);
+        return response;
+    };
+    await button("Use synthetic orders").click();
+    await expect.element(button("Use synthetic orders")).toBeEnabled();
+    await expect
+        .element(page.getByLabelText("Dataset name"))
+        .not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(1);
+});
+
+it("requires fresh rights when a sample becomes company data", async () => {
+    const { h } = show();
+    await button("Try a messy sample").click();
+    await button("Edit row 2").click();
+    await page
+        .getByRole("textbox", { name: /approved answer/i })
+        .fill("corrected");
+    await button("Apply and recheck").click();
+    await expect
+        .element(page.getByLabelText("Approval reference"))
+        .toHaveValue("");
+    await page.getByLabelText("Approval reference").fill("explicitly reviewed");
+    await page.getByLabelText("Reviewer").fill("Reviewer");
+    await page.getByRole("checkbox", { name: /I reviewed/ }).click();
+    await button("Save and check evals").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const [upload] = writesOf(h.calls);
+    expect(JSON.parse(String(upload.options.body))).toMatchObject({
+        evidence_kind: "customer",
+        approved_by: "Reviewer",
+        rights_ref: "explicitly reviewed",
+    });
+});
+
 it("saves an approved eval suite in the bound project during setup without preparing a run", async () => {
     const { h } = show();
     const catalog = h.studio.managed.catalog!;

@@ -193,6 +193,11 @@
     let editing = $state.raw<InputRow | null>(null);
     let setup = $state<BenchmarkSetup | null>(null);
     let edits = $state.raw<InputRow[]>([]);
+    let originalSample = $state.raw<{
+        rights: string;
+        approver: string;
+        saveSample: boolean;
+    }>();
     let reviewingVariants = $state(false);
     let erp = $state.raw<ErpDataset>();
     let exercise = $state<Exercise>("orders");
@@ -357,10 +362,14 @@
     }
     function applyEdit(patch: Record<string, string>) {
         if (!parsed || !editing || busy) return;
-        if (erp && origin === "synthetic") {
+        // A reviewer can type company information into any sample. Never
+        // retain synthetic approval or send these edits as temporary practice.
+        if (origin === "synthetic") {
+            originalSample = { rights, approver, saveSample };
             origin = "customer";
             saveSample = false;
             rights = "";
+            approver = studio.session?.email ?? "";
         }
         const row = editing.row;
         edits = [...edits, editing];
@@ -391,12 +400,10 @@
             ),
         };
         edits = edits.slice(0, -1);
-        if (erp?.published && !edits.length) {
+        if (originalSample && !edits.length) {
             origin = "synthetic";
-            saveSample = true;
-            rights =
-                "agentic-labs/erp-bench 1.0.0 · " +
-                (exercise === "orders" ? "erp-orders" : "erp-plan-audit");
+            ({ rights, approver, saveSample } = originalSample);
+            originalSample = undefined;
         }
         invalidate();
     }
@@ -443,10 +450,11 @@
                 compatible("reward").length > 0),
     );
     const missingPairs = $derived(needsPairs && (!acceptsPairs || !paired));
+    const syntheticOnly = $derived(
+        !!(catalog?.synthetic_only || studio.workspace?.synthetic_only),
+    );
     const permission = $derived(
-        !!(parsed || dataset) &&
-            origin === "customer" &&
-            !!(catalog?.synthetic_only || studio.workspace?.synthetic_only),
+        !!(parsed || dataset) && origin === "customer" && syntheticOnly,
     );
     const localLabels = $derived(
         !!catalog?.local_dataset_lora &&
@@ -484,7 +492,8 @@
             !studio.managed.error,
     );
     const evalOnly = $derived(
-        (standalone || setupEvals) && (!sample || generated || saveSample),
+        (standalone || setupEvals) &&
+            (!sample || generated || saveSample || origin === "customer"),
     );
     const targetName = $derived.by(() => {
         if (!cluster) return "AWS";
@@ -620,6 +629,64 @@
         offset = 0;
         humanReviewed = false;
     }
+    const demoAvailable = $derived(
+        !draftTarget &&
+            !generate &&
+            !pasting &&
+            !viewer &&
+            !dataset &&
+            !editing &&
+            !report &&
+            !progress &&
+            (!parsed || permission) &&
+            (standalone ||
+                (!!account &&
+                    !invalidDestination &&
+                    !!catalog?.project &&
+                    studio.connected &&
+                    studio.epoch === epoch &&
+                    !studio.managed.error &&
+                    (setupEvals || (catalog.available && syntheticOnly)) &&
+                    (compatible("sft").length > 0 ||
+                        compatible("dpo").length > 0 ||
+                        compatible("reward").length > 0))),
+    );
+    // Use only the public recipe. No uploaded fields or edited rows go into the request.
+    async function demoOrders() {
+        if (!demoAvailable || busy) return;
+        const target = scope;
+        const pairs = !standalone && !compatible("sft").length;
+        const recipe: PracticeRecipe = {
+            task: "order_release",
+            count: 60,
+            seed: 42,
+            varied_wording: true,
+            ...(pairs ? { pairs: true } : {}),
+        };
+        busy = true;
+        problem = "";
+        try {
+            const data = await requestExamples(studio, recipe);
+            if (!activeEditor || studio.epoch !== epoch) return;
+            if (!demoAvailable || scope !== target) {
+                problem =
+                    "Compute settings changed. Check the account and try again.";
+                return;
+            }
+            load(
+                JSON.stringify(data.rows),
+                "order-notes-42.json",
+                true,
+                recipe,
+            );
+            await tick();
+            heading?.focus();
+        } catch (err) {
+            if (activeEditor && studio.epoch === epoch) problem = message(err);
+        } finally {
+            busy = false;
+        }
+    }
     async function appendExamples(n: number) {
         if (
             !generator ||
@@ -673,6 +740,7 @@
     ) {
         parsed = null;
         erp = undefined;
+        originalSample = undefined;
         edits = [];
         generator = recipe;
         const generatedFile = !!recipe;
@@ -1430,6 +1498,29 @@
     {#if !dataset && !draftTarget && !standalone && !local && !studio.managed.error && epoch === studio.epoch && method !== "reward" && !permission}
         <TrainingMinimum {catalog} />
     {/if}
+    {#if demoAvailable}
+        <div
+            class="my-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/30 p-4 text-sm"
+        >
+            <div class="min-w-0">
+                <p class="font-medium">
+                    {syntheticOnly
+                        ? "Only synthetic examples can be saved"
+                        : "Try 15 orders with four variations each"}
+                </p>
+                <p class="mt-1 text-muted-foreground">
+                    {permission
+                        ? "Replace this preview with 60 generated examples. Your file stays on your device."
+                        : syntheticOnly
+                          ? "Try 60 stock and quality decisions. Company files are preview only."
+                          : "Review 60 examples before saving. No files or model calls needed."}
+                </p>
+            </div>
+            <Button variant="outline" disabled={busy} onclick={demoOrders}>
+                {busy ? "Preparing…" : "Use synthetic orders"}
+            </Button>
+        </div>
+    {/if}
     {#if report?.practice}
         <p class="mt-2 text-sm text-muted-foreground">
             Synthetic examples · Nothing saved · No GPU used
@@ -1571,11 +1662,11 @@
     {:else if parsed}
         <div class="mt-3 flex flex-wrap items-center gap-3 text-sm">
             <strong class="max-w-full truncate">{fileName}</strong><span>
-                {parsed.inputs.length} rows · {generated || saveSample
-                    ? "Synthetic data"
-                    : sample
-                      ? "Synthetic practice"
-                      : "Company data"}
+                {parsed.inputs.length} rows · {origin === "customer"
+                    ? "Company data"
+                    : generated || saveSample
+                      ? "Synthetic data"
+                      : "Synthetic practice"}
             </span>
             <Button
                 variant="link"
@@ -1594,6 +1685,14 @@
                       : "Change file"}
             </Button>
         </div>
+        {#if originalSample}
+            <p class="mt-2 text-sm" role="status">
+                Manual edits count as company data.
+                {permission
+                    ? "Undo all edits to use the original sample."
+                    : "Review permissions before saving."}
+            </p>
+        {/if}
         {#snippet sourceControls(parsed: ParsedUpload)}
             <div
                 class={generated
@@ -2825,10 +2924,11 @@
                 Check your last submission in Training first.
             </p>{/if}
     {/if}
-    {#if permission}<p class="mt-3 text-sm" role="status">
-            This workspace is limited to synthetic examples. Your company file
-            stays in your browser.
-        </p>
+    {#if permission}
+        {#if !demoAvailable}<p class="mt-3 text-sm" role="status">
+                This workspace is limited to synthetic examples. Your company
+                file stays in your browser.
+            </p>{/if}
     {:else if draftTarget && saveBlocked && !missingPairs && parsed}
         <p class="mt-3 text-sm" role="status">
             This workspace can’t save these examples. Check upload permissions

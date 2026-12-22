@@ -203,6 +203,40 @@ async def private_plan(op, goal, dataset):
     return await private_dataset(op, goal, datasets[0])
 
 
+def setup_orders(catalog, datasets):
+    """Match Studio's starter cases without using any customer records."""
+    if (
+        not catalog.get("customer_compute")
+        or not isinstance(catalog.get("compute"), dict)
+        or not catalog["compute"].get("profile_sha256")
+        or catalog.get("synthetic_only") is not True
+        or not catalog.get("project")
+        or any(
+            d.get("project") == catalog["project"] and d.get("evidence_kind") == "synthetic"
+            for d in datasets
+        )
+    ):
+        return None
+    methods = {
+        o["method"]
+        for o in catalog.get("training_options", [])
+        if isinstance(o, dict) and o.get("models") and o.get("method") in ("sft", "dpo", "reward")
+    }
+    if not methods:
+        return None
+    return (
+        "preview_record_practice",
+        {
+            "task": "order_release",
+            "seed": 42,
+            "count": 60,
+            "varied_wording": True,
+            **({"pairs": True} if "sft" not in methods else {}),
+            "profile_sha256": catalog["compute"]["profile_sha256"],
+        },
+    )
+
+
 async def prepare(op, goal):
     page = await data.workspace(op, Page(limit=50))
     datasets = [row for row in page["items"] if row.get("kind") == "datasets"]
@@ -241,11 +275,20 @@ async def prepare(op, goal):
     catalog = None
     if goal == "train" or (goal != "compare" and len(datasets) == 1):
         catalog = await training.training_catalog(op, None)
+        orders = setup_orders(catalog, datasets)
         if catalog.get("customer_setup_only"):
+            detail = (
+                "Training and serving are off. Check the account and model files in Training "
+                "before the operator enables jobs."
+            )
+            if orders:
+                detail += (
+                    " Preview 60 synthetic examples. Review all groups and the destination "
+                    "before approving storage and an evaluation copy."
+                )
             return (
                 "Verify customer compute",
-                "Training and serving are off. Check the account and model files in Training "
-                "before the operator enables jobs.",
+                detail,
                 "training",
                 [
                     ("training_catalog", {}),
@@ -253,7 +296,16 @@ async def prepare(op, goal):
                         "verify_compute_connection",
                         {"profile_sha256": catalog["compute"]["profile_sha256"]},
                     ),
+                    *([orders] if orders else []),
                 ],
+            )
+        if orders and catalog.get("available") and goal == "train" and not environments:
+            return (
+                "Review synthetic orders",
+                "This profile accepts synthetic data only. Check all 15 groups and the "
+                "destination before approving storage.",
+                "training",
+                [("training_catalog", {}), orders],
             )
         if training.budget_issue(catalog):
             return (
