@@ -370,6 +370,31 @@ stores data. To switch, stop active runs, verify cleanup and settle outstanding
 holds on the original operator before replacing the profile. If checks fail,
 repair the original connection. There is no automatic rerouting.
 
+## Find compute after pausing a budget
+
+**Pause budget** blocks new requests. It leaves running jobs, scheduled
+starts and existing holds in place. In **Budgets → Review budget**, check
+**Managed compute**. It lists active runs configured to serve requests
+against that budget. It excludes reward models, runs with zero serving
+requests and external endpoints.
+
+1. Check the model, payer, status, serving hold and rate before credits.
+   **Up to** shows the profile ceiling when the worker rate is unknown.
+   An idle deadline can move after another request. A deadline alone cannot
+   confirm cleanup.
+2. Select **View session** to check charges and the current run. If the
+   session is no longer needed, an operator can select **Stop run**. This
+   stops the entire selected run, including any unfinished training.
+3. Wait for cleanup. Use **Refresh sessions** to check again. For **Needs
+   attention**, restore the original operator and verify the provider
+   resources. Review outstanding holds separately under compute usage.
+
+For the equivalent read, call
+`GET /v1/managed-runs/budget-sessions?budget=order-requests` with your
+budget name. The operator validates the saved profile and published
+endpoint binding. A failed check leaves the result unknown. Check
+`request_state` on a serving run to see if new requests can be admitted.
+
 ## Read serving costs
 
 In Playground, choose the model and check the account suffix and hourly rate.

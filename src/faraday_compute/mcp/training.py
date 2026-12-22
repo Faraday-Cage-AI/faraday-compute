@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 from pydantic import Field, StrictBool, TypeAdapter
 
 from ..compute_policy import CLOUD_REQUIRED, cloud_only
+from ..customer_compute import CustomerCompute
 from ..development_samples import Plan, schedule
 from ..evaluator import valid_failure_counts
 from ..learning_models import Contract, Digest, Name
@@ -40,13 +41,6 @@ class TrafficCost(Contract):
     usd_per_million: TrafficAmount | None = None
     request_estimated_usd: TrafficAmount | None = None
     request_estimated_usd_per_million: TrafficAmount | None = None
-
-
-class CustomerCompute(Contract):
-    provider: Literal["aws", "azure", "gcp", "kubernetes"]
-    owner: Literal["customer"]
-    workspace: str = Field(pattern=r"^(home|ws-[0-9a-f]{16})$")
-    reference_suffix: str = Field(pattern=r"^[a-z0-9-]{4}$")
 
 
 class CustomerBudget(Contract):
@@ -652,7 +646,11 @@ async def quote_training(op, args):
 
 def summary(run):
     return {
-        **fields(run, "id phase created_at updated_at stop_requested serving_from evaluation_only"),
+        **fields(
+            run,
+            "id phase request_state created_at updated_at stop_requested "
+            "serving_from evaluation_only",
+        ),
         **fields(run["request"], "name model source instance_type weights_from"),
         "method": run["request"]["recipe"]["method"],
     }

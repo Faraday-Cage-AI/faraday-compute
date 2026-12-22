@@ -11,6 +11,7 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from .kubernetes import ClusterError, Kubernetes
+from .learning_models import Contract
 from .models import StrictModel
 from .store import Conflict
 
@@ -18,6 +19,13 @@ Provider = Literal["aws", "azure", "gcp", "kubernetes"]
 Workspace = r"^(home|ws-[0-9a-f]{16})$"
 GUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 SCOPE = {"aws": r"[0-9]{12}", "azure": GUID, "gcp": r"[a-z][a-z0-9-]{4,28}[a-z0-9]"}
+
+
+class CustomerCompute(Contract):
+    provider: Provider
+    owner: Literal["customer"]
+    workspace: str = Field(pattern=Workspace)
+    reference_suffix: str = Field(pattern=r"^[a-z0-9-]{4}$")
 
 
 class CustomerCloud(StrictModel):

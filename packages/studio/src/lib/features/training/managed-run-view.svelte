@@ -111,6 +111,7 @@
             : undefined,
     );
     const reviewCharges = untrack(() => detail.params?.section === "charges");
+    const reviewBudget = untrack(() => detail.params?.section === "budget");
 
     const current = () =>
         epoch === studio.epoch &&
@@ -391,7 +392,7 @@
                         Activity
                     </ActionButton>
                     <McpLauncher goal="runs" runId={run.id} />
-                    {#if actions.stop}
+                    {#if actions.stop && studio.workspace?.workspace_role !== "viewer"}
                         <ActionButton
                             variant="ghost"
                             disabled={actions.stopping}
@@ -405,6 +406,9 @@
             {/if}
         </section>
 
+        {#if reviewBudget}
+            <RunReceipt {run} expanded />
+        {/if}
         {#if evaluation}
             {@const testRows = syntheticTestRows(evaluation)}
             <section aria-label="Evaluation" class="flex flex-col gap-2">
@@ -514,7 +518,7 @@
             </section>
         {/if}
 
-        {#if !reviewCharges}
+        {#if !reviewCharges && !reviewBudget}
             <RunReceipt {run} />
         {/if}
     </div>

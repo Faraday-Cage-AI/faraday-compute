@@ -193,7 +193,7 @@
                     budget for {catalog?.project}.
                 {:else if budget.status === "paused"}
                     {viewer ? "Ask an operator to review" : "Review"}
-                    {budget.name} before starting another run.
+                    {budget.name} for active sessions. Compute may still incur charges.
                 {:else}
                     {budget.name} · {allowance?.remaining_requests?.toLocaleString() ??
                         "Unknown"} requests left

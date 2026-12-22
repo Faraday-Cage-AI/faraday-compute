@@ -1426,8 +1426,13 @@ and checkpoint before accepting the quote.
   `quote_serving` with that ID, `serving_seconds`, `serving_requests` and an
   optional `idle_seconds`. On `reuse` or `wait` use the existing session and its
   remaining limits. On `inspect`, show `serving.state` and `serving.session_id`.
-  This GPU may still be billed but it cannot take another request. Review
-  the session before deciding whether to stop it. For a new session with
+  Charges can continue. Follow `review_session` with `training_status` for
+  the session ID. A serving phase with a blocked `request_state` still has
+  an open worker. Call `list_budgets` with `{"sessions_for":"order-requests"}`
+  to see the runs using that request budget. Use your own budget name on
+  the same workspace and target. Only call `stop_training` after explicit
+  approval of the exact run ID and workspace. Poll for cleanup, then
+  review outstanding holds. For a new session with
   `blocked` or `inspect_only`, check `launch_blockers`
   and `host_limit`. If present, `request_fit` gives the largest smaller
   request count that fits both. Confirm the change and call `quote_serving`

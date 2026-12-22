@@ -302,6 +302,8 @@ def test_scoped_serving_preserves_studio_selection_through_approval():
                 response = (await call(op, "quote_serving", opts)).structured_content
                 assert response["serving"]["state"] == reason and response["inspect_only"]
                 assert response["next_action"] == "review_session"
+                assert response["review_session"]["tool"] == "training_status"
+                assert response["review_session"]["arguments"] == {"run_id": "b" * 32}
                 assert "approval_digest" not in response and not response["run_id"]
             quote["serving"]["available"] = True
             assert (await call(op, "quote_serving", opts)).is_error

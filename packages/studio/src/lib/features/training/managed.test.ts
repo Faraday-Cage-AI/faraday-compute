@@ -20,6 +20,7 @@ import {
     managedEvaluationRows,
     syntheticTestRows,
     managedLeaseNotice,
+    managedServing,
     managedListSummary,
     managedMethodLabel,
     managedModelChoices,
@@ -746,6 +747,14 @@ describe("managed run progress", () => {
         expect(managedLeaseNotice(serving)).toMatch(
             /^Serving ends .+\. Request allowance: 100\.$/,
         );
+        for (const request_state of ["budget_unavailable", "busy"]) {
+            const blocked = { ...serving, request_state };
+            expect(managedServing(blocked)).toBe(false);
+            expect(managedLeaseNotice(blocked)).toBe(
+                managedLeaseNotice(serving),
+            );
+        }
+        expect(managedLeaseNotice({ ...serving, phase: "stopped" })).toBe("");
         expect(managedLeaseNotice({ ...serving, stop_requested: true })).toBe(
             "",
         );

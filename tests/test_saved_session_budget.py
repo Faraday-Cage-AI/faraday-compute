@@ -16,9 +16,12 @@ from test_workspace_mcp import managed_operator_settings, operator, stdio, tool
 from faraday_compute import inference
 from faraday_compute import workspace_budget as monthly
 from faraday_compute.api import create_app
+from faraday_compute.budget_sessions import budget_sessions
+from faraday_compute.inference_budget import BudgetState, InferenceBudget
 from faraday_compute.managed_api import managed_router
 from faraday_compute.managed_models import ServeSavedModel
 from faraday_compute.managed_serving import SavedServing
+from faraday_compute.managed_store import ManagedStore
 from faraday_compute.portability import Completion
 from faraday_compute.store import Conflict
 
@@ -150,6 +153,43 @@ def test_mcp_inspection_has_no_approval_and_requotes_the_tighter_host_cap(
         asyncio.run(exercise(api))
 
 
+def test_session_review_checks_the_saved_profile_tenant_and_endpoint_binding(
+    aws_managed, monkeypatch
+):
+    from test_managed_sagemaker import evaluating
+
+    runs, _, _, _ = aws_managed
+    original, _ = evaluating(aws_managed, monkeypatch)
+    key = original["id"]
+    runs.controller.tick(key)
+    budget = runs.profile.inference_budget
+    runs.inference.budgets.create(
+        InferenceBudget(
+            name="other-requests",
+            project=runs.profile.project,
+            reserve_per_request_usd=".01",
+            max_usd="1",
+            approval_ref="test",
+        )
+    )
+    assert not budget_sessions(runs.journal, "other-requests").items
+    other = ManagedStore(runs.store, "different-tenant")
+    assert not budget_sessions(other, budget).items
+    # Even during controller recovery, a paused or closing session needs review.
+    runs.stop(key, "operator")
+    runs.profile = None
+    [session] = budget_sessions(runs.journal, budget).items
+    assert session.stop_requested and session.run_id == key
+    with runs.store.connection() as db:
+        db.execute(
+            "UPDATE inference_budget_bindings SET budget='other-requests' "
+            "WHERE endpoint=(SELECT endpoint FROM managed_endpoints WHERE run_id=?)",
+            (key,),
+        )
+    with pytest.raises(Conflict, match="budget binding"):
+        budget_sessions(runs.journal, budget)
+
+
 def test_smaller_session_reuses_saved_weights_and_stops_at_its_reviewed_request_count(
     aws_managed, stopped_model, settings, tmp_path, monkeypatch
 ):
@@ -192,6 +232,20 @@ def test_smaller_session_reuses_saved_weights_and_stops_at_its_reviewed_request_
         assert started.status_code == 202
         key = started.json()["id"]
         assert committed(runs) == base + compute
+        budget = runs.profile.inference_budget
+        sessions = "/v1/managed-runs/budget-sessions"
+
+        def snapshot():
+            response = client.get(sessions, params={"budget": budget})
+            assert response.status_code == 200, response.text
+            assert response.headers["cache-control"] == "no-store"
+            return response.json()
+
+        assert client.get(sessions, params={"budget": "absent"}).status_code == 404
+        [planned] = snapshot()["items"]
+        assert planned["run_id"] == key and planned["phase"] == "queued"
+        assert Decimal(planned["serving_hold_usd"]) == compute
+        assert planned["rate_basis"] == "ceiling"
 
         for _ in range(3):
             runs.controller.tick(key)
@@ -204,6 +258,31 @@ def test_smaller_session_reuses_saved_weights_and_stops_at_its_reviewed_request_
         assert active["phase"] == "serving" and active["progress"]["evaluation"]["gate_passed"]
         assert active["progress"]["artifact"] == runs.get(parent)["progress"]["artifact"]
         model = active["progress"]["endpoint"]["model"]
+        runs.inference.budgets.set_state(budget, BudgetState(enabled=False, reason="pause test"))
+        before, calls = monthly.read(runs.store), list(cloud.calls)
+        paused = snapshot()
+        for current in (runs.get(key), runs.list()["items"][0]):
+            assert current["request_state"] == "budget_unavailable"
+            assert current["revision"] == active["revision"]
+        [live] = paused["items"]
+        assert live["phase"] == "serving" and live["run_id"] == key != parent
+        assert live["idle_expires_at"] < live["expires_at"]
+        assert not live["stop_requested"] and "endpoint" not in live
+
+        async def check(remote):
+            async with stdio(remote, cfg) as mcp:
+                report = await tool(mcp, "list_budgets", sessions_for=budget)
+                assert report["sessions"] == paused
+                run = await tool(mcp, "training_status", run_id=key)
+                assert run["request_state"] == "budget_unavailable"
+                assert "approval_digest" not in report
+
+        with operator(cfg, active_app=app) as remote:
+            asyncio.run(check(remote))
+        assert monthly.read(runs.store) == before and cloud.calls == calls
+        runs.inference.budgets.set_state(budget, BudgetState(enabled=True, reason="resume test"))
+
+        assert runs.get(key)["request_state"] == "serving"
 
         def ask(text):
             return client.post(
@@ -225,9 +304,11 @@ def test_smaller_session_reuses_saved_weights_and_stops_at_its_reviewed_request_
         )
         runs.controller.tick(key)
         assert cloud.objects[resource]["EndpointStatus"] == "Deleting"
+        assert snapshot()["items"][0]["phase"] == "stopping"
         cloud.objects.pop(resource)
         for _ in range(5):
             runs.controller.tick(key)
         assert runs.get(key)["phase"] == "stopped"
+        assert snapshot()["items"] == []
         names = [name for name, _ in cloud.calls]
         assert names.count("create_endpoint") == 1 and "create_training_job" not in names

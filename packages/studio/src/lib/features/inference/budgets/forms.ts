@@ -205,8 +205,9 @@ export function openBudgetState(
     studio.closeDetail();
     return studio.openForm({
         title,
-        description:
-            "Existing holds and charges stay in place. Reserved requests may still finish and incur charges.",
+        description: enabled
+            ? "New requests can use the remaining allowance. Existing holds and charges stay in place."
+            : "Pausing blocks new requests. Reserved requests may still finish. Compute keeps running and may still incur charges. Review each session separately.",
         ...budgetConfirmation(
             studio,
             [

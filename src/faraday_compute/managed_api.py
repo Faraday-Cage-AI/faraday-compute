@@ -13,8 +13,10 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
+from .budget_sessions import BudgetSessions, budget_sessions
 from .db import DatabaseError
 from .inference_budget import InferenceBudget
+from .learning_models import Name
 from .lora_transfer import AdapterReview, review_adapter
 from .managed_meter import MeterRequest, TrainingMeter, verify_training_meter
 from .managed_models import (
@@ -131,6 +133,12 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     @router.get("")
     def listing():
         return call(runs.list)
+
+    @router.get("/budget-sessions", response_model_exclude_none=True)
+    def sessions(budget: Name, response: Response) -> BudgetSessions:
+        """Check active runs tied to a request budget, including pending shutdowns."""
+        response.headers["Cache-Control"] = "no-store"
+        return call(budget_sessions, runs.journal, budget)
 
     def launch_profile(request: Request):
         # Customer accounts and Studio must always use a reviewed destination.
