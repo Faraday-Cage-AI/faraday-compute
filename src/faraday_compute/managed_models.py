@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from pydantic import Field, create_model, model_serializer, model_validator
+from pydantic import Field, StrictBool, create_model, model_serializer, model_validator
 
 from .customer_compute import CustomerCloud
 from .inference_budget import USD
@@ -293,8 +293,15 @@ ManagedDraftRunCreate = create_model(
 )
 
 
-class ModelFileCheck(StrictModel):
-    model: Name
+class ConnectionCheck(StrictModel):
+    model: Name | None = None
+    gpu_quotas: StrictBool = False
+
+    @model_validator(mode="after")
+    def require_optional_check(self):
+        if self.model is None and not self.gpu_quotas:
+            raise ValueError("Select model files or GPU quotas, or omit the request body.")
+        return self
 
 
 class ManagedModel(StrictModel):

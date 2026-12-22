@@ -522,7 +522,7 @@ class ManagedRuns:
             and self.controller.setup_only
         )
 
-    def verify_customer_connection(self, pin, *, model=None, allow_setup=False):
+    def verify_customer_connection(self, pin, *, model=None, gpu_quotas=False, allow_setup=False):
         from .customer_connect import verify_connection
 
         self.check_profile(pin)
@@ -545,6 +545,7 @@ class ManagedRuns:
             pin,
             backend=self.controller.backend,
             model=model,
+            gpu_quotas=gpu_quotas,
         )
         self.check_profile(pin)
         if setup != self.customer_setup_only():

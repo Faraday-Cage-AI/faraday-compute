@@ -7,13 +7,14 @@ from decimal import Decimal
 from pathlib import Path
 
 import httpx
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 from ..connectors import strict_json
 from ..customer_compute import destination_checks
 from ..inference_budget import USD
 from ..learning_models import Digest, Name
 from ..local_lora.recipe import RECIPE
+from ..managed_quotas import GPUQuotas
 from ..models import Slug, StrictModel
 from . import training
 from .checkpoint_io import Store
@@ -239,11 +240,14 @@ async def describe(op):
 class VerifyConnection(StrictModel):
     profile_sha256: Digest
     model: Name | None = None
+    gpu_quotas: StrictBool = False
 
 
 async def verify_compute_connection(op, args):
     """Recheck a customer operator with the compute.profile_sha256 from training_catalog.
     Set model to a registered name to check the operator's local file layout too.
+    On AWS set gpu_quotas=true to read regional limits by instance type.
+    Zero blocks that stage. A positive quota does not guarantee free capacity.
     If model_unavailable, restore the approved files or pick a different model.
     When customer_setup_only is true the operator must still enable jobs.
     This does not hash weights, start a GPU, upload data, hold budget or check credits.
@@ -260,9 +264,14 @@ async def verify_compute_connection(op, args):
         raise Problem("Refresh training_catalog and choose the connected customer profile.")
     if args.model is not None and not any(m.get("name") == args.model for m in catalog["models"]):
         raise Problem("Choose a model from training_catalog on the same target.")
+    if args.gpu_quotas and binding["provider"] != "aws":
+        raise Problem("SageMaker quotas require a customer AWS profile.")
+    checks = {"model": args.model} if args.model else {}
+    if args.gpu_quotas:
+        checks["gpu_quotas"] = True
     result = await op.request(
         "managed-runs/verify-connection",
-        {"model": args.model} if args.model else None,
+        checks or None,
         method="POST",
         profile_sha256=args.profile_sha256,
     )
@@ -276,6 +285,20 @@ async def verify_compute_connection(op, args):
         "checks": destination_checks(binding["provider"]),
         **({"customer_setup_only": True} if catalog.get("customer_setup_only") else {}),
     }
+    if args.gpu_quotas:
+        try:
+            report = GPUQuotas.model_validate(result.get("gpu_quotas"))
+        except ValueError:
+            raise Problem(
+                "The operator did not confirm GPU quotas. Check the Studio version."
+            ) from None
+        region = catalog.get("compute_rate", {}).get("gpu_rates", {}).get("region")
+        if (region and report.region != region) or [
+            "auto",
+            *(row.instance_type for row in report.instances),
+        ] != catalog["instance_choices"]:
+            raise Problem("The GPU list changed. Refresh training_catalog.")
+        expected["gpu_quotas"] = report.model_dump()
     if args.model:
         files = result.get("model_files")
         status = files.get("status") if isinstance(files, dict) else None

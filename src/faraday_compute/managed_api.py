@@ -20,11 +20,11 @@ from .learning_models import Name
 from .lora_transfer import AdapterReview, review_adapter
 from .managed_meter import MeterRequest, TrainingMeter, verify_training_meter
 from .managed_models import (
+    ConnectionCheck,
     EvaluateSavedModel,
     ManagedDraftRunCreate,
     ManagedRunCreate,
     ManagedRunOptions,
-    ModelFileCheck,
     ServeSavedModel,
 )
 from .managed_recovery import CheckedStep, StepChoice, StepPage, list_steps, verified_checkpoint
@@ -92,14 +92,19 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     connection_check = Lock()
 
     @router.post("/verify-connection")
-    def verify_connection(request: Request, response: Response, body: ModelFileCheck | None = None):
+    def verify_connection(
+        request: Request, response: Response, body: ConnectionCheck | None = None
+    ):
         """Read the customer account and storage. Does not allocate, reserve or submit work."""
         pin = profile_header(request, required=True)
         if not connection_check.acquire(blocking=False):
             raise HTTPException(409, "A connection check is already running. Try again shortly.")
         try:
             result = runs.verify_customer_connection(
-                pin, model=body.model if body else None, allow_setup=True
+                pin,
+                model=body.model if body else None,
+                gpu_quotas=body.gpu_quotas if body else False,
+                allow_setup=True,
             )
             response.headers["Cache-Control"] = "no-store"
             return result

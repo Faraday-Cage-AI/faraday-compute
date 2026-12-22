@@ -180,7 +180,7 @@
                 </p>
                 <TrainingMinimum {catalog} inProfile />
                 {#if canSetUp && studio.connected && !studio.managed.error && (catalog?.available || setupOnly) && catalog?.project && pin && /^[a-f0-9]{64}$/.test(pin)}
-                    {#key JSON.stringify( [studio.epoch, studio.workspaceId, bound.provider, bound.reference_suffix, catalog.project, pin, setupOnly, refreshId, models.map((m) => m.name), catalog.session_defaults?.sft_model] )}
+                    {#key JSON.stringify( [studio.epoch, studio.workspaceId, bound.provider, bound.reference_suffix, catalog.project, pin, setupOnly, refreshId, catalog.compute_rate?.instance_types, catalog.compute_rate?.gpu_rates?.region, models.map((m) => m.name), catalog.session_defaults?.sft_model] )}
                         <VerifyCustomer
                             owner={bound}
                             {models}

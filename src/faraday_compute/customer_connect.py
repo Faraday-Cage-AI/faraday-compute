@@ -193,8 +193,7 @@ def check_local_profile(
     }
 
 
-def verify_connection(settings, profile, workspace, profile_sha256, *, backend=None, model=None):
-    """Read the bound identity and storage again without starting or changing a worker."""
+def check_binding(settings, profile, workspace, profile_sha256):
     bound = profile.customer_cloud
     if (
         not bound
@@ -205,6 +204,16 @@ def verify_connection(settings, profile, workspace, profile_sha256, *, backend=N
         raise Conflict("Refresh the customer compute profile for this workspace.")
     if bound.provider != "aws" and cloud_only():
         raise Conflict("This operator only allows SageMaker. Use the dedicated cluster operator.")
+    return bound
+
+
+def verify_connection(
+    settings, profile, workspace, profile_sha256, *, backend=None, model=None, gpu_quotas=False
+):
+    """Read the bound identity and storage again without starting or changing a worker."""
+    bound = check_binding(settings, profile, workspace, profile_sha256)
+    if gpu_quotas and bound.provider != "aws":
+        raise Conflict("SageMaker quotas require a customer AWS profile.")
     selected = None
     if model is not None:
         selected = next((m for m in profile.models if m.name == model), None)
@@ -246,6 +255,10 @@ def verify_connection(settings, profile, workspace, profile_sha256, *, backend=N
         "project": profile.project,
         "checks": destination_checks(bound.provider),
     }
+    if gpu_quotas:
+        from .managed_quotas import gpu_limits
+
+        result["gpu_quotas"] = gpu_limits(backend)
     if selected:
         status = model_file_status(
             profile.compute.shared_root / "models" / selected.sha256,

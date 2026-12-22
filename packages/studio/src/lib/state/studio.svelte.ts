@@ -263,10 +263,10 @@ export class Studio {
         const invite = params.get("invite");
         if (invite && /^[a-f0-9]{32}$/.test(invite)) this.invitation = invite;
         this.workspaceId = this.invitation ? "home" : currentWorkspace();
-        // Ask for the linked workspace's session before loading any balances.
+        // Authenticate the linked workspace before loading its finances or compute.
         // A link never grants access or accepts an invitation.
         if (
-            accountPage(this.page) &&
+            (accountPage(this.page) || this.page === "training") &&
             !this.invitation &&
             params.has("workspace")
         ) {
@@ -276,7 +276,9 @@ export class Studio {
                 this.connectionIssue =
                     this.page === "billing"
                         ? "Invalid billing link. Open Billing from Studio."
-                        : "Invalid budget link. Open Budgets from Studio.";
+                        : this.page === "training"
+                          ? "Invalid training link. Open Training from Studio."
+                          : "Invalid budget link. Open Budgets from Studio.";
                 return Promise.resolve();
             }
             this.workspaceId = ids[0];

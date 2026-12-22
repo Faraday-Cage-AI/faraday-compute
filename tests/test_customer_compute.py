@@ -446,6 +446,9 @@ def test_customer_workspace_does_not_lend_its_profile_to_home_or_neighbors(
         seen = list(cloud.calls)
         for prefix in ("", f"/w/{b}"):
             assert api.post(prefix + verify, headers=pin).status_code == 409
+            assert (
+                api.post(prefix + verify, headers=pin, json={"gpu_quotas": True}).status_code == 409
+            )
         assert cloud.calls == seen
         verified = api.post(f"/w/{a}" + verify, headers=pin)
         assert verified.status_code == 200, verified.text
@@ -777,6 +780,7 @@ def test_cluster_setup_only_checks_the_bound_storage_on_an_eligible_host(
         }
         assert refresh == catalog
         route = root + "/verify-connection"
+        assert api.post(route, headers=headers, json={"gpu_quotas": True}).status_code == 409
         if cloud_only():
             assert "customer_setup_only" not in catalog
             assert api.post(route, headers=headers).status_code == 409
