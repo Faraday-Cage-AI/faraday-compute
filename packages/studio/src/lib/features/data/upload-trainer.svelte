@@ -61,6 +61,7 @@
     import AttachDataset from "#lib/features/training/attach-dataset.svelte";
     import {
         draftMethodName,
+        runLabel,
         type DraftTarget,
     } from "#lib/features/training/drafts.ts";
     import {
@@ -1024,7 +1025,6 @@
                 );
             rights = verifySavedUpload(entry, manifest, workspace.tenant);
             origin = entry.evidence_kind;
-            name = entry.name;
             fromSaved = true;
             dataset = entry;
             await checkAndQuote(undefined, target);
@@ -1158,7 +1158,7 @@
                 "/v1/managed-runs/prepare?include_blocked=true",
                 {
                     id,
-                    name: dataset.name,
+                    name: runLabel(dataset.name ?? ""),
                     dataset: dataset.id,
                     method: automatic ? "auto" : method,
                     ...(fullTest ? { full_test_split: true } : {}),
@@ -2299,6 +2299,9 @@
     {:else if dataset && report}
         <p class="mt-2 text-sm text-muted-foreground">
             {dataset.name} · Dataset saved
+            {#if fromSaved && dataset.name && runLabel(dataset.name) !== dataset.name}
+                · Run name <strong>{runLabel(dataset.name)}</strong>
+            {/if}
         </p>
         {#if !reviewingVariants && !permission}
             {#key dataset.id}

@@ -312,9 +312,9 @@ function connectedCluster(provider: "azure" | "gcp" | "kubernetes") {
     return context;
 }
 
-function savedCluster(pairs = false) {
+function savedCluster(pairs = false, name = "company-examples") {
     const { h } = connectedCluster("gcp");
-    const row = savedExamples();
+    const row = { ...savedExamples(), name };
     if (pairs) Object.assign(row.files, { "train.dpo.jsonl": "b".repeat(64) });
     h.studio.workspace!.artifacts = [row];
     const policy = {
@@ -340,6 +340,28 @@ function savedCluster(pairs = false) {
         page.getByLabelText("Saved dataset").selectOptions(row.id);
     return { h, row, manifest, pick, check: button("Check evals and cost") };
 }
+
+it.each([
+    ["customer-support-classification", "customer-support-cla"],
+    ["orders--west---", "orders-west"],
+    ["order-identifiers-ab-c", "order-identifiers-ab"],
+])(
+    "uses a valid run label for saved dataset %s without changing its ID",
+    async (name, label) => {
+        const { h, pick, check, row } = savedCluster(false, name);
+        await pick();
+        await check.click();
+        await expect
+            .element(button("Start training on Google Cloud GKE"))
+            .toBeEnabled();
+        const call = writesOf(h.calls).at(-1);
+        expect(JSON.parse(String(call?.options.body))).toMatchObject({
+            name: label,
+            dataset: row.id,
+        });
+        expect(row.name).toBe(name);
+    },
+);
 
 it("keeps reviewed preferences as pairs for the DPO quote", async () => {
     const { h, pick, check } = savedCluster(true);
