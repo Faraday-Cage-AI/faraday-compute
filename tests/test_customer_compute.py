@@ -381,6 +381,17 @@ def test_customer_workspace_does_not_lend_its_profile_to_home_or_neighbors(
         assert catalog.json()["available"] is enabled
         assert catalog.json().get("customer_setup_only", False) is not enabled
         assert catalog.json()["customer_compute"]["workspace"] == a
+        assert "workspace_policy" not in catalog.json()
+        for prefix in ("", f"/w/{a}", f"/w/{b}"):
+            refresh = api.get(prefix + root, params={"include_workspace_policy": True})
+            assert refresh.status_code == 200
+            assert "no-store" in refresh.headers["cache-control"]
+            workspace = api.get(prefix + "/v1/data/workspace").json()
+            assert refresh.json()["workspace_policy"] == {
+                key: workspace[key]
+                for key in ("tenant", "workspace_role", "synthetic_only", "eval_suites")
+            }
+            assert refresh.json()["workspace_policy"]["synthetic_only"] == (prefix == f"/w/{a}")
         assert catalog.json()["minimum_text_budget_blocks"] == []
         # The operator must inspect the bound workspace even with launches off.
         assert (
@@ -732,6 +743,14 @@ def test_cluster_setup_only_checks_the_bound_storage_on_an_eligible_host(
         catalog = api.get(root + "/catalog").json()
         headers = {"X-Faraday-Profile-SHA256": runs.profile_sha256()}
         assert not catalog["available"] and not runs.controller.accepting()
+        refresh = api.get(root + "/catalog?include_workspace_policy=true").json()
+        assert refresh.pop("workspace_policy") == {
+            "tenant": cfg.tenant,
+            "workspace_role": "admin",
+            "synthetic_only": True,
+            "eval_suites": False,
+        }
+        assert refresh == catalog
         route = root + "/verify-connection"
         if cloud_only():
             assert "customer_setup_only" not in catalog
@@ -769,6 +788,9 @@ def test_guided_upload_checks_the_bound_profile_before_accepting_rows(
     header = "X-Faraday-Profile-SHA256"
     pin = runs.profile_sha256()
     ids = storage_probe(monkeypatch, profile)
+    policy = api.get("/v1/managed-runs/catalog?include_workspace_policy=true").json()
+    assert policy["workspace_policy"]["synthetic_only"] is False
+    assert not driver.creates
     for values in [["a" * 64], ["bad"], [pin, pin]]:
         rejected = api.post(URL, json=upload(), headers=[(header, value) for value in values])
         assert rejected.status_code == 409

@@ -10,7 +10,7 @@
     import CustomerBudget from "./customer-budget.svelte";
     import VerifyCustomer from "./verify-customer.svelte";
     import TrainingMinimum from "./training-minimum.svelte";
-    import { refreshManagedRuns } from "./managed.ts";
+    import { refreshComputeProfile } from "./managed.ts";
     import { isCatalogModel } from "./run-request.ts";
     import {
         type CloudName,
@@ -99,8 +99,13 @@
     async function check() {
         checked = false;
         refreshId++;
-        await refreshManagedRuns(studio);
-        checked = true;
+        const { managed } = studio;
+        managed.refreshingProfile = true;
+        try {
+            checked = await refreshComputeProfile(studio);
+        } finally {
+            managed.refreshingProfile = false;
+        }
     }
 </script>
 
@@ -158,9 +163,15 @@
                 {/if}
                 <p class="text-xs break-words text-muted-foreground">
                     Profile {catalog?.profile} · Project {catalog?.project} · {catalog?.reviewed_sft_only
-                        ? catalog.customer_uploads
+                        ? catalog.customer_uploads &&
+                          !studio.workspace?.synthetic_only
                             ? "Reviewed company examples · SFT"
-                            : "Company uploads disabled"
+                            : setupOnly && catalog.execution === "kubernetes"
+                              ? "Synthetic examples only during setup"
+                              : catalog.customer_uploads &&
+                                  !catalog.synthetic_only
+                                ? "Refresh profile to check upload access"
+                                : "Company uploads disabled"
                         : catalog?.synthetic_only
                           ? "Synthetic data only"
                           : catalog?.customer_uploads

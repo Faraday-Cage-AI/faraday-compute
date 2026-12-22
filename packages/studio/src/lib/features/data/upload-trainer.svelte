@@ -43,6 +43,7 @@
     import {
         managedMoney,
         refreshBudgetCatalog,
+        refreshComputeProfile,
         submitManagedRun,
         trainingProfile,
     } from "#lib/features/training/managed.ts";
@@ -647,6 +648,41 @@
         offset = 0;
         humanReviewed = false;
     }
+    let recheckMessage = $state("");
+    const canRecheckFile = $derived(
+        permission &&
+            !draftTarget &&
+            !viewer &&
+            !dataset &&
+            !invalidDestination &&
+            cluster &&
+            !!account &&
+            catalog?.reviewed_sft_only &&
+            (setupEvals ||
+                (catalog.available &&
+                    catalog.customer_uploads &&
+                    !catalog.synthetic_only)),
+    );
+    async function recheckFile() {
+        if (busy || !canRecheckFile || epoch !== studio.epoch) return;
+        recheckMessage = "";
+        busy = true;
+        problem = "";
+        approved = false;
+        approvalScope = "";
+        try {
+            if ((await refreshComputeProfile(studio, "upload")) && permission) {
+                recheckMessage = setupEvals
+                    ? "Training is still off."
+                    : "This workspace still requires synthetic examples.";
+            }
+        } catch {
+            recheckMessage =
+                "Couldn’t verify this project and compute account. Check the connection in Training.";
+        } finally {
+            busy = false;
+        }
+    }
     const demoAvailable = $derived(
         !draftTarget &&
             !generate &&
@@ -885,6 +921,7 @@
         if (studio.epoch !== epoch) cancelRead();
     });
     async function readFile(file: UploadSource) {
+        recheckMessage = "";
         if ((busy && !progress) || studio.epoch !== epoch) return;
         cancelRead();
         const op = new AbortController();
@@ -1530,16 +1567,37 @@
                         : "Try 15 orders with four variations each"}
                 </p>
                 <p class="mt-1 text-muted-foreground">
-                    {permission
-                        ? "Replace this preview with 60 generated examples. Your file stays on your device."
-                        : syntheticOnly
-                          ? "Try 60 stock and quality decisions. Company files are preview only."
-                          : "Review 60 examples before saving. No files or model calls needed."}
+                    {#if canRecheckFile}
+                        Your file stays on this device. {setupEvals
+                            ? "Refresh after your operator enables jobs to continue with this file."
+                            : "Refresh to check this workspace’s upload permissions."}
+                    {:else if permission}
+                        Replace this preview with 60 generated examples. Your
+                        file stays on your device.
+                    {:else if syntheticOnly}
+                        Try 60 stock and quality decisions. Company files are
+                        preview only.
+                    {:else}
+                        Review 60 examples before saving. No files or model
+                        calls needed.
+                    {/if}
                 </p>
+                {#if canRecheckFile && recheckMessage}
+                    <p role="status" class="mt-1 font-medium">
+                        {recheckMessage}
+                    </p>
+                {/if}
             </div>
-            <Button variant="outline" disabled={busy} onclick={demoOrders}>
-                {busy ? "Preparing…" : "Use synthetic orders"}
-            </Button>
+            <div class="flex flex-wrap gap-2">
+                {#if canRecheckFile}
+                    <Button disabled={busy} onclick={recheckFile}>
+                        Refresh profile
+                    </Button>
+                {/if}
+                <Button variant="outline" disabled={busy} onclick={demoOrders}>
+                    {busy ? "Preparing…" : "Use synthetic orders"}
+                </Button>
+            </div>
         </div>
     {/if}
     {#if report?.practice}
