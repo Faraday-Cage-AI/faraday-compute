@@ -11,7 +11,11 @@ import pytest
 
 with pytest.MonkeyPatch.context() as paths:
     paths.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    paths.syspath_prepend(str(Path(__file__).resolve().parent))
+    from scoped_outages import SharedTable
+
     from deploy.aws.cloud import leases, live, ownership
+    from deploy.qualification import blackout
 
 
 RED = live.Scope("red", "orders", "pilot", "a" * 64)
@@ -377,58 +381,6 @@ def test_reject_an_unshared_or_wrong_region_store():
         ownership.Registry(db, registry_backend().table)
 
 
-class SharedTable:
-    """Atomic conditional writes shared by independent controller clients."""
-
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.state = {}
-
-    def read(self, TableName, Key, ConsistentRead):
-        assert ConsistentRead
-        with self.lock:
-            return {"Item": self.state.get(Key["pk"]["S"])}
-
-    def transact(self, TransactItems, **kwargs):
-        with self.lock:
-            next_state = dict(self.state)
-            for change in TransactItems:
-                if "Put" in change:
-                    op = change["Put"]
-                    key = op["Item"]["pk"]["S"]
-                    assert op["ConditionExpression"] == "attribute_not_exists(pk)"
-                    if key in next_state:
-                        raise RuntimeError("Already claimed")
-                    next_state[key] = op["Item"]
-                else:
-                    op = change.get("Update") or change["Delete"]
-                    key = op["Key"]["pk"]["S"]
-                    values = op["ExpressionAttributeValues"]
-                    prior = next_state[key]
-                    assert (
-                        op["ConditionExpression"]
-                        == "#state = :active AND #claim = :claim AND binding = :binding"
-                    )
-                    if (
-                        prior["claim"] != values[":claim"]
-                        or prior["binding"] != values[":binding"]
-                        or prior["state"] != values[":active"]
-                    ):
-                        raise RuntimeError("Stale release")
-                    if "Update" in change:
-                        assert op["UpdateExpression"] == "SET #state = :released"
-                        next_state[key] = {**prior, "state": values[":released"]}
-                    else:
-                        del next_state[key]
-            self.state = next_state
-
-    def registry(self):
-        reg = registry_backend()
-        reg.db.get_item.side_effect = self.read
-        reg.db.transact_write_items.side_effect = self.transact
-        return reg
-
-
 def test_two_tenants_contend_for_one_device_and_cannot_evict_a_new_owner():
     table = SharedTable()
     red = pool_for().rows["aws"]
@@ -472,3 +424,51 @@ def test_two_tenants_contend_for_one_device_and_cannot_evict_a_new_owner():
     assert remote.read(ownership.device_key(old)) is None
     with pytest.raises(ownership.OwnershipError):
         remote.acquire([old])
+
+
+def test_scoped_drill_cannot_take_over_another_workspace():
+    pool = pool_for()
+
+    def unexpected(*args):
+        pytest.fail("Unexpected network, release or control call")
+
+    for scope in (None, BLUE, replace(RED, checkpoint_sha256="d" * 64)):
+        with pytest.raises(live.NoCapacity, match="workspace"):
+            blackout.run(
+                pool,
+                unexpected,
+                unexpected,
+                dict.fromkeys(PROVIDERS, unexpected),
+                unexpected,
+                unexpected,
+                seconds=1,
+                clients=4,
+                attempt_s=0.1,
+                ttl=1,
+                drain_s=1,
+                scope=scope,
+            )
+    assert not pool.failures and pool.expires_at == float("inf")
+    assert dispatch(pool, reply)[1] == RED.workspace
+
+
+def test_stale_calibration_retires_only_the_unusable_gpu_without_traffic():
+    pool = pool_for()
+    pool.policy = replace(pool.policy, max_age_s=99)
+    for provider in ("modal", "shadeform"):
+        pool.recalibrate(replace(pool.rows[provider], measured_at=999))
+    released = []
+
+    def release(grant):
+        released.append(grant)
+        return True
+
+    with leases.Leases(
+        pool, dict.fromkeys(PROVIDERS, release), idle_s=10, maximum_s=30, drain_s=4
+    ) as guard:
+        with pool.ready:
+            assert pool.ready.wait_for(lambda: "aws" in guard.released, 3)
+        assert released == [pool.rows["aws"].allocation]
+        assert pool.failures == {"aws": "Calibration"}
+        assert dispatch(pool, reply)[2] == ["modal"]
+    assert len(released) == 3

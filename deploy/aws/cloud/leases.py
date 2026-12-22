@@ -57,9 +57,18 @@ class Leases:
                 if name in pool.failures:
                     break
                 until = self.deadline
+                row = pool.rows[name]
+                wall = pool.wall()
+                if not pool.policy.accepts(row, wall):
+                    self._retire_locked(name, "Calibration")
+                    break
+                # A GPU that cannot serve should not keep billing until the idle
+                # timer. A successful recalibration wakes this loop and extends
+                # only the measurement window, never the allocation's lifetime.
+                valid_until = row.measured_at + pool.policy.max_age_s
+                until = min(until, now + max(0.01, valid_until - wall))
                 if not pool.policy.synthetic:
-                    ttl = pool.rows[name].allocation.expires_at - pool.wall()
-                    until = min(until, now + ttl)
+                    until = min(until, now + row.allocation.expires_at - wall)
                 if name not in pool.busy:
                     until = min(until, pool.last_used[name] + self.idle)
                 pool.ready.wait(until - now)

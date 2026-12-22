@@ -9,6 +9,7 @@ import time
 import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from itertools import pairwise
 
 from deploy.aws.cloud import leases, live
@@ -30,9 +31,24 @@ def client_gaps(segment, clients, began, ended, limit):
 
 
 def run(
-    pool, send, verify, release, isolate, reconnect, *, seconds, clients, attempt_s, ttl, drain_s
+    pool,
+    send,
+    verify,
+    release,
+    isolate,
+    reconnect,
+    *,
+    seconds,
+    clients,
+    attempt_s,
+    ttl,
+    drain_s,
+    scope=None,
+    request_namespace=None,
 ):
     """Remove the cheapest healthy route each time and keep every caller running."""
+    # Reject a mismatched tenant before installing monitors or touching any worker.
+    pool.policy.authorize(scope)
     order = [r.provider for r in pool.rank()]
     if set(order) != {"aws", "modal", "shadeform"} or not 1 <= clients <= pool.limit:
         raise ValueError("Need three calibrated providers and bounded concurrency")
@@ -47,9 +63,9 @@ def run(
     cuts = {}
     refused = 0
 
-    def cleanup(name):
+    def cleanup(name, *grant):
         try:
-            return release[name]()
+            return release[name](*grant)
         except (TimeoutError, live.Unavailable):
             with lock:
                 failed_controls[name] += 1
@@ -60,14 +76,25 @@ def run(
         nonlocal refused
         seq = idx
         while not stop.is_set():
-            key = uuid.uuid4().hex
+            # A shared test namespace reproduces the same IDs in independent workspaces.
+            key = (
+                uuid.uuid4()
+                if request_namespace is None
+                else uuid.uuid5(request_namespace, str(seq))
+            ).hex
             start = clock()
             width = pool.policy.batch_size
             offset = seq * width % pool.policy.samples
-            indices = tuple(range(offset, offset + width))
+            indices = tuple((offset + j) % pool.policy.samples for j in range(width))
             try:
                 row, _, attempts = pool.dispatch(
-                    key, indices, send, deadline=start + ttl, verify=verify, attempt_s=attempt_s
+                    key,
+                    indices,
+                    send,
+                    deadline=start + ttl,
+                    verify=verify,
+                    attempt_s=attempt_s,
+                    scope=scope,
                 )
             except live.NoCapacity:
                 with lock:
@@ -88,7 +115,7 @@ def run(
     started = clock()
     guard = leases.Leases(
         pool,
-        {p: lambda p=p: cleanup(p) for p in order},
+        {p: partial(cleanup, p) for p in order},
         idle_s=max(10, seconds + ttl),
         maximum_s=3 * (seconds + ttl) + 60,
         retry_s=min(1, seconds / 4),
