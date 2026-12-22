@@ -948,3 +948,56 @@ def test_unknown_customer_job_is_recovered_without_duplicate_creation(bound, mon
     runs.controller.tick(run)
     assert runs.get(run)["phase"] == "training"
     assert sum(op == "create_training_job" for op, _ in cloud.calls) == 1
+
+
+@pytest.mark.parametrize("retain", [False, True])
+def test_company_profile_rechecks_storage_and_review_before_training(bound, monkeypatch, retain):
+    from test_reviewed_uploads import upload
+
+    from faraday_compute.managed_models import ManagedProfile, ManagedRunOptions
+
+    _, runs, api, cloud, _ = bound
+    doc = runs.profile.model_dump(mode="json")
+    doc["reviewed_sft_only"] = True
+    doc["compute"]["aws"].update(synthetic_only=False, customer_sft_only=True)
+    doc["models"][0]["methods"] = ["sft"]
+    runs.profile = ManagedProfile.model_validate(doc)
+    catalog = api.get(ROOT + "/catalog").json()
+    assert catalog["reviewed_sft_only"] is True and catalog["customer_uploads"] is True
+    headers = {PIN: runs.profile_sha256()}
+    body = upload()
+    route = "/v1/data/reviewed-uploads"
+    if retain:
+        body["approve_retained_copy"] = True
+        route = "/v1/data/eval-suites"
+    assert api.post(route, json=body).status_code == 409
+    assert not cloud.calls
+    with monkeypatch.context() as changed:
+        changed.setattr(cloud, "get_bucket_location", lambda **kw: {"LocationConstraint": "other"})
+        assert api.post(route, headers=headers, json=body).status_code == 409
+    assert not any(
+        d.get("reviewed_upload") for d in api.get("/v1/data/workspace").json()["artifacts"]
+    )
+    paired = {**body, "rows": [dict(r, rejected="wrong") for r in body["rows"]]}
+    assert api.post(route, headers=headers, json=paired).status_code == 409
+    cloud.calls.clear()
+    saved = api.post(route, headers=headers, json=body)
+    assert saved.status_code == 201, saved.text
+    assert [op for op, _ in cloud.calls] == READS
+    dataset = saved.json()["dataset"]["id"]
+    plan = ManagedRunOptions(name="company", dataset=dataset, method="sft")
+    assert not runs.prepare(plan)["reserved"]
+    source = dict(kind="datasets", id=dataset, evidence_kind="customer")
+    with pytest.raises(Conflict):
+        runs.require_source_policy(source, "dpo")
+    with pytest.raises(Conflict):
+        runs.require_source_policy({**source, "trace_source": True}, "sft")
+    store = runs.drafts.artifacts
+    metadata = store.metadata
+    with monkeypatch.context() as changed:
+        changed.setattr(
+            store, "metadata", lambda *a, **kw: {**metadata(*a, **kw), "reviewed_upload": False}
+        )
+        with pytest.raises(Conflict):
+            runs.prepare(plan)
+    assert not runs.list()["items"]

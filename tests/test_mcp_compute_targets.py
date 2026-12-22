@@ -334,3 +334,79 @@ def test_customer_preflight_separates_catalog_upload_capacity_and_permission():
         result = customer_preflight(dict(catalog, **changes), cap)
         assert result["blockers"] and not result["ready_for_training_quote"]
     assert customer_preflight(catalog, None)["blockers"] == ["starts_disabled"]
+
+
+@pytest.mark.parametrize("retain", [False, True])
+def test_reviewed_upload_preview_pins_project_provider_and_profile(settings, retain):
+    import httpx
+
+    from faraday_compute.mcp.data import BoundPaste, Save, preview_paste, save_data
+    from faraday_compute.mcp.operator import Problem
+
+    pin = "e" * 64
+    owner = dict(owner="customer", workspace="home", provider="azure", reference_suffix="1234")
+    catalog = dict(
+        customer_compute=owner,
+        project="inventory-review",
+        execution="kubernetes",
+        customer_uploads=True,
+        synthetic_only=False,
+        reviewed_sft_only=True,
+        compute={"profile_sha256": pin},
+    )
+    posts = []
+
+    def handle(request):
+        if request.method == "GET":
+            assert request.url.path == "/v1/managed-runs/catalog" and not request.content
+            return httpx.Response(200, json=catalog)
+        posts.append(request)
+        return httpx.Response(201, json={"snapshot": {}, "dataset": {}})
+
+    async def exercise():
+        op = Operator(
+            "http://localhost", settings.token, "home", transport=httpx.MockTransport(handle)
+        )
+        async with op.http:
+            content = "id,prompt,answer\n" + "".join(f"{i},example {i},yes\n" for i in range(30))
+            paste = BoundPaste(content=content, evidence_kind="customer")
+
+            def save(preview):
+                return Save(
+                    **{
+                        **REVIEW,
+                        "preview_id": preview["preview_id"],
+                        "project": "inventory-review",
+                        "approve_retained_copy": retain,
+                        "expected_preview_sha256": preview["preview_sha256"],
+                    }
+                )
+
+            local = await preview_paste(op, paste)
+            with pytest.raises(Problem, match="profile_sha256"):
+                await save_data(op, save(local))
+            paste.profile_sha256 = pin
+            catalog["customer_uploads"] = False
+            with pytest.raises(Problem):
+                await preview_paste(op, paste)
+            catalog["customer_uploads"] = True
+            preview = await preview_paste(op, paste)
+            assert preview["save_destination"]["customer_compute"] == owner
+            assert preview["preview_sha256"] == local["preview_sha256"]
+            review = save(preview)
+            for target, key, change in (
+                (catalog["compute"], "profile_sha256", "a" * 64),
+                (catalog, "project", "different"),
+                (owner, "reference_suffix", "2345"),
+                (catalog, "customer_uploads", False),
+            ):
+                old, target[key] = target[key], change
+                with pytest.raises(Problem):
+                    await save_data(op, review)
+                target[key] = old
+            assert not posts
+            await save_data(op, review)
+            assert len(posts) == 1 and posts[0].headers["X-Faraday-Profile-SHA256"] == pin
+            assert len(json.loads(posts[0].content)["rows"]) == 30
+
+    asyncio.run(exercise())

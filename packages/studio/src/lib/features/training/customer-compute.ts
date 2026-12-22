@@ -115,6 +115,7 @@ export function connectCommand(
     tenant: string,
     mode: "create" | "local" | "connect" = "connect",
     project = "",
+    reviewedSft = false,
 ) {
     if (
         !Object.hasOwn(destinations, provider) ||
@@ -142,6 +143,7 @@ export function connectCommand(
         " --tenant " +
         tenant +
         (project ? " --project " + project : "") +
+        (reviewedSft ? " --reviewed-sft" : "") +
         (mode === "create"
             ? ""
             : mode === "local"

@@ -417,6 +417,9 @@ class ManagedCompute(StrictModel):
 
 class ManagedProfile(StrictModel):
     customer_cloud: CustomerCloud | None = None
+    # Per Datta's Dec 21, 2026 product brief following the 15:13 ET engineering call.
+    # Only the reviewed operator can grant this scope. Preserve earlier receipt hashes.
+    reviewed_sft_only: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
 
     @model_serializer(mode="wrap")
     def preserve_existing_profile(self, handler):
@@ -465,6 +468,15 @@ class ManagedProfile(StrictModel):
 
     @model_validator(mode="after")
     def distinct_models(self):
+        if self.reviewed_sft_only:
+            aws = self.compute.aws
+            if (
+                not (aws.customer_sft_only if aws else self.compute.kubernetes_customer_uploads)
+                or self.compute.backend not in {"aws-sagemaker", "kubernetes"}
+                or any(m.kind != "causal-lm" or m.methods != ["sft"] for m in self.models)
+                or not self.approval_ref.strip()
+            ):
+                raise ValueError("Reviewed uploads require an approved supervised cloud profile")
         if cloud := self.customer_cloud:
             if cloud.workspace != "home" and self.tenant != cloud.workspace:
                 raise ValueError("Connect compute only to its own workspace")

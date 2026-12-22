@@ -65,6 +65,21 @@
         { id: "connect", label: "Connect operator" },
     ] as const;
     let mode = $state<(typeof modes)[number]["id"]>("create");
+    let approvalScope = $state("");
+    const scope = $derived(
+        JSON.stringify([
+            studio.epoch,
+            studio.workspaceId,
+            studio.workspace?.tenant,
+            provider,
+            project,
+        ]),
+    );
+    const reviewedSft = $derived(approvalScope === scope);
+    function resetSetup() {
+        mode = "create";
+        approvalScope = "";
+    }
     const cmd = $derived(
         connectCommand(
             provider,
@@ -72,6 +87,7 @@
             studio.workspace?.tenant ?? "",
             mode,
             project,
+            reviewedSft,
         ),
     );
     const choices = Object.keys(destinations) as CloudName[];
@@ -140,11 +156,15 @@
                     </p>
                 {/if}
                 <p class="text-xs break-words text-muted-foreground">
-                    Profile {catalog?.profile} · Project {catalog?.project} · {catalog?.synthetic_only
-                        ? "Synthetic data only"
-                        : catalog?.customer_uploads
-                          ? "Customer uploads allowed"
-                          : "Check data permissions"}
+                    Profile {catalog?.profile} · Project {catalog?.project} · {catalog?.reviewed_sft_only
+                        ? catalog.customer_uploads
+                            ? "Reviewed company examples · SFT"
+                            : "Company uploads disabled"
+                        : catalog?.synthetic_only
+                          ? "Synthetic data only"
+                          : catalog?.customer_uploads
+                            ? "Customer uploads allowed"
+                            : "Check data permissions"}
                 </p>
                 {#if canSetUp && studio.connected && !studio.managed.error && (catalog?.available || setupOnly) && catalog?.project && pin && /^[a-f0-9]{64}$/.test(pin)}
                     {#key JSON.stringify( [studio.epoch, studio.workspaceId, bound.provider, bound.reference_suffix, catalog.project, pin, setupOnly, refreshId, models.map((m) => m.name), catalog.session_defaults?.sft_model] )}
@@ -181,7 +201,7 @@
                                         class="size-3.5 accent-primary"
                                         name="cloud-choice"
                                         bind:group={provider}
-                                        onchange={() => (mode = "create")}
+                                        onchange={resetSetup}
                                         value={key}
                                     />
                                     {destinations[key].name}
@@ -208,7 +228,7 @@
                             aria-label="Project for training"
                             class="h-9 min-w-0 rounded-md border bg-background px-2"
                             bind:value={project}
-                            onchange={() => (mode = "create")}
+                            onchange={resetSetup}
                         >
                             <option value="">Choose on the operator</option>
                             {#each projects as p (p)}
@@ -234,6 +254,31 @@
                         Saved projects changed. Choose the project again.
                     </p>
                 {:else if cmd}
+                    <div class="space-y-1">
+                        <label
+                            class="flex cursor-pointer items-center gap-2 font-medium"
+                        >
+                            <input
+                                type="checkbox"
+                                checked={reviewedSft}
+                                onchange={(event) => {
+                                    approvalScope = event.currentTarget.checked
+                                        ? scope
+                                        : "";
+                                    mode = "create";
+                                }}
+                            />
+                            Allow reviewed company examples
+                        </label>
+                        {#if reviewedSft}
+                            <p class="text-xs text-muted-foreground">
+                                Your operator must approve this project for LoRA
+                                SFT. Upload prompts and approved answers only.
+                                {#if provider !== "aws"}Enable jobs before
+                                    uploading company data.{/if}
+                            </p>
+                        {/if}
+                    </div>
                     <section class="min-w-0 space-y-3">
                         <fieldset
                             class="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1 text-xs sm:max-w-lg sm:text-sm"
@@ -293,12 +338,14 @@
                         </div>
                         {#if mode === "create"}
                             <p class="text-xs text-muted-foreground">
-                                Synthetic data · One GPU per run · No cloud
+                                {reviewedSft
+                                    ? "Reviewed uploads"
+                                    : "Synthetic data"} · One GPU per run · No cloud
                                 access yet
                             </p>
                         {/if}
                     </section>
-                    {#if mode !== "connect"}
+                    {#if mode !== "connect" && !reviewedSft}
                         <details class="rounded-lg border p-2">
                             <summary class="cursor-pointer font-medium">
                                 Set up manually

@@ -347,8 +347,8 @@ async def training_catalog(op, args):
         **fields(
             catalog,
             "available reason profile execution project synthetic_only customer_sft_only "
-            "customer_preferences customer_uploads training_options reward_models "
-            "time_limits compute_allowance "
+            "customer_preferences customer_uploads reviewed_sft_only training_options "
+            "reward_models time_limits compute_allowance "
             "compute_holds inference_allowance short_answers auto_recipe session_defaults "
             "idle_limit_seconds "
             "save_after_evaluation evaluation_only local_lora local_dataset_lora",

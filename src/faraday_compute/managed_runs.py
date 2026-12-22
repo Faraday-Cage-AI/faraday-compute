@@ -125,6 +125,8 @@ def compute_estimates(run):
 
 class ManagedRuns:
     def __init__(self, settings, profile: ManagedProfile | None = None, inference=None):
+        if profile and profile.reviewed_sft_only and not profile.customer_cloud:
+            raise ValueError("Connect the reviewed company profile before starting the operator")
         self.settings, self.profile = settings, profile
         self.rates = reviewed_rates(profile.compute) if profile else None
         self.serving_digest = serving_digest(profile.compute) if profile else None
@@ -206,6 +208,16 @@ class ManagedRuns:
         aws = compute.aws
         if self.profile.synthetic_only(self.settings):
             raise Conflict("This qualification profile accepts synthetic data only")
+        if self.profile.reviewed_sft_only:
+            if (
+                method != "sft"
+                or source["kind"] != "datasets"
+                or source["evidence_kind"] != "customer"
+                or source.get("trace_source")
+            ):
+                raise Conflict("Use reviewed company prompts and approved answers for SFT")
+            require_company_text(self.drafts.artifacts, source["id"], method, answers_only=True)
+            return
         if not aws:
             return
         if aws.customer_sft_only and (method != "sft" or source["kind"] != "datasets"):
@@ -344,8 +356,10 @@ class ManagedRuns:
             "compute_holds": holds,
             "inference_allowance": requests,
             "customer_sft_only": bool(
-                self.profile.compute.aws and self.profile.compute.aws.customer_sft_only
+                self.profile.reviewed_sft_only
+                or (placement.aws and placement.aws.customer_sft_only)
             ),
+            **({"reviewed_sft_only": True} if self.profile.reviewed_sft_only else {}),
             "customer_preferences": bool(
                 self.profile.compute.aws and self.profile.compute.aws.customer_preferences
             ),
@@ -698,7 +712,11 @@ class ManagedRuns:
         self.drafts.eligibility.require(data)
         paired = "train.dpo.jsonl" in data["files"]
         aws = self.profile.compute.aws
-        if data["evidence_kind"] == "customer" and aws and aws.customer_sft_only and paired:
+        if (
+            data["evidence_kind"] == "customer"
+            and paired
+            and (self.profile.reviewed_sft_only or (aws and aws.customer_sft_only))
+        ):
             raise Conflict("Choose approved answers only in this supervised workspace")
         if options.feedback_origin:
             if not paired:

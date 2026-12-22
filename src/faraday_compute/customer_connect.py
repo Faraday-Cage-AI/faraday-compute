@@ -122,9 +122,15 @@ def check_prices(path, template):
     }
 
 
-def profile_for_destination(path, provider, workspace, tenant, account, *, project=None):
+def profile_for_destination(
+    path, provider, workspace, tenant, account, *, project=None, reviewed_sft=False
+):
     """Validate the file and requested placement before any operator or provider access."""
     profile, destination = _profile_document(path)
+    if profile.reviewed_sft_only != reviewed_sft:
+        raise ValueError(
+            "The company data policy differs. Check --reviewed-sft and review the file again."
+        )
     if destination is not None and destination != setup_destination(
         profile, provider, workspace, account
     ):
@@ -164,11 +170,16 @@ def validate_destination(profile, provider, workspace, tenant, account, *, proje
     return profile
 
 
-def check_local_profile(path, provider, workspace, tenant, account, *, project=None):
+def check_local_profile(
+    path, provider, workspace, tenant, account, *, project=None, reviewed_sft=False
+):
     """Offline file review only. No tokens, rate files, cloud clients or database."""
-    profile = profile_for_destination(path, provider, workspace, tenant, account, project=project)
+    profile = profile_for_destination(
+        path, provider, workspace, tenant, account, project=project, reviewed_sft=reviewed_sft
+    )
     return {
         "status": "profile_checked",
+        **({"reviewed_sft_only": True} if reviewed_sft else {}),
         "provider": provider,
         "workspace": workspace,
         "model_count": len(profile.models),
@@ -305,9 +316,20 @@ def install_snapshot(settings, profile, workspace, pin, model, source):
 
 
 def connect_profile(
-    settings, path, provider, workspace, tenant, account, output_file, *, project=None
+    settings,
+    path,
+    provider,
+    workspace,
+    tenant,
+    account,
+    output_file,
+    *,
+    project=None,
+    reviewed_sft=False,
 ):
-    profile = profile_for_destination(path, provider, workspace, tenant, account, project=project)
+    profile = profile_for_destination(
+        path, provider, workspace, tenant, account, project=project, reviewed_sft=reviewed_sft
+    )
     if workspace == "home" and settings.tenant != tenant:
         raise ValueError("Check FARADAY_TENANT for this operator")
     compute = profile.compute
@@ -347,6 +369,7 @@ def connect_profile(
         raise ValueError("Choose a new private output path for the connection") from None
     return {
         "status": "checked",
+        **({"reviewed_sft_only": True} if reviewed_sft else {}),
         "pricing": costs,
         "customer_compute": binding.summary(),
         "profile_sha256": sha(body),

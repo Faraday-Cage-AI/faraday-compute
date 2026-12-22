@@ -224,3 +224,41 @@ def test_mismatch_or_unknown_scope_fails_before_any_file_or_prompt(local):
         result = create(args=args)
         assert result.exit_code != 0 and "Offline setup" not in result.output
         assert not local.exists()
+
+
+@pytest.mark.parametrize(
+    ("provider", "account"),
+    [("aws", None), ("azure", AZURE), ("gcp", GCP), ("kubernetes", None)],
+)
+def test_company_examples_need_explicit_project_scope(local, provider, account):
+    base = options(provider, account)
+    args = [*base, "--reviewed-sft"]
+    init = ["init-profile", *args]
+    declined = CliRunner().invoke(managed, init, input="n\n")
+    assert declined.exit_code != 0 and not local.exists()
+    result = CliRunner().invoke(
+        managed, init, input="y\n" + answers(AWS if provider == "aws" else CLUSTER)
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert json.loads(result.stdout)["reviewed_sft_only"] is True
+    assert check(base).exit_code != 0
+    assert json.loads(check(args).stdout)["reviewed_sft_only"] is True
+    profile = reviewed_profile(local)
+    assert profile.reviewed_sft_only and profile.models[0].methods == ["sft"]
+    if provider == "aws":
+        assert profile.compute.aws.customer_sft_only and not profile.compute.aws.synthetic_only
+    else:
+        assert profile.compute.kubernetes_customer_uploads
+    doc = profile.model_dump(mode="json")
+    doc["models"][0]["methods"].append("dpo")
+    with pytest.raises(ValidationError):
+        ManagedProfile.model_validate(doc)
+    raw = json.loads(local.read_bytes())
+    raw.pop("reviewed_sft_only")
+    local.write_text(json.dumps(raw))
+    assert check(base).exit_code != 0 and check(args).exit_code != 0
+
+
+def test_synthetic_draft_cannot_gain_company_access_at_connect(local):
+    assert create().exit_code == 0
+    assert check([*options(), "--reviewed-sft"]).exit_code != 0
