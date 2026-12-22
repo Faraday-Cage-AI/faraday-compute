@@ -21,7 +21,7 @@ export function stageDuration(seconds: number) {
 const money = (x: unknown): x is string =>
     typeof x === "string" && /^\d{1,16}(?:\.\d{1,6})?$/.test(x);
 
-function checkedGap(
+export function checkedGap(
     check: Extract<CapacityBlock, { required_usd: string }>,
     affected: bigint,
 ) {

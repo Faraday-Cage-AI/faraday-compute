@@ -453,6 +453,11 @@ It checks the weights and reruns the held-out evaluation before serving.
 **Review checkpoint evaluation** quotes a check that stops after grading
 without exposing an endpoint. A running session keeps its existing limits.
 
+If the check exceeds a compute or monthly limit, [review a shorter
+deadline](workspace-budgets.md#recheck-a-saved-model-within-budget).
+Confirm the account and new hold before starting. The check keeps the same
+project, model and held-out cases.
+
 The cluster uses its configured inference pool and a
 [Job deadline](https://kubernetes.io/docs/concepts/workloads/controllers/job/#job-termination-and-cleanup).
 Serving stops after at most five idle minutes or at the session deadline.

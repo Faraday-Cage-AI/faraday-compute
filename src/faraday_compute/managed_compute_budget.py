@@ -47,9 +47,17 @@ def serving_preview_limit(*, available, seconds, rate, overhead, cleanup):
     Use the same cleanup, one-time overhead and rounding as launch. Request funding,
     workspace caps and capacity are checked separately by the mandatory live quote.
     """
-    high = min(900, seconds)
-    low = MIN_STAGE_SECONDS
+    return _shorter_window(
+        available,
+        MIN_STAGE_SECONDS,
+        min(900, seconds),
+        rate=rate,
+        overhead=overhead,
+        cleanup=cleanup,
+    )
 
+
+def _shorter_window(available, low, high, *, rate, overhead, cleanup):
     def fits(duration):
         amount = stage_amounts(
             0, duration, rate=rate, overhead=overhead, cleanup=cleanup, serving_only=True
@@ -65,6 +73,41 @@ def serving_preview_limit(*, available, seconds, rate, overhead, cleanup):
         else:
             high = mid - 1
     return low
+
+
+def evaluation_budget(seconds, blocks, *, minimum, rate, overhead, cleanup, host_cap=None):
+    """Price one shorter check. All limits apply to the same evaluation hold."""
+    if not MIN_STAGE_SECONDS <= minimum <= seconds or rate <= 0:
+        return None
+
+    def cost(duration):
+        return stage_amounts(
+            0, duration, rate=rate, overhead=overhead, cleanup=cleanup, serving_only=True
+        )["serving"]
+
+    requested = cost(seconds)
+    limit = requested
+    for block in blocks:
+        if block["reason"] not in {"workspace", "project", "compute"}:
+            return None  # A shorter deadline cannot clear a concurrency limit.
+        if Decimal(block["required_usd"]) != requested:
+            return None
+        limit = min(limit, requested - Decimal(block["shortfall_usd"]))
+    if host_cap is not None:
+        limit = min(limit, host_cap)
+    if limit >= requested:
+        return None
+    floor = cost(minimum)
+    result = {
+        "minimum_seconds": minimum,
+        "minimum_hold_usd": format(floor, ".6f"),
+        "minimum_shortfall_usd": format(max(Decimal(0), floor - limit), ".6f"),
+    }
+    if duration := _shorter_window(
+        limit, minimum, seconds, rate=rate, overhead=overhead, cleanup=cleanup
+    ):
+        result.update(serving_seconds=duration, max_serving_usd=format(cost(duration), ".6f"))
+    return result
 
 
 def minimum_text_compute(*, rate, overhead, cleanup):

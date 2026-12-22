@@ -854,7 +854,15 @@ For a saved model, call `compare_base` with its training `run_id`. Use
 `quote_recheck` takes that training ID, `target` (`base` or `checkpoint`) and
 a time limit in `serving_seconds`. Pass `expected_profile_sha256` from the
 selected operator to pin the review. Show the exact hold and test digest. A quote
-over the host cap is for inspection only. With approval of this exact quote,
+over the host cap is for inspection only.
+
+If `inspect_only` is true, show the operator and host limits separately.
+When `evaluation_budget.serving_seconds` is present, offer a fresh
+`quote_recheck` with the shorter duration, the same training ID, profile and
+target. Startup and grading share the deadline. A timeout can cost money
+without returning a score. Never turn a suggestion into an approval.
+
+With approval of the new quote and its full hold,
 call `start_recheck` with the new quote's `run_id`, `approval_digest`,
 `approved=true` and `max_hold_usd`. Follow that ID with `training_status`.
 Keep the same compute target throughout. The check stops after grading.

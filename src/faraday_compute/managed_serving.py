@@ -6,7 +6,7 @@ import time
 from datetime import datetime
 from decimal import Decimal
 
-from .managed_compute_budget import session_pricing
+from .managed_compute_budget import MIN_STAGE_SECONDS, evaluation_budget, session_pricing
 from .managed_files import require_model_files
 from .managed_models import EvaluateSavedModel, ManagedRunCreate, ServeSavedModel
 from .managed_request_fit import serving_fit
@@ -184,9 +184,10 @@ class SavedServing:
         archive = serving_archive_receipt(runs.journal, db, parent, previous, aws) if aws else None
         budget = runs.require_inference_budget(db)
         per_request = Decimal(budget["config"]["reserve_per_request_usd"])
-        if budget["pending"] >= budget["config"]["max_concurrency"]:
+        # A recheck never publishes an endpoint or consumes a traffic slot.
+        if not target and budget["pending"] >= budget["config"]["max_concurrency"]:
             raise Conflict("The inference budget has no free request slots. Wait and check again.")
-        if not budget["can_dispatch"] and (not include_blocked or not requests):
+        if not target and not budget["can_dispatch"] and (not include_blocked or not requests):
             raise Conflict("The inference budget cannot cover this request count")
         rate = profile.compute.full_hourly_usd
         amount = runs._amounts(0, seconds, serving_from=True)["serving"]
@@ -464,10 +465,39 @@ class SavedServing:
                 }
             return quote
 
-    def quote_evaluation(self, identifier, target, seconds):
+    def quote_evaluation(self, identifier, target, seconds, *, include_blocked=False):
         with self.runs.store.connection() as db:
             db.execute("BEGIN")
-            return self._review(db, identifier, seconds, 0, target=target)[2]
+            parent, _, quote = self._review(
+                db, identifier, seconds, 0, target=target, include_blocked=include_blocked
+            )
+            if not include_blocked:
+                return quote
+            # Advisory only. Submission still repeats the original price and admission checks.
+            # Do not recommend less time than the saved startup and grading measurements.
+            result = parent["result"]
+            startup = result.get("endpoint_startup_ms") or 0
+            grading = result["evaluation"].get("evaluation_elapsed_ms") or 0
+            if any(
+                type(value) not in (int, float) or not math.isfinite(value) or value < 0
+                for value in (startup, grading)
+            ):
+                # Older records can lack usable timing. Preserve the limits without guessing.
+                return quote
+            minimum = max(MIN_STAGE_SECONDS, math.ceil((startup + grading) / 1000))
+            quote["evaluation_floor_seconds"] = minimum
+            if quote.get("action") == "blocked":
+                fit = evaluation_budget(
+                    seconds,
+                    quote["launch_blockers"],
+                    minimum=minimum,
+                    rate=self.runs.profile.compute.full_hourly_usd,
+                    overhead=self.runs.profile.compute.per_run_overhead_usd,
+                    cleanup=quote["cleanup_seconds"],
+                )
+                if fit:
+                    quote["evaluation_budget"] = fit
+            return quote
 
     def submit(self, identifier, body: ServeSavedModel | EvaluateSavedModel, actor):
         self.runs.check_new_destination(body.id.hex)

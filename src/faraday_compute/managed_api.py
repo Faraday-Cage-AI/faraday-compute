@@ -277,10 +277,16 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
         request: Request,
         target: Literal["base", "checkpoint"],
         serving_seconds: int = Query(900, ge=1, le=86400),
+        include_blocked: bool = False,
     ):
-        """Review one held-out evaluation. No compute is reserved."""
+        """Review one held-out evaluation. A blocked review has no start token."""
         return check_saved_quote(
-            request, saved.quote_evaluation, identifier.hex, target, serving_seconds
+            request,
+            saved.quote_evaluation,
+            identifier.hex,
+            target,
+            serving_seconds,
+            include_blocked=include_blocked,
         )
 
     @router.post("/{identifier}/recheck", status_code=202)

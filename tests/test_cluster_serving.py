@@ -234,6 +234,12 @@ def test_operator_quotes_a_cluster_checkpoint_without_reserving(cluster):
                 }
             ]
             await refused(client, "quote_recheck", **options, target="base")
+        async with stdio(remote, runs.settings, max_hold="0.35") as limited:
+            blocked = await tool(limited, "quote_recheck", **options, target="checkpoint")
+            assert blocked["inspect_only"] and "approval_digest" not in blocked
+            assert blocked["evaluation_budget"]["serving_seconds"] == 450
+            assert blocked["evaluation_budget"]["max_serving_usd"] == "0.350000"
+            assert blocked["customer_compute"] == runs.profile.customer_cloud.summary()
 
     with operator(runs.settings, active_app=api.app) as remote:
         asyncio.run(inspect(remote))

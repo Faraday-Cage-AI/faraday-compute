@@ -291,6 +291,7 @@ function checkQuote(
     target: "base" | "checkpoint",
     mismatch = false,
     customer = false,
+    patch: Record<string, unknown> = {},
 ) {
     return response(200, {
         run_id: a.id,
@@ -301,13 +302,14 @@ function checkQuote(
             ? { customer_compute: payer, profile_sha256: "d".repeat(64) }
             : {}),
         artifact_sha256: a.artifact_sha256,
-        quote_sha256: "4".repeat(64),
+        ...(patch.action === "blocked" ? {} : { quote_sha256: "4".repeat(64) }),
         serving_seconds: 900,
         serving_requests: 0,
         cleanup_seconds: 1800,
         target,
         max_samples: 4,
         max_serving_usd: "1.136250",
+        ...patch,
     });
 }
 function pairScreen(deferredCheck?: ReturnType<typeof deferred<Response>>) {
@@ -320,7 +322,11 @@ function pairScreen(deferredCheck?: ReturnType<typeof deferred<Response>>) {
                 next_cursor: null,
             });
         if (url === bPath) return response(200, report(false));
-        if (url === checkPath + "?target=checkpoint&serving_seconds=900")
+        if (
+            url ===
+            checkPath +
+                "?target=checkpoint&serving_seconds=900&include_blocked=true"
+        )
             return deferredCheck
                 ? deferredCheck.wait()
                 : checkQuote("checkpoint");
@@ -403,17 +409,29 @@ function baseScreen(
     approved = true,
     mismatch = false,
     customer = false,
+    offer?: (seconds: number) => Response,
 ) {
     const h = show((url) => {
         if (url === root + "?kind=causal-lm&limit=50")
             return response(200, {
-                items: [checkpoint],
+                items: [checkpoint, b],
                 errors: [],
                 filters: { kind: "causal-lm" },
                 next_cursor: null,
             });
         if (url === basePath) return response(200, baseReply(scored));
-        if (url === checkPath + "?target=base&serving_seconds=900")
+        if (offer && url.startsWith(checkPath + "?target=base&"))
+            return offer(
+                Number(
+                    new URLSearchParams(url.split("?")[1]).get(
+                        "serving_seconds",
+                    ),
+                ),
+            );
+        if (
+            url ===
+            checkPath + "?target=base&serving_seconds=900&include_blocked=true"
+        )
             return checkQuote("base", mismatch, customer);
         if (url === checkPath) {
             const posted = JSON.parse(
@@ -462,6 +480,9 @@ it("shows an absent score and requires a separate confirmation of the exact hold
     const h = baseScreen();
     await selectBase();
     await expect.element(page.getByText("No base score yet")).toBeVisible();
+    await expect
+        .element(page.getByText(/Choose two models/))
+        .not.toBeInTheDocument();
     await checkButton.click();
     await expect
         .element(page.getByText("$1.136250 maximum hold", { exact: false }))
@@ -952,4 +973,131 @@ it("rejects a comparison against another test file even if all result hashes agr
         .toHaveTextContent("Couldn’t verify");
     await expect.element(page.getByRole("table")).not.toBeInTheDocument();
     expect(writesOf(h.calls)).toEqual([]);
+});
+function limitedBase(
+    replace: Record<string, unknown> = {},
+    after: Record<string, unknown> = {},
+) {
+    const first = {
+        reason: "project",
+        available_usd: "0.946875",
+        required_usd: "1.136250",
+    };
+    const block = {
+        action: "blocked",
+        reserved: false,
+        launch_blocked: first,
+        launch_blockers: [
+            { ...first, over_limit_usd: "0.000000", shortfall_usd: "0.189375" },
+        ],
+        evaluation_floor_seconds: 60,
+        inference_hold_usd: "0.000000",
+        total_hold_usd: "1.136250",
+        hourly_usd: "1.515",
+        evaluation_budget: {
+            minimum_seconds: 60,
+            minimum_hold_usd: "0.782750",
+            minimum_shortfall_usd: "0.000000",
+            serving_seconds: 450,
+            max_serving_usd: "0.946875",
+        },
+        ...replace,
+    };
+    const h = baseScreen(false, true, false, true, (secs) =>
+        checkQuote(
+            "base",
+            false,
+            true,
+            secs === 900
+                ? block
+                : {
+                      serving_seconds: secs,
+                      quote_sha256: "8".repeat(64),
+                      max_serving_usd: "0.946875",
+                      hourly_usd: "1.515",
+                      ...after,
+                  },
+        ),
+    );
+    h.studio.managed.catalog!.compute_rate = {
+        hourly_usd: "1.515",
+        run_overhead_usd: "0",
+        cleanup_seconds: 1800,
+    };
+    return h;
+}
+const fitButton = page.getByRole("button", { name: "Review 7m 30s" });
+it("requotes a shorter base check without starting it or changing the customer profile", async () => {
+    const h = limitedBase();
+    await selectBase();
+    await checkButton.click();
+    await expect.element(page.getByText("$0.189375 short")).toBeVisible();
+    await expect.element(startButton).not.toBeInTheDocument();
+    await fitButton.click();
+    await expect
+        .element(page.getByText("$0.946875 maximum hold", { exact: false }))
+        .toBeVisible();
+    await expect
+        .element(page.getByText("Grading may time out.", { exact: false }))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    const reads = h.calls.filter((x) => x.path.startsWith(checkPath + "?"));
+    expect(reads.map((x) => x.path)).toEqual(
+        [900, 450].map(
+            (seconds) =>
+                checkPath +
+                "?target=base&serving_seconds=" +
+                seconds +
+                "&include_blocked=true",
+        ),
+    );
+    for (const r of reads)
+        expect(
+            new Headers(r.options.headers).get("X-Faraday-Profile-SHA256"),
+        ).toBe("d".repeat(64));
+    await startButton.click();
+    await expect.poll(() => h.studio.detail?.key).toMatch(/^managed-run:/);
+    const posted = writesOf(h.calls);
+    expect(posted).toHaveLength(1);
+    expect(JSON.parse(String(posted[0].options.body))).toEqual({
+        id: expect.any(String),
+        target: "base",
+        serving_seconds: 450,
+        max_serving_usd: "0.946875",
+        quote_sha256: "8".repeat(64),
+    });
+});
+it("does not offer a shorter check that cannot fit the last measured window", async () => {
+    const h = limitedBase({ evaluation_floor_seconds: 451 });
+    await selectBase();
+    await checkButton.click();
+    await expect
+        .element(page.getByText("Run blocked. Nothing reserved."))
+        .toBeVisible();
+    await expect.element(fitButton).not.toBeInTheDocument();
+    await expect.element(startButton).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Recheck limits" }).click();
+    await expect.element(page.getByText("$0.189375 short")).toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+it("rejects an approval token on a blocked quote", async () => {
+    const h = limitedBase({ quote_sha256: "c".repeat(64) });
+    await selectBase();
+    await checkButton.click();
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("The estimate changed.");
+    await expect.element(startButton).not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+it("cannot shorten an evaluation by changing the cases", async () => {
+    const h = limitedBase({}, { max_samples: 1 });
+    await selectBase();
+    await checkButton.click();
+    await fitButton.click();
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("The estimate changed.");
+    await expect.element(startButton).not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
 });

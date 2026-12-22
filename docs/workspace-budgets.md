@@ -45,6 +45,25 @@ the full shortfall. An empty list means no monthly cap blocked the minimum.
 A null value means the operator needs to check the ledger. An absent field
 means the check was unsupported or did not apply.
 
+## Recheck a saved model within budget
+
+In **Model results → Compare checkpoints**, review a base or checkpoint
+evaluation. The same GPU hold counts toward the compute allowance, workspace
+cap and project cap. Use the tightest remaining balance. Keep existing
+overages, cleanup time and run overhead in the calculation.
+
+For example, 15 minutes at a ceiling of $1.515 per hour with 30 minutes for
+cleanup and no fixed fee requires $1.136250. With $0.946875 available, the
+longest affordable deadline is 7 minutes 30 seconds. Choosing that duration
+only requests a new quote. These are illustrative holds before credits.
+
+The suggested time is at least one minute and covers any recorded startup
+and grading time on the original run, rounded up to whole seconds. Missing
+timings leave more uncertainty. Shortening a deadline never removes cases
+or changes the grader. Rechecks still require an enabled budget for the
+same project. They use no inference slots or request funds. An active job
+limit or a paused budget still blocks launch.
+
 ## Find the runs holding funds
 
 Select **Budgets → Review compute holds** as an admin. All projects includes
