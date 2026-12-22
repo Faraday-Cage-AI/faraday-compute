@@ -21,6 +21,26 @@ from ..source_data import encode, sha
 from ..trace_redaction import redact
 from .operator import OperatorConflict, Problem, dollars, fields, host_limit, money
 
+TrafficAmount = Annotated[str, Field(pattern=r"^[0-9]{1,32}\.[0-9]{4,8}$")]
+
+
+class TrafficCost(Contract):
+    """Only the aggregate serving receipt may cross the MCP boundary."""
+
+    requests: Annotated[int, Field(strict=True, ge=1)]
+    completed: Annotated[int, Field(strict=True, ge=0)]
+    shadow_requests: Annotated[int, Field(strict=True, ge=0)]
+    session_seconds: float | None = Field(default=None, strict=True, gt=0, allow_inf_nan=False)
+    request_seconds: float | None = Field(default=None, strict=True, gt=0, allow_inf_nan=False)
+    prompt_tokens: int | None = Field(default=None, strict=True, gt=0)
+    completion_tokens: int | None = Field(default=None, strict=True, gt=0)
+    basis: Literal["recorded", "estimated", "unpriced"]
+    session_usd: TrafficAmount | None = None
+    usd_per_1000_completed: TrafficAmount | None = None
+    usd_per_million: TrafficAmount | None = None
+    request_estimated_usd: TrafficAmount | None = None
+    request_estimated_usd_per_million: TrafficAmount | None = None
+
 
 class CustomerCompute(Contract):
     provider: Literal["aws", "azure", "gcp", "kubernetes"]
@@ -589,10 +609,20 @@ def evaluation_fields(report, *, timings=False):
 
 def status(run, compare_to=None):
     progress = run["progress"]
+    traffic = run.get("inference_cost", {}).get("traffic")
     return {
         **summary(run),
         **workflow_fields(run, compare_to),
         **fields(run, "compute compute_estimates idle_seconds"),
+        **(
+            {
+                "inference_cost": {
+                    "traffic": TrafficCost.model_validate(traffic).model_dump(exclude_none=True)
+                }
+            }
+            if traffic
+            else {}
+        ),
         **(
             {
                 "customer_compute": CustomerCompute.model_validate(
@@ -630,6 +660,10 @@ async def start_training(op, args):
 
 async def training_status(op, args):
     """Read progress, costs and release checks. Use include_steps to list private SFT saves.
+    After cleanup, inference_cost.traffic reports the full session per million delivered
+    input + output tokens when priced. Unpriced sessions report usage only. Request-only
+    estimates count overlapping time once.
+    Only the recorded basis reflects a reconciled charge. Do not add the estimates.
     Admins can set verify_aws_usage to recheck a finished, held SageMaker training job.
     This checks billable seconds and cleanup only. It cannot release a hold or confirm an invoice.
     If present, synthetic_test_rows lists one-based test positions before batching.

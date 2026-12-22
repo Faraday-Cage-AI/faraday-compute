@@ -465,7 +465,10 @@ export function inferenceSeconds(ms: number | null | undefined): string {
 }
 
 /** The timing, usage and cost lines shown under a reply or in a request record. */
-export function inferenceMetrics(record: InferenceRequestRecord): string[] {
+export function inferenceMetrics(
+    record: InferenceRequestRecord,
+    managed = false,
+): string[] {
     return [
         ...(record.streaming
             ? [
@@ -480,7 +483,9 @@ export function inferenceMetrics(record: InferenceRequestRecord): string[] {
         record.usage == null
             ? "Usage unknown"
             : `${record.usage.prompt_tokens} in · ${record.usage.completion_tokens} out`,
-        `Token estimate ${inferenceCost(record.estimated_token_cost_usd)}`,
+        managed && record.estimated_token_cost_usd == null
+            ? "Session pricing"
+            : `Token estimate ${inferenceCost(record.estimated_token_cost_usd)}`,
     ];
 }
 

@@ -4,6 +4,7 @@ import pytest
 
 from faraday_compute.inference import InferenceService
 from faraday_compute.inference_economics import inference_economics
+from faraday_compute.mcp.training import status
 
 
 @pytest.fixture
@@ -143,3 +144,143 @@ def test_request_cost_includes_failed_time_without_counting_failures_or_evals(in
         }
         receipt(db, endpoint, 4, status="pending")
         assert "delivery" not in inference_economics(db, session)
+
+
+@pytest.fixture
+def published(session):
+    model = session["progress"]["evaluation"]["model"]
+    session["progress"]["endpoint"] = {"model": model}
+    session["request"] = {"recipe": {"method": "sft"}}
+    session["updated_at"] = "2026-12-01T00:10:00+00:00"
+    session["compute_estimates"]["serving"] = {"hourly_usd": "3.60", "seconds": 600}
+    return session
+
+
+def request(db, run, start, finish, status="completed", lane=None):
+    db.execute(
+        "INSERT INTO inference_requests VALUES (?, ?, ?, ?)",
+        (
+            start,
+            run["progress"]["endpoint"]["model"],
+            status,
+            json.dumps(
+                {
+                    "usage": {"prompt_tokens": 30, "completion_tokens": 20},
+                    "started_at": "2026-12-01T" + start,
+                    "finished_at": "2026-12-01T" + finish,
+                    "rollout_lane": lane,
+                    "batch_id": "private",
+                    "budget_snapshot": {"name": "private"},
+                }
+            ),
+        ),
+    )
+
+
+def test_price_only_delivered_traffic_once_even_with_overlap_and_failures(inference, published):
+    with inference.store.connection() as db:
+        request(db, published, "00:02:00Z", "00:02:10Z")
+        request(db, published, "00:02:05Z", "00:02:20Z", lane="candidate")
+        request(db, published, "00:02:20Z", "00:02:25Z", "failed")
+        request(db, published, "00:03:00Z", "00:06:20Z", lane="shadow")
+        cost = inference_economics(db, published)
+        assert "session" not in cost
+        assert cost["traffic"] == {
+            "requests": 3,
+            "completed": 2,
+            "shadow_requests": 1,
+            "basis": "estimated",
+            "session_seconds": 600,
+            "request_seconds": 25,
+            "prompt_tokens": 60,
+            "completion_tokens": 40,
+            "session_usd": "0.60000000",
+            "usd_per_1000_completed": "300.00000000",
+            "usd_per_million": "6000.0000",
+            "request_estimated_usd": "0.02500000",
+            "request_estimated_usd_per_million": "250.0000",
+        }
+        assert status({**published, "inference_cost": cost})["inference_cost"] == {
+            "traffic": cost["traffic"]
+        }
+        published["compute"] = [
+            {"stage": "training", "recorded_charge_usd": "9"},
+            {"stage": "serving", "recorded_charge_usd": "0.45"},
+        ]
+        measured = inference_economics(db, published)["traffic"]
+        assert measured["basis"] == "recorded"
+        assert measured["usd_per_million"] == "4500.0000"
+        assert measured["request_estimated_usd"] == "0.02500000"
+        request(db, published, "00:09:00Z", "00:09:12Z", "pending")
+        assert "traffic" not in inference_economics(db, published)
+
+
+def test_historical_receipts_need_cleanup_but_no_saved_gpu_timing(inference, published):
+    del published["compute_estimates"]
+    with inference.store.connection() as db:
+        request(db, published, "00:04:00Z", "00:04:12Z")
+        assert inference_economics(db, published) is None
+        assert inference_economics(db, published, cleanup_complete=True) == {
+            "traffic": {
+                "basis": "unpriced",
+                "requests": 1,
+                "completed": 1,
+                "shadow_requests": 0,
+                "prompt_tokens": 30,
+                "completion_tokens": 20,
+            }
+        }
+        request(db, published, "00:05:00Z", "00:05:05Z", "pending")
+        assert inference_economics(db, published, cleanup_complete=True) is None
+
+
+def test_missing_evidence_never_prices_a_hold_or_invents_tokens(inference, published):
+    with inference.store.connection() as db:
+        model = published["progress"]["endpoint"]["model"]
+        receipt(db, model, 1)
+        receipt(db, model, 2, 10)
+        traffic = inference_economics(db, published)["traffic"]
+        assert "request_seconds" not in traffic and "usd_per_million" not in traffic
+        assert traffic["usd_per_1000_completed"] == "300.00000000"
+        del published["compute_estimates"]["serving"]["hourly_usd"]
+        unpriced = inference_economics(db, published)
+        assert status({**published, "inference_cost": unpriced})["inference_cost"]["traffic"] == {
+            "basis": "unpriced",
+            "session_seconds": 600,
+            "requests": 2,
+            "completed": 2,
+            "shadow_requests": 0,
+        }
+        del published["compute_estimates"]
+        published["compute"] = [{"stage": "serving", "recorded_charge_usd": None, "held_usd": "9"}]
+        assert inference_economics(db, published) is None
+        published["compute"][0]["recorded_charge_usd"] = "0"
+        assert inference_economics(db, published)["traffic"] == {
+            "requests": 2,
+            "completed": 2,
+            "shadow_requests": 0,
+            "basis": "recorded",
+            "session_usd": "0.00000000",
+            "usd_per_1000_completed": "0.00000000",
+        }
+        del published["progress"]["endpoint"]
+        assert inference_economics(db, published) is None
+
+
+@pytest.mark.parametrize("finish", ["00:01:59Z", "00:02:05", "invalid", "00:11:00Z"])
+def test_bad_timing_withholds_request_estimate_only(inference, published, finish):
+    with inference.store.connection() as db:
+        request(db, published, "00:02:00Z", finish)
+        traffic = inference_economics(db, published)["traffic"]
+        assert "request_seconds" not in traffic and "request_estimated_usd" not in traffic
+        assert traffic["usd_per_million"] == "12000.0000"
+
+
+def test_failed_only_and_shadow_only_traffic_never_manufacture_unit_prices(inference, published):
+    with inference.store.connection() as db:
+        request(db, published, "00:02:10Z", "00:02:14Z", lane="shadow")
+        assert "traffic" not in inference_economics(db, published)
+        request(db, published, "00:02:00Z", "00:02:12Z", "failed")
+        traffic = inference_economics(db, published)["traffic"]
+        assert "usd_per_million" not in traffic and "usd_per_1000_completed" not in traffic
+        assert traffic["request_seconds"] == 12 and traffic["completed"] == 0

@@ -467,6 +467,79 @@ it("tests a new synthetic order on the serving model, with session and receipt c
     expect(messages).toHaveLength(2);
 });
 
+it("separates delivered tokens from tests and compares recorded cost to request time", async () => {
+    const h = connectHarness(createHarness());
+    const view = await show(h, runId, {
+        [runId]: {
+            ...managedRun("stopped"),
+            inference_cost: {
+                traffic: {
+                    requests: 3,
+                    completed: 2,
+                    shadow_requests: 1,
+                    basis: "recorded",
+                    session_seconds: 600,
+                    request_seconds: 25,
+                    prompt_tokens: 60,
+                    completion_tokens: 40,
+                    session_usd: "0.45",
+                    usd_per_1000_completed: "225",
+                    usd_per_million: "4500",
+                    request_estimated_usd: "0.025",
+                    request_estimated_usd_per_million: "250",
+                },
+                session: {
+                    prompt_tokens: 999,
+                    completion_tokens: 777,
+                    estimated_usd: "0.6",
+                    effective_usd_per_million: "349.65",
+                    served_requests: 4,
+                },
+            },
+        },
+    });
+    const replies = view.getByRole("region", { name: "Delivered replies" });
+    await expect.element(replies).toHaveTextContent("2 of 3 requests");
+    await expect.element(replies).toHaveTextContent("Full session · Recorded");
+    await expect.element(replies).toHaveTextContent("$4,500 per 1M tokens");
+    await expect
+        .element(replies)
+        .toHaveTextContent("95.8% of time outside requests");
+    await expect.element(replies).toHaveTextContent("$250 per 1M tokens");
+    await expect
+        .element(view.getByRole("region", { name: "Inference cost" }))
+        .not.toHaveTextContent("999 / 777");
+});
+
+it("keeps time visible without turning a missing session rate into zero", async () => {
+    const h = connectHarness(createHarness());
+    const view = await show(h, runId, {
+        [runId]: {
+            ...managedRun("stopped"),
+            inference_cost: {
+                traffic: {
+                    requests: 1,
+                    completed: 1,
+                    shadow_requests: 0,
+                    basis: "unpriced",
+                    session_seconds: 600,
+                    request_seconds: 25,
+                    prompt_tokens: 60,
+                    completion_tokens: 40,
+                },
+            },
+        },
+    });
+    const replies = view.getByRole("region", { name: "Delivered replies" });
+    await expect.element(replies).toHaveTextContent(/1 of 1 request\b/);
+    await expect.element(replies).toHaveTextContent("Rate unavailable");
+    await expect.element(replies).toHaveTextContent("25 s");
+    await expect.element(replies).not.toHaveTextContent("$");
+    await expect
+        .element(replies)
+        .not.toHaveTextContent("token counts are missing");
+});
+
 it("shows the evaluation inside the full session estimate with measured token counts", async () => {
     const h = connectHarness(createHarness());
     const view = await show(h, runId, {
@@ -504,6 +577,11 @@ it("shows the evaluation inside the full session estimate with measured token co
         },
     });
     const region = view.getByRole("region", { name: "Inference cost" });
+    const table = view.getByRole("table", { name: "Estimated inference cost" });
+    await expect.element(table).toHaveAttribute("data-stacked");
+    await expect
+        .element(table.getByText(/446\.69/))
+        .toHaveAttribute("data-label", "Per 1M tokens");
     await expect.element(region).toHaveTextContent("252 / 20");
     await expect.element(region).toHaveTextContent("303 / 24");
     await expect.element(region).toHaveTextContent("446.69");

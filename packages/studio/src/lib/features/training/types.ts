@@ -223,6 +223,8 @@ export interface ManagedComputeCharge {
 
 /** A stage's GPU instance, hourly rate and estimated total, as decimal strings. */
 export interface ManagedComputeEstimate {
+    basis?: "kubernetes_job";
+    startup_ms?: number;
     instance?: string;
     hourly_usd?: string;
     estimated_usd?: string | null;
@@ -306,6 +308,21 @@ export interface ManagedRun extends WarmSchedule {
     next_action?: string;
     inference_cost?: {
         startup_estimated_usd?: string;
+        traffic?: {
+            basis: "estimated" | "recorded" | "unpriced";
+            session_usd?: string;
+            session_seconds?: number;
+            requests: number;
+            completed: number;
+            shadow_requests: number;
+            prompt_tokens?: number;
+            completion_tokens?: number;
+            usd_per_million?: string;
+            usd_per_1000_completed?: string;
+            request_seconds?: number;
+            request_estimated_usd?: string;
+            request_estimated_usd_per_million?: string;
+        };
         graded?: {
             total: number;
             passed: number;

@@ -21,6 +21,10 @@
     import { Label } from "#lib/components/ui/label/index.js";
     import * as NativeSelect from "#lib/components/ui/native-select/index.js";
     import { Textarea } from "#lib/components/ui/textarea/index.js";
+    import { displayAccount } from "#lib/features/training/customer-compute.ts";
+    import { managedMoney } from "#lib/features/training/managed.ts";
+    import { openManagedRun } from "#lib/features/training/open.ts";
+    import { fixedDestination, servingRun } from "../model-labels.ts";
     import { budgetMoney } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { cn } from "#lib/utils.js";
@@ -62,6 +66,9 @@
     const chat = $derived(studio.inference);
     const endpoint = $derived(selectedInferenceEndpoint(studio, chat.model));
     const config = $derived(endpoint?.config);
+    const rollout = $derived(endpoint?.alias?.rollout);
+    const destination = $derived(fixedDestination(rollout, config?.name));
+    const session = $derived(servingRun(studio, destination));
     const monthlyBlock = $derived(endpoint && fundingBlock(endpoint));
     const blocked = $derived(inferenceBlocked(studio, endpoint));
     const streaming = $derived(supportsStreaming(endpoint));
@@ -177,7 +184,14 @@
     {#if endpoint?.alias && config}
         <p class="flex flex-wrap items-center gap-x-2 text-sm">
             <strong class="font-medium">{chat.model}</strong>
-            <span>→ {config.name} · Version {endpoint.alias.revision}</span>
+            {#if rollout && !destination}
+                <span>
+                    Split traffic · {rollout.percent}% candidate · Session costs
+                    follow each reply
+                </span>
+            {:else}
+                <span>→ {destination} · Version {endpoint.alias.revision}</span>
+            {/if}
             <Button
                 variant="link"
                 size="sm"
@@ -254,6 +268,36 @@
                 </Button>
             </div>
 
+            {#if session}
+                {@const rate = session.compute_estimates?.serving?.hourly_usd}
+                <div
+                    class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"
+                >
+                    <span>
+                        {session.customer_compute
+                            ? displayAccount(session.customer_compute)
+                            : "Managed compute"}
+                    </span>
+                    <span class="tabular-nums">
+                        {rate
+                            ? managedMoney(rate) +
+                              (session.customer_compute
+                                  ? "/h before credits"
+                                  : "/h")
+                            : "Hourly rate unavailable"}
+                    </span>
+                    <Button
+                        variant="link"
+                        size="sm"
+                        class="h-auto px-0"
+                        onclick={() =>
+                            openManagedRun(studio, session, "charges")}
+                    >
+                        Session costs
+                    </Button>
+                </div>
+            {/if}
+
             <div
                 bind:this={scroller}
                 {@attach keyboardScroll}
@@ -281,6 +325,7 @@
                             role={message.role}
                             content={message.content}
                             record={message.record}
+                            showSession={Boolean(endpoint?.alias)}
                         />
                     {/each}
                 {:else if !chat.pending && !interrupted}

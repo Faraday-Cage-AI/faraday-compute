@@ -18,6 +18,33 @@ const providers = new Map([
 const session = /^managed-([a-f\d]{32})$/i;
 const sessionId = (name: string) => session.exec(name)?.[1];
 
+/** Bind costs to the published endpoint, even when the caller selected an alias. */
+export function servingRun(
+    studio: Partial<Pick<Studio, "managed">>,
+    endpoint?: string,
+) {
+    const id = endpoint && sessionId(endpoint);
+    if (!id) return undefined;
+    return studio.managed?.items.find(
+        (run) => run.id === id && run.progress?.endpoint?.model === endpoint,
+    );
+}
+
+/** Split releases choose a lane from the request ID at dispatch. */
+export function fixedDestination(
+    stage?: {
+        percent: number;
+        baseline: { endpoint: string };
+        candidate: { endpoint: string };
+    },
+    direct?: string,
+) {
+    if (!stage) return direct;
+    if (stage.percent === 0) return stage.baseline.endpoint;
+    if (stage.percent === 100) return stage.candidate.endpoint;
+    return undefined;
+}
+
 export interface ModelChoice {
     name: string;
     title: string;

@@ -102,7 +102,13 @@
     // Only the detail response includes the per-token calculation. List polling
     // can return the same revision without those fields.
     const cost = $derived(
-        own?.revision === run?.revision ? own?.inference_cost : undefined,
+        own?.revision === run?.revision &&
+            own?.compute?.find((c) => c.stage === "serving")
+                ?.recorded_charge_usd ===
+                run?.compute?.find((c) => c.stage === "serving")
+                    ?.recorded_charge_usd
+            ? own?.inference_cost
+            : undefined,
     );
     const reviewCharges = untrack(() => detail.params?.section === "charges");
 
@@ -183,6 +189,7 @@
     <div class="flex flex-col gap-5 text-sm">
         {#if reviewCharges}
             <RunReceipt {run} expanded />
+            {#if cost}<InferenceCost {cost} />{/if}
         {/if}
         {#if run.serving_from || run.learning_draft}
             <div class="flex flex-wrap items-center gap-3">
@@ -443,7 +450,7 @@
                 {/if}
             </section>
         {/if}
-        {#if cost}
+        {#if cost && !reviewCharges}
             <InferenceCost {cost} />
         {/if}
         {#if performance?.entries.length}

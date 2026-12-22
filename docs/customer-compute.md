@@ -116,3 +116,40 @@ billing. This setup does not migrate existing weights or change where Studio
 stores data. To switch, stop active runs, verify cleanup and settle outstanding
 holds on the original operator before replacing the profile. If checks fail,
 repair the original connection. There is no automatic rerouting.
+
+## Read serving costs
+
+In Playground, choose the model and check the account suffix and hourly rate.
+Select **Session costs** to inspect the run. This link requires a published
+endpoint matched to a loaded run. For a split rollout, use **Session costs** on
+the reply to see the model that answered. For older runs, open the run by ID.
+After cleanup and request settlement, **Delivered replies** separates two
+views of the same session. If an older receipt lacks GPU timing, you can still
+review the delivered request and token counts.
+
+- **Full session** includes startup, evaluation, idle time and cleanup.
+  A recorded serving charge, including an explicit zero, takes precedence
+  over the hourly estimate. The training stage remains separate.
+- **Requests open** shows how long at least one customer request was in
+  progress. Overlaps count once. This includes time spent waiting for the
+  service and failed attempts. It cannot measure GPU utilization. The cost
+  uses the hourly rate and is already part of the session.
+
+Per-million rates divide by the combined input and output tokens from
+completed requests. Per-thousand rates divide by completed replies. Shadow
+calls and held-out evaluation cases contribute no delivered tokens or replies.
+A missing token receipt hides the token rate. Missing or inconsistent times
+hide the request window. A session without a rate or a recorded charge shows
+usage only. No estimate changes a hold.
+
+SageMaker estimates use the reviewed price for the observed instance. Cluster
+estimates use the approved full hourly rate from the verified Job's
+[creation time](https://kubernetes.io/docs/reference/kubernetes-api/definitions/object-meta-v1-meta/)
+through [training completion](https://kubernetes.io/docs/reference/kubernetes-api/batch/job-v1/)
+or confirmed serving cleanup. This includes scheduling delays. Runtime estimates
+exclude fixed overhead, storage, shared infrastructure and provider credits.
+
+Read `inference_cost.traffic` on `GET /v1/managed-runs/{id}` or MCP
+`training_status` with the same compute target. Its `basis` is `estimated`,
+`recorded` or `unpriced`. Use `usd_per_million` for delivered traffic.
+The legacy API field `inference_cost.session` also counts evaluation tokens.
