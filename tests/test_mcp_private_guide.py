@@ -8,6 +8,8 @@ from test_mcp_guide import follow
 from test_reviewed_lora import enabled as enabled
 from test_workspace_mcp import operator, refused, stdio, tool
 
+from faraday_compute.compute_policy import CLOUD_REQUIRED, cloud_only
+
 
 def test_discover_dataset_training_and_follow_the_quote_on_standalone(enabled):
     settings, workers = enabled
@@ -16,6 +18,14 @@ def test_discover_dataset_training_and_follow_the_quote_on_standalone(enabled):
         async with stdio(api, settings) as client:
             found = await tool(client, "list_compute_targets")
             (dest,) = found["targets"]
+            if cloud_only():
+                assert dest["connected"] and not dest["training_available"]
+                assert "local_training" not in dest
+                plan = await tool(client, "next_step", goal="train")
+                assert CLOUD_REQUIRED in plan["detail"]
+                assert list(await follow(client, plan)) == ["check_dataset", "training_catalog"]
+                assert not workers
+                return
             assert dest["connected"] and dest["training_available"]
             assert dest["managed_training_available"] is False
             assert dest["local_training"]["model"] == "Qwen/Qwen3-4B"

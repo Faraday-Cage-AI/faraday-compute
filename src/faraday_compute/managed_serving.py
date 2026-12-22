@@ -28,6 +28,15 @@ def warm_options(link):
     return {k: link[k] for k in ("ready_at", "prewarm_at", "l4_only") if k in link}
 
 
+def recorded_startup_ms(run):
+    """Use the same verified Job interval as the cluster cost report."""
+    if (startup := run["result"].get("endpoint_startup_ms")) is not None:
+        return startup
+    from .managed_runs import compute_estimates
+
+    return compute_estimates(run).get("serving", {}).get("startup_ms")
+
+
 def warm_schedule(result, ready_at, seconds, idle):
     if ready_at is None:
         return {}
@@ -212,7 +221,7 @@ class SavedServing:
             if aws
             else 1,
             **({"instance_type": selected} if selected else {}),
-            "original_startup_ms": result.get("endpoint_startup_ms"),
+            "original_startup_ms": recorded_startup_ms(parent),
             **({"serving_digest": runs.serving_digest} if runs.serving_digest else {}),
             **({"gpu_rates": runs.rates} if runs.rates else {}),
             "cleanup_seconds": aws.cleanup_seconds if aws else 0,
@@ -476,7 +485,7 @@ class SavedServing:
             # Advisory only. Submission still repeats the original price and admission checks.
             # Do not recommend less time than the saved startup and grading measurements.
             result = parent["result"]
-            startup = result.get("endpoint_startup_ms") or 0
+            startup = quote["original_startup_ms"] or 0
             grading = result["evaluation"].get("evaluation_elapsed_ms") or 0
             if any(
                 type(value) not in (int, float) or not math.isfinite(value) or value < 0

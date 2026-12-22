@@ -23,7 +23,7 @@ from faraday_compute.kubernetes import ClusterError, Kubernetes
 from faraday_compute.managed_kube import ROLE, RUN
 from faraday_compute.managed_models import ManagedRunCreate
 from faraday_compute.managed_runs import compute_estimates
-from faraday_compute.managed_serving import SavedServing
+from faraday_compute.managed_serving import SavedServing, recorded_startup_ms
 from faraday_compute.managed_weights import approved_export
 from faraday_compute.source_data import encode
 from faraday_compute.source_demo import run_data_demo
@@ -207,7 +207,7 @@ def test_inference_allowance_covers_requested_cluster_traffic(cluster):
         assert Decimal(issue.detail["required_usd"]) == Decimal("10.01")
 
 
-def test_operator_quotes_a_cluster_checkpoint_without_reserving(cluster):
+def test_operator_quotes_a_cluster_checkpoint_without_reserving(cluster, monkeypatch):
     runs, parent, api, _ = cluster
 
     async def inspect(remote):
@@ -240,6 +240,27 @@ def test_operator_quotes_a_cluster_checkpoint_without_reserving(cluster):
             assert blocked["evaluation_budget"]["serving_seconds"] == 450
             assert blocked["evaluation_budget"]["max_serving_usd"] == "0.350000"
             assert blocked["customer_compute"] == runs.profile.customer_cloud.summary()
+
+            # Cluster runs have Job timestamps instead of an AWS endpoint timer.
+            original = runs.journal.get
+
+            def measured(*args, **kwargs):
+                row = original(*args, **kwargs)
+                row["result"]["serving_usage"] = {
+                    "basis": "kubernetes_job",
+                    "hourly_usd": "2",
+                    "created_at": "2026-12-01T01:00:00Z",
+                    "ready_at": "2026-12-01T01:06:40Z",
+                }
+                row["result"]["evaluation"]["evaluation_elapsed_ms"] = 90000
+                row["updated_at"] = "2026-12-01T01:08:10Z"
+                return row
+
+            monkeypatch.setattr(runs.journal, "get", measured)
+            slower = await tool(limited, "quote_recheck", **options, target="checkpoint")
+            assert slower["evaluation_budget"]["minimum_seconds"] == 490
+            assert "serving_seconds" not in slower["evaluation_budget"]
+            assert "approval_digest" not in slower
 
     with operator(runs.settings, active_app=api.app) as remote:
         asyncio.run(inspect(remote))
@@ -413,9 +434,11 @@ def test_customer_cost_follows_verified_job_lifetime_and_cleanup(cluster):
     result["cleanup_complete"] = True
     final = compute_estimates(run)["serving"]
     assert final["seconds"] == 360
+    assert recorded_startup_ms(run) == 5000
     assert Decimal(final["estimated_usd"]) == runs.profile.compute.full_hourly_usd / 10
     assert "uid" not in json.dumps(final)
     run["updated_at"] = "2026-12-01T01:00:03Z"
     assert "estimated_usd" not in compute_estimates(run)["serving"]
+    assert recorded_startup_ms(run) is None
     run["customer_compute"]["provider"] = "aws"
     assert compute_estimates(run) == {}
