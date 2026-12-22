@@ -6,6 +6,8 @@ on:
       - ".github/workflows/provider-outages.yml"
       - "deploy/aws/cloud/live.py"
       - "deploy/aws/cloud/leases.py"
+      - "deploy/aws/cloud/ownership.py"
+      - "tests/scoped_outages.py"
       - "deploy/qualification/blackout.py"
       - "deploy/qualification/socket_drill.py"
 permissions:
@@ -31,5 +33,27 @@ jobs:
         with:
           name: socket-outages-${{ matrix.first }}
           path: receipt.json
+          if-no-files-found: error
+          retention-days: 7
+  scoped:
+    name: Workspace partitions (${{ matrix.first }} first)
+    timeout-minutes: 8
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        first: [aws, modal, shadeform]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Exercise concurrent workspaces with overlapping IDs and separate leases
+        run: |
+          set -euo pipefail
+          PYTHONPATH=. python3 tests/scoped_outages.py "${{ matrix.first }}" | tee scoped.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: scoped-outages-${{ matrix.first }}
+          path: scoped.json
           if-no-files-found: error
           retention-days: 7

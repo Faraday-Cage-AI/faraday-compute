@@ -153,3 +153,21 @@ be idempotent and scoped to the original allocation. Keep provider-side TTLs
 and an independent deadline guard armed through control-plane failures. If the
 owner exits without an explicit absence check, retain the hold, block
 replacement, and reconcile the original allocation before another rental.
+
+### Two workspaces during the same outage
+
+The workflow also runs `PYTHONPATH=. python3 tests/scoped_outages.py aws`
+with each provider first. Two concurrent test workspaces reuse request IDs,
+project and budget names, with different checkpoints, devices and rental IDs.
+Each starts with its own cheapest provider. Each loses three data and control
+connections in succession. The test expects scoped replies, continued service
+on surviving workers, rejection during total loss, and six confirmed retirements
+in a shared in-memory ownership table. Receipts explicitly report zero GPU runs.
+This exercises the dedicated dispatcher and lease code with test fixtures.
+Hardware, provider identity, isolation and task accuracy require separate live checks.
+
+For a dedicated pool, supply the authenticated `scope` to `blackout.run`.
+The transport receives the full allocation and each release callback must
+verify that same allocation before confirming removal. Wrong scopes fail
+before either traffic or cleanup begins. The lease monitor retires a worker
+when its calibration becomes ineligible, even when there are no new requests.
