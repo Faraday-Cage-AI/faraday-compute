@@ -34,6 +34,23 @@ export const tasks = {
         "Summarize measured accuracy, latency and serving cost. Separate estimates from measurements.",
     ],
 } as const;
+export type ManagedDataset = {
+    id: string;
+    profile: string;
+    dev: string;
+};
+
+export const datasetTasks = {
+    train: [
+        "Preview training",
+        "Check this dataset and the compute account. Show the model, GPU and maximum hold, or explain what’s blocking training.",
+    ],
+    compare: [
+        "Compare saved scores",
+        "Show this dataset’s saved benchmark results. Compare accuracy, p95 latency and cost per correct answer only for matching tasks.",
+    ],
+} as const;
+
 export type Goal = keyof typeof tasks;
 export type Format = "json" | "toml";
 
@@ -52,6 +69,7 @@ export function handoff(
     tenant: string,
     goal: Goal,
     runId?: string,
+    dataset?: ManagedDataset,
 ) {
     if (
         !/^(home|ws-[0-9a-f]{16})$/.test(workspace) ||
@@ -84,15 +102,33 @@ export function handoff(
         )
     )
         return null;
+    const selected = dataset && (goal === "train" || goal === "compare");
+    if (
+        selected &&
+        ![dataset.id, dataset.profile, dataset.dev].every(
+            (value) =>
+                typeof value === "string" && /^[a-f0-9]{64}$/.test(value),
+        )
+    )
+        return null;
     const args = {
         goal,
         expected_workspace: workspace,
         expected_tenant: tenant,
         ...(pinned ? { run_id: runId } : {}),
+        ...(selected
+            ? {
+                  dataset_id: dataset.id,
+                  expected_profile_sha256: dataset.profile,
+                  expected_dev_sha256: dataset.dev,
+              }
+            : {}),
     };
     const request = pinned
         ? "Explain this run’s progress, evaluation score, errors and serving status."
-        : tasks[goal][1];
+        : selected
+          ? datasetTasks[goal][1]
+          : tasks[goal][1];
     const prompt = [
         request,
         "Use Faraday MCP. If several targets are available, ask me to choose one and keep it fixed. Call next_step with " +

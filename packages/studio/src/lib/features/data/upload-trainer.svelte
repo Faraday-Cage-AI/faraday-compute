@@ -58,6 +58,7 @@
         openManagedRun,
         openNewLearningDraft,
     } from "#lib/features/training/open.ts";
+    import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
     import AttachDataset from "#lib/features/training/attach-dataset.svelte";
     import {
         draftMethodName,
@@ -215,6 +216,7 @@
     let heading: HTMLHeadingElement;
     let reviewHeading = $state<HTMLHeadingElement>();
     let report = $state.raw<EvalCheck | null>(null);
+    let reportScope = $state("");
     let approved = $state(false);
     let busy = $state(false);
     let problem = $state("");
@@ -599,6 +601,19 @@
             !!report &&
             !report.practice &&
             report.dataset_id === dataset.id,
+    );
+    const showDatasetMcp = $derived(
+        checked &&
+            !reviewingVariants &&
+            !busy &&
+            !permission &&
+            !viewer &&
+            !studio.workspace?.private_mcp_directory &&
+            !studio.managed.pending &&
+            !local &&
+            reportScope === scope &&
+            dataset?.project === catalog?.project &&
+            (setupEvals || !blocked),
     );
     const canSave = $derived(
         !!review &&
@@ -1155,6 +1170,7 @@
             )
                 return;
             report = result;
+            reportScope = reviewedScope;
             if (draftTarget) {
                 await tick();
                 if (studio.epoch === epoch) reviewHeading?.focus();
@@ -2424,12 +2440,25 @@
         {/key}
         <EvalSummary {report} />
     {:else if dataset && report}
-        <p class="mt-2 text-sm text-muted-foreground">
-            {dataset.name} · Dataset saved
-            {#if fromSaved && dataset.name && runLabel(dataset.name) !== dataset.name}
-                · Run name <strong>{runLabel(dataset.name)}</strong>
+        <div class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
+            <p class="min-w-0 text-sm wrap-anywhere text-muted-foreground">
+                {dataset.name} · Dataset saved
+                {#if fromSaved && dataset.name && runLabel(dataset.name) !== dataset.name}
+                    · Run name <strong>{runLabel(dataset.name)}</strong>
+                {/if}
+            </p>
+            {#if showDatasetMcp && profile}
+                <McpLauncher
+                    quiet
+                    goal="train"
+                    managedDataset={{
+                        id: dataset.id,
+                        profile,
+                        dev: report.dev_sha256,
+                    }}
+                />
             {/if}
-        </p>
+        </div>
         {#if !reviewingVariants && !permission}
             {#key dataset.id}
                 <AttachDataset

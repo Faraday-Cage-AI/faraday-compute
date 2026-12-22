@@ -194,10 +194,95 @@ def test_mcp_setup_orders_keep_the_approved_customer_profile(aws_managed, tmp_pa
             assert saved["evaluation"]["counts"] == preview["split_preview"]["counts"]
             guide = await tool(client, "next_step", goal="train")
             assert "preview_record_practice" not in [c["tool"] for c in guide["calls"]]
+            selected = await tool(
+                client,
+                "next_step",
+                goal="train",
+                dataset_id=saved["dataset"]["id"],
+                expected_profile_sha256=pin,
+                expected_dev_sha256=saved["evaluation"]["dev_sha256"],
+            )
+            assert selected["dataset_check"]["project"] == "starter-orders"
+            assert [c["tool"] for c in selected["calls"]] == [
+                "training_catalog",
+                "verify_compute_connection",
+            ]
+            assert selected["calls"][-1]["arguments"]["profile_sha256"] == pin
+            # The fixture's original dataset is in a different project.
+            await refused(
+                client,
+                "next_step",
+                goal="train",
+                dataset_id=aws_managed[-1].source.id,
+                expected_profile_sha256=pin,
+            )
 
     with TestClient(app), operator(settings, active_app=app) as remote:
         asyncio.run(exercise(remote))
         assert runs.controller.setup_only and not runs.list()["items"]
+    assert not cloud.calls
+
+
+def test_mcp_reopens_the_reviewed_dataset_on_the_same_compute_account(bound, monkeypatch):
+    from test_mcp_guide import follow
+
+    app, runs, _, cloud, request = bound
+    dataset = request.source.id
+
+    async def exercise(remote):
+        async with stdio(remote, runs.settings) as client:
+            before = await tool(client, "training_catalog")
+            report = await tool(client, "check_dataset", dataset_id=dataset)
+            selection = {
+                "dataset_id": dataset,
+                "expected_dev_sha256": report["dev_sha256"],
+                "expected_profile_sha256": before["compute"]["profile_sha256"],
+                "expected_workspace": "home",
+                "expected_tenant": runs.settings.tenant,
+            }
+            plan = await tool(client, "next_step", goal="train", **selection)
+            assert plan["dataset_check"]["dataset_id"] == dataset
+            assert plan["dataset_check"]["project"] == before["project"]
+            assert plan["dataset_check"]["dev_sha256"] == report["dev_sha256"]
+            assert plan["dataset_check"]["counts"] == report["counts"]
+            assert ACCOUNT not in str(plan)
+            assert "sources" not in str(plan)
+            assert "rights_ref" not in str(plan)
+            calls = await follow(client, plan)
+            assert list(calls) == ["training_catalog", "quote_training"]
+            quote = calls["quote_training"]
+            assert quote["inspect_only"] and "approval_digest" not in quote
+            assert quote["reserved"] is False and quote["request"]["source"]["id"] == dataset
+            assert quote["request"]["recipe"]["method"] == "dpo"
+            assert quote["customer_compute"] == before["customer_compute"]
+            assert quote["compute"]["profile_sha256"] == selection["expected_profile_sha256"]
+            assert (await tool(client, "training_catalog")) == before
+
+            compare = await tool(client, "next_step", goal="compare", **selection)
+            assert compare["dataset_check"] == plan["dataset_check"]
+            history = (await follow(client, compare))["list_runs"]
+            assert history["dataset_id"] == dataset and history["model_requests_made"] == 0
+
+            for change in (
+                {"expected_dev_sha256": "0" * 64},
+                {"expected_profile_sha256": "0" * 64},
+                {"expected_workspace": "ws-" + "0" * 16},
+                {"dataset_id": "0" * 64},
+                {"dataset_id": None},
+                {"run_id": str(request.id)},
+            ):
+                await refused(client, "next_step", goal="train", **{**selection, **change})
+            for goal in ("sample", "auto", "infer", "runs", "budgets"):
+                await refused(client, "next_step", goal=goal, **selection)
+            # A switch after the handoff must invalidate the suggested estimate too.
+            with monkeypatch.context() as changed:
+                changed.setattr(runs.profile, "approval_ref", "different")
+                await refused(client, "next_step", goal="compare", **selection)
+                await refused(client, "quote_training", **plan["calls"][-1]["arguments"])
+            assert not (await tool(client, "list_runs", kind="training"))["items"]
+
+    with operator(runs.settings, active_app=app) as remote:
+        asyncio.run(exercise(remote))
     assert not cloud.calls
 
 

@@ -197,6 +197,19 @@ makes no model calls and reserves no compute. Review the account, budget
 and limits before starting training. If the projects differ, connect the
 operator for the original project. Studio leaves the data where you saved it.
 
+### Continue in an MCP client
+
+On the saved evaluation, select **Use MCP**. Choose **Preview training** to
+check the operator's default model, GPU and hold, or **Compare saved scores**
+to read benchmark history for this dataset. Custom form settings stay in
+Studio. Paste the copied prompt into a client connected to the same operator.
+It includes workspace and tenant identifiers and hashes for the dataset,
+development split and profile. It leaves out examples and credentials.
+
+In setup mode, check the connection and repeat the prompt after activation.
+If the operator reports a different account, project or split, reopen the
+saved dataset in Studio and check it again before copying a new prompt.
+
 ## Check the first training quote
 
 Per Datta's Dec 21, 2026 request after the customer engineering call, the

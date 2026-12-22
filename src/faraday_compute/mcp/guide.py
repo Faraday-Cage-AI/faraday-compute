@@ -10,7 +10,7 @@ from ..learning_models import Contract, Digest
 from ..managed_store import TERMINAL
 from ..models import Slug
 from . import benchmarks, data, local_lora, training
-from .operator import OperatorConflict, Page, Problem
+from .operator import OperatorConflict, Page, Problem, fields
 
 
 class Guide(Contract):
@@ -22,7 +22,14 @@ class Guide(Contract):
     )
     dataset_id: Digest | None = Field(
         default=None,
-        description="Select a reviewed Private Studio dataset, including for inference.",
+        description="Choose a managed dataset for train or compare, or a Private Studio dataset.",
+    )
+    expected_profile_sha256: Digest | None = Field(
+        default=None, description="Check the managed compute profile from Studio."
+    )
+    expected_dev_sha256: Digest | None = Field(
+        default=None,
+        description="Check the development split from Studio.",
     )
     run_id: UUID | None = Field(
         default=None, description="For runs only. Use the exact run ID from Studio or list_runs."
@@ -237,6 +244,85 @@ def setup_orders(catalog, datasets):
     )
 
 
+async def saved_plan(op, args, catalog):
+    """Continue a Studio selection without choosing from a partial inventory."""
+    training.require_profile(catalog, args.expected_profile_sha256)
+    profile = catalog.get("compute", {}).get("profile_sha256")
+    setup = catalog.get("customer_setup_only")
+    if not profile or not catalog.get("project") or not (setup or catalog.get("available")):
+        raise Problem("Connect managed compute for the dataset’s project in Training first.")
+
+    # The operator checks the source eligibility, lineage, grouping and grader.
+    # Bind the project to that same read rather than a cached workspace page.
+    report = await data.check_dataset(op, data.Dataset(dataset_id=args.dataset_id))
+    if (
+        report.get("dataset_id") != args.dataset_id
+        or report.get("split") != "dev"
+        or report.get("model_requests") != 0
+        or not report.get("dev_sha256")
+        or (args.expected_dev_sha256 and report["dev_sha256"] != args.expected_dev_sha256)
+    ):
+        raise Problem("The development split changed. Reopen the dataset in Studio.")
+    if not report.get("project"):
+        raise Problem("Update the operator to verify this dataset’s project.")
+    if report["project"] != catalog["project"]:
+        raise Problem("Check the original dataset project and selected compute target in Studio.")
+    selected = fields(report, "dataset_id project counts metric dev_sha256 split evidence_kind")
+    selected["profile_sha256"] = profile
+    if args.goal == "compare":
+        return selected, (
+            "Review this dataset’s benchmarks",
+            "Check each page. Compare only scores with the same nonempty comparison_group. "
+            "Report missing results separately.",
+            "evals",
+            [("list_runs", {"kind": "benchmark", "dataset_id": args.dataset_id})],
+        )
+
+    if report.get("evidence_kind") != "synthetic" and (
+        report.get("evidence_kind") != "customer"
+        or catalog.get("synthetic_only") is not False
+        or catalog.get("customer_uploads") is not True
+    ):
+        raise Problem("This compute profile does not allow training on these examples.")
+    if setup:
+        return selected, (
+            "Verify customer compute",
+            "The development split passed. Jobs are off. Verify the connection, then repeat "
+            "this request after the operator enables jobs.",
+            "training",
+            [
+                ("training_catalog", {}),
+                ("verify_compute_connection", {"profile_sha256": profile}),
+            ],
+        )
+    if training.budget_issue(catalog):
+        return selected, (
+            "Check the inference budget",
+            "Review the inference budget in Studio, then repeat this request for the same dataset.",
+            "budgets",
+            [("training_catalog", {})],
+        )
+    return selected, (
+        "Preview training for this dataset",
+        "The development split passed. Review the account, recommended model, GPU and "
+        "maximum hold. This preview uses the operator defaults.",
+        "training",
+        [
+            ("training_catalog", {}),
+            (
+                "quote_training",
+                {
+                    "dataset": args.dataset_id,
+                    "method": "auto",
+                    "name": "first-run",
+                    "inspect_only": True,
+                    "expected_profile_sha256": profile,
+                },
+            ),
+        ],
+    )
+
+
 async def prepare(op, goal):
     page = await data.workspace(op, Page(limit=50))
     datasets = [row for row in page["items"] if row.get("kind") == "datasets"]
@@ -326,7 +412,8 @@ async def prepare(op, goal):
     if len(datasets) > 1:
         return (
             "Choose a dataset",
-            "Pick a dataset ID, then call check_dataset to inspect the development split.",
+            "Pass one dataset_id to next_step with goal train or compare on managed compute. "
+            "Use check_dataset to inspect just the development split.",
             "data",
             [("workspace", {})],
         )
@@ -475,6 +562,8 @@ async def plan(op, goal):
 async def next_step(op, args):
     """Start here. Get the next safe tool calls for this workspace, in order.
     No writes, reservations or model requests. Use goal to change tasks.
+    Pass dataset_id with train or compare for a saved managed dataset. Keep all
+    expected_* fields from Studio. Stop if the operator or split has changed.
     """
     if args.expected_workspace is not None and args.expected_workspace != op.workspace:
         raise Problem("Workspace mismatch. Check FARADAY_WORKSPACE and reconnect.")
@@ -482,7 +571,18 @@ async def next_step(op, args):
         raise Problem("Tenant mismatch. Check the Studio instance and compute target.")
     if args.goal == "budgets" and (args.dataset_id or op.private_studio):
         raise Problem("Use the workspace MCP server without a dataset ID to review budgets.")
-    if args.dataset_id or op.private_studio:
+    selected = None
+    pinned = args.expected_profile_sha256 is not None or args.expected_dev_sha256 is not None
+    managed = args.dataset_id and args.goal in {"train", "compare"} and not op.private_studio
+    if pinned and not managed:
+        raise Problem("Use a managed dataset ID with train or compare to check a Studio selection.")
+    if managed and not args.run_id:
+        catalog = await training.training_catalog(op, None)
+        if catalog.get("local_dataset_lora") is True and not pinned:
+            title, detail, page, calls = await private_plan(op, args.goal, args.dataset_id)
+        else:
+            selected, (title, detail, page, calls) = await saved_plan(op, args, catalog)
+    elif args.dataset_id or op.private_studio:
         if args.goal in {"monitor", "performance"}:
             raise Problem("Choose compare or infer for a saved Private Studio model.")
         if args.run_id or (args.dataset_id and args.goal == "sample"):
@@ -499,6 +599,7 @@ async def next_step(op, args):
     else:
         title, detail, page, calls = await plan(op, args.goal)
     return {
+        **({"dataset_check": selected} if selected else {}),
         "title": title,
         "detail": detail,
         "studio_path": op.budget_path if page == "budgets" else f"/studio/{page}",

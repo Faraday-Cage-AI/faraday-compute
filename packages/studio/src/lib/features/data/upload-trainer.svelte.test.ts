@@ -376,6 +376,38 @@ it.each([
     },
 );
 
+it("opens a scoped MCP prompt for a saved cluster dataset and closes it on profile change", async () => {
+    const { h, pick, check, row } = savedCluster();
+    await pick();
+    expect(button("Use MCP").query()).toBeNull();
+    await check.click();
+    await button("Use MCP").click();
+    const dialog = page.getByRole("dialog", { name: "Faraday MCP" });
+    await expect.element(dialog).toBeVisible();
+    await dialog.getByText("Full prompt").click();
+    const selection = {
+        expected_workspace: "home",
+        expected_tenant: h.studio.workspace!.tenant,
+        dataset_id: row.id,
+        expected_profile_sha256: "c".repeat(64),
+        expected_dev_sha256: "e".repeat(64),
+    };
+    await expect
+        .element(dialog)
+        .toHaveTextContent(JSON.stringify({ goal: "train", ...selection }));
+    await dialog.getByLabelText("Task").selectOptions("compare");
+    await expect
+        .element(dialog)
+        .toHaveTextContent(JSON.stringify({ goal: "compare", ...selection }));
+    expect(dialog.element().textContent).not.toContain(row.name);
+    h.studio.managed.catalog = {
+        ...h.studio.managed.catalog!,
+        compute: { profile_sha256: "f".repeat(64) },
+    };
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(button("Use MCP")).not.toBeInTheDocument();
+});
+
 it("keeps reviewed preferences as pairs for the DPO quote", async () => {
     const { h, pick, check } = savedCluster(true);
     await pick();
@@ -623,6 +655,14 @@ it("keeps edited generated rows off a synthetic operator until fully undone", as
         "/v1/data/eval-suites",
     ]);
     expect(String(calls[1].options.body)).not.toContain("hand-written");
+    await button("Use MCP").click();
+    await page.getByText("Full prompt").click();
+    await expect
+        .element(page.getByRole("dialog", { name: "Faraday MCP" }))
+        .toHaveTextContent(
+            '"expected_profile_sha256":"' + "c".repeat(64) + '"',
+        );
+    expect(writesOf(h.calls)).toHaveLength(2);
 });
 
 it("discards the setup preview when the operator changes during generation", async () => {

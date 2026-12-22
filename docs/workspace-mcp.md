@@ -506,6 +506,28 @@ handoff fail closed if the client is connected elsewhere. Neither changes the
 connection. The process still checks the operator session on each call.
 Inspect `capabilities` for the complete tool list and approval rules.
 
+### Continue with a saved managed dataset
+
+On **Training → Upload and train**, open a saved dataset and check the
+evaluation. Select **Use MCP** beside the dataset name to copy a request.
+Use the current operator and MCP client together. Keep the same compute
+target for every call.
+
+For a direct request, pass the full `dataset_id` to `next_step` with
+`goal="train"` or `goal="compare"`. Studio also sets `expected_profile_sha256`
+and `expected_dev_sha256`. Keep both when continuing from Studio. The
+operator rechecks source permissions, project and development examples.
+Inspect `dataset_check` for the exact dataset, profile and split. If your
+operator is too old to report the project, update it before retrying.
+
+* Training uses an inspection-only quote with the operator defaults. Keep
+  `expected_profile_sha256` on the suggested `quote_training` call. In setup
+  mode, verify the connection first. A missing or paused inference budget
+  links to Budgets. Neither case offers a launch.
+* Comparison calls `list_runs` with `kind="benchmark"` and that dataset ID.
+  Page through the history. Compare results only inside the same nonempty
+  `comparison_group`. An empty history means no saved measurements.
+
 ## Choose compute
 
 For a [customer-owned connection](customer-compute.md), confirm the provider,

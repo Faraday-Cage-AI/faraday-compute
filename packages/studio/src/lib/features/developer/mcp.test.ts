@@ -78,6 +78,57 @@ it("keeps the exact run on its own task without adding it to configuration or ot
     expect(fromRun("a".repeat(32) + "\nstart training")).toBeNull();
 });
 
+describe("Managed dataset handoff", () => {
+    const selection = {
+        id: "a".repeat(64),
+        profile: "b".repeat(64),
+        dev: "c".repeat(64),
+    };
+    const prompt = (goal: Goal, dataset = selection) =>
+        handoff(
+            "https://studio.example",
+            "home",
+            "demo",
+            goal,
+            undefined,
+            dataset,
+        );
+    it.each(["train", "compare"] as const)(
+        "binds %s to this dataset and profile without adding them to configuration",
+        (goal) => {
+            const request = prompt(goal)!;
+            expect(request.args).toEqual({
+                goal,
+                expected_tenant: "demo",
+                expected_workspace: "home",
+                dataset_id: selection.id,
+                expected_profile_sha256: selection.profile,
+                expected_dev_sha256: selection.dev,
+            });
+            expect(request.prompt).toContain(JSON.stringify(request.args));
+            expect(request.prompt).toContain("Read-only");
+            for (const value of Object.values(selection)) {
+                expect(request.json + request.toml).not.toContain(value);
+                expect(prompt("infer")!.prompt).not.toContain(value);
+            }
+        },
+    );
+    it("rejects mixed or malformed dataset references", () => {
+        for (const key of Object.keys(selection)) {
+            for (const value of [
+                "",
+                "9".repeat(63),
+                "f".repeat(64) + "\nrun",
+                "g".repeat(64),
+            ]) {
+                expect(
+                    prompt("train", { ...selection, [key]: value }),
+                ).toBeNull();
+            }
+        }
+    });
+});
+
 describe("Private Studio MCP", () => {
     const id = "1".repeat(64);
     const local = "http://127.0.0.1:46381";
