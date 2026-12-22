@@ -656,9 +656,13 @@ def test_studio_checkpoint_inference_preview_tracks_reuse_and_release(bound, mon
                 and "quote_sha256" not in quote
             )
             assert ACCOUNT not in str(quote)
-            if action == "reuse":
+            if action in {"reuse", "inspect"}:
                 assert quote["serving"]["session_id"] == key
                 assert quote["additional_compute_hold_usd"] == "0.000000"
+                if action == "inspect":
+                    assert quote["next_action"] == "review_session"
+                    assert quote["serving"]["state"] == "budget_unavailable"
+                    assert quote["serving"]["available"] is False
             else:
                 assert quote["serving_requests"] == 1 and float(quote["total_hold_usd"]) > 0
                 assert quote["host_limit"]["status"] == "within_limit"
@@ -669,6 +673,13 @@ def test_studio_checkpoint_inference_preview_tracks_reuse_and_release(bound, mon
 
     with operator(runs.settings, active_app=app) as remote:
         asyncio.run(review("reuse"))
+        with runs.store.connection() as db:
+            db.execute("UPDATE inference_budgets SET enabled=0")
+        assert api.get(path, headers={PIN: pin}).status_code == 409
+        assert api.get(path + "&include_blocked=true", headers={PIN: wrong}).status_code == 409
+        asyncio.run(review("inspect"))
+        with runs.store.connection() as db:
+            db.execute("UPDATE inference_budgets SET enabled=1")
         runs.stop(key, "operator")
         runs.controller.tick(key)
         cloud.objects.pop(endpoint)

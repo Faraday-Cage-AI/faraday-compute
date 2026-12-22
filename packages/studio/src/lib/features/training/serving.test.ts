@@ -433,6 +433,43 @@ describe("openSavedServing", () => {
         },
     );
 
+    it.each([
+        ["busy", "GPU busy"],
+        ["paused", "Endpoint paused"],
+        ["request_limit", "No requests left"],
+        ["budget_unavailable", "Check the inference budget"],
+    ])(
+        "shows a billed %s session without offering a second GPU",
+        async (state, label) => {
+            const h = connectHarness(createHarness());
+            const id = "d".repeat(32);
+            h.route = async () =>
+                response(200, {
+                    run_id: parentId,
+                    action: "inspect",
+                    serving: {
+                        session_id: id,
+                        session_phase: "serving",
+                        state,
+                        available: false,
+                    },
+                    additional_compute_hold_usd: "0",
+                });
+            const { request, values } = open(h);
+            await settle();
+            expect(costText(request, values)).toContain(label);
+            expect(costText(request, values)).toContain("charges may continue");
+            expect(request.canSubmit?.(values)).toBe(true);
+            expect(
+                typeof request.submitLabel === "function" &&
+                    request.submitLabel(values),
+            ).toBe("View session");
+            await request.onSubmit({}, form);
+            expect(h.studio.detail?.key).toBe(`managed-run:${id}`);
+            expect(writesOf(h.calls)).toHaveLength(0);
+        },
+    );
+
     it("invalidates idle changes and rejects stale, ambiguous and paid reuse offers", async () => {
         const h = connectHarness(createHarness());
         h.route = async () => response(200, quote());

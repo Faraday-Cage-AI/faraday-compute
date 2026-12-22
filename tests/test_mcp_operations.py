@@ -294,6 +294,17 @@ def test_scoped_serving_preserves_studio_selection_through_approval():
             ):
                 quote["serving"] = state | changed
                 assert (await call(op, "quote_serving", opts)).is_error
+            quote["action"] = "inspect"
+            for reason in ("busy", "paused", "request_limit"):
+                quote["serving"] = dict(
+                    state, session_phase="serving", state=reason, requests_remaining=0
+                )
+                response = (await call(op, "quote_serving", opts)).structured_content
+                assert response["serving"]["state"] == reason and response["inspect_only"]
+                assert response["next_action"] == "review_session"
+                assert "approval_digest" not in response and not response["run_id"]
+            quote["serving"]["available"] = True
+            assert (await call(op, "quote_serving", opts)).is_error
             assert len(writes) == 1
 
     asyncio.run(exercise())

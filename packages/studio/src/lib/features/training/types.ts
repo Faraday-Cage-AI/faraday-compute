@@ -438,13 +438,18 @@ export interface ManagedServeQuote extends WarmSchedule {
 export type ManagedServeOffer =
     | ManagedServeQuote
     | {
-          action: "reuse" | "wait";
+          action: "reuse" | "wait" | "inspect";
           execution?: string;
           profile_sha256?: string;
           customer_compute?: CustomerCompute;
           artifact_sha256?: string;
           run_id: string;
-          serving: WarmSchedule & { session_id: string };
+          serving: WarmSchedule & {
+              session_id: string;
+              session_phase?: string;
+              state?: string;
+              available?: boolean;
+          };
           additional_compute_hold_usd: string;
       };
 

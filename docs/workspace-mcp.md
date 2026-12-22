@@ -1422,7 +1422,10 @@ and checkpoint before accepting the quote.
 - Find the original training run with `list_models` and `model_status`. Call
   `quote_serving` with that ID, `serving_seconds`, `serving_requests` and an
   optional `idle_seconds`. On `reuse` or `wait` use the existing session and its
-  remaining limits. On `blocked` or `inspect_only`, check `launch_blockers`
+  remaining limits. On `inspect`, show `serving.state` and `serving.session_id`.
+  This GPU may still be billed but it cannot take another request. Review
+  the session before deciding whether to stop it. For a new session with
+  `blocked` or `inspect_only`, check `launch_blockers`
   and `host_limit`. If present, `request_fit` gives the largest smaller
   request count that fits both. Confirm the change and call `quote_serving`
   again, preserving the model, schedule, GPU selection and time limits.

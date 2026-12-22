@@ -323,7 +323,9 @@ To check a saved language model from your MCP client, open the original
 checkpoint under **Models**. Choose **Use MCP → Copy prompt** and paste it
 into the client connected to this workspace. It checks the same compute
 profile and weights. A running or starting GPU keeps its existing limits
-and billing. If the session has ended, the preview shows the maximum hold
+and billing. A busy session or one that has used its request allowance may
+still cost money. Choose **View session** to check it and stop it if needed.
+If the session has ended, the preview shows the maximum hold
 for a new session with one request. Copying or running the prompt never
 starts a worker or sends an inference request. See
 [the MCP steps](workspace-mcp.md#serve-or-reuse-a-saved-model).

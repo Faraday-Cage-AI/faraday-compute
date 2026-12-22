@@ -385,7 +385,7 @@ async def serving_plan(op, args):
         "action": action,
         "artifact_sha256": TypeAdapter(Digest).validate_python(quote["artifact_sha256"]),
     }
-    warm = action in {"wait", "reuse"}
+    warm = action in {"wait", "reuse", "inspect"}
     source.update(_destination(op, quote, warm=warm))
     if "profile_sha256" in quote:
         source["profile_sha256"] = TypeAdapter(Digest).validate_python(quote["profile_sha256"])
@@ -398,11 +398,18 @@ async def serving_plan(op, args):
             or "quote_sha256" in quote
             or state.get("evaluation_only")
             or (
-                pin
+                (pin or action == "inspect")
                 and (
                     "additional_compute_hold_usd" not in quote
                     or not re.fullmatch(r"[0-9a-f]{32}", state.get("session_id") or "")
                     or state.get("available") is not (action == "reuse")
+                    or (
+                        action == "inspect"
+                        and (
+                            state.get("session_phase") != "serving"
+                            or state.get("state") in {None, "", "serving"}
+                        )
+                    )
                     or (
                         action == "wait"
                         and state.get("session_phase")
@@ -465,12 +472,15 @@ async def quote_serving(op, args):
     """Prefer reuse of a warm model. Use the original training run ID. Only start needs approval.
     No compute is reserved. Review the idle limit, optional ready_at (Unix seconds), and holds.
     Blocked plans have no approval digest. Review launch_blockers and host_limit.
+    An inspect session can still incur charges. Show its state and session ID.
     Keep both expected_* values from Studio. inspect_only never creates an approval.
     If request_fit is present, confirm the smaller count and call quote_serving again.
     """
     plan = await serving_plan(op, args)
     if args.inspect_only:
         plan.update(inspect_only=True, reserved=False)
+    if plan["action"] == "inspect":
+        return {**plan, "inspect_only": True, "reserved": False, "next_action": "review_session"}
     if plan["action"] in {"wait", "reuse"}:
         return plan
     limit = host_limit(op.max_hold, plan["total_hold_usd"])

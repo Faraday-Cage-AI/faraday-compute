@@ -508,7 +508,8 @@ async def saved_inference(op, args):
         )
     if catalog.get("available") is not True:
         raise Problem("The compute operator is unavailable. Check the connection in Studio.")
-    if training.budget_issue(catalog):
+    # Even a paused budget can leave a billable session to inspect and stop.
+    if training.budget_issue(catalog) and not info["serving"].get("session_id"):
         return reviewed, (
             "Check the inference budget",
             "Review this account’s budget in Studio before quoting inference.",

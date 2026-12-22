@@ -262,7 +262,7 @@ class SavedServing:
         return parent, archive, {**review, "quote_sha256": digest}
 
     @staticmethod
-    def _warm_offer(info, identifier, ready_at=None, l4_only=False):
+    def _warm_offer(info, identifier, ready_at=None, l4_only=False, *, include_blocked=False):
         state = info["serving"]
         if state.get("evaluation_only"):
             raise Conflict("An evaluation is in progress. Check the run before starting inference.")
@@ -284,6 +284,10 @@ class SavedServing:
                 "evaluating",
             }:
                 action = "wait"
+            elif include_blocked and state.get("session_phase") == "serving":
+                # The GPU can still be billable even when the endpoint rejects work.
+                # Show the existing session without offering it for reuse.
+                action = "inspect"
             else:
                 raise Conflict("A session exists but cannot accept requests")
             # Existing limits always win. Never return a start token here.
@@ -404,7 +408,9 @@ class SavedServing:
                 info = ModelInventory(self.runs).describe(parent, db)
                 if not info["access"]["allowed"]:
                     raise Conflict("The saved model is unavailable")
-                if warm := self._warm_offer(info, identifier, ready_at, l4_only):
+                if warm := self._warm_offer(
+                    info, identifier, ready_at, l4_only, include_blocked=include_blocked
+                ):
                     # A queued session must match the active operator too, even before
                     # it has an endpoint that can be checked for readiness.
                     session = self.runs.journal.get(warm["serving"]["session_id"], db)

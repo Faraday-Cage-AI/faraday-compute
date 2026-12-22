@@ -113,6 +113,27 @@ export type BlockedSession = Omit<
     request_fit?: RequestFit;
 };
 
+function sessionIssue(state: string) {
+    switch (state) {
+        case "busy":
+            return "GPU busy. Wait for requests to finish.";
+        case "paused":
+            return "Endpoint paused.";
+        case "request_limit":
+            return "No requests left.";
+        case "budget_unavailable":
+            return "Check the inference budget.";
+        case "expired":
+            return "Session expired. Check shutdown.";
+        case "credentials_unavailable":
+            return "Check the endpoint credentials.";
+        case "controller_unavailable":
+            return "Check the compute connection.";
+        default:
+            return "Session unavailable.";
+    }
+}
+
 function verifiedQuote(
     quote: ManagedServeOffer | BlockedSession | null,
     parent: string,
@@ -356,7 +377,14 @@ export function openSavedServing(
                 }
                 if (
                     reply?.run_id === parentId &&
-                    (reply.action === "reuse" || reply.action === "wait") &&
+                    (reply.action === "reuse" ||
+                        reply.action === "wait" ||
+                        (reply.action === "inspect" &&
+                            reply.serving?.available === false &&
+                            reply.serving.session_phase === "serving" &&
+                            !!reply.serving.state &&
+                            reply.serving.state !== "serving")) &&
+                    !("quote_sha256" in reply) &&
                     typeof reply.serving?.session_id === "string" &&
                     /^[a-f0-9]{32}$/.test(reply.serving.session_id) &&
                     reply.additional_compute_hold_usd === "0"
@@ -368,12 +396,15 @@ export function openSavedServing(
                         (reply.customer_compute
                             ? displayAccount(reply.customer_compute) + " · "
                             : "") +
-                        (reply.action === "reuse"
-                            ? "GPU already running."
-                            : reply.serving.prewarm_at &&
-                                reply.serving.prewarm_at * 1000 > Date.now()
-                              ? `GPU scheduled for ${new Date(reply.serving.prewarm_at * 1000).toLocaleString()}.`
-                              : "GPU already starting.") +
+                        (reply.action === "inspect"
+                            ? sessionIssue(reply.serving.state ?? "") +
+                              " Compute charges may continue."
+                            : reply.action === "reuse"
+                              ? "GPU already running."
+                              : reply.serving.prewarm_at &&
+                                  reply.serving.prewarm_at * 1000 > Date.now()
+                                ? `GPU scheduled for ${new Date(reply.serving.prewarm_at * 1000).toLocaleString()}.`
+                                : "GPU already starting.") +
                         " Existing limits apply. No new compute hold.";
                     return;
                 }
