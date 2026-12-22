@@ -76,6 +76,7 @@ export function draftNextStep(
     if (d.missing?.[0]) return d.missing[0];
     if (d.improvement_target === "local") return "Review local trials";
     if (d.improvement_target === "aws") return "Review AWS trials";
+    if (catalog?.customer_setup_only) return "Verify compute";
     return catalog?.available ? "Review training setup" : "Set up compute";
 }
 

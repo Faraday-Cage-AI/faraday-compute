@@ -64,11 +64,12 @@ class ManagedController:
         self._stop, self._wake = threading.Event(), threading.Event()
         self.thread, self.lock = None, None
         self.ready = False
+        self.setup_only = False
         self._serving_checks: dict[str, str] = {}
         runs.controller = self
 
     def start(self):
-        if not self.backend or self.thread is not None:
+        if not self.backend or self.thread is not None or self.setup_only:
             return
         if self.runs.placement_blocked() and not self.journal.list(active=True):
             return
@@ -76,6 +77,20 @@ class ManagedController:
         self.lock = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if (
+                self.runs.profile
+                and self.runs.profile.customer_cloud
+                and not self.runs.settings.apply_enabled
+            ):
+                # Keep the same exclusive lock as a live operator, without a
+                # dispatcher. Never abandon an existing run on a mode change.
+                if self.journal.list(active=True):
+                    raise Conflict(
+                        "Customer compute has active runs. Restart the approved operator "
+                        "with provisioning enabled to recover them before setup."
+                    )
+                self.setup_only = True
+                return
             self.backend.preflight()
             self._stop.clear()
             for run in self.journal.list(active=True):
@@ -97,6 +112,7 @@ class ManagedController:
             raise
 
     def close(self):
+        self.setup_only = False
         self.ready = False
         self._stop.set()
         self.wake()

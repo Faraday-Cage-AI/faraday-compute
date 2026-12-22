@@ -455,7 +455,9 @@
                             variant="link"
                             href={resolve("/(app)/deployment")}
                         >
-                            Set up compute
+                            {studio.managed.catalog?.customer_setup_only
+                                ? "Verify compute"
+                                : "Set up compute"}
                         </Button>
                     {/if}
                 </div>

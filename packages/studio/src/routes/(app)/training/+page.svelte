@@ -199,7 +199,7 @@
                 </ActionButton>
             </Alert.Action>
         </Alert.Root>
-    {:else if availability.kind === "setup"}
+    {:else if availability.kind === "setup" && !managed.catalog?.customer_setup_only}
         <div
             class="flex flex-wrap items-center gap-1 text-sm text-muted-foreground"
         >
@@ -238,7 +238,7 @@
         </div>
     {:else if availability.kind === "local"}
         <p class="text-sm text-muted-foreground">{availability.message}</p>
-    {:else}
+    {:else if availability.kind === "ready"}
         <ManagedAllowance
             catalog={managed.catalog}
             showRuns
@@ -403,7 +403,9 @@
                             >
                                 {managed.catalog?.available
                                     ? "Choose a dataset or review a sample file."
-                                    : "You can review a file before connecting compute."}
+                                    : managed.catalog?.customer_setup_only
+                                      ? "Save examples and build evals while training is off."
+                                      : "You can review a file before connecting compute."}
                             </p>
                             <Button
                                 class="mt-2 min-h-9 rounded-md px-4"

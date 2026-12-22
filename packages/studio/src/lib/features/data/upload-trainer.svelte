@@ -405,7 +405,7 @@
             studio.epoch !== epoch ||
             (blocked && !evalOnly) ||
             permission ||
-            updated.project !== (evalOnly ? "workspace" : catalog?.project)
+            updated.project !== (standalone ? "workspace" : catalog?.project)
         )
             return;
         // Opening a reviewed version only checks its grader. Reuse its split
@@ -443,9 +443,6 @@
                 compatible("reward").length > 0),
     );
     const missingPairs = $derived(needsPairs && (!acceptsPairs || !paired));
-    const evalOnly = $derived(
-        standalone && (!sample || generated || saveSample),
-    );
     const permission = $derived(
         !!(parsed || dataset) &&
             origin === "customer" &&
@@ -472,6 +469,22 @@
             (account && account.workspace !== studio.workspaceId) ||
             ((cluster || profile !== undefined) &&
                 !/^[a-f0-9]{64}$/.test(profile ?? "")),
+    );
+    // A connected setup still belongs to the reviewed account and project.
+    // Carry its profile pin on the evaluation upload even with launches off.
+    const setupEvals = $derived(
+        !draftTarget &&
+            catalog?.customer_setup_only === true &&
+            catalog.available === false &&
+            !!catalog.project &&
+            !!account &&
+            !invalidDestination &&
+            studio.connected &&
+            studio.epoch === epoch &&
+            !studio.managed.error,
+    );
+    const evalOnly = $derived(
+        (standalone || setupEvals) && (!sample || generated || saveSample),
     );
     const targetName = $derived.by(() => {
         if (!cluster) return "AWS";
@@ -533,16 +546,17 @@
             blocked &&
             studio.connected &&
             epoch === studio.epoch &&
-            !catalog?.project &&
+            (!catalog?.project || setupEvals) &&
             !studio.managed.error,
     );
     const scope = $derived(
-        evalOnly
+        evalOnly && standalone
             ? "suite/workspace"
             : practice
               ? "practice"
               : JSON.stringify([
                     studio.workspaceId,
+                    setupEvals,
                     catalog?.project,
                     catalog?.execution,
                     profile,
@@ -557,12 +571,12 @@
     // A reviewed upload needs a permitted project and a matching training file.
     // A paused controller or an unselected GPU only matters when preparing a run.
     const saveBlocked = $derived(
-        draftTarget
+        draftTarget || setupEvals
             ? !studio.connected ||
                   studio.epoch !== epoch ||
                   viewer ||
                   !!studio.managed.error ||
-                  (!evalOnly &&
+                  (!standalone &&
                       !practice &&
                       (invalidDestination ||
                           !catalog?.project ||
@@ -841,11 +855,12 @@
         if (!canSave || !review || dataset || !validName) return;
         problem = "";
         busy = true;
-        const project = evalOnly
-            ? "workspace"
-            : practice
-              ? "practice"
-              : catalog?.project;
+        const project =
+            evalOnly && standalone
+                ? "workspace"
+                : practice
+                  ? "practice"
+                  : catalog?.project;
         const target = scope;
         try {
             // Generated groups are already digests. Hashing them again would put the
@@ -917,7 +932,8 @@
                     "Reviewed rows exceed 2 MiB. Exclude some rows before saving. Nothing was sent.";
                 return;
             }
-            const pin = evalOnly ? undefined : trainingProfile(catalog);
+            const pin =
+                evalOnly && standalone ? undefined : trainingProfile(catalog);
             const result = await studio.api<{
                 dataset: DataArtifact;
                 evaluation?: EvalCheck;
@@ -1396,11 +1412,19 @@
                   ? "Generate synthetic data"
                   : pasting
                     ? "Paste your examples"
-                    : standalone && !catalog?.local_dataset_lora
+                    : (standalone || setupEvals) && !catalog?.local_dataset_lora
                       ? "Build an evaluation"
                       : "Train on your own examples"}
     </h2>
-    {#if !draftTarget && !standalone && !local && epoch === studio.epoch && !permission && !report}
+    {#if setupEvals && account && !permission && !practice}
+        <p class="mt-2 text-sm text-muted-foreground">
+            {displayAccount(account)} · {catalog?.project} · Training is off.
+            {checked
+                ? "After activation, choose Use saved data in Training."
+                : "Save reviewed examples and build evals now."}
+        </p>
+    {/if}
+    {#if !draftTarget && !standalone && !setupEvals && !local && epoch === studio.epoch && !permission && !report}
         <CustomerBudget />
     {/if}
     {#if !dataset && !draftTarget && !standalone && !local && !studio.managed.error && epoch === studio.epoch && method !== "reward" && !permission}
@@ -1412,7 +1436,7 @@
         </p>
         <EvalSummary {report} />
         <div class="flex flex-wrap items-center gap-2">
-            {#if standalone && practice && !paired && studio.workspace?.workspace_role !== "viewer"}
+            {#if (standalone || setupEvals) && practice && !paired && studio.workspace?.workspace_role !== "viewer"}
                 <Button
                     disabled={busy}
                     onclick={async () => {
@@ -2193,6 +2217,10 @@
                         {#if practice}
                             I approve sending these synthetic rows to this
                             workspace for a temporary evaluation check.
+                        {:else if setupEvals}
+                            I reviewed these examples and approve saving the
+                            dataset and a separate evaluation copy in
+                            {catalog?.project} for training and evaluation.
                         {:else if evalOnly}
                             I reviewed these examples and approve saving the
                             dataset and a separate evaluation copy in this
@@ -2819,6 +2847,8 @@
                 or try a synthetic example.
             {:else if local}
                 This local run needs compatible synthetic examples.
+            {:else if catalog?.customer_setup_only}
+                Training is off. Verify your compute account in Training.
             {:else if catalog?.project}
                 {catalog.available
                     ? "Choose a supported model and training method."

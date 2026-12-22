@@ -204,7 +204,9 @@ export function managedAvailability(
     if (!catalog?.available)
         return {
             kind: "setup",
-            status: "Compute not connected",
+            status: catalog?.customer_setup_only
+                ? "Compute setup only"
+                : "Compute not connected",
             reason: catalog?.reason || "Managed compute is not configured.",
         };
     return catalog.execution === "local-qualification"

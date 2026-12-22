@@ -241,6 +241,20 @@ async def prepare(op, goal):
     catalog = None
     if goal == "train" or (goal != "compare" and len(datasets) == 1):
         catalog = await training.training_catalog(op, None)
+        if catalog.get("customer_setup_only"):
+            return (
+                "Verify customer compute",
+                "Training and serving are off. Check the account and model files in Training "
+                "before the operator enables jobs.",
+                "training",
+                [
+                    ("training_catalog", {}),
+                    (
+                        "verify_compute_connection",
+                        {"profile_sha256": catalog["compute"]["profile_sha256"]},
+                    ),
+                ],
+            )
         if training.budget_issue(catalog):
             return (
                 "Check the inference budget",

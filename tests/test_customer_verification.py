@@ -49,6 +49,134 @@ def bound(aws_managed, monkeypatch, tmp_path):
         runs.inference.close()
 
 
+def test_verify_before_enabling_jobs(aws_managed, tmp_path, monkeypatch):
+    seed, _, cloud, request = aws_managed
+    path, result = connect(seed, cloud, monkeypatch, tmp_path)
+    assert result.exit_code == 0
+    settings = replace(seed.settings, managed_profile=path, apply_enabled=False)
+    app = create_app(settings)
+    runs = app.state.managed_runs
+    auth = {"Authorization": "Bearer " + settings.token}
+    headers = {PIN: runs.profile_sha256()}
+    cloud.calls.clear()
+    with TestClient(app, headers=auth) as api:
+        before = api.get(ROOT + "/catalog").json()
+        assert before["customer_setup_only"] and before["available"] is False
+        assert not runs.controller.accepting() and not runs.controller.thread
+        assert runs.controller.lock is not None
+        assert not cloud.calls
+        denied = api.post(VERIFY, headers={PIN: "a" * 64})
+        assert denied.status_code == 409 and not cloud.calls
+        body = request.model_dump(mode="json")
+        for route in (ROOT + "/prepare", ROOT):
+            denied = api.post(route, headers=headers, json=body)
+            assert denied.status_code == 409 and "setup mode" in denied.text
+        assert not cloud.calls
+        checked = api.post(VERIFY, headers=headers, json={"model": request.model})
+        assert checked.status_code == 200
+        assert checked.json()["customer_setup_only"] and checked.json()["status"] == "verified"
+        assert checked.json()["model_files"]["status"] == "present"
+        assert [op for op, _ in cloud.calls] == READS
+        with monkeypatch.context() as changed:
+            changed.setattr(
+                cloud, "get_bucket_location", lambda **kw: {"LocationConstraint": "other"}
+            )
+            assert api.post(VERIFY, headers=headers).status_code == 409
+        assert runs.catalog() == before and not runs.list()["items"]
+        assert all(op in READS for op, _ in cloud.calls)
+        # An enabled controller cannot start a worker against the same state.
+        second = create_app(replace(settings, apply_enabled=True)).state.managed_runs
+        try:
+            with pytest.raises(BlockingIOError):
+                second.controller.start()
+        finally:
+            second.controller.close()
+            second.inference.close()
+    assert not runs.controller.setup_only and runs.controller.lock is None
+    with pytest.raises(Conflict):
+        runs.verify_customer_connection(headers[PIN], allow_setup=True)
+    # Same profile and data, full provider preflight on explicit operator restart.
+    cloud.calls.clear()
+    with TestClient(create_app(replace(settings, apply_enabled=True)), headers=auth) as api:
+        active = api.get(ROOT + "/catalog").json()
+        assert active["available"] and "customer_setup_only" not in active
+        assert active["compute"] == before["compute"]
+        assert [op for op, _ in cloud.calls] == READS
+        receipt = api.post(VERIFY, headers=headers)
+        assert receipt.status_code == 200 and "customer_setup_only" not in receipt.json()
+        assert api.post(ROOT + "/prepare", headers=headers, json=body).status_code == 200
+        assert not api.get(ROOT).json()["items"]
+
+
+def test_disabled_unbound_operator_still_requires_provisioning(aws_managed, tmp_path):
+    seed, _, cloud, _ = aws_managed
+    path = tmp_path / "unbound.json"
+    path.write_text(seed.profile.model_dump_json())
+    cfg = replace(seed.settings, managed_profile=path, apply_enabled=False)
+    cloud.calls.clear()
+    with pytest.raises(Conflict, match="provisioning is disabled"):
+        with TestClient(create_app(cfg)):
+            pytest.fail("A generic disabled controller must not advertise customer setup")
+    assert not cloud.calls
+
+
+def test_setup_cannot_abandon_approved_work(bound):
+    _, runs, api, cloud, request = bound
+    response = api.post(
+        ROOT, headers={PIN: runs.profile_sha256()}, json=request.model_dump(mode="json")
+    )
+    assert response.status_code == 202
+    cloud.calls.clear()
+    staged = create_app(replace(runs.settings, apply_enabled=False))
+    with pytest.raises(Conflict, match="active runs"):
+        with TestClient(staged):
+            pytest.fail("Setup mode must not take over active work")
+    controller = staged.state.managed_runs.controller
+    assert controller.lock is None and not controller.setup_only
+    assert not cloud.calls and runs.get(response.json()["id"])["phase"] == "queued"
+
+
+def test_mcp_guides_setup_without_approving_jobs(aws_managed, tmp_path, monkeypatch):
+    seed, _, cloud, request = aws_managed
+    path, result = connect(seed, cloud, monkeypatch, tmp_path)
+    assert result.exit_code == 0
+    settings = replace(seed.settings, managed_profile=path, apply_enabled=False)
+    cloud.calls.clear()
+
+    async def exercise(remote):
+        async with stdio(remote, settings) as client:
+            target = (await tool(client, "list_compute_targets"))["targets"][0]
+            assert target["connected"] and target["customer_setup_only"] is True
+            assert not target["training_available"] and not target["managed_training_available"]
+            assert "customer_setup_only" in target["customer_preflight"]["blockers"]
+            catalog = await tool(client, "training_catalog")
+            assert catalog["customer_setup_only"] and not catalog["available"]
+            pin = catalog["compute"]["profile_sha256"]
+            guide = await tool(client, "next_step", goal="train")
+            assert guide["title"] == "Verify customer compute"
+            assert guide["calls"][-1]["tool"] == "verify_compute_connection"
+            assert guide["calls"][-1]["arguments"]["profile_sha256"] == pin
+            await refused(
+                client,
+                "quote_training",
+                name="example",
+                dataset=request.source.id,
+                model=request.model,
+                method="sft",
+                inspect_only=True,
+            )
+            assert not cloud.calls
+            receipt = await tool(
+                client, "verify_compute_connection", model=request.model, profile_sha256=pin
+            )
+            assert receipt["customer_setup_only"] and receipt["status"] == "verified"
+            assert receipt["model_files"]["status"] == "present"
+
+    with operator(settings) as remote:
+        asyncio.run(exercise(remote))
+    assert [op for op, _ in cloud.calls] == READS
+
+
 @pytest.mark.parametrize(
     "damage", ["directory", "tokenizer", "link", "empty", "index", "shards", "fifo", "oversized"]
 )

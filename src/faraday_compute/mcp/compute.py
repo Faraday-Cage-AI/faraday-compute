@@ -116,7 +116,9 @@ def customer_preflight(catalog, cap):
     except ValueError:
         available = Decimal(0)
     blocked = []
-    if catalog.get("available") is not True:
+    if catalog.get("customer_setup_only"):
+        blocked.append("customer_setup_only")
+    elif catalog.get("available") is not True:
         blocked.append("managed_worker_unavailable")
     if (
         catalog.get("execution") not in {"aws-sagemaker", "kubernetes"}
@@ -217,7 +219,7 @@ async def describe(op):
                     catalog,
                     "execution profile project synthetic_only customer_sft_only "
                     "customer_preferences customer_uploads compute customer_compute "
-                    "customer_budget instance_choices training_options",
+                    "customer_budget customer_setup_only instance_choices training_options",
                 ),
             }
     except (Problem, httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError):
@@ -234,6 +236,7 @@ async def verify_compute_connection(op, args):
     """Recheck a customer operator with the compute.profile_sha256 from training_catalog.
     Set model to a registered name to check the operator's local file layout too.
     If model_unavailable, restore the approved files or pick a different model.
+    When customer_setup_only is true the operator must still enable jobs.
     This does not hash weights, start a GPU, upload data, hold budget or check credits.
     Keep compute_target fixed. Capacity and data permissions are checked separately.
     """
@@ -241,7 +244,7 @@ async def verify_compute_connection(op, args):
     binding = catalog.get("customer_compute")
     if (
         not binding
-        or catalog.get("available") is not True
+        or not (catalog.get("available") is True or catalog.get("customer_setup_only") is True)
         or not catalog.get("project")
         or catalog.get("compute", {}).get("profile_sha256") != args.profile_sha256
     ):
@@ -262,6 +265,7 @@ async def verify_compute_connection(op, args):
         "project": catalog["project"],
         "customer_compute": binding,
         "checks": destination_checks(binding["provider"]),
+        **({"customer_setup_only": True} if catalog.get("customer_setup_only") else {}),
     }
     if args.model:
         files = result.get("model_files")

@@ -80,6 +80,8 @@ export interface ManagedComputeRate {
 
 export interface ManagedCatalog {
     customer_compute?: CustomerCompute;
+    /** A bound operator holding its lock without a running dispatcher. */
+    customer_setup_only?: true;
     customer_budget?: {
         name: string;
         status: "missing" | "paused" | "wrong_project" | "ready";

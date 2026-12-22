@@ -81,7 +81,9 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
         if not connection_check.acquire(blocking=False):
             raise HTTPException(409, "A connection check is already running. Try again shortly.")
         try:
-            result = runs.verify_customer_connection(pin, model=body.model if body else None)
+            result = runs.verify_customer_connection(
+                pin, model=body.model if body else None, allow_setup=True
+            )
             response.headers["Cache-Control"] = "no-store"
             return result
         finally:

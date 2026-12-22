@@ -42,9 +42,18 @@
     }
     const catalog = $derived(studio.managed.catalog);
     const bound = $derived(catalog?.customer_compute);
+    const setupOnly = $derived(
+        catalog?.customer_setup_only === true && catalog.available === false,
+    );
+    let panel = $state<HTMLDetailsElement>();
+    $effect(() => {
+        if (panel && setupOnly) panel.open = true;
+    });
     const models = $derived((catalog?.models ?? []).filter(isCatalogModel));
     const invalid = $derived(
-        !sameOwner(catalog) ||
+        (catalog?.customer_setup_only !== undefined &&
+            (!bound || !setupOnly)) ||
+            !sameOwner(catalog) ||
             (bound && bound.workspace !== studio.workspaceId),
     );
     const canSetUp = $derived(studio.workspace?.workspace_role !== "viewer");
@@ -78,6 +87,7 @@
     </p>
 {:else if bound || canSetUp}
     <details
+        bind:this={panel}
         class="group min-w-0 overflow-hidden rounded-lg border bg-card text-sm"
     >
         <summary
@@ -92,9 +102,11 @@
             </span>
             <span class="text-xs text-muted-foreground">
                 {bound
-                    ? catalog?.available
-                        ? "Configured"
-                        : "Unavailable"
+                    ? setupOnly
+                        ? "Setup only"
+                        : catalog?.available
+                          ? "Configured"
+                          : "Unavailable"
                     : "Use your cloud account"}
             </span>
             <ChevronDown
@@ -106,13 +118,21 @@
             class="flex min-w-0 flex-col gap-3 border-t p-4 [overflow-wrap:anywhere]"
         >
             {#if bound}
-                <p>
-                    Training and serving use your account. {bound.provider ===
-                    "kubernetes"
-                        ? "Your cluster operator manages costs."
-                        : "Your provider determines which credits apply."} Limits
-                    use the full estimated cost.
-                </p>
+                {#if setupOnly}
+                    <p role="status">
+                        Training and serving are off. {canSetUp
+                            ? "Check the account and model files before enabling jobs."
+                            : "Your operator can verify the connection."}
+                    </p>
+                {:else}
+                    <p>
+                        Training and serving use your account. {bound.provider ===
+                        "kubernetes"
+                            ? "Your cluster operator manages costs."
+                            : "Your provider determines which credits apply."} Limits
+                        use the full estimated cost.
+                    </p>
+                {/if}
                 <p class="text-xs break-words text-muted-foreground">
                     Profile {catalog?.profile} · Project {catalog?.project} · {catalog?.synthetic_only
                         ? "Synthetic data only"
@@ -120,8 +140,8 @@
                           ? "Customer uploads allowed"
                           : "Check data permissions"}
                 </p>
-                {#if canSetUp && studio.connected && !studio.managed.error && catalog?.available && catalog.project && pin && /^[a-f0-9]{64}$/.test(pin)}
-                    {#key JSON.stringify( [studio.epoch, studio.workspaceId, bound.provider, bound.reference_suffix, catalog.project, pin, refreshId, models.map((m) => m.name), catalog.session_defaults?.sft_model] )}
+                {#if canSetUp && studio.connected && !studio.managed.error && (catalog?.available || setupOnly) && catalog?.project && pin && /^[a-f0-9]{64}$/.test(pin)}
+                    {#key JSON.stringify( [studio.epoch, studio.workspaceId, bound.provider, bound.reference_suffix, catalog.project, pin, setupOnly, refreshId, models.map((m) => m.name), catalog.session_defaults?.sft_model] )}
                         <VerifyCustomer
                             owner={bound}
                             {models}
@@ -133,7 +153,7 @@
                 {#if bound.provider === "aws" && (canSetUp || catalog?.compute_rate?.gpu_rates)}
                     <AwsPrices connected rate={catalog?.compute_rate} />
                 {/if}
-                {#if !catalog?.available}<p role="status">
+                {#if !catalog?.available && !setupOnly}<p role="status">
                         This connection is unavailable. Jobs stay on this
                         account. Check the operator before trying again.
                     </p>{/if}
@@ -284,8 +304,11 @@
                     {#if mode === "connect"}
                         <p>
                             Mount <code>customer.json</code> read-only, point
-                            <code>FARADAY_MANAGED_PROFILE</code> to it and restart
-                            the operator. Refresh here to confirm the account.
+                            <code>FARADAY_MANAGED_PROFILE</code> to it and
+                            restart the operator. For a new setup, keep
+                            <code>FARADAY_APPLY_ENABLED=false</code>. Refresh
+                            here to check the account and model before enabling
+                            jobs.
                         </p>
                     {/if}
                 {:else}

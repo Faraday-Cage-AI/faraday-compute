@@ -240,6 +240,15 @@ def compute_owner(op, catalog):
         if binding.workspace != op.workspace or catalog.get("execution") != expected:
             raise Problem("Customer compute does not match this workspace or backend.")
         owner["customer_compute"] = binding.model_dump()
+    if "customer_setup_only" in catalog:
+        if (
+            not owner
+            or not isinstance(catalog.get("compute"), dict)
+            or catalog["customer_setup_only"] is not True
+            or catalog.get("available") is not False
+        ):
+            raise Problem("Invalid customer setup mode. Refresh the training catalog.")
+        owner["customer_setup_only"] = True
     return owner
 
 
@@ -341,6 +350,10 @@ async def training_catalog(op, args):
 
 async def prepare(op, options):
     catalog = await training_catalog(op, None)
+    if catalog.get("customer_setup_only"):
+        raise Problem(
+            "Customer compute is in setup mode. Verify the connection before enabling jobs."
+        )
     if catalog["available"] is not True:
         raise Problem("Managed compute unavailable in this workspace. Check training_catalog.")
     if budget_issue(catalog):

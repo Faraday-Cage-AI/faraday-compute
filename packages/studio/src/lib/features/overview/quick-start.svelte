@@ -126,7 +126,9 @@
                     {prepared
                         ? available
                             ? "Choose a saved dataset."
-                            : "Connect compute to start training."
+                            : studio.managed.catalog?.customer_setup_only
+                              ? "Verify your compute account in Training."
+                              : "Connect compute to start training."
                         : drafts
                           ? "Continue in Training or upload a file."
                           : "Drop a CSV, TSV, JSON or JSONL file here."}

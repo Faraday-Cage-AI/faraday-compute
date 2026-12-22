@@ -526,6 +526,12 @@ a quote. The check reserves no budget and grants no approval. It does not test
 GPU availability or credit eligibility. If verification fails, refresh the
 catalog and check the operator configuration before continuing.
 
+When `customer_setup_only` is true, `available` stays false. You can use
+`verify_compute_connection` to inspect the account and files. A verified
+receipt with this marker still means training and serving are off.
+After the operator enables jobs, reload `training_catalog`, match the workspace
+and profile and verify again before requesting any quote.
+
 Pass the optional `model` name from `training_catalog.models` to check its files
 on the operator. Continue only with `status: "verified"` and
 `model_files.status: "present"` when a model was requested. If the files are

@@ -26,17 +26,44 @@ your team controls. Each operator accepts one reviewed placement at a time.
    private `customer.json` via `--out`. It does not create a cluster, allocate
    a GPU, move a dataset or activate the profile.
 5. Mount the file read-only and set `FARADAY_MANAGED_PROFILE` to its path.
-   Use the existing workspace data directory. Enable `FARADAY_APPLY_ENABLED=true`
-   only on the qualified operator. Restart it and use **Refresh connection** in
-   Studio. Confirm the account suffix and policy before approving a run.
+   On a new operator, keep `FARADAY_APPLY_ENABLED=false` and restart with the
+   existing workspace database and data directory. In **Training**, look for
+   **Setup only** and confirm the project and account suffix. Choose the model
+   and **Verify connection**. This performs provider reads without enabling jobs.
 6. Confirm the inference budget in **Training** or **Budgets**. If it is missing,
    choose **Set up budget** and enter the approved allowance, per-request hold,
    concurrency and review reference. Studio uses the profile's project and budget
    name. Creating this budget starts no jobs. The allowance is immutable and
    separate from GPU time and any monthly cap.
-7. Review a small synthetic job and its full estimate. With explicit budget
+7. After verifying isolation, permissions and prices, the infrastructure owner
+   can set `FARADAY_APPLY_ENABLED=true` on the dedicated operator. Restart it,
+   select **Refresh profile** and verify the connection again. If you prepared
+   examples in setup, choose **Upload and train → Use saved data**.
+8. Review a small synthetic job and its full estimate. With explicit budget
    approval, test training, evaluation, inference and Stop. Confirm resource
    removal and reconcile the hold before enabling customer data.
+
+### Before enabling jobs
+
+Setup mode applies to a bound customer profile. It holds the operator lock
+and leaves the managed dispatcher off. It cannot take over active runs.
+If a restart reports active work, recover it on the original enabled operator
+and confirm cleanup before switching modes. A generic profile and an
+AWS-only host retain their existing restrictions.
+
+During setup you can save permitted rows and a separate evaluation copy in
+the bound project. The upload includes the reviewed profile digest. Check
+the data policy shown in Studio. Kubernetes setup accepts synthetic examples
+only. Starting new managed training or serving requires an enabled operator
+and a separate approval. Other previously configured services and inference
+endpoints have their own controls.
+
+`GET /v1/managed-runs/catalog` reports `customer_setup_only: true` together
+with `available: false`. A successful verification also reports
+`customer_setup_only: true` in this mode. An unavailable controller without
+that marker needs recovery.
+
+### Workspace identity
 
 Home uses `--workspace home` and the operator's `FARADAY_TENANT`. A named
 workspace must already exist. Use its ID as both workspace and tenant. The
