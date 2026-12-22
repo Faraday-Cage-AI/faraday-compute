@@ -22,13 +22,40 @@ your team controls. Each operator accepts one reviewed placement at a time.
    Use the existing workspace data directory. Enable `FARADAY_APPLY_ENABLED=true`
    only on the qualified operator. Restart it and use **Refresh connection** in
    Studio. Confirm the account suffix and policy before approving a run.
-5. Review a small synthetic job and its full estimate. With explicit budget
+5. Confirm the inference budget in **Training** or **Budgets**. If it is missing,
+   choose **Set up budget** and enter the approved allowance, per-request hold,
+   concurrency and review reference. Studio uses the profile's project and budget
+   name. Creating this budget starts no jobs. The allowance is immutable and
+   separate from GPU time and any monthly cap.
+6. Review a small synthetic job and its full estimate. With explicit budget
    approval, test training, evaluation, inference and Stop. Confirm resource
    removal and reconcile the hold before enabling customer data.
 
 Home uses `--workspace home` and the operator's `FARADAY_TENANT`. A named
 workspace must already exist. Use its ID as both workspace and tenant. The
 named connection does not give Home or another workspace its compute rights.
+
+## Check the first training quote
+
+Per Datta's Dec 21, 2026 request after the customer engineering call, the
+account and project stay fixed during setup. A connected worker still needs
+an enabled inference budget. A paused budget can be reviewed and resumed.
+If the name belongs to another project, have the operator correct the profile.
+An enabled budget with zero requests remaining can still support a training
+run that saves weights without serving when that option is available.
+
+On a customer account, `GET /v1/managed-runs/catalog` returns the budget name
+and `customer_budget.status` (`missing`, `wrong_project`, `paused` or `ready`).
+Only for `missing`, send an [inference budget](inference.md) to
+`POST /v1/managed-runs/inference-budget` with the profile's exact project and
+budget name. Set `X-Faraday-Profile-SHA256` to `compute.profile_sha256` from
+that catalog. A changed profile, repeated header or existing budget returns
+HTTP 409. Read the catalog again before retrying. No existing budget changes.
+
+MCP `list_compute_targets` reports missing, paused or mismatched budgets
+before upload. Follow `customer_preflight.studio_path` to the same workspace
+and check `training_catalog` after setup. A quote still checks the actual
+compute, serving and monthly limits.
 
 ## Add AWS hourly prices
 

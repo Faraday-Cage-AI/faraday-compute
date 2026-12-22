@@ -1,0 +1,150 @@
+import { expect, it } from "vitest";
+import { render } from "vitest-browser-svelte";
+import { studioContext } from "#lib/state/context.ts";
+import {
+    connectHarness,
+    createHarness,
+    response,
+} from "#lib/test/studio-harness.ts";
+import { sagemakerCatalog, writesOf } from "./testing/fixtures.ts";
+import CustomerBudget from "./customer-budget.svelte";
+
+const digest = "a".repeat(64);
+const form = {} as HTMLFormElement;
+const amounts = {
+    max_usd: "2.00",
+    reserve_per_request_usd: "0.10",
+    max_concurrency: 1,
+    approval_ref: "test-only",
+};
+const config = { name: "orders-budget", project: "orders" };
+const catalog = (
+    status: "missing" | "ready" | "paused" | "wrong_project" = "missing",
+) =>
+    sagemakerCatalog({
+        project: config.project,
+        compute: { profile_sha256: digest },
+        customer_compute: {
+            owner: "customer",
+            provider: "aws",
+            workspace: "home",
+            reference_suffix: "9876",
+        },
+        customer_budget: { name: config.name, status },
+        inference_allowance:
+            status === "ready"
+                ? { enabled: true, remaining_requests: 20 }
+                : null,
+    });
+
+async function setup(
+    role: "operator" | "viewer" = "operator",
+    showReady = false,
+) {
+    const h = connectHarness(createHarness(), { workspace_role: role });
+    h.studio.managed.catalog = catalog();
+    const view = await render(CustomerBudget, {
+        props: { showReady },
+        context: studioContext(h.studio),
+    });
+    return { h, view };
+}
+
+it("creates only the budget named by the current account and reloads the allowance", async () => {
+    const { h, view } = await setup();
+    h.route = async (path) => {
+        if (path === "/v1/managed-runs/inference-budget")
+            return response(201, { config });
+        if (path === "/v1/managed-runs/catalog")
+            return response(200, catalog("ready"));
+        if (path === "/v1/managed-runs") return response(200, { items: [] });
+        throw new Error("Unexpected request");
+    };
+    await view.getByText("Set up budget").click();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    const request = h.studio.form!;
+    expect(request.description).toContain("9876");
+    expect(request.description).toContain("orders-budget");
+    expect(request.fields.map((f) => f.name)).toEqual([
+        "max_usd",
+        "reserve_per_request_usd",
+        "max_concurrency",
+        "approval_ref",
+    ]);
+    expect(
+        request.fields.slice(0, 2).every((f) => f.value === "" && f.required),
+    ).toBe(true);
+    await request.onSubmit(
+        { ...amounts, name: "other", project: "other" },
+        form,
+    );
+    const calls = writesOf(h.calls);
+    expect(calls).toHaveLength(1);
+    const { path, options } = calls[0];
+    expect(path).toBe("/v1/managed-runs/inference-budget");
+    expect(options.headers["X-Faraday-Profile-SHA256"]).toBe(digest);
+    expect(JSON.parse(String(options.body))).toEqual({ ...amounts, ...config });
+    expect(h.studio.managed.catalog?.customer_budget?.status).toBe("ready");
+    await expect
+        .element(view.getByText("Set up budget"))
+        .not.toBeInTheDocument();
+});
+
+it.each([
+    "profile",
+    "viewer",
+    "different workspace",
+    "permission",
+    "created",
+] as const)(
+    "cancels stale budget setup after a change to %s",
+    async (change) => {
+        const { h, view } = await setup();
+        await view.getByText("Set up budget").click();
+        const request = h.studio.form!;
+        if (change === "profile")
+            h.studio.managed.catalog!.compute!.profile_sha256 = "b".repeat(64);
+        if (change === "viewer") h.studio.workspace!.workspace_role = "viewer";
+        if (change === "different workspace")
+            h.studio.managed.catalog!.customer_compute!.workspace =
+                "ws-aaaaaaaaaaaaaaaa";
+        if (change === "permission") h.studio.epoch++;
+        if (change === "created") h.studio.managed.catalog = catalog("ready");
+        await expect(request.onSubmit(amounts, form)).rejects.toThrow(
+            /connection changed/,
+        );
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);
+
+it("keeps the viewer read-only and never redirects a budget from another project", async () => {
+    const { h, view } = await setup("viewer");
+    await expect
+        .element(view.getByText(/Ask an operator to create/))
+        .toBeVisible();
+    await expect.element(view.getByRole("button")).not.toBeInTheDocument();
+    h.studio.managed.catalog = catalog("paused");
+    await expect
+        .element(view.getByText("Inference budget paused"))
+        .toBeVisible();
+    await expect.element(view.getByRole("button")).not.toBeInTheDocument();
+    h.studio.workspace!.workspace_role = "operator";
+    h.studio.managed.catalog = catalog("wrong_project");
+    await expect.element(view.getByText(/another project/)).toBeVisible();
+    await expect.element(view.getByRole("button")).not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("reviews existing budgets without automatically resuming or replacing them", async () => {
+    const { h, view } = await setup("operator", true);
+    h.studio.managed.catalog = catalog("ready");
+    await expect.element(view.getByText(/20 requests left/)).toBeVisible();
+    h.studio.managed.catalog!.inference_allowance!.remaining_requests = 0;
+    await expect
+        .element(view.getByText(/No serving requests left/))
+        .toBeVisible();
+    h.studio.managed.catalog = catalog("paused");
+    await view.getByText("Review budget").click();
+    expect(h.studio.detail?.key).toBe("inference-budget:orders-budget");
+    expect(writesOf(h.calls)).toHaveLength(0);
+});

@@ -238,6 +238,16 @@ async def prepare(op, goal):
             "evals",
             [*calls, ("list_endpoints", {})],
         )
+    catalog = None
+    if goal == "train" or (goal != "compare" and len(datasets) == 1):
+        catalog = await training.training_catalog(op, None)
+        if training.budget_issue(catalog):
+            return (
+                "Check the inference budget",
+                "Review this compute profile’s inference budget in Studio before training.",
+                "budgets",
+                [("training_catalog", {})],
+            )
     if not datasets:
         if goal == "train" and environments:
             return (
@@ -263,7 +273,6 @@ async def prepare(op, goal):
             "data",
             [check],
         )
-    catalog = await training.training_catalog(op, None)
     if catalog.get("local_dataset_lora") is True and catalog["available"] is False:
         return await local_trial(op, goal, dataset)
     if catalog["available"] is not True or not catalog.get("project"):

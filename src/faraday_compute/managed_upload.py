@@ -46,9 +46,7 @@ def _review(runs, db, identifier, revision, cap):
     runs.current_source(run, db)
     if _approved_model(runs, request) != run["model"]:
         raise Conflict("Training model changed")
-    budget = runs.inference.budgets.summary(db, runs.profile.inference_budget)
-    if not budget["enabled"] or budget["config"]["project"] != runs.profile.project:
-        raise Conflict("Inference budget unavailable")
+    runs.require_inference_budget(db)
     runs.journal.check_capacity(db, runs.profile, Decimal(0))
     holds = {r["stage"]: r for r in run["compute"]}
     expected = runs._amounts(request.training_timeout_seconds, request.serving_seconds)

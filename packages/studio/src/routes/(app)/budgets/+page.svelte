@@ -1,5 +1,6 @@
 <script lang="ts">
     import { untrack } from "svelte";
+    import CustomerBudget from "#lib/features/training/customer-budget.svelte";
     import { resolve } from "$app/paths";
     import { rememberLinkedWorkspace } from "#lib/session/workspace-link.ts";
     import RefreshIcon from "@lucide/svelte/icons/refresh-cw";
@@ -109,6 +110,7 @@
         description={studio.workspace?.workspace_name}
         {actions}
     />
+    <CustomerBudget showReady />
     {#if budget.error}
         <p role="alert">
             Couldn’t load the monthly budget. Refresh to try again.

@@ -152,6 +152,9 @@ def customer_preflight(catalog, cap):
         or allowance.get("history_full") is not False
     ):
         blocked.append("no_run_slot")
+    budget_issue = training.budget_issue(catalog)
+    if budget_issue:
+        blocked.append(budget_issue)
     remaining = inference.get("remaining_requests")
     serving = inference.get("enabled") is True and type(remaining) is int and remaining > 0
     idle = catalog.get("idle_limit_seconds")
@@ -159,7 +162,7 @@ def customer_preflight(catalog, cap):
         **text_cost,
         blockers=blocked,
         ready_for_training_quote=not blocked,
-        inference_allowance_available=serving,
+        inference_allowance_available=serving and not budget_issue,
         idle_limit_seconds=idle if type(idle) is int and idle > 0 else None,
         approval_required=True,
     )
@@ -197,18 +200,22 @@ async def describe(op):
                 preflight["blockers"]
             ):
                 preflight["studio_path"] = op.budget_path + "&review=compute"
+            issue = training.budget_issue(catalog)
+            if issue:
+                preflight["studio_path"] = op.budget_path
+            managed_ready = catalog["available"] is True and not issue
             return {
                 **base,
                 "connected": True,
-                "training_available": catalog["available"] is True or bool(local),
-                "managed_training_available": catalog["available"] is True,
+                "training_available": managed_ready or bool(local),
+                "managed_training_available": managed_ready,
                 "customer_preflight": preflight,
                 **local,
                 **fields(
                     catalog,
                     "execution profile project synthetic_only customer_sft_only "
                     "customer_preferences customer_uploads compute customer_compute "
-                    "instance_choices training_options",
+                    "customer_budget instance_choices training_options",
                 ),
             }
     except (Problem, httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError):

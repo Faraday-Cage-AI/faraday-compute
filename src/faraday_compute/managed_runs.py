@@ -233,6 +233,32 @@ class ManagedRuns:
             not self.profile or self.profile.compute.backend != "aws-sagemaker"
         )
 
+    def customer_budget(self, budget):
+        """Only expose the budget binding from this workspace's reviewed profile."""
+        state = "ready"
+        if budget is None:
+            state = "missing"
+        elif budget["config"]["project"] != self.profile.project:
+            state = "wrong_project"
+        elif not budget["enabled"]:
+            state = "paused"
+        return {"name": self.profile.inference_budget, "status": state}
+
+    def require_inference_budget(self, db):
+        try:
+            budget = self.inference.budgets.summary(db, self.profile.inference_budget)
+        except KeyError:
+            raise Conflict(
+                "Set up the managed inference budget in Studio before training or serving"
+            ) from None
+        if budget["config"]["project"] != self.profile.project:
+            raise Conflict(
+                "The inference budget belongs to another project. Check the compute profile."
+            )
+        if not budget["enabled"]:
+            raise Conflict("The managed inference budget is paused. Review it in Studio.")
+        return budget
+
     def _request_allowance(self, budget):
         if not budget or budget["config"]["project"] != self.profile.project:
             return None
@@ -303,7 +329,10 @@ class ManagedRuns:
             "customer_uploads": self.profile.compute.customer_uploads_enabled(self.settings),
             "profile": self.profile.name,
             **(
-                {"customer_compute": self.profile.customer_cloud.summary()}
+                {
+                    "customer_compute": self.profile.customer_cloud.summary(),
+                    "customer_budget": self.customer_budget(budget),
+                }
                 if self.profile.customer_cloud
                 else {}
             ),
@@ -890,9 +919,7 @@ class ManagedRuns:
         if request.feedback_origin == "human" and source["evidence_kind"] == "synthetic":
             raise Conflict("Synthetic data cannot establish human feedback")
         reward = self.reward_binding(db, request, source, model)
-        budget = self.inference.budgets.summary(db, self.profile.inference_budget)
-        if not budget["enabled"] or budget["config"]["project"] != self.profile.project:
-            raise Conflict("The managed inference budget is paused or belongs to another project")
+        budget = self.require_inference_budget(db)
         aws = self.profile.compute.aws
         if aws and (
             (not serving_from and request.training_timeout_seconds > aws.max_training_seconds)
@@ -1005,13 +1032,7 @@ class ManagedRuns:
                 blockers.append("Managed run controller is unavailable")
             else:
                 try:
-                    budget = self.inference.budgets.summary(db, self.profile.inference_budget)
-                    if not budget["enabled"] or budget["config"]["project"] != self.profile.project:
-                        raise Conflict(
-                            "The managed inference budget is paused or belongs to another project"
-                        )
-                except KeyError:
-                    blockers.append("Set up the managed inference budget")
+                    self.require_inference_budget(db)
                 except Conflict as error:
                     blockers.append(str(error))
             return {

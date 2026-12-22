@@ -29,6 +29,7 @@
     import { onDestroy, tick, untrack } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { Input } from "#lib/components/ui/input/index.js";
+    import CustomerBudget from "#lib/features/training/customer-budget.svelte";
     import TrainingMinimum from "#lib/features/training/training-minimum.svelte";
     import LaunchBlockers from "#lib/features/training/launch-blockers.svelte";
     import { useStudio } from "#lib/state/context.ts";
@@ -1284,6 +1285,9 @@
                       ? "Build an evaluation"
                       : "Train on your own examples"}
     </h2>
+    {#if !draftTarget && !standalone && !local && epoch === studio.epoch && !permission && !report}
+        <CustomerBudget />
+    {/if}
     {#if !dataset && !draftTarget && !standalone && !local && !studio.managed.error && epoch === studio.epoch && method !== "reward" && !permission}
         <TrainingMinimum {catalog} />
     {/if}

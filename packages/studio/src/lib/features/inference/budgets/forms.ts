@@ -1,5 +1,6 @@
 import { confirmation, slugField, type FieldSpec } from "#lib/forms/index.ts";
 import { budgetMoney, short } from "#lib/format/index.ts";
+import { refreshManagedRuns } from "#lib/features/training/managed.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
 import { openInferenceBudget } from "../open.ts";
 import { refreshInference } from "../state.ts";
@@ -154,6 +155,16 @@ export function openBudgetState(
             });
             await refreshAfterWrite(studio);
             if (epoch !== studio.epoch || !studio.connected) return;
+            if (studio.managed.catalog?.customer_budget?.name === name) {
+                await refreshManagedRuns(studio).catch(() => {
+                    if (epoch === studio.epoch && studio.connected)
+                        studio.notify(
+                            "Budget saved. Refresh to check the available requests.",
+                            true,
+                        );
+                });
+                if (epoch !== studio.epoch || !studio.connected) return;
+            }
             openInferenceBudget(studio, name, runId);
         },
     });
