@@ -541,6 +541,9 @@ class ManagedController:
         final_receipt = None
         for contract in contracts:
             name = self.operation_name(role, contract)
+            if self.runs.profile.customer_cloud and getattr(self.backend, "uses_iam", False):
+                # A failed read before dispatch must never look like a lost GPU create response.
+                self.backend.verify_before_intent(run["id"], name, contract["kind"])
             with self.store.connection() as db:
                 db.execute("BEGIN IMMEDIATE")
                 current = self.check(run["id"], db)

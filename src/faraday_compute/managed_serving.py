@@ -443,6 +443,7 @@ class SavedServing:
             return self._review(db, identifier, seconds, 0, target=target)[2]
 
     def submit(self, identifier, body: ServeSavedModel | EvaluateSavedModel, actor):
+        self.runs.check_new_destination(body.id.hex)
         with self.runs.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             result = self.admit(db, identifier, body, actor)

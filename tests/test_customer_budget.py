@@ -185,6 +185,12 @@ def test_viewer_only_reads_the_budget_status(customer, access):
         assert catalog["customer_budget"]["status"] == "missing"
         assert (
             api.post(
+                ROOT + "/verify-connection", headers={PIN: catalog["compute"]["profile_sha256"]}
+            ).status_code
+            == 403
+        )
+        assert (
+            api.post(
                 CREATE, headers={PIN: catalog["compute"]["profile_sha256"]}, json=config
             ).status_code
             == 403

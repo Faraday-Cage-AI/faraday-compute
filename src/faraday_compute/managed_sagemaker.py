@@ -167,6 +167,34 @@ class SageMakerBackend:
         if location != self.aws.region:
             raise Conflict("Managed artifacts must stay in the configured AWS region")
 
+    def verify_before_intent(self, identifier, name, kind):
+        """Recheck customer storage before staging data and committing a paid launch intent."""
+        if kind not in {"Inputs", "Archive", "Job"}:
+            return
+        with self.runs.store.connection() as db:
+            previous = self.runs.journal.operation(db, identifier, name)
+        if previous and (
+            previous["state"] == "observed"
+            or previous.get("retry_at", 0) > time.time()
+            # Recovery of an unconfirmed paid create must still discover the original job.
+            or (kind == "Job" and previous["state"] != "rejected")
+        ):
+            return
+        try:
+            self.verify_destination()
+        except (
+            BotoCoreError,
+            ClientError,
+            OSError,
+            KeyError,
+            TypeError,
+            ValueError,
+            AttributeError,
+        ):
+            raise PlacementMismatch(
+                "Cannot verify AWS account and storage. Check the connection in Training."
+            ) from None
+
     def contracts(self, run, role, deadline, token):
         return (
             training_contracts(self, run, deadline)

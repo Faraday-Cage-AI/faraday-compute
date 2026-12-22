@@ -194,6 +194,20 @@ def doctor(profile: Path, setup: Path, verify_models: Annotated[bool, typer.Opti
         raise typer.Exit(1)
 
 
+@managed.command("verify-connection")
+@handled
+def verify_connection(
+    profile: Path,
+    workspace: Annotated[str, typer.Option(help="Workspace from the saved connection.")],
+    profile_sha256: Annotated[str, typer.Option(help="Digest returned by managed connect.")],
+):
+    """Recheck the connected account and storage without writing a file or starting compute."""
+    from .customer_connect import reviewed_profile
+    from .customer_connect import verify_connection as verify
+
+    output(verify(Settings.from_env(), reviewed_profile(profile), workspace, profile_sha256))
+
+
 @managed.command("list")
 @handled
 def listing():

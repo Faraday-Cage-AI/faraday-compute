@@ -51,6 +51,21 @@ class CustomerCloud(StrictModel):
         }
 
 
+def destination_checks(provider: Provider) -> list[str]:
+    if provider == "aws":
+        return [
+            "workload_identity",
+            "bucket_owner",
+            "bucket_region",
+            "public_access_block",
+            "encryption",
+        ]
+    checks = ["tenant_namespace", "shared_volume"]
+    if provider in {"azure", "gcp"}:
+        checks.append("gpu_pool_accounts")
+    return checks
+
+
 def cluster_binding(driver, profile, workspace, provider, account):
     """Read the exact placement before first use and again before resource creation."""
     compute = profile.compute

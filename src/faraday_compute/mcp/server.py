@@ -124,6 +124,7 @@ async def capabilities(op, args):
             ],
             "train": [
                 "training_catalog",
+                "verify_compute_connection",
                 "quote_training",
                 "start_training",
                 "training_status",
@@ -268,6 +269,7 @@ READS = {
     "preview_final_test": (improvement.Status, improvement.preview_final_test),
     "final_test_status": (improvement.Status, improvement.final_test_status),
     "training_catalog": (Contract, training.training_catalog),
+    "verify_compute_connection": (compute.VerifyConnection, compute.verify_compute_connection),
     "quote_training": (training.Training, training.quote_training),
     "training_status": (training.RunStatus, training.training_status),
     "list_endpoints": (Page, benchmarks.list_endpoints),

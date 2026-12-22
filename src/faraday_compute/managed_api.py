@@ -5,10 +5,11 @@ import os
 import re
 import stat
 from pathlib import Path
+from threading import Lock
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
@@ -69,6 +70,21 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
         if local_lora:
             result["local_lora"] = True
         return result
+
+    connection_check = Lock()
+
+    @router.post("/verify-connection")
+    def verify_connection(request: Request, response: Response):
+        """Read the customer account and storage. Does not allocate, reserve or submit work."""
+        pin = profile_header(request, required=True)
+        if not connection_check.acquire(blocking=False):
+            raise HTTPException(409, "A connection check is already running. Try again shortly.")
+        try:
+            result = runs.verify_customer_connection(pin)
+            response.headers["Cache-Control"] = "no-store"
+            return result
+        finally:
+            connection_check.release()
 
     @router.post("/inference-budget", status_code=201)
     def create_inference_budget(body: InferenceBudget, request: Request):

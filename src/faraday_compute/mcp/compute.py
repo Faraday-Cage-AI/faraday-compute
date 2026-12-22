@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -9,8 +10,9 @@ import httpx
 from pydantic import Field
 
 from ..connectors import strict_json
+from ..customer_compute import destination_checks
 from ..inference_budget import USD
-from ..learning_models import Name
+from ..learning_models import Digest, Name
 from ..local_lora.recipe import RECIPE
 from ..models import Slug, StrictModel
 from . import training
@@ -221,6 +223,41 @@ async def describe(op):
     except (Problem, httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError):
         # Do not conflate failure with a healthy inference-only target.
         return {**base, "connected": False, "training_available": False}
+
+
+class VerifyConnection(StrictModel):
+    profile_sha256: Digest
+
+
+async def verify_compute_connection(op, args):
+    """Recheck a customer operator with the compute.profile_sha256 from training_catalog.
+    Reads provider identity and storage only. No GPU, uploads, budget holds or credit checks.
+    Keep compute_target fixed. Capacity and data permissions are checked separately.
+    """
+    catalog = await training.training_catalog(op, None)
+    binding = catalog.get("customer_compute")
+    if (
+        not binding
+        or catalog.get("available") is not True
+        or not catalog.get("project")
+        or catalog.get("compute", {}).get("profile_sha256") != args.profile_sha256
+    ):
+        raise Problem("Refresh training_catalog and choose the connected customer profile.")
+    result = await op.request(
+        "managed-runs/verify-connection", method="POST", profile_sha256=args.profile_sha256
+    )
+    checked_at = datetime.fromisoformat(result["checked_at"])
+    expected = {
+        "status": "verified",
+        "checked_at": checked_at.isoformat(),
+        "profile_sha256": args.profile_sha256,
+        "project": catalog["project"],
+        "customer_compute": binding,
+        "checks": destination_checks(binding["provider"]),
+    }
+    if checked_at.tzinfo != UTC or result != expected:
+        raise Problem("The connection check did not match the selected compute target.")
+    return expected
 
 
 async def list_compute_targets(op, args):
