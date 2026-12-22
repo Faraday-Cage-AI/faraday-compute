@@ -1,3 +1,7 @@
+import {
+    validPlacement,
+    type CustomerCompute,
+} from "../training/customer-compute.ts";
 import { budgetMoney } from "#lib/format/index.ts";
 import { gib, storageRate } from "#lib/features/models/storage.ts";
 import { managedMicros } from "#lib/features/training/managed.ts";
@@ -57,6 +61,9 @@ export type Summary = Amounts &
         usage: Activity;
         project_usage?: ProjectUsage[];
         compute_profile?: {
+            customer_compute?: CustomerCompute;
+            profile_sha256?: string;
+            execution?: string;
             name: string;
             project: string;
             limit_usd: string;
@@ -207,4 +214,26 @@ export function dateLabel(utc: string) {
         day: "numeric",
         year: "numeric",
     });
+}
+
+export function matchesWorkspace(info: Summary, workspace: string) {
+    const profile = info.compute_profile;
+    if (!profile) return true;
+    const {
+        customer_compute: account,
+        execution,
+        profile_sha256: pin,
+    } = profile;
+    if (account === undefined && pin === undefined && execution === undefined)
+        return true; // Standard operator or an older Studio release.
+    return (
+        !!account &&
+        typeof account.provider === "string" &&
+        typeof account.reference_suffix === "string" &&
+        typeof account.workspace === "string" &&
+        account.workspace === workspace &&
+        validPlacement(account, execution) &&
+        typeof pin === "string" &&
+        /^[a-f0-9]{64}$/.test(pin)
+    );
 }

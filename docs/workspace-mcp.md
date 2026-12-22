@@ -140,8 +140,13 @@ Enforce human confirmation for writes in the MCP client.
 ### Review and save a monthly budget
 
 On `faraday-studio-mcp`, call `list_workspaces` first. Choose a workspace
-where you are an admin. Call `list_budgets` to inspect spending, then
-`preview_workspace_budget` with an edit like this one.
+where you are an admin. Call `list_budgets` to inspect spending. For connected
+compute, check `workspace.compute_profile.customer_compute` for the provider,
+workspace and account suffix. Check these again in `current.compute_profile`
+during review. The approval covers the full profile digest and the current
+budget revision. If either changes, reload the balance and review again.
+
+Call `preview_workspace_budget` with an edit like this one.
 
 ```json
 {

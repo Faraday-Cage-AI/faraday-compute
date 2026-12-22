@@ -1,6 +1,6 @@
 import { untrack } from "svelte";
 import { useStudio } from "#lib/state/context.ts";
-import type { Summary } from "./budget.ts";
+import { matchesWorkspace, type Summary } from "./budget.ts";
 import { watchBudget } from "./watch.ts";
 
 // Billing and Budgets must use the same revision, access and stale-read rules.
@@ -22,6 +22,8 @@ export function workspaceBudget({ history }: { history: boolean }) {
     let stale = $state(false);
     const showingBalance = $derived(!!record && !editing && !loading && !error);
     function setSummary(info: Summary) {
+        if (!matchesWorkspace(info, studio.workspaceId))
+            throw new Error("Check the budget's compute account.");
         stale = false;
         record = info;
         if (admin && studio.workspace) {

@@ -17,6 +17,7 @@ from ..reviewed_uploads import CONTACT, CONTROL, MARKER
 from ..source_data import encode, sha
 from ..trace_redaction import redact
 from .benchmarks import destination
+from .budget_controls import compute_profile
 from .finished_holds import inspect_finished
 from .operator import MissingHoldRoute, OperatorConflict, Page, Problem, dollars, fields, money
 
@@ -104,7 +105,7 @@ class BudgetQuery(Page):
 
 
 async def list_budgets(op, args):
-    """Read shared inference budgets and the workspace monthly cap.
+    """Read shared inference budgets, the monthly cap and any connected compute account.
     Use sessions_for with a request budget name to check associated runs, even when paused.
     If balances_unavailable, inspect sessions and ask the operator to review accounting.
     Pausing requests does not stop compute. Check training_status for the exact run ID.
@@ -143,11 +144,7 @@ async def _balances(op, args):
             for p in monthly["projects"][:32]
         ],
     }
-    if "compute_profile" in monthly:
-        page["workspace"]["compute_profile"] = fields(
-            monthly["compute_profile"],
-            "name project limit_usd available_usd recorded_charges_usd held_usd finished_held_usd",
-        )
+    page["workspace"].update(compute_profile(op, monthly))
     if "project_usage" in monthly:
         projects = args.select(monthly["project_usage"])
         for i, item in enumerate(projects["items"]):

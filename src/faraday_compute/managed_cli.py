@@ -127,7 +127,7 @@ def connect(
 
 
 def _operator_ledger():
-    """Use the connected customer's workspace for both quotes and final charges."""
+    """Resolve the mounted profile before opening any workspace ledger or artifacts."""
     from .compute_policy import CLOUD_REQUIRED, cloud_only
     from .db import workspace_schema
     from .managed_files import read_file
@@ -195,16 +195,37 @@ def monthly_budget(
     set_from: Annotated[
         Path | None, typer.Option(help="Apply a reviewed JSON policy with expected_revision.")
     ] = None,
+    workspace: Annotated[
+        str | None, typer.Option(help="Require this workspace, without switching.")
+    ] = None,
+    profile_sha256: Annotated[
+        str | None, typer.Option(help="Require the profile reviewed in Studio.")
+    ] = None,
 ):
-    """Inspect the local workspace cap, usage and history. Pass --set-from to change it."""
-    settings = Settings.from_env()
-    store = Store(settings)
-    ManagedStore(store, settings.tenant)
+    """Check this operator's workspace cap and history. Only --set-from changes the policy."""
+    from .source_data import encode, sha
+
+    settings, profile = _operator_ledger()
+    space = (
+        settings.database_schema.replace("_", "-")
+        if settings.database_schema.startswith("ws_")
+        else "home"
+    )
+    if workspace is not None and workspace != space:
+        raise ValueError("Workspace changed. Check the operator and copy a new budget check.")
+    if profile_sha256 is not None and (
+        not profile or profile_sha256 != sha(encode(profile.model_dump(mode="json")))
+    ):
+        raise ValueError("Profile changed. Check the operator and copy a new budget check.")
+    store = Store(settings, read_only=set_from is None)
+    journal = ManagedStore(store, settings.tenant)
+    operator = workspace_budget.OperatorBudget(journal, profile) if profile else None
     if set_from is None:
-        output(workspace_budget.read(store, history=True, include_projects=True))
+        report = workspace_budget.read(store, history=True, include_projects=True, managed=operator)
     else:
         change = workspace_budget.Change.model_validate_json(set_from.read_bytes())
-        output(workspace_budget.save(store, change, "local-operator"))
+        report = workspace_budget.save(store, change, "local-operator", managed=operator)
+    output({"workspace": space, **report})
 
 
 @managed.command("workspace-storage")
@@ -212,7 +233,7 @@ def monthly_budget(
 def measure_storage(usd_per_gib_month: str | None = None):
     """Measure retained data and private saves on this volume. Excludes model archives."""
     query = workspace_storage.Query(usd_per_gib_month=usd_per_gib_month)
-    output(workspace_storage.measure(Settings.from_env(), query).model_dump(mode="json"))
+    output(workspace_storage.measure(_operator_ledger()[0], query).model_dump(mode="json"))
 
 
 @managed.command("compute-holds")
@@ -232,7 +253,7 @@ def held_compute(
     filters = compute_holds.Query(
         project=project, profile=profile, status=status, after=after, limit=limit
     )
-    output(review_holds(Settings.from_env(), page=filters))
+    output(review_holds(_operator_ledger()[0], page=filters))
 
 
 @managed.command("request-holds")
@@ -247,7 +268,7 @@ def held_requests(
 ):
     """Inspect outstanding inference and evaluation request holds without changing the ledger."""
     filters = request_holds.Query(project=project, status=status, after=after, limit=limit)
-    store = Store(Settings.from_env(), read_only=True)
+    store = Store(_operator_ledger()[0], read_only=True)
     output(request_holds.read(store, filters).model_dump(mode="json"))
 
 
@@ -345,20 +366,20 @@ def verify_connection(
 @managed.command("list")
 @handled
 def listing():
-    output(ManagedRuns(Settings.from_env()).list())
+    output(ManagedRuns(_operator_ledger()[0]).list())
 
 
 @managed.command()
 @handled
 def show(identifier: UUID):
-    output(ManagedRuns(Settings.from_env()).get(identifier.hex))
+    output(ManagedRuns(_operator_ledger()[0]).get(identifier.hex))
 
 
 @managed.command("metrics")
 @handled
 def metrics(identifier: UUID):
     """Read saved numeric training observations. Never starts or resumes an optimizer."""
-    output(ManagedRuns(Settings.from_env()).metrics(identifier.hex))
+    output(ManagedRuns(_operator_ledger()[0]).metrics(identifier.hex))
 
 
 @managed.command("models")
@@ -380,7 +401,7 @@ def models(
 ):
     """List saved models on this operator host; no active compute is required."""
     output(
-        ModelInventory(ManagedRuns(Settings.from_env())).list(
+        ModelInventory(ManagedRuns(_operator_ledger()[0])).list(
             query=query,
             limit=limit,
             before=before,
@@ -404,7 +425,7 @@ def models(
 @handled
 def model(identifier: UUID):
     """Inspect a saved model, its evaluation and current inference availability."""
-    output(ModelInventory(ManagedRuns(Settings.from_env())).get(identifier.hex))
+    output(ModelInventory(ManagedRuns(_operator_ledger()[0])).get(identifier.hex))
 
 
 @managed.command("adapter-review")
@@ -413,7 +434,7 @@ def adapter_review(identifier: UUID):
     """Review synthetic LoRA files, base identity and layer shapes without copying."""
     from .lora_transfer import review_adapter
 
-    output(review_adapter(ManagedRuns(Settings.from_env()), identifier.hex).model_dump())
+    output(review_adapter(ManagedRuns(_operator_ledger()[0]), identifier.hex).model_dump())
 
 
 @managed.command("import-adapter")
@@ -437,7 +458,7 @@ def adapter_import(
 @handled
 def base_comparison(identifier: UUID, latest: bool = False):
     """Read the latest base check against this checkpoint. No compute is started."""
-    output(compare_base(ManagedRuns(Settings.from_env()), identifier.hex, latest))
+    output(compare_base(ManagedRuns(_operator_ledger()[0]), identifier.hex, latest))
 
 
 @managed.command("compare-models")
@@ -451,7 +472,7 @@ def comparison(
     ] = None,
 ):
     """Compare saved scores. Use --latest to include the newest graded rechecks."""
-    runs = ManagedRuns(Settings.from_env())
+    runs = ManagedRuns(_operator_ledger()[0])
     if also:
         output(
             compare_many(runs, baseline.hex, [candidate.hex, *(item.hex for item in also)], latest)
@@ -464,7 +485,7 @@ def comparison(
 @handled
 def stop(identifier: UUID):
     """Persist a stop request and disable inference; the API controller cleans up resources."""
-    output(ManagedRuns(Settings.from_env()).stop(identifier.hex, "local-operator"))
+    output(ManagedRuns(_operator_ledger()[0]).stop(identifier.hex, "local-operator"))
 
 
 @managed.command("review-charges")
@@ -584,10 +605,9 @@ def recover_upload_command(
     from .managed_upload import recover_upload
     from .store import Conflict
 
-    settings = Settings.from_env()
-    if not settings.managed_profile or not confirm_evaluation:
+    settings, profile = _operator_ledger()
+    if not profile or not confirm_evaluation:
         raise Conflict("Use the configured host and confirm evaluation explicitly")
-    profile = ManagedProfile.model_validate_json(settings.managed_profile.read_bytes())
     service = ManagedRuns(settings, profile)
     ManagedController(service)
     try:

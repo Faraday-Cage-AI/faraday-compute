@@ -576,6 +576,20 @@ The result confirms metered training time as of the check. It does not
 confirm a price, serving cost, invoice or credits. It makes no ledger
 changes. Use the billing review below to record a final charge.
 
+### Check the operator workspace
+
+When `FARADAY_MANAGED_PROFILE` points to a connected profile, the managed
+commands use that workspace for runs, models, comparisons, budgets, storage,
+holds, stop requests and upload recovery. A named workspace uses the same
+database schema and artifact directory as Studio. A broken profile or
+conflicting workspace configuration stops the command before opening the
+ledger. With no profile configured, local inspection uses the configured
+database schema and data directory.
+
+Use the [budget check from Studio](workspace-budgets.md#check-the-connected-account)
+to verify the operator before making changes. Check the full run ID with
+`faraday managed show` before requesting a stop.
+
 ### Find outstanding compute reservations
 
 On the operator host, select the workspace's existing `FARADAY_DATA_DIR` and
