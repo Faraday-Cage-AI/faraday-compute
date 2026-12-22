@@ -79,6 +79,9 @@ class Compute(Contract):
 class Training(ManagedRunOptions):
     id: ClassVar[None] = None  # The bridge assigns a fresh idempotency key for each quote.
     inspect_only: StrictBool = False
+    expected_profile_sha256: Digest | None = Field(
+        default=None, description="Keep the compute profile from the Studio preview."
+    )
     compare_to: UUID | None = Field(
         default=None, description="Earlier managed run to compare settings with."
     )
@@ -348,8 +351,14 @@ async def training_catalog(op, args):
     }
 
 
+def require_profile(catalog, expected):
+    if expected is not None and catalog.get("compute", {}).get("profile_sha256") != expected:
+        raise Problem("Compute settings changed. Reopen the dataset on the reviewed operator.")
+
+
 async def prepare(op, options):
     catalog = await training_catalog(op, None)
+    require_profile(catalog, options.get("expected_profile_sha256"))
     if catalog.get("customer_setup_only"):
         raise Problem(
             "Customer compute is in setup mode. Verify the connection before enabling jobs."
@@ -363,6 +372,7 @@ async def prepare(op, options):
         raise Problem("Choose an advertised instance type from training_catalog or omit it.")
     try:
         body = options.copy()
+        body.pop("expected_profile_sha256", None)
         compare_to = body.pop("compare_to", None)
         query = {"compare_to": str(UUID(compare_to))} if compare_to else {}
         if body.pop("inspect_only", False):
@@ -380,7 +390,8 @@ async def prepare(op, options):
             "No reservation was made. Use inspect_only to review all limits before retrying."
         ) from exc
     if preview.pop("customer_compute", None) != catalog.get("customer_compute") or (
-        "customer_compute" in catalog and not preview.get("profile_sha256")
+        ("customer_compute" in catalog or options.get("expected_profile_sha256"))
+        and not preview.get("profile_sha256")
     ):
         raise Problem("Compute ownership changed. Review training_catalog again.")
     if "profile_sha256" in preview and preview["profile_sha256"] != catalog.get("compute", {}).get(

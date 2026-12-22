@@ -9,6 +9,8 @@
     import TerminalIcon from "@lucide/svelte/icons/terminal";
     import {
         handoff,
+        datasetTasks,
+        type ManagedDataset,
         privateHandoff,
         privateTasks,
         tasks,
@@ -23,6 +25,7 @@
         quiet = false,
         runId,
         datasetId,
+        managedDataset,
     }: {
         goal?: Goal;
         setup?: boolean;
@@ -30,6 +33,7 @@
         quiet?: boolean;
         runId?: string;
         datasetId?: string;
+        managedDataset?: ManagedDataset;
     } = $props();
     const studio = useStudio();
     let epoch = $state<number>();
@@ -57,6 +61,7 @@
                   studio.workspace?.tenant ?? "",
                   selected,
                   runId,
+                  managedDataset,
               ),
     );
     const text = $derived(
@@ -144,7 +149,7 @@
                                 class="h-9 w-full min-w-0 rounded-md border border-input bg-background px-2 font-normal"
                                 bind:value={selected}
                             >
-                                {#each Object.entries(directory ? privateTasks : tasks) as [key, task] (key)}
+                                {#each Object.entries(directory ? privateTasks : managedDataset ? datasetTasks : tasks) as [key, task] (key)}
                                     <option value={key}>{task[0]}</option>
                                 {/each}
                             </select>
@@ -166,6 +171,15 @@
                                     ? "Uses this dataset. "
                                     : ""}Keep Private Studio open while your
                                 client is connected.
+                            </p>
+                        {:else if managedDataset && config.args.dataset_id}
+                            <p class="text-sm text-muted-foreground">
+                                Dataset <code class="text-foreground">
+                                    {managedDataset.id.slice(0, 12)}
+                                </code>
+                                · Checks the same account and development split.
+                                {#if selected === "train"}
+                                    Uses the operator defaults.{/if}
                             </p>
                         {:else if config.args.run_id}
                             <p class="text-sm text-muted-foreground">

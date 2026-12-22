@@ -237,6 +237,16 @@ def test_budget_setup_guides_mcp_and_blocks_paused_quotes(customer):
                 catalog = await tool(client, "training_catalog")
                 assert catalog["customer_budget"] == target["customer_budget"]
                 assert "fixture-only" not in str(catalog)
+                selected = await tool(
+                    client, "next_step", goal="train", dataset_id=request["source"]["id"]
+                )
+                assert selected["dataset_check"]["profile_sha256"] == runs.profile_sha256()
+                suggested = [call["tool"] for call in selected["calls"]]
+                if ready:
+                    assert suggested == ["training_catalog", "quote_training"]
+                else:
+                    assert selected["studio_path"] == check["studio_path"]
+                    assert suggested == ["training_catalog"]
                 simulated = dict(catalog, synthetic_only=False, customer_uploads=True)
                 assert (
                     customer_preflight(simulated, Decimal("15"))["ready_for_training_quote"]

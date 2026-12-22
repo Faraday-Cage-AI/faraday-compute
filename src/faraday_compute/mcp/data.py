@@ -283,7 +283,7 @@ async def save_data(op, args):
 def assessment(report):
     result = fields(
         report,
-        "dataset_id environment_id evidence_kind metric counts group_counts dev_sha256 "
+        "dataset_id project environment_id evidence_kind metric counts group_counts dev_sha256 "
         "split controls model_requests engine harbor practice cpu_trial previous_dataset",
     )
 

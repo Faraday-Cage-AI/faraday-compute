@@ -171,6 +171,7 @@ class DatasetChecks:
                         if not can_train(current):
                             raise Conflict("Dataset permissions changed during training")
                         return result
+                    result["project"] = current["policy"]["project"]
                     if review := current.get("training_review"):
                         result["previous_dataset"] = review["source_dataset"]
                     if can_train and can_train(current):
