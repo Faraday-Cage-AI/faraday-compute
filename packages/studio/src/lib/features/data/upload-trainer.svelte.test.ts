@@ -325,9 +325,13 @@ function connectedCluster(provider: "azure" | "gcp" | "kubernetes") {
     return context;
 }
 
-function savedCluster(pairs = false, name = "company-examples") {
-    const { h } = connectedCluster("gcp");
-    const row = { ...savedExamples(), name };
+function savedCluster(pairs = false, name = "company-examples", setup = false) {
+    const { h } = setup ? stagingOrders() : connectedCluster("gcp");
+    const row = {
+        ...savedExamples(),
+        name,
+        evidence_kind: setup ? ("synthetic" as const) : ("customer" as const),
+    };
     if (pairs) Object.assign(row.files, { "train.dpo.jsonl": "b".repeat(64) });
     h.studio.workspace!.artifacts = [row];
     const policy = {
@@ -446,6 +450,34 @@ it("keeps saved training data unavailable for a viewer", async () => {
     await expect.element(check).toBeVisible();
     h.studio.workspace!.workspace_role = "viewer";
     await expect.element(check).not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it.each([false, true])(
+    "reopens saved setup evals without retaining or quoting (pairs %s)",
+    async (pairs) => {
+        const { h, row, pick } = savedCluster(pairs, "setup-orders", true);
+        await pick();
+        await button("Check saved evals").click();
+        await expect.element(button("Use MCP")).toBeVisible();
+        expect(button("Check evals and cost").query()).toBeNull();
+        expect(writesOf(h.calls).map((c) => c.path)).toEqual([
+            "/v1/data/datasets/" + row.id + "/eval-check",
+        ]);
+    },
+);
+
+it("keeps company data blocked on a synthetic-only setup", async () => {
+    const { h, pick } = savedCluster();
+    const catalog = h.studio.managed.catalog!;
+    catalog.available = false;
+    catalog.customer_setup_only = true;
+    catalog.synthetic_only = true;
+    await pick();
+    await expect
+        .element(page.getByText(/does not allow company data/))
+        .toBeVisible();
+    await expect.element(button("Check saved evals")).toBeDisabled();
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 

@@ -1082,7 +1082,7 @@
             studio.connected &&
             studio.epoch === epoch &&
             catalog?.project &&
-            catalog.available &&
+            (catalog.available || setupEvals) &&
             !invalidDestination &&
             (cluster || catalog.execution === "aws-sagemaker")
             ? savedUploads(studio.workspace)
@@ -1123,6 +1123,8 @@
                     "The data or connection changed. Review the dataset again.",
                 );
             rights = verifySavedUpload(entry, manifest, workspace.tenant);
+            // Recheck the existing evaluation without retaining another copy.
+            setup = null;
             origin = entry.evidence_kind;
             fromSaved = true;
             dataset = entry;
@@ -1636,7 +1638,9 @@
                             !!studio.managed.pending}
                         onclick={reopen}
                     >
-                        Check evals and cost
+                        {setupEvals
+                            ? "Check saved evals"
+                            : "Check evals and cost"}
                     </Button>
                 </div>
                 {#if issue}

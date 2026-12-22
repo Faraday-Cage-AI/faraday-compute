@@ -199,6 +199,11 @@ operator for the original project. Studio leaves the data where you saved it.
 
 ### Continue in an MCP client
 
+To return to a saved evaluation while training is disabled, open **Upload and train**,
+choose the dataset under **Use saved data** and select **Check saved evals**.
+Studio rechecks the original split and permissions without saving a second copy
+or requesting a training quote.
+
 On the saved evaluation, select **Use MCP**. Choose **Preview training** to
 check the operator's default model, GPU and hold, or **Compare saved scores**
 to read benchmark history for this dataset. Custom form settings stay in
