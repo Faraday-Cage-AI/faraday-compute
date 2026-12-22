@@ -2491,7 +2491,14 @@ def test_price_first_contracts_keep_capacity_fallback_and_reserve(
     runs.rates = reviewed_rates(runs.profile.compute)
     assert runs.catalog()["compute_rate"]["gpu_rates"] == rates
     priced = runs.prepare(request)
-    assert priced == {**original, "gpu_rates": rates, "workflow": priced["workflow"]}
+    assert "training_pricing" not in original
+    assert priced["training_pricing"]["lowest_compute_usd"] == "1.633334"
+    assert priced == {
+        **original,
+        "gpu_rates": rates,
+        "workflow": priced["workflow"],
+        "training_pricing": priced["training_pricing"],
+    }
     before, after = original["workflow"], priced["workflow"]
     assert before["limits_usd"] == after["limits_usd"]
     assert before["profile_sha256"] == after["profile_sha256"]

@@ -15,8 +15,10 @@
         type GuidedReview,
     } from "#lib/features/training/request-fit.ts";
     import AfterEvaluation from "#lib/features/training/after-evaluation.svelte";
+    import { quotePricesMatch } from "#lib/features/training/gpu.ts";
     import RunPlan from "#lib/features/training/run-plan.svelte";
     import type {
+        ManagedComputeRate,
         ManagedSubmission,
         SavedModelMatch,
     } from "#lib/features/training/types.ts";
@@ -24,6 +26,7 @@
     import { workflowChoice } from "./workflow-choice.ts";
 
     interface Quote extends GuidedReview {
+        gpu_rates?: ManagedComputeRate["gpu_rates"];
         saved_model?: SavedModelMatch;
         next_action?: string;
         profile_sha256?: string;
@@ -146,6 +149,8 @@
                 throw new Error("The run changed. Review it again.");
             if (epoch !== studio.epoch) return;
             trainingProfile(catalog, proposal);
+            if (!quotePricesMatch(catalog, proposal))
+                throw new Error("GPU prices changed. Review training again.");
             quote = proposal;
         } catch (error) {
             issue =
@@ -167,6 +172,8 @@
         busy = true;
         issue = "";
         try {
+            if (!quotePricesMatch(catalog, quote))
+                throw new Error("GPU prices changed. Review training again.");
             const run = await submitManagedRun(
                 studio,
                 quote.request,
@@ -291,6 +298,8 @@
             {#if quote.workflow}
                 <RunPlan
                     customer={catalog?.customer_compute}
+                    pricing={quote.training_pricing}
+                    rates={quote.gpu_rates}
                     plan={quote.workflow}
                     match={quote.saved_model}
                     action={quote.next_action}

@@ -16,6 +16,7 @@ from .managed_compute_budget import (
     serving_preview_limit,
     stage_amounts,
     stage_budget,
+    training_pricing,
 )
 from .managed_files import ManagedFiles, ModelFilesUnavailable
 from .managed_models import (
@@ -293,6 +294,23 @@ class ManagedRuns:
             "remaining_requests": int(Decimal(budget["available_usd"]) // Decimal(unit)),
         }
 
+    def _compute_rate(self):
+        return {
+            **(
+                {"instance_types": list(self.profile.compute.aws.instance_types)}
+                if self.profile.compute.aws
+                else {}
+            ),
+            **({"gpu_rates": self.rates} if self.rates else {}),
+            "hourly_usd": str(self.profile.compute.full_hourly_usd),
+            "run_overhead_usd": str(self.profile.compute.per_run_overhead_usd),
+            "cleanup_seconds": self.profile.compute.aws.cleanup_seconds
+            if self.profile.compute.aws
+            else 0,
+            "source_ref": self.profile.compute.price_ref,
+            "scope": "Compute only. Storage and shared infrastructure are separate.",
+        }
+
     def catalog(self):
         if self.placement_blocked():
             return {"available": False, "reason": CLOUD_REQUIRED, "models": []}
@@ -399,21 +417,7 @@ class ManagedRuns:
                 if method not in {"sft_env", "grpo_env"} or self.harbor_enabled()
                 if (names := self._models_for(method))
             ],
-            "compute_rate": {
-                **(
-                    {"instance_types": list(self.profile.compute.aws.instance_types)}
-                    if self.profile.compute.aws
-                    else {}
-                ),
-                **({"gpu_rates": self.rates} if self.rates else {}),
-                "hourly_usd": str(self.profile.compute.full_hourly_usd),
-                "run_overhead_usd": str(self.profile.compute.per_run_overhead_usd),
-                "cleanup_seconds": self.profile.compute.aws.cleanup_seconds
-                if self.profile.compute.aws
-                else 0,
-                "source_ref": self.profile.compute.price_ref,
-                "scope": "Compute only. Storage and shared infrastructure are separate.",
-            },
+            "compute_rate": self._compute_rate(),
             "models": [
                 {
                     "name": m.name,
@@ -883,7 +887,14 @@ class ManagedRuns:
                 ):
                     blocked["stage_budget"] = timing
             idle = self.profile.session_idle(request.serving_seconds) if count else 0
+            prices = training_pricing(
+                request,
+                execution=self.profile.compute.backend,
+                rate=self._compute_rate(),
+                selected=request.instance_type,
+            )
             return {
+                **({"training_pricing": prices} if prices else {}),
                 "request": body,
                 **(
                     {"learning_draft": {k: draft[k] for k in ("id", "digest", "revision")}}

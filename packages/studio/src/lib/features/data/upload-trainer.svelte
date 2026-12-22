@@ -2862,17 +2862,24 @@
                                 Start inference later from Models if the model passes.
                             </p>
                         {:else}
+                            {@const tested = Math.min(
+                                dataset.counts?.test ?? 0,
+                                quote.request.evaluation.max_samples,
+                            )}
                             <p>
                                 {dataset.metric === "json_match"
                                     ? "JSON comparison"
-                                    : "Exact answers"} on up to {Math.min(
-                                    dataset.counts?.test ?? 0,
-                                    quote.request.evaluation.max_samples,
-                                )} held-out examples. Inference requires at least
+                                    : "Exact match"} on up to {tested} held-out {tested ===
+                                1
+                                    ? "example"
+                                    : "examples"}. Inference requires at least
                                 {Math.round(
                                     quote.request.evaluation.min_score * 100,
                                 )}% with no test errors.
                             </p>
+                        {/if}
+                        {#if quote.request.recipe.method === "dpo" && dataset.metric === "exact_match" && !quote.raw_order_review}
+                            <p>Exact match can fail a good paraphrase.</p>
                         {/if}
                     </div>
                     <div>
@@ -2915,6 +2922,7 @@
                         <RunPlan
                             customer={quote.customer_compute}
                             rates={quote.gpu_rates}
+                            pricing={quote.training_pricing}
                             instance={quote.request.instance_type}
                             plan={quote.workflow}
                             match={quote.saved_model}

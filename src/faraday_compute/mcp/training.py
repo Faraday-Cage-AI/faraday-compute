@@ -13,7 +13,12 @@ from ..customer_compute import CustomerCompute
 from ..development_samples import Plan, schedule
 from ..evaluator import valid_failure_counts
 from ..learning_models import Contract, Digest, Name
-from ..managed_compute_budget import minimum_text_compute, serving_preview_limit, stage_budget
+from ..managed_compute_budget import (
+    minimum_text_compute,
+    serving_preview_limit,
+    stage_budget,
+    training_pricing,
+)
 from ..managed_meter import MeterRequest, TrainingMeter
 from ..managed_models import ManagedRunCreate, ManagedRunOptions
 from ..managed_recovery import CheckedStep, StepChoice, StepPage
@@ -410,6 +415,21 @@ def require_profile(catalog, expected):
         raise Problem("Compute settings changed. Reopen the selection on the reviewed operator.")
 
 
+def review_training_pricing(catalog, preview, run, selected):
+    """Ignore omitted estimates on older operators and verify every new price row."""
+    if "training_pricing" not in preview:
+        return
+    try:
+        expected = training_pricing(
+            run, execution=catalog["execution"], rate=catalog["compute_rate"], selected=selected
+        )
+        if expected is not None and encode(expected) == encode(preview["training_pricing"]):
+            return
+    except (ArithmeticError, KeyError, TypeError, ValueError):
+        pass
+    raise Problem("The training estimate changed. Refresh the catalog and review a new quote.")
+
+
 async def prepare(op, options):
     catalog = await training_catalog(op, None)
     require_profile(catalog, options.get("expected_profile_sha256"))
@@ -519,6 +539,7 @@ async def prepare(op, options):
         raise Problem("The development checks changed. Request a new quote.")
     if reviewed and "archive" in reviewed["workflow"]["limits_usd"]:
         total += money(reviewed["workflow"]["limits_usd"]["archive"])
+    review_training_pricing(catalog, preview, run, pin)
     snapshot = selected["sha256"]
     start = run.weights_from
     if options.get("start_from"):
@@ -578,6 +599,8 @@ async def prepare(op, options):
 
 async def quote_training(op, args):
     """Preview a managed LoRA job and holds. Use dataset ID, or environment ID for *_env.
+    training_pricing compares full compute windows before credits, including cleanup.
+    Compare the training and serving options separately. total_hold_usd is the approval limit.
     Set order_balance for SFT on release worksheets with reserved inventory.
     Optional sample_every_steps checks SFT on up to three fixed development prompts.
     Takes extra time inside the training limit. No additional worker or requests.
@@ -676,7 +699,7 @@ async def quote_training(op, args):
         **fields(
             quote,
             "profile project execution compute_rate compute customer_compute "
-            "base_model adapter recommendation "
+            "base_model adapter recommendation training_pricing "
             "training_file idle_seconds serving_weights save_after_evaluation counts data_origin "
             "raw_order_review workflow workflow_changes saved_model next_action launch_blocked "
             "launch_blockers inspect_only "
