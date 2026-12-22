@@ -35,6 +35,11 @@ Home uses `--workspace home` and the operator's `FARADAY_TENANT`. A named
 workspace must already exist. Use its ID as both workspace and tenant. The
 named connection does not give Home or another workspace its compute rights.
 
+If the connection drops while saving, Studio checks the stored budget.
+For an attachment, it checks the endpoint itself. **Check status** repeats
+the check without resending the change. Keep your upload open. If the saved
+settings differ, review the existing budget before approving a run.
+
 ## Check the first training quote
 
 Per Datta's Dec 21, 2026 request after the customer engineering call, the

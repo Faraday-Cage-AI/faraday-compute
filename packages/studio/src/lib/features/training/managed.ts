@@ -1350,7 +1350,10 @@ export async function refreshBudgetCatalog(
         managed.catalog = catalog;
     } catch (error) {
         if (!current()) return;
-        managed.catalog = null;
+        // Preserve the upload during an uncertain first setup. A missing
+        // budget already prevents a quote and cannot authorize new work.
+        if (previous?.customer_budget?.status !== "missing")
+            managed.catalog = null;
         throw error;
     }
 }

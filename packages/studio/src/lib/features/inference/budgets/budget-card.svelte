@@ -21,6 +21,11 @@
 {#if endpoint}
     {#if endpoint.budget}
         <BudgetSummary budget={endpoint.budget} {review} />
+    {:else if studio.workspace?.workspace_role === "viewer"}
+        <p class="text-sm text-muted-foreground">
+            Ask an operator to attach an inference budget before the first
+            request.
+        </p>
     {:else}
         <section
             aria-label="Inference budget"
