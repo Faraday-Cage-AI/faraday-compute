@@ -4,9 +4,12 @@ import { studioContext } from "#lib/state/context.ts";
 import {
     connectHarness,
     createHarness,
+    deferred,
+    until,
     response,
 } from "#lib/test/studio-harness.ts";
 import { sagemakerCatalog, writesOf } from "./testing/fixtures.ts";
+import { refreshBudgetCatalog } from "./managed.ts";
 import CustomerBudget from "./customer-budget.svelte";
 
 const digest = "a".repeat(64);
@@ -49,6 +52,55 @@ async function setup(
     });
     return { h, view };
 }
+
+it("loads a direct company budget link without requesting run history, and retries failed reads", async () => {
+    const h = connectHarness(createHarness(), { workspace_role: "operator" });
+    h.studio.accountOnly = true;
+    let fail = true;
+    h.route = async () =>
+        fail ? response(503, {}) : response(200, catalog("ready"));
+    const view = await render(CustomerBudget, {
+        props: { showReady: true, refreshKey: 0 },
+        context: studioContext(h.studio),
+    });
+    await expect
+        .element(view.getByRole("alert"))
+        .toHaveTextContent("inference budget");
+    await expect.element(view.getByRole("button")).not.toBeInTheDocument();
+    fail = false;
+    await view.rerender({ showReady: true, refreshKey: 1 });
+    await expect.element(view.getByText(/20 requests left/)).toBeVisible();
+    expect(h.calls.map((c) => c.path)).toEqual([
+        "/v1/managed-runs/catalog",
+        "/v1/managed-runs/catalog",
+    ]);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("keeps a newer budget decision when a previous read finishes last", async () => {
+    const h = connectHarness(createHarness(), { workspace_role: "operator" });
+    const pending = deferred<Response>();
+    h.route = () => pending.wait();
+    const read = refreshBudgetCatalog(h.studio);
+    await until(() => pending.requested);
+    h.studio.managed.catalog = catalog("paused");
+    pending.resolve(response(200, catalog("ready")));
+    await read;
+    expect(h.studio.managed.catalog?.customer_budget?.status).toBe("paused");
+});
+
+it("discards a catalog that arrives after the workspace changes", async () => {
+    const h = connectHarness(createHarness(), { workspace_role: "operator" });
+    const pending = deferred<Response>();
+    h.route = () => pending.wait();
+    const read = refreshBudgetCatalog(h.studio);
+    await until(() => pending.requested);
+    h.studio.epoch++;
+    h.studio.workspaceId = "ws-aaaaaaaaaaaaaaaa";
+    pending.resolve(response(200, catalog()));
+    await read;
+    expect(h.studio.managed.catalog).toBeNull();
+});
 
 it("creates only the budget named by the current account and reloads the allowance", async () => {
     const { h, view } = await setup();

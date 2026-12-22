@@ -1,14 +1,48 @@
 <script lang="ts">
+    import { untrack } from "svelte";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import { budgetFields } from "#lib/features/inference/budgets/forms.ts";
     import { openInferenceBudget } from "#lib/features/inference/open.ts";
     import type { InferenceBudget } from "#lib/features/inference/types.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { displayAccount, sameOwner } from "./customer-compute.ts";
-    import { refreshManagedRuns, trainingProfile } from "./managed.ts";
+    import {
+        refreshBudgetCatalog,
+        refreshManagedRuns,
+        trainingProfile,
+    } from "./managed.ts";
 
-    let { showReady = false }: { showReady?: boolean } = $props();
+    let {
+        showReady = false,
+        refreshKey = 0,
+    }: { showReady?: boolean; refreshKey?: number } = $props();
     const studio = useStudio();
+    let unavailable = $state(false);
+    $effect(() => {
+        const direct = studio.accountOnly;
+        const retry = refreshKey;
+        const epoch = studio.epoch;
+        const workspace = studio.workspaceId;
+        const role = studio.workspace?.workspace_role;
+        unavailable = false;
+        if (!showReady || !studio.connected || !role || (!direct && !retry))
+            return;
+        const controller = new AbortController();
+        const read = untrack(() =>
+            !direct && studio.managed.error
+                ? refreshManagedRuns(studio)
+                : refreshBudgetCatalog(studio, controller.signal),
+        );
+        void read.catch(() => {
+            if (
+                !controller.signal.aborted &&
+                epoch === studio.epoch &&
+                workspace === studio.workspaceId
+            )
+                unavailable = true;
+        });
+        return () => controller.abort();
+    });
     const catalog = $derived(studio.managed.catalog);
     const budget = $derived(catalog?.customer_budget);
     const owner = $derived(catalog?.customer_compute);
@@ -88,7 +122,7 @@
                     );
                 }
                 try {
-                    await refreshManagedRuns(studio);
+                    await refreshBudgetCatalog(studio);
                 } catch {
                     if (epoch === studio.epoch && studio.connected)
                         studio.notify(
@@ -104,7 +138,11 @@
     }
 </script>
 
-{#if valid && budget && (showReady || budget.status !== "ready" || empty)}
+{#if unavailable}
+    <p role="alert">
+        Couldn’t check the inference budget. Refresh to try again.
+    </p>
+{:else if valid && budget && (showReady || budget.status !== "ready" || empty)}
     <aside
         aria-label="Inference budget"
         class="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3 text-sm [overflow-wrap:anywhere]"
