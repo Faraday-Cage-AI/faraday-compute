@@ -2,8 +2,11 @@
 
 import hashlib
 import platform
+import time
 import urllib.request
+from http.client import IncompleteRead
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 
 # Official release checksums: https://dl.k8s.io/release/v1.35.9/bin/linux/{arch}/kubectl.sha256
 # Matches the existing AWS cluster's 1.35 minor; doctor checks the actual server skew.
@@ -14,9 +17,7 @@ CHECKSUMS = {
 }
 
 
-def install():
-    arch = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
-    target = Path("/usr/local/bin/kubectl")
+def _download(arch, target):
     temporary = target.with_suffix(".download")
     try:
         digest = hashlib.sha256()
@@ -35,6 +36,27 @@ def install():
         temporary.replace(target)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def install(target=Path("/usr/local/bin/kubectl")):
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
+    for attempt in range(3):
+        try:
+            return _download(arch, target)
+        except (URLError, ConnectionError, TimeoutError, IncompleteRead) as exc:
+            # The official host can reset a connection during a build. Retry
+            # the same release from byte zero. Never retry a failed checksum.
+            if isinstance(exc, HTTPError):
+                exc.close()
+                if exc.code not in (408, 429, 500, 502, 503, 504):
+                    raise
+            elif isinstance(exc, URLError) and not isinstance(
+                exc.reason, (ConnectionError, TimeoutError)
+            ):
+                raise
+            if attempt == 2:
+                raise
+            time.sleep(2**attempt)
 
 
 if __name__ == "__main__":
