@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from test_managed_request_fit import limits
 from test_managed_sagemaker import aws_managed as aws_managed
+from test_managed_sagemaker import review_session
 from test_managed_sagemaker import stopped_model as stopped_model
 from test_workspace_mcp import managed_operator_settings, operator, stdio, tool
 
@@ -188,6 +189,88 @@ def test_session_review_checks_the_saved_profile_tenant_and_endpoint_binding(
         )
     with pytest.raises(Conflict, match="budget binding"):
         budget_sessions(runs.journal, budget)
+
+
+def test_incomplete_accounting_keeps_a_live_session_visible_and_stoppable(
+    aws_managed, stopped_model, settings, tmp_path, monkeypatch
+):
+    _, cloud, parent = stopped_model
+    cfg = managed_operator_settings(settings, aws_managed, tmp_path, monkeypatch)
+    app = create_app(cfg)
+    runs = app.state.managed_runs
+    root = "/v1/managed-runs"
+    budget = runs.profile.inference_budget
+    sent = []
+    monkeypatch.setattr(inference, "AwsCompleter", lambda _: lambda *_: sent.append(True))
+    with TestClient(app, headers={"Authorization": "Bearer " + cfg.token}) as client:
+        key = SavedServing(runs).submit(parent, review_session(runs, parent), "operator")["id"]
+        for _ in range(3):
+            runs.controller.tick(key)
+        resource = next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "endpoint")
+        cloud.objects[resource]["EndpointStatus"] = "InService"
+        runs.controller.tick(key)
+        runs.controller.tick(key)
+        healthy = runs.catalog()
+        active = runs.get(key)
+        assert active["request_state"] == "serving"
+        calls = list(cloud.calls)
+        with runs.store.connection() as db:
+            db.execute(
+                "INSERT INTO inference_budget_reservations "
+                "(request_id,budget,reserved_micro,held_micro,charge_micro) VALUES (?,?,100,0,100)",
+                ("unmatched", budget),
+            )
+        response = client.get(root + "/catalog")
+        assert response.status_code == 200, response.text
+        catalog = response.json()
+        assert catalog["inference_budget_unavailable"] is True
+        assert catalog["inference_allowance"] is None and "customer_budget" not in catalog
+        assert catalog["compute_holds"] == healthy["compute_holds"]
+        assert catalog["available"] is True
+        current = client.get(root + "/" + key).json()
+        assert current in client.get(root).json()["items"]
+        assert current["request_state"] == "budget_unavailable"
+        assert current["phase"] == "serving" and current["revision"] == active["revision"]
+        chat = dict(
+            model=active["progress"]["endpoint"]["model"],
+            messages=[{"role": "user", "content": "hello"}],
+        )
+        assert client.post("/v1/chat/completions", json=chat).status_code == 409
+        assert client.get("/v1/inference/budgets").status_code == 409
+        endpoints = client.get("/v1/inference/endpoints").json()
+        row = next(r for r in endpoints if r["config"]["name"] == chat["model"])
+        assert row["funding_limit"] == "unavailable" and row["funded_requests"] == 0
+
+        async def check(remote):
+            async with stdio(remote, cfg) as mcp:
+                target = (await tool(mcp, "list_compute_targets"))["targets"][0]
+                assert target["connected"] and not target["managed_training_available"]
+                assert "inference_budget_unavailable" in target["customer_preflight"]["blockers"]
+                report = await tool(mcp, "list_budgets", sessions_for=budget)
+                assert report["balances_unavailable"] is True
+                assert "workspace" not in report and "items" not in report
+                [session] = report["sessions"]["items"]
+                assert session["run_id"] == key and not session["stop_requested"]
+                status = await tool(mcp, "training_status", run_id=key)
+                assert status["request_state"] == "budget_unavailable"
+
+        with operator(cfg, active_app=app) as remote:
+            asyncio.run(check(remote))
+        assert cloud.calls == calls and runs.catalog()["compute_holds"] == healthy["compute_holds"]
+        assert not sent and not runs.inference.requests()
+        assert client.post(f"{root}/{key}/stop").json()["stop_requested"]
+        runs.controller.tick(key)
+        cloud.objects.pop(resource)
+        for _ in range(5):
+            runs.controller.tick(key)
+        assert runs.get(key)["phase"] == "stopped"
+        with runs.store.connection() as db:
+            assert (
+                db.execute(
+                    "SELECT COUNT(*) FROM inference_budget_reservations WHERE budget=?", (budget,)
+                ).fetchone()[0]
+                == 1
+            )
 
 
 def test_smaller_session_reuses_saved_weights_and_stops_at_its_reviewed_request_count(

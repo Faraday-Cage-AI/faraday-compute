@@ -404,5 +404,7 @@
             </div>
         </div>
     </details>
+{/if}
+{#if !invalid}
     <CustomerBudget />
 {/if}

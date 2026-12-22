@@ -82,9 +82,12 @@ export interface ManagedCatalog {
     customer_compute?: CustomerCompute;
     /** A bound operator holding its lock without a running dispatcher. */
     customer_setup_only?: true;
+    /** The bound request ledger needs review. Active runs may still incur charges. */
+    inference_budget_unavailable?: true;
     customer_budget?: {
         name: string;
-        status: "missing" | "paused" | "wrong_project" | "ready";
+        status:
+            "missing" | "paused" | "wrong_project" | "unavailable" | "ready";
     };
     compute?: {
         profile_sha256?: string;

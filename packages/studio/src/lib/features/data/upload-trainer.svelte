@@ -469,9 +469,10 @@
     const cluster = $derived(catalog?.execution === "kubernetes");
     const account = $derived(catalog?.customer_compute);
     const needsBudget = $derived(
-        !!account &&
-            !!catalog?.customer_budget &&
-            catalog.customer_budget.status !== "ready",
+        !!catalog?.inference_budget_unavailable ||
+            (!!account &&
+                !!catalog?.customer_budget &&
+                catalog.customer_budget.status !== "ready"),
     );
     const profile = $derived(catalog?.compute?.profile_sha256);
     const invalidDestination = $derived(
@@ -519,14 +520,16 @@
         }
         if (
             quote &&
-            (cluster || account || quote.customer_compute) &&
-            (invalidDestination ||
-                needsBudget ||
-                !sameOwner(catalog, quote) ||
-                profile !== quote.profile_sha256)
+            (needsBudget ||
+                ((cluster || account || quote.customer_compute) &&
+                    (invalidDestination ||
+                        !sameOwner(catalog, quote) ||
+                        profile !== quote.profile_sha256)))
         ) {
             quote = null;
-            problem = "Compute settings changed. Review the run again.";
+            problem = needsBudget
+                ? ""
+                : "Compute settings changed. Review the run again.";
         }
     });
     // The draft editor only collects data. Keep compute actions unavailable.
@@ -2711,10 +2714,10 @@
                     </p>
                 {/if}
             {/if}
-            {#if !quote && account && !invalidDestination}
-                <p class="mt-3 text-sm">
-                    {displayAccount(account)} · {catalog?.project}
-                </p>
+            {#if !quote && !invalidDestination && (account || needsBudget)}
+                {#if account}<p class="mt-3 text-sm">
+                        {displayAccount(account)} · {catalog?.project}
+                    </p>{/if}
                 {#if !permission && epoch === studio.epoch}
                     <CustomerBudget />
                 {/if}

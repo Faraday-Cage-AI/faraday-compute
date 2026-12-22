@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { resolve } from "$app/paths";
     import { untrack } from "svelte";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import { budgetFields } from "#lib/features/inference/budgets/forms.ts";
@@ -146,6 +147,13 @@
                             openInferenceBudget(studio, name);
                         return;
                     }
+                    if (budget?.status === "unavailable") {
+                        studio.notify(
+                            "The budget needs review. Check active runs in Training.",
+                            true,
+                        );
+                        return;
+                    }
                     if (budget?.status === "paused")
                         studio.notify(
                             "The budget is paused. Review it before training.",
@@ -168,6 +176,30 @@
     <p role="alert">
         Couldn’t check the inference budget. Refresh to try again.
     </p>
+{:else if studio.connected && !studio.managed.error && (catalog?.inference_budget_unavailable || budget?.status === "unavailable")}
+    <aside
+        aria-label="Inference budget"
+        class="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3 text-sm"
+    >
+        <div class="min-w-0 flex-1 basis-64" role="alert">
+            <p class="font-medium">Request budget needs review</p>
+            <p class="text-muted-foreground">
+                New runs and requests using this budget are blocked. Active GPUs
+                may still incur charges.
+                {viewer
+                    ? "Ask an operator to check active runs and the budget."
+                    : "Check active runs and ask the operator to verify the balance."}
+            </p>
+        </div>
+        {#if showReady}
+            <a
+                class="text-primary underline"
+                href={resolve("/(app)/training?review=holds")}
+            >
+                Review runs
+            </a>
+        {/if}
+    </aside>
 {:else if valid && budget && (showReady || budget.status !== "ready" || empty)}
     <aside
         aria-label="Inference budget"

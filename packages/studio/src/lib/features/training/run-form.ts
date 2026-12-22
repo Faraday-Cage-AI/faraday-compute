@@ -690,6 +690,10 @@ export function openManagedRunForm(
         return false;
     }
     const catalog = studio.managed.catalog;
+    if (catalog?.inference_budget_unavailable)
+        throw new Error(
+            "Request budget needs review. Check active runs in Training.",
+        );
     if (!catalog?.available)
         throw new Error(
             catalog?.reason ||

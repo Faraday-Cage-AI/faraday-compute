@@ -88,6 +88,10 @@ def ledger_totals(db, identifier, *, application=False):
     ).fetchone()
 
 
+class BudgetUnavailable(Conflict):
+    """A stored request budget exists but cannot safely authorize spend."""
+
+
 class BudgetLedger:
     def __init__(self, store):
         self.store = store
@@ -103,6 +107,18 @@ class BudgetLedger:
             (budget, request_id, now(), action, json.dumps(detail)),
         )
 
+    @staticmethod
+    def _check_unused(db, name):
+        # Lost definitions must not let a fresh allowance inherit old endpoints
+        # or release historical holds. Only check on setup or a missing row.
+        if db.execute(
+            "SELECT 1 FROM inference_budget_bindings WHERE budget=? "
+            "UNION ALL SELECT 1 FROM inference_budget_reservations WHERE budget=? "
+            "UNION ALL SELECT 1 FROM inference_budget_events WHERE budget=? LIMIT 1",
+            (name, name, name),
+        ).fetchone():
+            raise BudgetUnavailable("Existing budget records failed their integrity check")
+
     def create(self, config: InferenceBudget) -> dict:
         body = {"config": config.model_dump(mode="json"), "created_at": now()}
         body["digest"] = content_digest(body["config"])
@@ -112,6 +128,7 @@ class BudgetLedger:
                 "SELECT 1 FROM inference_budgets WHERE name=?", (config.name,)
             ).fetchone():
                 raise Conflict("Budget names and allowances are immutable. Review a new budget.")
+            self._check_unused(db, config.name)
             db.execute(
                 "INSERT INTO inference_budgets VALUES (?,1,?)", (config.name, json.dumps(body))
             )
@@ -119,22 +136,35 @@ class BudgetLedger:
         return self.get(config.name)
 
     @staticmethod
-    def definition(db, name: str) -> dict:
+    def _definition(db, name: str) -> tuple[dict, InferenceBudget]:
         row = db.execute("SELECT * FROM inference_budgets WHERE name=?", (name,)).fetchone()
         if row is None:
+            BudgetLedger._check_unused(db, name)
             raise KeyError(name)
-        body = json.loads(row["body"])
-        if body["config"]["name"] != name or content_digest(body["config"]) != body["digest"]:
-            raise Conflict("Budget configuration failed its integrity check")
-        return {**body, "enabled": bool(row["enabled"])}
+        # Only an absent row means setup is allowed. A broken record needs
+        # operator review, including when a required field is missing.
+        try:
+            body = json.loads(row["body"])
+            config = InferenceBudget.model_validate(body["config"])
+            if config.name != name or content_digest(body["config"]) != body["digest"]:
+                raise ValueError()
+        except (KeyError, ValueError, TypeError):
+            raise BudgetUnavailable("Budget configuration failed its integrity check") from None
+        return {**body, "enabled": bool(row["enabled"])}, config
+
+    @staticmethod
+    def definition(db, name: str) -> dict:
+        return BudgetLedger._definition(db, name)[0]
 
     @staticmethod
     def summary(db, name: str) -> dict:
-        body = BudgetLedger.definition(db, name)
-        config = InferenceBudget.model_validate(body["config"])
-        counts = ledger_totals(db, name)
+        body, config = BudgetLedger._definition(db, name)
+        try:
+            counts = ledger_totals(db, name)
+        except Conflict as exc:
+            raise BudgetUnavailable(str(exc)) from exc
         if counts["missing"]:
-            raise Conflict("Incomplete inference budget accounting")
+            raise BudgetUnavailable("Incomplete inference budget accounting")
         committed = counts["held"] + counts["charged"]
         available = max(0, micro(config.max_usd) - committed)
         return {

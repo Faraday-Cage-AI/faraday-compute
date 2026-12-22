@@ -130,7 +130,11 @@ export function inferenceBlocked(
     )
         return `Set ${endpoint.config.api_key_env} on the operator host and restart the server.`;
     const budget = endpoint.budget;
-    if (!budget) return "Set up a budget before sending a request.";
+    if (!budget)
+        return (
+            fundingBlock(endpoint) ||
+            "Set up a budget before sending a request."
+        );
     if (!budget.enabled)
         return "This budget is paused. Review charges before resuming.";
     const monthly = fundingBlock(endpoint);

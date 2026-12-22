@@ -56,6 +56,26 @@ async function show(
     return view;
 }
 
+it("rechecks the budget without starting a stopped model", async () => {
+    const h = connectHarness(createHarness());
+    const saved = servableRun();
+    h.studio.managed.catalog = sagemakerCatalog({
+        inference_budget_unavailable: true,
+    });
+    const view = await show(h, runId, { [runId]: saved }, (path) => {
+        if (path === "/v1/managed-runs/catalog")
+            return Promise.resolve(h.response(200, sagemakerCatalog()));
+        if (path === "/v1/managed-runs")
+            return Promise.resolve(h.response(200, { items: [saved] }));
+    });
+    const start = view.getByRole("button", { name: "Start inference" });
+    await expect.element(start).not.toBeInTheDocument();
+    await view.getByRole("button", { name: "Recheck budget" }).click();
+    await expect.element(start).toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    expect(h.calls.some((call) => call.path.includes("/serve"))).toBe(false);
+});
+
 it("shows a blocked request budget while keeping the exact run available to stop", async () => {
     const h = connectHarness(createHarness());
     const run = {

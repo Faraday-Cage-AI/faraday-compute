@@ -254,10 +254,12 @@ class ManagedRuns:
             not self.profile or self.profile.compute.backend != "aws-sagemaker"
         )
 
-    def customer_budget(self, budget):
+    def customer_budget(self, budget, unavailable):
         """Only expose the budget binding from this workspace's reviewed profile."""
         state = "ready"
-        if budget is None:
+        if unavailable:
+            state = "unavailable"
+        elif budget is None:
             state = "missing"
         elif budget["config"]["project"] != self.profile.project:
             state = "wrong_project"
@@ -299,10 +301,16 @@ class ManagedRuns:
         with self.store.connection() as db:
             db.execute("BEGIN")
             compute, holds = self.journal.capacity_with_holds(db, self.profile)
+            unavailable = False
             try:
                 budget = self.inference.budgets.summary(db, self.profile.inference_budget)
             except KeyError:
                 budget = None
+            except Conflict:
+                # A request ledger fault must not hide running workers or their
+                # stop controls. Admission still requires the strict summary.
+                budget = None
+                unavailable = True
             requests = self._request_allowance(budget)
             minimum = self.journal.text_minimum(db, self.profile)
         placement = self.profile.compute
@@ -348,6 +356,7 @@ class ManagedRuns:
             "compute_allowance": compute,
             "compute_holds": holds,
             "inference_allowance": requests,
+            **({"inference_budget_unavailable": True} if unavailable else {}),
             "customer_sft_only": bool(
                 self.profile.reviewed_sft_only
                 or (placement.aws and placement.aws.customer_sft_only)
@@ -363,7 +372,7 @@ class ManagedRuns:
             **(
                 {
                     "customer_compute": self.profile.customer_cloud.summary(),
-                    "customer_budget": self.customer_budget(budget),
+                    "customer_budget": self.customer_budget(budget, unavailable),
                 }
                 if self.profile.customer_cloud
                 else {}

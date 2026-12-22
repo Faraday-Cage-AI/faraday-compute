@@ -1443,7 +1443,11 @@ and checkpoint before accepting the quote.
   the session ID. A serving phase with a blocked `request_state` still has
   an open worker. Call `list_budgets` with `{"sessions_for":"order-requests"}`
   to see the runs using that request budget. Use your own budget name on
-  the same workspace and target. Only call `stop_training` after explicit
+  the same workspace and target. If `balances_unavailable` is true, the
+  session list is independently verified. No balance is reported. Ask the
+  operator to check the ledger. If the binding itself fails verification,
+  look up the run directly with `training_status`.
+  Only call `stop_training` after explicit
   approval of the exact run ID and workspace. Poll for cleanup, then
   review outstanding holds. For a new session with
   `blocked` or `inspect_only`, check `launch_blockers`

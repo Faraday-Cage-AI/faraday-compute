@@ -115,7 +115,7 @@
                 >
                     {b.enabled ? "Pause budget" : "Resume budget"}
                 </Button>
-                {#if endpoint && !endpoint.budget}
+                {#if endpoint && !endpoint.budget && endpoint.funding_limit !== "unavailable"}
                     {@const target = endpoint.config.name}
                     <ActionButton
                         action={() => openAttachBudget(studio, name, target)}

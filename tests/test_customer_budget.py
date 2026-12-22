@@ -143,6 +143,34 @@ def test_first_budget_must_match_the_reviewed_profile(customer):
     assert record["requests"] == 0 and Decimal(record["held_usd"]) == 0
 
 
+@pytest.mark.parametrize(
+    "broken", [None, "{}", '{"config":{"name":"first-budget"},"digest":"wrong"}']
+)
+def test_unreadable_budget_is_not_a_missing_budget(customer, broken):
+    app, api, request, config = customer
+    runs = app.state.managed_runs
+    headers = {PIN: runs.profile_sha256()}
+    assert api.post(CREATE, headers=headers, json=config).status_code == 201
+    healthy = runs.catalog()
+    with runs.store.connection() as db:
+        if broken is None:
+            db.execute("DELETE FROM inference_budgets WHERE name=?", (NAME,))
+        else:
+            db.execute("UPDATE inference_budgets SET body=? WHERE name=?", (broken, NAME))
+    response = api.get(ROOT + "/catalog")
+    assert response.status_code == 200
+    catalog = response.json()
+    assert catalog["customer_budget"] == {"name": NAME, "status": "unavailable"}
+    assert catalog["inference_budget_unavailable"] is True
+    assert catalog["inference_allowance"] is None
+    assert catalog["compute_allowance"] == healthy["compute_allowance"]
+    assert catalog["compute"] == healthy["compute"]
+    assert api.post(CREATE, headers=headers, json=config).status_code == 409
+    declined = api.post(ROOT + "/prepare", headers=headers, json=request)
+    assert declined.status_code == 409 and "integrity" in declined.text
+    assert runs.catalog()["compute_holds"] == healthy["compute_holds"]
+
+
 def test_other_project_budget_is_never_rebound(customer):
     _, api, request, config = customer
     foreign = {**config, "project": "other-billing-project"}

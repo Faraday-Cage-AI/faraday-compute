@@ -3,8 +3,8 @@ import type { InferenceEndpoint } from "./types.ts";
 
 /** Use the operator's integer hold count. Older operators expose only endpoint slots. */
 export function requestLabel(e: InferenceEndpoint): string {
-    if (!e.budget) return "No shared budget";
     if (e.funding_limit === "unavailable") return "Balance unavailable";
+    if (!e.budget) return "No shared budget";
     const count = e.funded_requests ?? e.requests_remaining;
     if (count == null) return "Usage unavailable";
     return count + (count === 1 ? " request left" : " requests left");
@@ -26,7 +26,9 @@ export function availableLabel(e: InferenceEndpoint): string {
 
 export function fundingBlock(e: InferenceEndpoint): string {
     if (e.funding_limit === "unavailable")
-        return "Can’t verify monthly usage. Refresh usage to try again.";
+        return e.budget
+            ? "Can’t verify monthly usage. Refresh usage to try again."
+            : "Request budget needs review. Ask the operator to verify the balance.";
     if (e.funded_requests !== 0 || !e.budget) return "";
     const scope = monthlyScope(e);
     if (!scope) return "";

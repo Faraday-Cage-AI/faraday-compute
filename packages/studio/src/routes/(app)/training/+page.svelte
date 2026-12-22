@@ -166,7 +166,10 @@
         </Button>
         {#if createRun}
             <ActionButton
-                disabled={Boolean(managed.pending)}
+                disabled={Boolean(
+                    managed.pending ||
+                    managed.catalog?.inference_budget_unavailable,
+                )}
                 action={() => openManagedRunForm(studio)}
             >
                 <PlusIcon data-icon="inline-start" />

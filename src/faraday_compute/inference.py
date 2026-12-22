@@ -12,7 +12,7 @@ from . import inference_daily, rollout_health
 from .aws_inference import AwsCompleter, AwsFailure, access_plan, readiness
 from .config import Settings
 from .inference_aliases import InferenceAliases
-from .inference_budget import BudgetLedger, micro
+from .inference_budget import BudgetLedger, BudgetUnavailable, micro
 from .inference_credentials import InferenceCredentials
 from .inference_funding import FundingPreview
 from .inference_models import ChatRequest, InferenceEndpoint, InferenceError
@@ -95,12 +95,26 @@ class InferenceService:
             self.budgets.bind(db, endpoint, budget)
         return self.endpoint(endpoint)
 
-    def _describe(self, db, row, *, usage=True) -> dict:
+    def _describe(self, db, row, *, usage=True, listing=False) -> dict:
         body = json.loads(row["body"])
         config = InferenceEndpoint.model_validate(body["config"])
         if config.name != row["name"] or content_digest(body["config"]) != body["digest"]:
             raise Conflict("Endpoint configuration failed its integrity check")
-        budget = self.budgets.for_endpoint(db, config.name, usage=usage)
+        try:
+            budget = self.budgets.for_endpoint(db, config.name, usage=usage)
+        except BudgetUnavailable:
+            if not listing:
+                raise
+            # Studio restores the whole workspace from this list. Keep verified
+            # endpoint identities visible without suggesting a replacement budget
+            # or letting one damaged ledger disable unrelated endpoints.
+            return {
+                **body,
+                "enabled": bool(row["enabled"]),
+                "budget": None,
+                "funded_requests": 0,
+                "funding_limit": "unavailable",
+            }
         if config.budget and (not budget or config.budget != budget["config"]["name"]):
             raise Conflict("Endpoint budget binding failed its integrity check")
         if not usage:
@@ -140,7 +154,7 @@ class InferenceService:
                 "SELECT * FROM inference_endpoints ORDER BY rowid DESC LIMIT 200"
             ).fetchall()
             funding = FundingPreview(db)
-            return [funding.describe(self._describe(db, row)) for row in rows]
+            return [funding.describe(self._describe(db, row, listing=True)) for row in rows]
 
     def aws_readiness(self, name: str) -> dict:
         return readiness(InferenceEndpoint.model_validate(self.endpoint(name)["config"]))
