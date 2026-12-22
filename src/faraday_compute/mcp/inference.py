@@ -17,7 +17,8 @@ from ..reviewed_uploads import CONTACT, CONTROL, MARKER
 from ..source_data import encode, sha
 from ..trace_redaction import redact
 from .benchmarks import destination
-from .operator import OperatorConflict, Page, Problem, dollars, fields, money
+from .finished_holds import inspect_finished
+from .operator import MissingHoldRoute, OperatorConflict, Page, Problem, dollars, fields, money
 
 
 class Inference(Contract):
@@ -205,14 +206,20 @@ async def list_compute_holds(op, args):
     Continue with next_after as after. Inspect a run_id with training_status.
     Set aws_billing=true with a profile for AWS receipt eligibility. Ready entries on this
     page can be passed together to faraday managed aws-billing-batch (minimum two).
+    On older Studio versions, request the current profile without status or after.
+    finished_stages covers up to ten finished runs. billing_available=false means
+    cleanup and AWS eligibility are unknown. Never submit these rows as charges.
     This checks local records only. No provider calls, charges or balance changes.
     """
     filters = compute_holds.Query.model_validate(args.model_dump(exclude={"aws_billing"}))
-    if not args.aws_billing:
-        return await _holds(op, filters, "compute", compute_holds.Page)
-    if not args.profile:
+    if args.aws_billing and not args.profile:
         raise Problem("Choose one compute profile to check AWS billing.")
-    return await _holds(op, filters, "compute", managed_billing_batch.Page, route="aws-billing")
+    try:
+        if not args.aws_billing:
+            return await _holds(op, filters, "compute", compute_holds.Page)
+        return await _holds(op, filters, "compute", managed_billing_batch.Page, route="aws-billing")
+    except MissingHoldRoute:
+        return await inspect_finished(op, filters)
 
 
 async def _holds(op, args, kind, schema, *, route=None):
