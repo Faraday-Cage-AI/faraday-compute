@@ -50,6 +50,7 @@ describe("api requests", () => {
     it("loads an AWS refresh from one revision and never reuses it for the next request", async () => {
         const h = createHarness();
         h.session.method = "cognito";
+        h.session.tenant = "snapshot";
         h.route = async (path) => {
             if (path === "/cloud/snapshot")
                 return response(200, {
@@ -66,6 +67,26 @@ describe("api requests", () => {
         expect(h.calls.some((c) => c.path === "/v1/plans")).toBe(false);
         await h.studio.api("/v1/plans");
         expect(h.calls.filter((c) => c.path === "/v1/plans")).toHaveLength(1);
+    });
+
+    it("keeps a different tenant's cloud snapshot out of Home", async () => {
+        const h = createHarness();
+        h.session.method = "cognito";
+        h.route = async (path) =>
+            path === "/cloud/snapshot"
+                ? response(200, {
+                      "/v1/data/workspace": {
+                          status: 200,
+                          body: { tenant: "other", errors: [], artifacts: [] },
+                      },
+                  })
+                : h.normal(path);
+        await h.studio.start();
+        expect(h.studio.workspace).toBeNull();
+        expect(h.studio.connectionIssue).toContain("Could not open");
+        expect(h.calls.some((c) => c.path === "/v1/data/workspace")).toBe(
+            false,
+        );
     });
 
     it("clears a session revoked between sign-in and a cloud snapshot", async () => {
