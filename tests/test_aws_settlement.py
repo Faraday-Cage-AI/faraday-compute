@@ -283,8 +283,9 @@ class TestNamedOperator:
             data_dir=settings.data_dir / "workspaces" / space,
         )
 
+    @pytest.mark.parametrize("child_settings", [False, True])
     def test_billing_uses_connected_workspace_and_leaves_home_alone(
-        self, aws_managed, monkeypatch, tmp_path, request
+        self, aws_managed, monkeypatch, tmp_path, request, child_settings
     ):
         runs, _, cloud, _ = aws_managed
         space = runs.settings.tenant
@@ -297,9 +298,11 @@ class TestNamedOperator:
         after_close(monkeypatch)
         home = Store(self.home)
         before = workspace_budget.read(home)
-        monkeypatch.setenv("FARADAY_TENANT", self.home.tenant)
+        cfg = runs.settings if child_settings else self.home
+        monkeypatch.setenv("FARADAY_TENANT", cfg.tenant)
+        monkeypatch.setenv("FARADAY_DATABASE_SCHEMA", cfg.database_schema)
         monkeypatch.setenv("FARADAY_MANAGED_PROFILE", str(profile))
-        monkeypatch.setenv("FARADAY_DATA_DIR", str(self.home.data_dir))
+        monkeypatch.setenv("FARADAY_DATA_DIR", str(cfg.data_dir))
         cli = CliRunner()
 
         def call(*args):
@@ -321,10 +324,25 @@ class TestNamedOperator:
         assert ACCOUNT not in str(plan)
         approve = [*preview, "--approve-final-charges", plan["approval_sha256"]]
         with monkeypatch.context() as wrong:
-            wrong.delenv("FARADAY_MANAGED_PROFILE")
+            wrong.setenv("FARADAY_DATABASE_SCHEMA", "ws_abababababababab")
             assert cli.invoke(app, ["managed", *approve]).exit_code
+        if child_settings:
+            with monkeypatch.context() as wrong:
+                wrong.setenv("FARADAY_TENANT", self.home.tenant)
+                assert cli.invoke(app, ["managed", *approve]).exit_code
+        else:
+            with monkeypatch.context() as redirected:
+                alias = tmp_path / "other"
+                alias.mkdir()
+                (alias / "workspaces").symlink_to(self.home.data_dir / "workspaces")
+                redirected.setenv("FARADAY_DATA_DIR", str(alias))
+                assert cli.invoke(app, ["managed", *approve]).exit_code
+            with monkeypatch.context() as unbound:
+                unbound.delenv("FARADAY_MANAGED_PROFILE")
+                assert cli.invoke(app, ["managed", *approve]).exit_code
         assert call(*preview) == plan
         assert call(*approve)["status"] == "recorded"
         assert call("review-charges")["held_usd"] == "0.000000"
         assert workspace_budget.read(home) == before
+        assert not (runs.settings.data_dir / "workspaces").exists()
         assert not cloud.calls

@@ -144,19 +144,21 @@ def _operator_ledger():
     if profile.reviewed_sft_only and not profile.customer_cloud:
         raise ValueError("Connect the reviewed company profile before checking the budget")
     space = profile.customer_cloud.workspace if profile.customer_cloud else "home"
-    if space == "home" and settings.tenant != profile.tenant:
-        raise ValueError("Managed compute profile must belong to this workspace")
-    # Named customer operators use the child ledger, never the Home balance.
-    if space != "home":
-        schema = workspace_schema(space)
-        if settings.database_schema not in ("home", schema):
-            raise ValueError("The operator and database target different workspaces")
+    schema = workspace_schema(space)
+    if space == "home":
+        if settings.tenant != profile.tenant or settings.database_schema.startswith("ws_"):
+            raise ValueError("Managed compute profile must belong to this workspace")
+        return settings, profile
+    if settings.database_schema == "home":
+        # Match the API's child layout only when starting from the root.
+        directory = settings.data_dir / "workspaces" / space
+        if directory.parent.is_symlink() or directory.is_symlink():
+            raise ValueError("Workspace storage must use a dedicated directory")
         settings = replace(
-            settings,
-            tenant=profile.tenant,
-            database_schema=schema,
-            data_dir=settings.data_dir / "workspaces" / space,
+            settings, tenant=profile.tenant, database_schema=schema, data_dir=directory
         )
+    elif settings.database_schema != schema or settings.tenant != profile.tenant:
+        raise ValueError("The operator and database target different workspaces")
     return settings, profile
 
 
