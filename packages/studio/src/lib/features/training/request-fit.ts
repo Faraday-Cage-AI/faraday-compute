@@ -66,6 +66,7 @@ export function checkedFit(
 }
 
 export interface GuidedReview {
+    training_pricing?: import("./training-pricing.ts").TrainingPricing;
     stage_budget?: import("./stage-budget.ts").StageBudget;
     launch_blocked?: CapacityBlock;
     launch_blockers?: CapacityBlock[];

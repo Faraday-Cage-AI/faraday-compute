@@ -946,6 +946,11 @@ def test_customer_review_rejects_changed_aws_rates_before_launch(
                 inspect_only=True,
             )
             assert quote["compute_rate"]["gpu_rates"] == rates
+            prices = quote["training_pricing"]
+            assert prices["training_seconds"] == quote["request"]["training_timeout_seconds"]
+            assert prices["serving_seconds"] == quote["request"]["serving_seconds"]
+            assert prices["training"][0]["instance_type"] == "ml.g5.xlarge"
+            assert Decimal(prices["highest_compute_usd"]) < Decimal(quote["compute_hold_usd"])
             assert not quote["reserved"] and quote["workflow"]["version_sha256"]
 
     with operator(cfg, active_app=api.app) as remote:

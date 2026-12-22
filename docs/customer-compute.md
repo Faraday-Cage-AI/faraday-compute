@@ -385,6 +385,27 @@ before upload. Follow `customer_preflight.studio_path` to the same workspace
 and check `training_catalog` after setup. A quote still checks the actual
 compute, serving and monthly limits.
 
+### Compare compute costs before approval
+
+Per Datta in Roma FC-19 and FC-63 on Dec 22, 2026, following the customer
+engineering lead’s question on Dec 21 at 15:13 ET, show the payer and
+estimate before credits. Open **Compute estimate** on the training review.
+Each stage includes its full time limit and cleanup window. Training also
+includes any one-time overhead. With automatic placement, training and
+evaluation can use different GPUs. Pin one GPU to see a single estimate.
+
+For example, a synthetic quote for ten minutes of training and fifteen
+minutes of evaluation with thirty minutes of cleanup per stage came to
+$1.63–$1.91 before credits. The operator still held room for up to $4 of
+compute and $1 of requests at approval. Reviewing a quote reserves nothing.
+Storage and shared infrastructure are separate. Actual charges depend on
+the placement and usage. The quote cannot confirm capacity or credit eligibility.
+
+**Save after evaluation** still includes evaluation. A reward model trains
+without a serving stage. On AWS, an operator without a reviewed price sheet
+shows the spending limits alone. Ask for [reviewed rates](#add-aws-hourly-prices)
+to compare GPUs.
+
 ## Add AWS hourly prices
 
 In the AWS connection panel, expand **Add GPU prices (optional)**. On the

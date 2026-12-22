@@ -2,6 +2,12 @@
 
 from decimal import ROUND_CEILING, Decimal
 
+from pydantic import TypeAdapter
+
+from .inference_budget import USD
+
+_usd = TypeAdapter(USD)
+
 MIN_STAGE_SECONDS = 60
 
 
@@ -15,6 +21,98 @@ def stage_amounts(training, serving, *, rate, overhead, cleanup, serving_only=Fa
         amounts.pop("training")
         amounts["serving"] += overhead
     return {k: v.quantize(Decimal("0.000001"), rounding=ROUND_CEILING) for k, v in amounts.items()}
+
+
+def training_pricing(request, *, execution, rate, selected):
+    """Full compute windows in dispatch order. Holds, credits and bills stay separate.
+
+    Per Datta, Roma FC-19 and FC-63, Dec 22, 2026, show both training and evaluation
+    costs before approval. Each stage may land on a different approved GPU.
+    """
+    from .managed_sagemaker_contracts import placement_order
+
+    def price(value):
+        if not isinstance(value, str):
+            raise ValueError("Expected a quoted USD rate")
+        return _usd.validate_python(value)
+
+    prices = rate.get("gpu_rates")
+    instances = rate.get("instance_types", [])
+    if execution == "aws-sagemaker":
+        if prices is None:
+            return None  # The admission ceiling alone is not a device price.
+        if (
+            not isinstance(instances, list)
+            or not instances
+            or any(not isinstance(name, str) or not name for name in instances)
+            or len(set(instances)) != len(instances)
+            or (selected is not None and selected not in instances)
+        ):
+            raise ValueError("Expected approved GPU instances")
+    elif execution == "kubernetes":
+        if instances or prices is not None or selected:
+            raise ValueError("Unexpected cluster GPU price table")
+    else:
+        return None
+    cleanup = rate["cleanup_seconds"]
+    ceiling = price(rate["hourly_usd"])
+    overhead = price(rate["run_overhead_usd"])
+    if (
+        type(cleanup) is not int
+        or cleanup < 0
+        or (execution == "kubernetes" and cleanup)
+        or ceiling <= 0
+        or overhead < 0
+    ):
+        raise ValueError("Invalid compute rates or cleanup time")
+    train = request.training_timeout_seconds
+    serve = 0 if request.recipe.method == "reward" else request.serving_seconds
+
+    def stage_options(stage, limit):
+        table = prices[stage] if prices is not None else None
+        if prices is not None and (
+            not isinstance(table, dict)
+            or set(table) != set(instances)
+            or any(not 0 < price(value) <= ceiling for value in table.values())
+        ):
+            raise ValueError("GPU price outside the approved pool")
+        order = placement_order(instances, selected=selected, l4_only=False, prices=table)
+        result = []
+        for instance in order or [None]:
+            hourly = table[instance] if instance else rate["hourly_usd"]
+            amount = stage_amounts(
+                train, serve, rate=Decimal(hourly), overhead=overhead, cleanup=cleanup
+            )[stage]
+            if amount > limit:
+                raise ValueError("Stage estimate exceeds its allowance")
+            result.append(
+                {
+                    **({"instance_type": instance} if instance else {}),
+                    "hourly_usd": hourly,
+                    "full_stage_usd": format(amount, ".6f"),
+                }
+            )
+        return result
+
+    training = stage_options("training", request.max_training_usd)
+    serving = stage_options("serving", request.max_serving_usd) if serve else []
+
+    def total(index):
+        amount = Decimal(training[index]["full_stage_usd"])
+        if serving:
+            amount += Decimal(serving[index]["full_stage_usd"])
+        return format(amount, ".6f")
+
+    return {
+        "training_seconds": train,
+        "serving_seconds": serve,
+        "cleanup_seconds": cleanup,
+        "overhead_usd": rate["run_overhead_usd"],
+        "training": training,
+        "serving": serving,
+        "lowest_compute_usd": total(0),
+        "highest_compute_usd": total(-1),
+    }
 
 
 def session_pricing(*, seconds, cleanup, overhead, hourly, instances, prices, selected, l4_only):

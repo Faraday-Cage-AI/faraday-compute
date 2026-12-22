@@ -1,4 +1,6 @@
 <script lang="ts">
+    import TrainingEstimate from "./training-pricing.svelte";
+    import type { TrainingPricing } from "./training-pricing.ts";
     import {
         type CustomerCompute,
         displayAccount,
@@ -24,6 +26,7 @@
         plan,
         customer,
         rates,
+        pricing,
         instance,
         runId,
         match,
@@ -34,6 +37,7 @@
         onreview?: (run: ManagedRun) => void;
         plan: ManagedWorkflow;
         customer?: CustomerCompute;
+        pricing?: TrainingPricing;
         rates?: ManagedComputeRate["gpu_rates"];
         instance?: string;
         runId?: string;
@@ -120,7 +124,13 @@
         </p>
     </section>
 {/if}
-{#if rates && instances.length}
+{#if pricing}
+    <TrainingEstimate
+        {pricing}
+        requests={plan.serving_requests}
+        reviewed={rates?.reviewed_on}
+    />
+{:else if rates && instances.length}
     <details class="min-w-0 rounded-lg border bg-card text-sm">
         <summary class="cursor-pointer px-3 py-2 font-medium">
             GPU prices{rates.reviewed_on ? " · " + rates.reviewed_on : ""}

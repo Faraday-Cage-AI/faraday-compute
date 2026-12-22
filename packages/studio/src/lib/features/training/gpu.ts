@@ -1,3 +1,7 @@
+import {
+    matchesTrainingEstimate,
+    type TrainingQuote,
+} from "./training-pricing.ts";
 import type { ManagedCatalog, ManagedComputeRate } from "./types.ts";
 
 export function acceleratorLabel(instance: string) {
@@ -36,9 +40,8 @@ export function gpuOptions(catalog?: ManagedCatalog | null) {
 /** Prices are reviewed separately from the profile and can change on restart. */
 export function quotePricesMatch(
     catalog: ManagedCatalog | null | undefined,
-    quote: {
+    quote: TrainingQuote & {
         gpu_rates?: ManagedComputeRate["gpu_rates"];
-        workflow?: { version_sha256: string };
     },
 ): boolean {
     if (
@@ -46,7 +49,10 @@ export function quotePricesMatch(
         !/^[0-9a-f]{64}$/.test(quote.workflow?.version_sha256 ?? "")
     )
         return false;
-    return sameGpuRates(catalog, quote.gpu_rates);
+    return (
+        sameGpuRates(catalog, quote.gpu_rates) &&
+        matchesTrainingEstimate(catalog, quote)
+    );
 }
 
 export function sameGpuRates(

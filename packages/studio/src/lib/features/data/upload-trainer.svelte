@@ -2915,6 +2915,7 @@
                         <RunPlan
                             customer={quote.customer_compute}
                             rates={quote.gpu_rates}
+                            pricing={quote.training_pricing}
                             instance={quote.request.instance_type}
                             plan={quote.workflow}
                             match={quote.saved_model}

@@ -6,6 +6,7 @@
     dropped. "Copy JSON" copies only a preview that still matches the form.
 -->
 <script lang="ts">
+    import type { TrainingPricing } from "./training-pricing.ts";
     import RunPlan from "#lib/features/training/run-plan.svelte";
     import type {
         CapacityBlock,
@@ -61,6 +62,7 @@
     let match = $state<SavedModelMatch>();
     let action = $state<string>();
     let status = $state("");
+    let pricing = $state<TrainingPricing>();
     let rates = $state<ManagedComputeRate["gpu_rates"]>();
     let blocked = $state<{ first: CapacityBlock; checks?: CapacityBlock[] }>();
     let fit = $state<RequestFit>();
@@ -76,6 +78,7 @@
         preview = "";
         commands = "";
         status = "";
+        pricing = undefined;
         rates = undefined;
         blocked = undefined;
         fit = undefined;
@@ -162,6 +165,7 @@
                 raw_order_review?: { min_score: number | null };
                 profile_sha256?: string;
                 workflow?: ManagedWorkflow;
+                training_pricing?: TrainingPricing;
                 gpu_rates?: ManagedComputeRate["gpu_rates"];
                 saved_model?: SavedModelMatch;
                 launch_blocked?: CapacityBlock;
@@ -235,6 +239,7 @@
                     balances.inference_allowance;
             }
             plan = result.workflow;
+            pricing = result.training_pricing;
             rates = result.gpu_rates;
             match = result.saved_model;
             action = result.next_action;
@@ -366,6 +371,7 @@
     {#if plan}<RunPlan
             customer={context.catalog?.customer_compute}
             {rates}
+            {pricing}
             instance={typeof values.instance_type === "string"
                 ? values.instance_type
                 : undefined}

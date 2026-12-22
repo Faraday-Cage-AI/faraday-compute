@@ -1083,6 +1083,12 @@ additions persist in the new version. Use its ID with `check_dataset` and
    limits before approval. For evaluation without hosting, set
    `serving_requests: 0`.
    For `sft_env` or `grpo_env` pass the environment ID as `dataset`.
+   When present, show `training_pricing.lowest_compute_usd` through
+   `highest_compute_usd` alongside the hold. The [stage estimates](customer-compute.md#compare-compute-costs-before-approval)
+   list training and serving options independently, including cleanup.
+   `full_stage_usd` uses the full time window before credits. A zero
+   serving request count still includes evaluation for policy training.
+   If the field is absent, show the limits and leave the estimate unknown.
    Method `auto` delegates selection to the operator. Choose an `instance_type`
    only from `instance_choices`. Without `compute_rate.instance_types` the
    only option is `auto`, which omits the field. GPU rates alone imply no
