@@ -39,6 +39,7 @@
             new Blob([json], { type: "application/json" }),
             "profile.json",
         );
+        mode = "local";
     }
     const catalog = $derived(studio.managed.catalog);
     const bound = $derived(catalog?.customer_compute);
@@ -58,7 +59,12 @@
     );
     const canSetUp = $derived(studio.workspace?.workspace_role !== "viewer");
     let provider = $state<CloudName>("aws");
-    let mode = $state<"local" | "connect">("local");
+    const modes = [
+        { id: "create", label: "Create profile" },
+        { id: "local", label: "Check file" },
+        { id: "connect", label: "Connect operator" },
+    ] as const;
+    let mode = $state<(typeof modes)[number]["id"]>("create");
     const cmd = $derived(
         connectCommand(
             provider,
@@ -175,7 +181,7 @@
                                         class="size-3.5 accent-primary"
                                         name="cloud-choice"
                                         bind:group={provider}
-                                        onchange={() => (mode = "local")}
+                                        onchange={() => (mode = "create")}
                                         value={key}
                                     />
                                     {destinations[key].name}
@@ -202,8 +208,9 @@
                             aria-label="Project for training"
                             class="h-9 min-w-0 rounded-md border bg-background px-2"
                             bind:value={project}
+                            onchange={() => (mode = "create")}
                         >
-                            <option value="">Set in profile.json</option>
+                            <option value="">Choose on the operator</option>
                             {#each projects as p (p)}
                                 <option value={p}>{p}</option>
                             {/each}
@@ -211,7 +218,7 @@
                     </label>
                     <p class="text-xs text-muted-foreground">
                         {#if project}
-                            The profile and both commands use <strong>
+                            All setup commands use <strong>
                                 {project}
                             </strong>. Your examples stay in this workspace.
                         {:else}
@@ -227,80 +234,91 @@
                         Saved projects changed. Choose the project again.
                     </p>
                 {:else if cmd}
-                    <div class="flex flex-wrap items-center gap-2">
-                        <ActionButton
-                            size="sm"
-                            variant="outline"
-                            action={download}
+                    <section class="min-w-0 space-y-3">
+                        <fieldset
+                            class="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1 text-xs sm:max-w-lg sm:text-sm"
                         >
-                            Download profile.json
-                        </ActionButton>
-                        <span class="text-xs text-muted-foreground">
-                            Fill in the model, infrastructure and spend limit.
-                            Keep credentials out of this file.
-                        </span>
-                    </div>
-                    {#if provider === "aws"}<AwsPrices />{/if}
-                    <section class="min-w-0 space-y-2">
+                            <legend class="sr-only">Setup command</legend>
+                            {#each modes as item (item.id)}
+                                <label
+                                    class="relative flex min-h-9 min-w-0 cursor-pointer items-center justify-center rounded-md px-1 text-center text-muted-foreground has-checked:bg-background has-checked:font-medium has-checked:text-foreground has-checked:shadow-sm has-focus-visible:ring-2 has-focus-visible:ring-ring"
+                                >
+                                    <input
+                                        class="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                                        type="radio"
+                                        name="setup-command"
+                                        value={item.id}
+                                        bind:group={mode}
+                                    />
+                                    {item.label}
+                                </label>
+                            {/each}
+                        </fieldset>
+                        <p aria-live="polite" class="text-sm">
+                            {#if mode === "create"}
+                                Run this on your operator. Choose a local model
+                                and review the cost before saving <code>
+                                    profile.json
+                                </code>. Then choose
+                                <strong>Connect operator</strong>.
+                            {:else if mode === "local"}
+                                Run beside <code>profile.json</code> to check
+                                the settings offline. Choose
+                                <strong>Connect operator</strong> when the check passes.
+                            {:else}
+                                Run on your operator to verify cloud access and
+                                save <code>customer.json</code>. This leaves the
+                                GPU off.
+                            {/if}
+                        </p>
                         <div
-                            class="flex flex-wrap items-center justify-between gap-2"
+                            class="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center"
                         >
-                            <fieldset class="flex flex-wrap gap-3">
-                                <legend class="sr-only">Setup command</legend>
-                                <label
-                                    class="flex cursor-pointer items-center gap-1.5"
-                                >
-                                    <input
-                                        class="accent-primary"
-                                        type="radio"
-                                        name="setup-command"
-                                        value="local"
-                                        bind:group={mode}
-                                    />
-                                    Check file
-                                </label>
-                                <label
-                                    class="flex cursor-pointer items-center gap-1.5"
-                                >
-                                    <input
-                                        class="accent-primary"
-                                        type="radio"
-                                        name="setup-command"
-                                        value="connect"
-                                        bind:group={mode}
-                                    />
-                                    Connect operator
-                                </label>
-                            </fieldset>
+                            <CodeBlock
+                                class="min-w-0 flex-1 [overflow-wrap:anywhere] whitespace-pre-wrap"
+                                code={cmd}
+                            />
                             <ActionButton
                                 size="sm"
-                                variant="outline"
-                                aria-label={mode === "local"
-                                    ? "Copy command to check file"
-                                    : "Copy command to connect operator"}
+                                aria-label={mode === "create"
+                                    ? "Copy command to create profile"
+                                    : mode === "local"
+                                      ? "Copy command to check file"
+                                      : "Copy command to connect operator"}
                                 action={() =>
                                     copyText(studio, cmd, "Command copied.")}
                             >
                                 Copy command
                             </ActionButton>
                         </div>
-                        <p class="text-xs text-muted-foreground">
-                            {#if mode === "local"}
-                                Run beside <code>profile.json</code>. This
-                                checks the file offline. Choose
-                                <strong>Connect operator</strong> when it passes.
-                            {:else}
-                                Run on your dedicated operator. This checks
-                                cloud access and saves <code>
-                                    customer.json
-                                </code> without starting a GPU.
-                            {/if}
-                        </p>
-                        <CodeBlock
-                            class="[overflow-wrap:anywhere] whitespace-pre-wrap"
-                            code={cmd}
-                        />
+                        {#if mode === "create"}
+                            <p class="text-xs text-muted-foreground">
+                                Synthetic data · One GPU per run · No cloud
+                                access yet
+                            </p>
+                        {/if}
                     </section>
+                    {#if mode !== "connect"}
+                        <details class="rounded-lg border p-2">
+                            <summary class="cursor-pointer font-medium">
+                                Set up manually
+                            </summary>
+                            <div class="mt-2 flex flex-wrap items-center gap-2">
+                                <ActionButton
+                                    size="sm"
+                                    variant="outline"
+                                    action={download}
+                                >
+                                    Download profile.json
+                                </ActionButton>
+                                <span class="text-xs text-muted-foreground">
+                                    Fill in the template on the operator. Keep
+                                    credentials out of the file.
+                                </span>
+                            </div>
+                        </details>
+                    {/if}
+                    {#if provider === "aws"}<AwsPrices />{/if}
                     {#if mode === "connect"}
                         <p>
                             Mount <code>customer.json</code> read-only, point

@@ -38,6 +38,26 @@ def rates(
     output(check_prices(profile, template))
 
 
+@managed.command("init-profile")
+@handled
+def init_profile(
+    provider: Annotated[Provider, typer.Option()],
+    workspace: Annotated[str, typer.Option()],
+    tenant: Annotated[str, typer.Option()],
+    project: Annotated[
+        str | None, typer.Option(help="Project containing the approved data.")
+    ] = None,
+    account: Annotated[
+        str | None, typer.Option(help="Azure subscription or Google project ID.")
+    ] = None,
+    out: Annotated[Path, typer.Option(help="New private file to review.")] = Path("profile.json"),
+):
+    """Build a first synthetic training profile interactively, without cloud or database access."""
+    from .customer_profile import init_profile as create
+
+    output(create(provider, workspace, tenant, account, project, out))
+
+
 @managed.command("connect")
 @handled
 def connect(

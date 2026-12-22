@@ -8,19 +8,18 @@ your team controls. Each operator accepts one reviewed placement at a time.
 
 ## Connect a workspace
 
-1. In **Training → Bring your own compute**, select the destination and download
-   `profile.json`. Copy the command shown for the current workspace.
-2. On the dedicated operator, fill in the profile with your infrastructure owner.
-   Set the existing project, approved model and license, immutable image digests,
-   full hourly rate, inference budget, spend limit and approval reference.
-   Keep credentials, tokens and kubeconfigs out of the file and browser.
-   The template cannot run with placeholders. Start with synthetic data.
-3. Choose **Check file** and run the copied command beside `profile.json`.
-   For AKS or GKE, set the subscription or project variable in each shell.
-   Check the [operator requirements](#what-the-operator-checks) before confirming
-   cluster isolation. The `--check-local` command validates the edited file
-   and workspace offline. It leaves credentials, cloud resources and files
-   untouched. A `profile_checked` result still requires a live account check.
+1. Open **Training → Bring your own compute**. Choose your provider and the
+   project that owns the examples. Check the [operator requirements](#what-the-operator-checks)
+   for your existing account or cluster. Set the subscription or project
+   variable shown in Studio for AKS or GKE.
+2. Select **Create profile**. Copy the command and run it in a private directory
+   on the dedicated operator. Have the approved local model folder, worker
+   image digests, storage details and spending limits ready. The prompts
+   create `profile.json` after your review. Keep credentials, tokens and
+   kubeconfigs out of the file and browser.
+3. Select **Check file** to repeat the offline checks. A `profile_checked`
+   result confirms the file and selected destination. The next step checks
+   provider access.
 4. Choose **Connect operator**. Run that command on the dedicated operator
    with its workload identity. This checks the destination and writes a
    private `customer.json` via `--out`. It does not create a cluster, allocate
@@ -73,6 +72,41 @@ If the connection drops while saving, Studio checks the stored budget.
 For an attachment, it checks the endpoint itself. **Check status** repeats
 the check without resending the change. Keep your upload open. If the saved
 settings differ, review the existing budget before approving a run.
+
+## Create a profile without editing JSON
+
+For example, to prepare the first model in the Home workspace of tenant
+`demo`, run these commands in order on the operator. Use the values from
+your own Studio connection.
+
+```sh
+faraday managed init-profile --provider aws --workspace home --tenant demo --project orders
+faraday managed connect ./profile.json --provider aws --workspace home --tenant demo --project orders --check-local
+```
+
+These steps run offline. The first command offers one GPU per run, LoRA SFT
+and synthetic examples. It computes a digest of the local model, leaves the
+files in place, and previews the default compute hold before credits, including
+any cleanup allowance and per-run overhead. Requests and storage are separate.
+A warning about a low limit leaves your limit unchanged. Saving reserves nothing.
+
+- For AWS, use training and serving image URIs with digests in the same
+  regional ECR registry. Check the account suffix. Supply the three role
+  names or ARNs, the bucket, prefix and approved instance types.
+- For clusters, use the reviewed context, namespaces, storage claim, operator
+  pod label and pool labels. Confirm isolation only after qualifying it.
+  For AKS and GKE, use the same subscription or project at connection time.
+
+The command creates a private file and refuses to overwrite an existing one.
+The generated file records its intended destination and a checksum of the
+settings. If either changes, repeat setup in a fresh directory. The checksum
+helps detect accidental changes. Keep the file under operator control.
+Only mount the verified `customer.json` on the running operator.
+
+For multiple models, other training methods or custom limits, use **Set up
+manually → Download profile.json** instead. Replace all placeholders, check
+the model license and approval references, then use **Check file** and
+**Connect operator**. A manual template has no destination checksum.
 
 ## Check the live connection
 
@@ -185,8 +219,8 @@ provenance.
 ## Use examples you saved before setup
 
 In **Training → Bring your own compute**, choose **Project for training**
-before downloading the profile. Use `workspace` for examples saved with
-**Save and build evals** before any operator was connected. Both copied
+before creating or downloading the profile. Use `workspace` for examples saved with
+**Save and build evals** before any operator was connected. All copied
 commands include `--project` when you pick a project. They reject a profile
 for another project before contacting the provider.
 

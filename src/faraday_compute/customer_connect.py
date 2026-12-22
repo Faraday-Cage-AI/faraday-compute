@@ -26,7 +26,7 @@ from .source_data import encode, sha
 from .store import Conflict, now
 
 
-def reviewed_profile(path):
+def _profile_document(path):
     try:
         data = strict_json(read_file(path.absolute()).decode("utf-8"))
         # Free-text fields such as the license and approval reference also need
@@ -44,7 +44,13 @@ def reviewed_profile(path):
         where = ", ".join(sections) or "profile.json"
         raise ValueError(f"Fill in every REPLACE_ value before connecting. Check {where}")
     try:
-        return ManagedProfile.model_validate(data)
+        if isinstance(data, dict) and "setup_destination" in data:
+            destination = data.pop("setup_destination")
+            if not isinstance(destination, dict):
+                raise ValueError("Recreate the guided profile for this destination.")
+        else:
+            destination = None
+        return ManagedProfile.model_validate(data), destination
     except ValidationError as exc:
         fields = {
             str(loc[0])
@@ -53,6 +59,20 @@ def reviewed_profile(path):
         }
         section = ", ".join(sorted(fields)) or "profile settings"
         raise ValueError(f"Check {section} against the managed profile format") from None
+
+
+def reviewed_profile(path):
+    return _profile_document(path)[0]
+
+
+def setup_destination(profile, provider, workspace, account):
+    """Bind a guided file to the choices reviewed offline, before probing any provider."""
+    return {
+        "provider": provider,
+        "workspace": workspace,
+        "account": profile.compute.aws.account_id if profile.compute.aws else account,
+        "profile_sha256": sha(encode(profile.model_dump(mode="json"))),
+    }
 
 
 def pricing(compute, *, required=False):
@@ -104,7 +124,16 @@ def check_prices(path, template):
 
 def profile_for_destination(path, provider, workspace, tenant, account, *, project=None):
     """Validate the file and requested placement before any operator or provider access."""
-    profile = reviewed_profile(path)
+    profile, destination = _profile_document(path)
+    if destination is not None and destination != setup_destination(
+        profile, provider, workspace, account
+    ):
+        raise ValueError("Guided profile or destination changed. Recreate it with init-profile.")
+    return validate_destination(profile, provider, workspace, tenant, account, project=project)
+
+
+def validate_destination(profile, provider, workspace, tenant, account, *, project=None):
+    """Share the same destination checks for generated and manually edited profiles."""
     if profile.customer_cloud:
         raise ValueError("Choose an unbound profile with a new name")
     if not re.fullmatch(Workspace, workspace):
