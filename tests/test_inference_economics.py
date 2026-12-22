@@ -77,6 +77,37 @@ def test_cost_does_not_invent_missing_rates_or_tokens(inference, session):
         assert inference_economics(db, session) is None
 
 
+@pytest.mark.parametrize("provider", ["azure", "gcp", "kubernetes"])
+def test_checkpoint_cost_uses_customer_cluster_timing_without_request_history(session, provider):
+    from faraday_compute.managed_runs import compute_estimates
+
+    serving = compute_estimates(
+        {
+            "customer_compute": {"provider": provider},
+            "updated_at": "2026-12-21T01:00:00Z",
+            "result": {
+                "cleanup_complete": True,
+                "serving_usage": {
+                    "basis": "kubernetes_job",
+                    "created_at": "2026-12-21T00:00:00Z",
+                    "ready_at": "2026-12-21T00:00:30Z",
+                    "hourly_usd": "1.20",
+                },
+            },
+        }
+    )
+    session["compute_estimates"] = serving
+    del session["progress"]["endpoint_startup_ms"]
+    session["progress"]["evaluation"].update(
+        total=4, passed=2, errors=1, evaluation_elapsed_ms=6000
+    )
+    # No request database. Six seconds of evaluation plus thirty seconds of
+    # startup cost $0.012 across two successes, regardless of later idle time.
+    graded = inference_economics(None, session, evaluation_only=True)["graded"]
+    assert graded["usd_per_1000_passed"] == "1.00000000"
+    assert graded["usd_per_1000_passed_with_startup"] == "6.00000000"
+
+
 def test_graded_cost_uses_passed_cases_and_includes_failed_time(inference, session):
     evaluation = session["progress"]["evaluation"]
     evaluation.update(total=4, passed=2, errors=1, model_requests=12, usage_incomplete=True)

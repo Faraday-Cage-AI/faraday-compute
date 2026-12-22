@@ -1393,6 +1393,11 @@ filters when passing `next_cursor` as `before`. Call
 `candidate`. Set `latest=true` to include rechecks. This is read-only.
 Report changes only when `difference` is present. Otherwise show the available
 totals and explain `reasons`. Never infer a zero cost from missing evidence.
+For `compare_models` and `compare_base`, identify the saved `customer_compute`
+destination when supplied. `estimated_usd_per_correct` covers timed evaluation.
+`estimated_usd_per_correct_with_startup` also includes one measured startup
+spread over the correct answers. Keep both estimates separate from the full
+session bill and from provider credits. Older operators may omit these details.
 See [saved model comparisons](model-inventory.md#compare-two-saved-language-models)
 for latency units, receipt checks and the scope of the cost estimate.
 

@@ -519,6 +519,15 @@ budget name. The operator validates the saved profile and published
 endpoint binding. A failed check leaves the result unknown. Check
 `request_state` on a serving run to see if new requests can be admitted.
 
+## Compare evaluation costs
+
+In **Data → Model results → Compare checkpoints**, check the provider and
+masked destination shown with each saved evaluation. Sort by cost per
+correct answer with or without startup. The two [evaluation estimates](model-inventory.md#compare-two-saved-language-models)
+use the rate saved with that run before credits. **View pair** shows changes
+for the same tasks. **View run** opens the original evidence. Reading and
+sorting results never requests compute or changes a hold.
+
 ## Read serving costs
 
 In Playground, choose the model and check the account suffix and hourly rate.

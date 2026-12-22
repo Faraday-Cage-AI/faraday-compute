@@ -481,23 +481,50 @@ def model_inventory_router(runs):
     def detail(request: Request, identifier: UUID):
         return read(inventory(request).get, identifier.hex)
 
-    @router.get("/{identifier}/comparisons", response_model=ComparisonTable)
+    @router.get(
+        "/{identifier}/comparisons",
+        response_model=ComparisonTable,
+        response_model_exclude_unset=True,
+    )
     def comparisons(
         identifier: UUID,
         candidate: Annotated[list[UUID], Query(min_length=2, max_length=MAX_CANDIDATES)],
         latest: bool = False,
+        include_compute: bool = False,
     ):
         """Repeat candidate for each saved checkpoint. Reads all scores in one snapshot."""
-        return read(compare_many, runs, identifier.hex, [item.hex for item in candidate], latest)
+        return read(
+            compare_many,
+            runs,
+            identifier.hex,
+            [item.hex for item in candidate],
+            latest,
+            include_compute=include_compute,
+        )
 
-    @router.get("/{identifier}/compare/base", response_model=BaseCheck)
-    def base_check(identifier: UUID, latest: bool = False):
+    @router.get(
+        "/{identifier}/compare/base", response_model=BaseCheck, response_model_exclude_unset=True
+    )
+    def base_check(identifier: UUID, latest: bool = False, include_compute: bool = False):
         """Read the latest graded base and either the original or the rechecked policy."""
-        return read(compare_base, runs, identifier.hex, latest)
+        return read(compare_base, runs, identifier.hex, latest, include_compute=include_compute)
 
-    @router.get("/{identifier}/compare/{candidate}", response_model=Comparison)
-    def comparison(identifier: UUID, candidate: UUID, latest: bool = False):
+    @router.get(
+        "/{identifier}/compare/{candidate}",
+        response_model=Comparison,
+        response_model_exclude_unset=True,
+    )
+    def comparison(
+        identifier: UUID, candidate: UUID, latest: bool = False, include_compute: bool = False
+    ):
         """Read saved scores. Only matched evaluations have candidate-minus-baseline changes."""
-        return read(compare_models, runs, identifier.hex, candidate.hex, latest)
+        return read(
+            compare_models,
+            runs,
+            identifier.hex,
+            candidate.hex,
+            latest,
+            include_compute=include_compute,
+        )
 
     return router

@@ -1,6 +1,7 @@
 """Checkpoint comparisons use the provider-free managed controller fixtures."""
 
 import asyncio
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
@@ -43,6 +44,7 @@ def test_two_receipts_on_same_tasks(aws_managed, stopped_model, monkeypatch, set
     assert result["difference"]["accuracy_points"] == -100
     assert result["difference"]["estimated_usd_per_correct"] is None
     assert result["candidate"]["scores"]["estimated_usd_per_correct"] is None
+    assert result["candidate"]["scores"]["estimated_usd_per_correct_with_startup"] is None
     assert result["difference"]["p50_ms"] is not None
     assert "approved" not in str(result)
     with pytest.raises(Conflict):
@@ -51,7 +53,11 @@ def test_two_receipts_on_same_tasks(aws_managed, stopped_model, monkeypatch, set
         path = f"/v1/trained-models/{baseline}/compare/"
         assert api.get(path + baseline).status_code == 422
         assert api.get(path + uuid4().hex).status_code == 404
-        actual = api.get(path + candidate)
+        legacy = api.get(path + candidate).json()
+        assert "customer_compute" not in legacy["baseline"]
+        assert "estimated_usd_per_correct_with_startup" not in legacy["candidate"]["scores"]
+        assert "estimated_usd_per_correct_with_startup" not in legacy["difference"]
+        actual = api.get(path + candidate, params={"include_compute": True})
         assert actual.status_code == 200, actual.text
         assert actual.json()["difference"] == result["difference"]
 
@@ -83,6 +89,7 @@ def test_rechecked_model_is_explicit_and_does_not_replace_original(
     endpoint = next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "endpoint")
     cloud.objects[endpoint].update(
         EndpointStatus="InService",
+        LastModifiedTime=cloud.objects[endpoint]["CreationTime"],
         ProductionVariants=[
             {"InstancePools": [{"InstanceType": "ml.g6.xlarge", "CurrentInstanceCount": 1}]}
         ],
@@ -105,7 +112,21 @@ def test_rechecked_model_is_explicit_and_does_not_replace_original(
     assert latest["baseline"]["evaluation_run_id"] == child
     assert latest["candidate"]["evaluation_run_id"] == candidate
     assert latest["reasons"] == []
-    assert latest["difference"]["estimated_usd_per_correct"] is not None
+    timed = "estimated_usd_per_correct"
+    combined = "estimated_usd_per_correct_with_startup"
+    assert latest["difference"][timed] is not None
+    base, candidate_scores = latest["baseline"]["scores"], latest["candidate"]["scores"]
+    # A measured zero belongs to the recheck. Never use the original's 217518 ms.
+    assert base[combined] == base[timed] and base[timed] is not None
+    assert Decimal(candidate_scores[combined]) > Decimal(candidate_scores[timed])
+    assert Decimal(latest["difference"][combined]) == Decimal(candidate_scores[combined]) - Decimal(
+        base[combined]
+    )
+    update_record(runs, child, lambda v: v["result"].pop("endpoint_startup_ms"))
+    partial = compare_models(runs, baseline, candidate, latest=True)
+    assert partial["baseline"]["scores"][timed] == base[timed]
+    assert partial["baseline"]["scores"][combined] is None
+    assert partial["difference"][combined] is None
     assert compare_models(runs, baseline, candidate)["baseline"] == original["baseline"]
     with pytest.raises(Conflict, match="original"):
         compare_models(runs, child, candidate)
@@ -124,6 +145,47 @@ def update_record(runs, identifier, edit):
         edit(body)
         body["digest"] = sha(encode(body))
         db.execute("UPDATE managed_runs SET body=? WHERE id=?", (json.dumps(body), identifier))
+
+
+def test_saved_customer_compute_is_checked_and_masked(aws_managed, monkeypatch, tmp_path, settings):
+    from test_customer_compute import connect
+    from test_managed_sagemaker import ACCOUNT
+
+    from faraday_compute.managed_models import ManagedProfile
+
+    runs, backend, cloud, _ = aws_managed
+    path, result = connect(runs, cloud, monkeypatch, tmp_path)
+    assert result.exit_code == 0
+    profile = ManagedProfile.model_validate_json(path.read_bytes())
+    runs.profile.customer_cloud = profile.customer_cloud
+    backend.preflight()
+    first, key = evaluating(aws_managed, monkeypatch)
+    a = first["id"]
+    runs.controller.tick(a)
+    runs.stop(a, "operator")
+    runs.controller.tick(a)
+    cloud.objects.pop(key)
+    for _ in range(5):
+        runs.controller.tick(a)
+    b = second(aws_managed, monkeypatch)
+    # The current operator is different. Only the saved source of each score
+    # should be shown, including to an MCP client.
+    runs.profile.customer_cloud = None
+    expected = profile.customer_cloud.summary()
+    with operator(settings) as api:
+
+        async def check():
+            async with stdio(api, settings) as client:
+                reply = await tool(client, "compare_models", baseline=a, candidate=b)
+                assert ACCOUNT not in str(reply)
+                assert reply["baseline"]["customer_compute"] == expected
+                assert reply["candidate"]["customer_compute"] == expected
+
+        asyncio.run(check())
+    update_record(runs, b, lambda run: run["customer_compute"].update(reference_suffix="9999"))
+    with pytest.raises(Conflict, match="original compute account"):
+        compare_models(runs, a, b)
+    assert not cloud.calls
 
 
 def test_old_records_missing_proof_and_access_fail_closed(stopped_model, aws_managed, monkeypatch):
@@ -314,9 +376,11 @@ def test_damaged_worker_journal_is_an_integrity_error(stopped_model, aws_managed
 
 @pytest.fixture
 def three_checkpoints(aws_managed, stopped_model, monkeypatch):
-    from decimal import Decimal
-
     runs, cloud, a = stopped_model
+    runs.rates = {
+        "serving": {"ml.g6.xlarge": "1.1267", "ml.g5.xlarge": "1.408"},
+        "training": {"ml.g5.xlarge": "1.408", "ml.g6.xlarge": "1.127"},
+    }
     # Fit three synthetic exports under the test profile's $10 reservation limit.
     compact = (
         *aws_managed[:3],
@@ -360,7 +424,10 @@ def test_checkpoint_table(three_checkpoints, monkeypatch, settings):
             assert api.get(path, params={"candidate": ids}).status_code == 422
         missing = api.get(path, params={"candidate": [b, uuid4().hex]})
         assert missing.status_code == 404 and "scores" not in missing.text
-        page = api.get(path, params={"candidate": [c, b], "latest": True})
+        legacy = api.get(path, params={"candidate": [c, b], "latest": True})
+        assert legacy.status_code == 200 and "with_startup" not in legacy.text
+        assert "customer_compute" not in legacy.text
+        page = api.get(path, params={"candidate": [c, b], "latest": True, "include_compute": True})
         assert page.status_code == 200, page.text
         table = page.json()
         assert table["latest"] and table["baseline"]["run_id"] == a
@@ -368,6 +435,12 @@ def test_checkpoint_table(three_checkpoints, monkeypatch, settings):
         assert [r["difference"]["accuracy_points"] for r in table["rows"]] == [-100, 0]
         assert "approved" not in page.text
         assert table["rows"][0]["candidate"]["gate_passed"] is False
+        combined = "estimated_usd_per_correct_with_startup"
+        assert table["baseline"]["scores"][combined] is None  # No saved rate
+        assert table["rows"][0]["candidate"]["scores"][combined] is None  # No passes
+        priced = table["rows"][1]["candidate"]["scores"]
+        assert Decimal(priced[combined]) > Decimal(priced["estimated_usd_per_correct"])
+        assert table["rows"][1]["difference"][combined] is None
         for row, key in zip(table["rows"], [c, b], strict=True):
             pair = compare_models(runs, a, key, latest=True)
             assert (
@@ -404,7 +477,12 @@ def test_checkpoint_table_rejects_modified_cost_latency_order_or_identity(three_
 
     runs, _, a, b, c = three_checkpoints
     table = compare_many(runs, a, [c, b], latest=True)
-    for target in ("p50_ms", "estimated_usd_per_correct", "accuracy_points"):
+    for target in (
+        "p50_ms",
+        "estimated_usd_per_correct",
+        "estimated_usd_per_correct_with_startup",
+        "accuracy_points",
+    ):
         bad = deepcopy(table)
         bad["rows"][1]["difference"][target] = "999"
         with pytest.raises(ValueError):
@@ -416,6 +494,15 @@ def test_checkpoint_table_rejects_modified_cost_latency_order_or_identity(three_
     with pytest.raises(ValueError, match="Repeated model"):
         ComparisonTable.model_validate({**table, "rows": [table["rows"][0]] * 2})
 
+    combined = "estimated_usd_per_correct_with_startup"
+    for timed in (None, "0.01"):
+        bad = deepcopy(table)
+        scores = bad["baseline"]["scores"]
+        scores["estimated_usd_per_correct"] = timed
+        scores[combined] = "0.001"
+        with pytest.raises(ValueError, match="Inconsistent startup"):
+            ComparisonTable.model_validate(bad)
+
     class WrongOrder:
         async def request(self, path):
             return {**table, "rows": table["rows"][::-1]}
@@ -424,6 +511,27 @@ def test_checkpoint_table_rejects_modified_cost_latency_order_or_identity(three_
         asyncio.run(
             serving.compare_models(
                 WrongOrder(),
+                serving.Compare(baseline=a, candidate=c, latest=True, additional_candidates=[b]),
+            )
+        )
+
+    class WrongWorkspace:
+        workspace = "home"
+
+        async def request(self, path):
+            bad = deepcopy(table)
+            bad["rows"][1]["candidate"]["customer_compute"] = {
+                "owner": "customer",
+                "provider": "aws",
+                "reference_suffix": "1234",
+                "workspace": "ws-" + "a" * 16,
+            }
+            return bad
+
+    with pytest.raises(Problem, match="another workspace"):
+        asyncio.run(
+            serving.compare_models(
+                WrongWorkspace(),
                 serving.Compare(baseline=a, candidate=c, latest=True, additional_candidates=[b]),
             )
         )

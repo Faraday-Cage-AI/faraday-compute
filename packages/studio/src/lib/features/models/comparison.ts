@@ -1,3 +1,7 @@
+import {
+    validAccount,
+    type CustomerCompute,
+} from "#lib/features/training/customer-compute.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
 import type { TrainedModel, ModelInventory } from "./types.ts";
 import { validateInventoryModel, validInventoryPage } from "./inventory.ts";
@@ -38,9 +42,12 @@ interface Metrics {
     p50_ms: number | null;
     p95_ms: number | null;
     estimated_usd_per_correct: string | null;
+    // Operators released before startup costs were exposed omit this field.
+    estimated_usd_per_correct_with_startup?: string | null;
 }
 export interface Observation {
     run_id: string;
+    customer_compute?: CustomerCompute | null;
     evaluation_run_id: string;
     model_sha256: string;
     test_sha256: string | null;
@@ -143,6 +150,23 @@ function costUnits(value: string, signed = false) {
     return BigInt(whole + fraction.padEnd(11, "0"));
 }
 
+export function startupShare(s: Observation["scores"]) {
+    if (
+        !s?.estimated_usd_per_correct ||
+        !s.estimated_usd_per_correct_with_startup
+    )
+        return null;
+    const total = costUnits(s.estimated_usd_per_correct_with_startup);
+    if (!total) return null;
+    const startup = total - costUnits(s.estimated_usd_per_correct);
+    if (startup > 0n && startup * 1000n < total) return "<0.1%";
+    if (startup < total && startup * 1000n > 999n * total) return ">99.9%";
+    return (Number(startup) / Number(total)).toLocaleString("en-US", {
+        style: "percent",
+        maximumFractionDigits: 1,
+    });
+}
+
 function duration(value: number | null) {
     return (
         value === null ||
@@ -150,10 +174,18 @@ function duration(value: number | null) {
     );
 }
 
-function validateSide(side: Observation, model: TrainedModel, latest: boolean) {
+function validateSide(
+    side: Observation,
+    model: TrainedModel,
+    latest: boolean,
+    workspace: string,
+) {
     const s = side?.scores;
     return (
         side?.run_id === model.id &&
+        (side.customer_compute == null ||
+            (validAccount(side.customer_compute) &&
+                side.customer_compute.workspace === workspace)) &&
         typeof side.receipt_verified === "boolean" &&
         typeof side.has_recheck === "boolean" &&
         (side.gate_passed === null || typeof side.gate_passed === "boolean") &&
@@ -178,6 +210,10 @@ function validateSide(side: Observation, model: TrainedModel, latest: boolean) {
                 (s.estimated_usd_per_correct === null ||
                     (s.passed > 0 &&
                         costUnits(s.estimated_usd_per_correct) >= 0n)) &&
+                (s.estimated_usd_per_correct_with_startup == null ||
+                    (s.estimated_usd_per_correct !== null &&
+                        costUnits(s.estimated_usd_per_correct_with_startup) >=
+                            costUnits(s.estimated_usd_per_correct))) &&
                 s.passed >= 0 &&
                 s.errors >= 0 &&
                 s.passed + s.errors <= s.total))
@@ -212,13 +248,26 @@ function verifiedChange({
                       Number.isFinite(change) &&
                       Math.abs(change - (to - from)) <= 0.000001;
         }) &&
-        (a.scores.estimated_usd_per_correct === null ||
-        b.scores.estimated_usd_per_correct === null
-            ? d.estimated_usd_per_correct === null
-            : d.estimated_usd_per_correct !== null &&
-              costUnits(d.estimated_usd_per_correct, true) ===
-                  costUnits(b.scores.estimated_usd_per_correct) -
-                      costUnits(a.scores.estimated_usd_per_correct)) &&
+        (
+            [
+                "estimated_usd_per_correct",
+                "estimated_usd_per_correct_with_startup",
+            ] as const
+        ).every((k) => {
+            const from = a.scores![k],
+                to = b.scores![k],
+                change = d[k];
+            if (from == null || to == null)
+                return (
+                    change === null ||
+                    (k === "estimated_usd_per_correct_with_startup" &&
+                        change === undefined)
+                );
+            return (
+                change != null &&
+                costUnits(change, true) === costUnits(to) - costUnits(from)
+            );
+        }) &&
         (["test_sha256", "grader_sha256", "settings_sha256"] as const).every(
             (k) => a[k] === b[k] && /^[a-f0-9]{64}$/.test(a[k] ?? ""),
         ) &&
@@ -234,9 +283,9 @@ export async function readComparison(
     latest: boolean,
 ) {
     const result = (await studio.api(
-        `/v1/trained-models/${a.id}/compare/${b.id}?latest=${latest}`,
+        `/v1/trained-models/${a.id}/compare/${b.id}?latest=${latest}&include_compute=true`,
     )) as Comparison;
-    return checkedComparison(result, a, b, latest);
+    return checkedComparison(result, a, b, latest, studio.workspaceId);
 }
 
 function checkedComparison(
@@ -244,13 +293,14 @@ function checkedComparison(
     a: TrainedModel,
     b: TrainedModel,
     latest: boolean,
+    workspace: string,
 ) {
     if (
         a.id === b.id ||
         result?.latest !== latest ||
         !Array.isArray(result.reasons) ||
-        !validateSide(result.baseline, a, latest) ||
-        !validateSide(result.candidate, b, latest) ||
+        !validateSide(result.baseline, a, latest, workspace) ||
+        !validateSide(result.candidate, b, latest, workspace) ||
         (result.reasons.length
             ? result.difference !== null
             : !verifiedChange(result))
@@ -273,6 +323,7 @@ export async function readTable(
     const query = new URLSearchParams();
     for (const m of candidates) query.append("candidate", m.id);
     query.set("latest", String(latest));
+    query.set("include_compute", "true");
     const ids = new Set([baseline.id, ...candidates.map((m) => m.id)]);
     if (
         ids.size !== candidates.length + 1 ||
@@ -304,12 +355,12 @@ export async function readTable(
             baseline,
             candidates[index],
             latest,
+            studio.workspaceId,
         );
     });
 }
 
-export type CheckpointOrder =
-    "accuracy" | "p50_ms" | "p95_ms" | "estimated_usd_per_correct";
+export type CheckpointOrder = "accuracy" | keyof Metrics;
 
 export function matchedRows(rows: Comparison[], order: CheckpointOrder) {
     return rows
@@ -319,8 +370,8 @@ export function matchedRows(rows: Comparison[], order: CheckpointOrder) {
                 b = y.candidate.scores!;
             // Matched scores always have the same denominator.
             if (order === "accuracy") return b.passed - a.passed;
-            const left = a[order],
-                right = b[order];
+            const left = a[order] ?? null,
+                right = b[order] ?? null;
             if (left === null || right === null)
                 return Number(left === null) - Number(right === null);
             if (typeof left === "string" && typeof right === "string")
@@ -341,7 +392,9 @@ export async function readBase(
         test_sha256: string | null;
         latest: boolean;
         comparison: Comparison | null;
-    }>(`/v1/trained-models/${model.id}/compare/base?latest=${latest}`);
+    }>(
+        `/v1/trained-models/${model.id}/compare/base?latest=${latest}&include_compute=true`,
+    );
     if (
         reply?.run_id !== model.id ||
         reply.latest !== latest ||
@@ -364,7 +417,13 @@ export async function readBase(
         id: result.baseline.run_id,
         model_sha256: reply.base_sha256,
     };
-    return checkedComparison(result, original, model, latest);
+    return checkedComparison(
+        result,
+        original,
+        model,
+        latest,
+        studio.workspaceId,
+    );
 }
 
 const signed = (value: number, digits: number) =>

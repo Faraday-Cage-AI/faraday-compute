@@ -124,6 +124,9 @@ def test_separate_base_and_checkpoint_receipts(approved):
     assert not cloud.calls
     finish(runs, cloud, base)
     cloud.calls.clear()
+    legacy = compare_base(runs, parent, include_compute=False)
+    assert legacy["comparison"] and "with_startup" not in str(legacy)
+    assert "customer_compute" not in str(legacy)
     report = compare_base(runs, parent)["comparison"]
     assert report["baseline"]["run_id"] == base
     assert not report["candidate"]["has_recheck"]

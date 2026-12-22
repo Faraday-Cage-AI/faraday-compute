@@ -27,7 +27,7 @@ const c = { ...trainedModel("c"), model_sha256: "e".repeat(64) };
 const choose = page.getByRole("combobox", { name: "Candidate" });
 const root = "/v1/trained-models";
 const prefix = `${root}/${a.id}/compare/`;
-const bPath = `${prefix}${b.id}?latest=false`;
+const bPath = `${prefix}${b.id}?latest=false&include_compute=true`;
 function report(verified = true): Comparison {
     const side = (m: typeof a) => ({
         run_id: m.id,
@@ -105,7 +105,8 @@ it("compares saved scores, keeps unknown cost distinct from zero, and swaps dire
     const h = show((url) =>
         url === bPath
             ? response(200, first)
-            : url === `${root}/${b.id}/compare/${a.id}?latest=false`
+            : url ===
+                `${root}/${b.id}/compare/${a.id}?latest=false&include_compute=true`
               ? response(200, reverse)
               : undefined,
     );
@@ -129,6 +130,40 @@ it("compares saved scores, keeps unknown cost distinct from zero, and swaps dire
         .toBeVisible();
     await page.getByRole("button", { name: "Swap models" }).click();
     await expect.element(page.getByText("+25 pp")).toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("separates timed cost, the signed startup-inclusive change and the startup share", async () => {
+    const result = report();
+    const timed = "estimated_usd_per_correct";
+    const combined = "estimated_usd_per_correct_with_startup";
+    result.baseline.customer_compute = {
+        owner: "customer",
+        workspace: "home",
+        provider: "aws",
+        reference_suffix: "7412",
+    };
+    result.baseline.scores![combined] = "0.000084";
+    result.candidate.scores![timed] = "0.00003";
+    result.candidate.scores![combined] = "0.00012";
+    result.difference![timed] = "-0.000012";
+    result.difference![combined] = "0.000036";
+    const h = show((url) =>
+        url === bPath ? response(200, result) : undefined,
+    );
+    await choose.selectOptions(b.id);
+    await expect.element(page.getByText("-$0.000012")).toBeVisible();
+    await expect
+        .element(page.getByText(/AWS SageMaker · Account ending in 7412/))
+        .toBeVisible();
+    await expect.element(page.getByText("+$0.000036")).toBeVisible();
+    await page.getByText("Evaluation details").click();
+    await expect
+        .element(page.getByText("Startup share of test cost · 50%"))
+        .toBeVisible();
+    await expect
+        .element(page.getByText("Startup share of test cost · 75%"))
+        .toBeVisible();
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 
@@ -224,7 +259,7 @@ const checkpoint = {
     base_sha256: b.model_sha256,
     evaluation: { ...a.evaluation!, dataset_sha256: "7".repeat(64) },
 };
-const basePath = `${prefix}base?latest=true`;
+const basePath = `${prefix}base?latest=true&include_compute=true`;
 const checkPath = `/v1/managed-runs/${a.id}/recheck`;
 const checkButton = page.getByRole("button", { name: "Review base check" });
 const startButton = page.getByRole("button", { name: "Start evaluation" });
@@ -493,7 +528,7 @@ it("keeps latest scores selected when changing the checkpoint against its base",
         name: c.name,
         model_sha256: c.model_sha256,
     };
-    const next = `${root}/${other.id}/compare/base?latest=true`;
+    const next = `${root}/${other.id}/compare/base?latest=true&include_compute=true`;
     const h = show((url) => {
         if (url === root + "?kind=causal-lm&limit=50")
             return response(200, {
@@ -611,7 +646,7 @@ it.each([
 });
 
 it("reads the original base comparison for a single checkpoint without buying an evaluation", async () => {
-    const path = prefix + "base?latest=false";
+    const path = prefix + "base?latest=false&include_compute=true";
     const h = show((url) => {
         if (url === byDataset) return filtered([{ ...checkpoint, source }]);
         if (url === path)
@@ -624,7 +659,7 @@ it("reads the original base comparison for a single checkpoint without buying an
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 
-const multiPath = `${root}/${a.id}/comparisons?candidate=${c.id}&candidate=${b.id}&latest=false`;
+const multiPath = `${root}/${a.id}/comparisons?candidate=${c.id}&candidate=${b.id}&latest=false&include_compute=true`;
 function three(latest = false) {
     const first = report();
     first.baseline.has_recheck = true;
@@ -700,6 +735,51 @@ it("compares the complete dataset once, sorts matched scores, and opens one pair
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 
+it.each(["recorded", "unknown", "legacy"])(
+    "sorts using per-correct cost with %s startup and keeps missing values last",
+    async (state) => {
+        await page.viewport(320, 760);
+        const data = three();
+        const [first, second] = data.rows;
+        const timed = "estimated_usd_per_correct";
+        const combined = "estimated_usd_per_correct_with_startup";
+        data.baseline.scores![combined] = "0.000072";
+        if (state !== "legacy") {
+            first.candidate.scores![combined] =
+                state === "unknown" ? null : "0.00007200001";
+            first.difference![combined] =
+                state === "unknown" ? null : "0.00000000001";
+        }
+        second.candidate.scores![timed] = "0.000045";
+        second.candidate.scores![combined] = "0.000072";
+        second.difference![timed] = "0.000003";
+        second.difference![combined] = "0";
+        const h = show(
+            (url) =>
+                url === byDataset
+                    ? group()
+                    : url === multiPath
+                      ? response(200, data)
+                      : undefined,
+            dataset,
+        );
+        const table = page.getByRole("table");
+        const row = table.getByRole("row").nth(2);
+        const sort = page.getByRole("combobox", { name: "Sort by" });
+        await sort.selectOptions(timed);
+        await expect.element(row).toHaveTextContent("owned-c");
+        await expect
+            .element(row)
+            .toHaveTextContent(state === "recorded" ? "$0.00007200001" : "—");
+        await sort.selectOptions(combined);
+        await expect.element(row).toHaveTextContent("owned-b");
+        expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
+            innerWidth,
+        );
+        expect(h.calls.map((x) => x.path)).toEqual([byDataset, multiPath]);
+    },
+);
+
 it("keeps unverifiable rows out of the table and clears the whole list on withdrawal", async () => {
     const data = three(),
         other = data.rows[0];
@@ -727,33 +807,63 @@ it("keeps unverifiable rows out of the table and clears the whole list on withdr
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 
-it.each(["price", "time", "duplicate", "order", "missing", "zero", "outlier"])(
-    "refuses a partial or inconsistent checkpoint table (%s)",
-    async (issue) => {
-        const data = three();
-        const r = data.rows[0];
-        if (issue === "price") r.difference!.estimated_usd_per_correct = "0";
-        if (issue === "time") r.difference!.p95_ms = null;
-        if (issue === "duplicate") data.rows[1] = r;
-        if (issue === "order") data.rows.reverse();
-        if (issue === "missing") data.rows.pop();
-        if (issue === "zero") r.candidate.scores!.passed = 0;
-        if (issue === "outlier") r.candidate.scores!.p95_ms = -5;
-        show(
-            (url) =>
-                url === byDataset
-                    ? group()
-                    : url === multiPath
-                      ? response(200, data)
-                      : undefined,
-            dataset,
-        );
-        await expect
-            .element(page.getByRole("alert"))
-            .toHaveTextContent("Couldn’t verify");
-        await expect.element(page.getByRole("table")).not.toBeInTheDocument();
-    },
-);
+it.each([
+    "price",
+    "other workspace",
+    "unmasked account",
+    "startup change",
+    "startup below timed cost",
+    "startup without rate",
+    "time",
+    "duplicate",
+    "order",
+    "missing",
+    "zero",
+    "outlier",
+])("refuses a partial or inconsistent checkpoint table (%s)", async (issue) => {
+    const data = three();
+    const r = data.rows[0];
+    if (issue === "price") r.difference!.estimated_usd_per_correct = "0";
+    const combined = "estimated_usd_per_correct_with_startup";
+    if (issue === "other workspace" || issue === "unmasked account") {
+        r.candidate.customer_compute = {
+            owner: "customer",
+            provider: "aws",
+            workspace:
+                issue === "other workspace" ? "ws-" + "a".repeat(16) : "home",
+            reference_suffix:
+                issue === "unmasked account" ? "123456789012" : "0123",
+        };
+    }
+    if (issue === "startup change") {
+        data.baseline.scores![combined] = "0.000072";
+        r.candidate.scores![combined] = "0.00007199999";
+        r.difference![combined] = "0";
+    }
+    if (issue === "startup below timed cost")
+        r.candidate.scores![combined] = "0.00003";
+    if (issue === "startup without rate")
+        data.rows[1].candidate.scores![combined] = "0.00006";
+    if (issue === "time") r.difference!.p95_ms = null;
+    if (issue === "duplicate") data.rows[1] = r;
+    if (issue === "order") data.rows.reverse();
+    if (issue === "missing") data.rows.pop();
+    if (issue === "zero") r.candidate.scores!.passed = 0;
+    if (issue === "outlier") r.candidate.scores!.p95_ms = -5;
+    show(
+        (url) =>
+            url === byDataset
+                ? group()
+                : url === multiPath
+                  ? response(200, data)
+                  : undefined,
+        dataset,
+    );
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("Couldn’t verify");
+    await expect.element(page.getByRole("table")).not.toBeInTheDocument();
+});
 
 it("changing the reference cancels a stale response even while rechecking", async () => {
     const waiting = deferred<Response>();
@@ -768,7 +878,7 @@ it("changing the reference cancels a stale response even while rechecking", asyn
     waiting.resolve(response(200, three()));
     await expect.element(button("Retry comparison")).toBeVisible();
     expect(h.calls.at(-1)?.path).toBe(
-        `${root}/${c.id}/comparisons?candidate=${a.id}&candidate=${b.id}&latest=false`,
+        `${root}/${c.id}/comparisons?candidate=${a.id}&candidate=${b.id}&latest=false&include_compute=true`,
     );
     await expect.element(page.getByRole("table")).not.toBeInTheDocument();
 });

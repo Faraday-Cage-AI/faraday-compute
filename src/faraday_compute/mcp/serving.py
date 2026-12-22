@@ -162,10 +162,17 @@ async def model_status(op, args):
     return model_info(result)
 
 
+def _check_accounts(op, *observations):
+    for side in observations:
+        if side.customer_compute and side.customer_compute.workspace != op.workspace:
+            raise Problem("The evaluation belongs to another workspace.")
+
+
 async def compare_models(op, args):
     """Compare saved training runs without new compute. Set latest for graded rechecks.
     Add 1–8 additional_candidates for a table. Each row compares to the same baseline.
-    Only report changes when difference is present. Costs estimate timed evaluation only.
+    Only report changes when difference is present. Cost per correct covers timed evaluation.
+    The with_startup estimate adds measured startup once. Missing costs are unknown.
     """
     if args.additional_candidates:
         candidates = [args.candidate, *args.additional_candidates]
@@ -173,7 +180,9 @@ async def compare_models(op, args):
             raise Problem("Choose distinct saved models.")
         query = urlencode({"candidate": candidates, "latest": str(args.latest).lower()}, doseq=True)
         table = ComparisonTable.model_validate(
-            await op.request(f"trained-models/{args.baseline}/comparisons?{query}")
+            await op.request(
+                f"trained-models/{args.baseline}/comparisons?{query}&include_compute=true"
+            )
         )
         if (
             table.baseline.run_id != args.baseline.hex
@@ -181,12 +190,14 @@ async def compare_models(op, args):
             or [row.candidate.run_id for row in table.rows] != [c.hex for c in candidates]
         ):
             raise Problem("Saved model comparison mismatch. Check the workspace.")
+        _check_accounts(op, table.baseline, *(row.candidate for row in table.rows))
         return table.model_dump(mode="json")
     if args.baseline == args.candidate:
         raise Problem("Choose two different saved models.")
     response = Comparison.model_validate(
         await op.request(
             f"trained-models/{args.baseline}/compare/{args.candidate}?latest={str(args.latest).lower()}"
+            "&include_compute=true"
         )
     )
     if (
@@ -195,6 +206,7 @@ async def compare_models(op, args):
         or response.latest != args.latest
     ):
         raise Problem("Saved model comparison mismatch. Check the workspace.")
+    _check_accounts(op, response.baseline, response.candidate)
     return response.model_dump(mode="json")
 
 
@@ -202,14 +214,18 @@ async def compare_base(op, args):
     """Read the latest untuned base check against this saved model without spending.
     Use latest for the newest graded checkpoint recheck. A missing comparison needs a
     separately approved evaluation. Never claim improvement without a difference.
+    Cost per correct covers evaluation. Only with_startup includes measured startup.
     """
     reply = BaseCheck.model_validate(
         await op.request(
             f"trained-models/{args.run_id}/compare/base?latest={str(args.latest).lower()}"
+            "&include_compute=true"
         )
     )
     if reply.run_id != args.run_id.hex or reply.latest != args.latest:
         raise Problem("The base comparison belongs to another model or evaluation.")
+    if reply.comparison:
+        _check_accounts(op, reply.comparison.baseline, reply.comparison.candidate)
     return reply.model_dump(mode="json")
 
 
