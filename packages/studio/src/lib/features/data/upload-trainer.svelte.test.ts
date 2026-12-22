@@ -999,6 +999,119 @@ it("drops the quote when a connected cluster changes after review", async () => 
     );
 });
 
+it("shows monthly storage and prior commitments before upload without combining gaps", async () => {
+    const { h } = show();
+    const { studio } = h;
+    studio.workspaceId = "ws-a1234567890abcde";
+    studio.workspace!.workspace_role = "admin";
+    studio.session = { ...companySession(), tenant: studio.workspaceId };
+    studio.token = "";
+    const catalog = studio.managed.catalog!;
+    catalog.minimum_text_compute_usd = "1.565500";
+    catalog.compute_allowance = {
+        available_usd: "5.000000",
+        active_runs: 0,
+        max_active_runs: 1,
+    };
+    const project = {
+        reason: "project" as const,
+        required_usd: "1.566500",
+        available_usd: "1.566499",
+        over_limit_usd: "0.000000",
+        shortfall_usd: "0.000001",
+    };
+    catalog.minimum_text_budget_blocks = [
+        {
+            ...project,
+            reason: "workspace",
+            available_usd: "0.000000",
+            over_limit_usd: "0.100000",
+            shortfall_usd: "1.666500",
+        },
+        project,
+    ];
+    const info = page.getByRole("complementary", { name: "Training budget" });
+    await page
+        .getByText("Monthly project budget · orders · $0.000001 short")
+        .click();
+    await expect.element(info).toHaveTextContent("$1.5665 needed");
+    await expect.element(info).toHaveTextContent("$1.566499 available");
+    await expect.element(info).toHaveTextContent("Includes checkpoint storage");
+    await page.getByText("Monthly workspace budget · $1.6665 short").click();
+    await expect.element(info).toHaveTextContent("$0.1 already over the limit");
+    await expect.element(info).toHaveTextContent("These limits overlap");
+    const link = page.getByRole("link", { name: "Open Budgets in a new tab" });
+    await expect
+        .element(link)
+        .toHaveAttribute(
+            "href",
+            "/studio/budgets?workspace=ws-a1234567890abcde",
+        );
+    await expect.element(link).toHaveAttribute("target", "_blank");
+    studio.token = "t".repeat(64);
+    await expect.element(link).not.toBeInTheDocument();
+    studio.workspace!.workspace_role = "operator";
+    await expect.element(info).toHaveTextContent("Ask a workspace admin");
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await pick();
+    await expect.element(page.getByLabelText("Dataset name")).toBeVisible();
+    for (const invalid of [
+        null,
+        [project, project],
+        [{ ...project, shortfall_usd: "0.01" }],
+    ]) {
+        catalog.minimum_text_budget_blocks = invalid;
+        await expect
+            .element(info)
+            .toHaveTextContent("Monthly budget check unavailable");
+    }
+    catalog.minimum_text_budget_blocks = [];
+    await expect.element(info).not.toBeInTheDocument();
+});
+
+it("rechecks the same profile without retargeting, sending or clearing the file", async () => {
+    const { h } = show();
+    const { studio } = h;
+    const current = studio.managed.catalog!;
+    current.minimum_text_compute_usd = "1.565500";
+    current.minimum_text_budget_blocks = [
+        {
+            reason: "workspace",
+            required_usd: "1.565500",
+            available_usd: "0.000000",
+            shortfall_usd: "1.565500",
+            over_limit_usd: "0.000000",
+        },
+    ];
+    await pick();
+    const name = page.getByLabelText("Dataset name");
+    await name.fill("custom-name");
+    const recheck = button("Recheck budget");
+    const updated = { ...current, minimum_text_budget_blocks: [] };
+    let reply = 0;
+    h.route = async (path) => {
+        if (path !== "/v1/managed-runs/catalog") throw new Error(path);
+        reply++;
+        if (reply === 1) return h.response(503, {});
+        if (reply === 2)
+            return h.response(200, {
+                ...updated,
+                compute: { profile_sha256: "d".repeat(64) },
+            });
+        return h.response(200, updated);
+    };
+    for (let n = 0; n < 2; n++) {
+        await recheck.click();
+        await expect.element(recheck).toBeEnabled();
+        expect(studio.managed.catalog).toBe(current);
+    }
+    await recheck.click();
+    await expect.element(recheck).not.toBeInTheDocument();
+    await expect.element(name).toHaveValue("custom-name");
+    expect(reply).toBe(3);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
 it("shows an unfunded LoRA minimum before an upload without blocking data review", async () => {
     const { h } = show();
     const { studio } = h;

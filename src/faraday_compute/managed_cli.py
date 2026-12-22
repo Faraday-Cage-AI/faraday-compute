@@ -125,6 +125,49 @@ def connect(
     )
 
 
+@managed.command("training-minimum")
+@handled
+def training_minimum():
+    """Read GPU and monthly limits for a new text run on this operator. No reservations."""
+    from .compute_policy import CLOUD_REQUIRED, cloud_only
+    from .db import workspace_schema
+    from .managed_files import read_file
+
+    settings = Settings.from_env()
+    if not settings.managed_profile:
+        raise ValueError("Set FARADAY_MANAGED_PROFILE to the operator's connected profile")
+    try:
+        profile = ManagedProfile.model_validate_json(read_file(settings.managed_profile))
+    except (ValueError, OSError):
+        raise ValueError("Check the connected operator profile and its file permissions") from None
+    if cloud_only() and profile.compute.backend != "aws-sagemaker":
+        raise ValueError(CLOUD_REQUIRED)
+    if profile.reviewed_sft_only and not profile.customer_cloud:
+        raise ValueError("Connect the reviewed company profile before checking the budget")
+    space = profile.customer_cloud.workspace if profile.customer_cloud else "home"
+    if space == "home" and settings.tenant != profile.tenant:
+        raise ValueError("Managed compute profile must belong to this workspace")
+    # Named customer operators use the child ledger, never the Home balance.
+    schema = workspace_schema(space) if space != "home" else settings.database_schema
+    store = Store(settings, schema=schema, read_only=True)
+    journal = ManagedStore(store, profile.tenant)
+    with store.connection() as db:
+        db.execute("BEGIN")
+        result = journal.text_minimum(db, profile)
+        if not result:
+            raise ValueError("No guided text training on this profile")
+        compute = journal.capacity(db, profile)
+    output(
+        {
+            "workspace": space,
+            "project": profile.project,
+            "profile": profile.name,
+            "compute_available_usd": compute["available_usd"],
+            **result,
+        }
+    )
+
+
 @managed.command("workspace-budget")
 @handled
 def monthly_budget(

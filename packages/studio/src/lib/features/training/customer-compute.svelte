@@ -9,6 +9,7 @@
     import AwsPrices from "./aws-prices.svelte";
     import CustomerBudget from "./customer-budget.svelte";
     import VerifyCustomer from "./verify-customer.svelte";
+    import TrainingMinimum from "./training-minimum.svelte";
     import { refreshManagedRuns } from "./managed.ts";
     import { isCatalogModel } from "./run-request.ts";
     import {
@@ -166,6 +167,7 @@
                             ? "Customer uploads allowed"
                             : "Check data permissions"}
                 </p>
+                <TrainingMinimum {catalog} inProfile />
                 {#if canSetUp && studio.connected && !studio.managed.error && (catalog?.available || setupOnly) && catalog?.project && pin && /^[a-f0-9]{64}$/.test(pin)}
                     {#key JSON.stringify( [studio.epoch, studio.workspaceId, bound.provider, bound.reference_suffix, catalog.project, pin, setupOnly, refreshId, models.map((m) => m.name), catalog.session_defaults?.sft_model] )}
                         <VerifyCustomer

@@ -149,6 +149,13 @@ def customer_preflight(catalog, cap):
         if cap is not None and 0 < cap < minimum:
             blocked.append("insufficient_text_host_limit")
             text_cost["minimum_host_shortfall_usd"] = dollars(minimum - cap)
+        if "minimum_text_budget_blocks" in catalog:
+            monthly = catalog["minimum_text_budget_blocks"]
+            text_cost["minimum_text_budget_blocks"] = monthly
+            if monthly is None:
+                blocked.append("monthly_budget_unavailable")
+            else:
+                blocked.extend("insufficient_text_" + row["reason"] for row in monthly)
     if (
         type(active) is not int
         or type(limit) is not int
@@ -205,7 +212,8 @@ async def describe(op):
             ):
                 preflight["studio_path"] = op.budget_path + "&review=compute"
             issue = training.budget_issue(catalog)
-            if issue:
+            monthly = preflight.get("minimum_text_budget_blocks", [])
+            if issue or monthly is None or monthly:
                 preflight["studio_path"] = op.budget_path
             managed_ready = catalog["available"] is True and not issue
             return {
@@ -284,8 +292,9 @@ async def verify_compute_connection(op, args):
 async def list_compute_targets(op, args):
     """List approved destinations, training methods and placement options. No model calls.
     Check customer_preflight before a customer upload. A successful check still requires a quote.
-    The text minimum covers training and evaluation for guided LoRA, excluding requests
-    and storage. Compute and host gaps overlap. Review studio_path for held compute.
+    The text minimum covers training and evaluation for guided LoRA without inference.
+    Monthly blocks also count checkpoint storage. Never add shortfalls across limits.
+    Follow studio_path to review the workspace budgets.
     Choose one compute_target for each workflow. Discovery never copies data.
     Connection and catalog checks do not guarantee capacity.
     """
