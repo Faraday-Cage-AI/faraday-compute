@@ -114,6 +114,15 @@ export async function runTimer(
 }
 
 /** A training quote with $2.37 fixed cost and one cent per request. */
+export function gpuRates(hourly = "1.1") {
+    return {
+        region: "us-east-1",
+        reviewed_on: "2026-12-12",
+        training: { "ml.g5.xlarge": hourly, "ml.g6.xlarge": "1.4" },
+        serving: { "ml.g5.xlarge": "1.2", "ml.g6.xlarge": "1.3" },
+    };
+}
+
 export function budgetReview(
     count: number,
     limit: number,

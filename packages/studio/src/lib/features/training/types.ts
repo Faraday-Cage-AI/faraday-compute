@@ -72,6 +72,7 @@ export interface ManagedComputeRate {
     scope?: string;
     /** Hourly rates by GPU instance. The allowance uses `hourly_usd`, the highest. */
     gpu_rates?: {
+        region?: string;
         reviewed_on?: string;
         training: Record<string, string>;
         serving: Record<string, string>;
@@ -328,6 +329,7 @@ export interface ManagedWorkflow {
 }
 
 export interface ManagedRun extends WarmSchedule {
+    gpu_rates?: ManagedComputeRate["gpu_rates"];
     customer_compute?: CustomerCompute;
     private_steps?: boolean;
     workflow?: ManagedWorkflow;

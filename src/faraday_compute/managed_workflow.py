@@ -14,8 +14,11 @@ from .store import Conflict
 STAGES = ("data", "training", "evaluation", "deployment", "budget")
 
 
-def budget_version(budget, limits, training_seconds, serving_seconds):
-    return _digest(budget["digest"], limits, training_seconds, serving_seconds)
+def budget_version(budget, limits, training_seconds, serving_seconds, *, gpu_rates=None):
+    # The rate sheet lives outside the profile. A new sheet can reorder both
+    # GPU pools without changing the maximum hold or any training inputs.
+    terms = (budget["digest"], limits, training_seconds, serving_seconds)
+    return _digest(*terms, gpu_rates) if gpu_rates else _digest(*terms)
 
 
 def _digest(*inputs):
@@ -142,7 +145,11 @@ def workflow(
                 training + candidate + inference + Decimal(limits["archive"]), ".6f"
             )
     stages["budget"] = budget_version(
-        budget, limits, request.training_timeout_seconds, request.serving_seconds
+        budget,
+        limits,
+        request.training_timeout_seconds,
+        request.serving_seconds,
+        gpu_rates=runs.rates,
     )
     profile = runs.profile_sha256()
     return {
@@ -165,7 +172,9 @@ def workflow(
 
 def check_version(reviewed, plan):
     if reviewed is not None and reviewed != (plan or {}).get("version_sha256"):
-        raise Conflict("The workflow changed. Review the data, model, checks and budget again.")
+        raise Conflict(
+            "The workflow changed. Review the data, model, checks, GPU prices and budget again."
+        )
 
 
 def compare(plan, previous):

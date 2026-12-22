@@ -454,9 +454,21 @@ operator. The host's AWS-only policy takes precedence.
 Use [managed runs](managed-runs.md) to prepare the job. The catalog, prepare
 response, receipts and saved serving quotes carry `customer_compute` with
 the provider, workspace and last four characters of the reference. Check
-those fields and send the exact `profile_sha256` from the reviewed quote as
-`X-Faraday-Profile-SHA256` on submission. A changed destination requires
-a fresh quote. [MCP clients](workspace-mcp.md#choose-compute) can discover
+those fields. Submit the reviewed request with `profile_sha256` in
+`X-Faraday-Profile-SHA256` and `workflow.version_sha256` in
+`X-Faraday-Workflow-SHA256`. Both headers are required for new training
+runs on a customer AWS account with configured per-GPU prices.
+
+Expand **GPU prices** to see the reviewed hourly prices for training and
+evaluation. With automatic selection each stage tries its cheapest available
+instance first. A pinned instance limits both stages to that choice. The
+hold still uses the approved ceiling. Changing the prices, review date or
+destination invalidates the quote. Select **Review run** again in the upload
+flow, or reopen the advanced form and check the run. If a submission timed
+out, look up the original ID before retrying with its exact request and
+headers. A retry returns the original receipt without a second hold.
+
+[MCP clients](workspace-mcp.md#choose-compute) can discover
 the target with `list_compute_targets` and keep that target through review.
 
 The operator does not read balances or determine credit eligibility. Estimates

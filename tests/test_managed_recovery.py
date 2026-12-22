@@ -59,6 +59,41 @@ def choose(runs, run):
     return StepChoice(step=step.step, review_sha256=step.review_sha256)
 
 
+def test_step_access_uses_saved_prices_and_keeps_legacy_receipts(training_run):
+    from faraday_compute.managed_workflow import budget_version
+
+    runs, run, _, save, _ = training_run
+    save(5)
+    rates = {
+        "region": "us-east-1",
+        "reviewed_on": "2026-12-12",
+        "training": {"ml.g5.xlarge": "1.1", "ml.g6.xlarge": "1.4"},
+        "serving": {"ml.g5.xlarge": "1.2", "ml.g6.xlarge": "1.3"},
+    }
+    runs.rates = {**rates, "reviewed_on": "2026-12-13"}
+    update_record(runs, run, lambda body: body.update(gpu_rates=rates))
+    assert choose(runs, run).step == 5
+    with runs.store.connection() as db:
+        budget = runs.inference.budgets.summary(db, runs.profile.inference_budget)
+
+    def bind(body):
+        workflow = body["workflow"]
+        request = body["request"]
+        workflow["stages"]["budget"] = budget_version(
+            budget,
+            workflow["limits_usd"],
+            request["training_timeout_seconds"],
+            request["serving_seconds"],
+            gpu_rates=rates,
+        )
+
+    update_record(runs, run, bind)
+    assert choose(runs, run).step == 5
+    update_record(runs, run, lambda body: body.update(gpu_rates=runs.rates))
+    with pytest.raises(Conflict):
+        choose(runs, run)
+
+
 def test_only_committed_receipts_are_paged_newest_first(training_run):
     runs, run, _, save, cloud = training_run
     assert "private_steps" not in runs.get(run)

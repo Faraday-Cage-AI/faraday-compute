@@ -327,6 +327,8 @@
             {#if run.workflow}
                 {#key run.id}<RunPlan
                         customer={run?.customer_compute}
+                        rates={run.serving_from ? undefined : run.gpu_rates}
+                        instance={run.request?.instance_type}
                         plan={run.workflow}
                         action={run.next_action}
                         runId={run.id}

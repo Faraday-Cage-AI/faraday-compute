@@ -877,3 +877,95 @@ def test_customer_cluster_uses_approved_upload_policy_for_trial_offers(
     report = save(api, project=profile.project, evidence_kind="customer")
     assert checks and all(c == (True, False) for c in checks)
     assert ("cpu_trial" in report) is (not cloud_only())
+
+
+def test_customer_review_rejects_changed_aws_rates_before_launch(
+    aws_managed, monkeypatch, tmp_path
+):
+    runs, _, cloud, request = aws_managed
+    rates = {
+        "region": "us-east-1",
+        "reviewed_on": "2026-12-12",
+        "training": {"ml.g5.xlarge": "1.1", "ml.g6.xlarge": "1.4"},
+        "serving": {"ml.g5.xlarge": "1.2", "ml.g6.xlarge": "1.3"},
+    }
+    path = tmp_path / "rates.json"
+    path.write_text(json.dumps(rates))
+    monkeypatch.setenv("FARADAY_SAGEMAKER_RATES", str(path))
+    profile, connected = connect(runs, cloud, monkeypatch, tmp_path)
+    assert connected.exit_code == 0
+    cfg = replace(runs.settings, managed_profile=profile)
+    root = "/v1/managed-runs"
+
+    def operator_client():
+        app = create_app(cfg)
+        monkeypatch.setattr(app.state.managed_runs.controller, "accepting", lambda: True)
+        return TestClient(app, headers={"Authorization": "Bearer " + cfg.token})
+
+    api = operator_client()
+
+    async def quote_with_mcp(remote):
+        async with stdio(remote, cfg, max_hold="99") as client:
+            quote = await tool(
+                client,
+                "quote_training",
+                name="example",
+                dataset=request.source.id,
+                model=request.model,
+                method="sft",
+                serving_requests=2,
+                inspect_only=True,
+            )
+            assert quote["compute_rate"]["gpu_rates"] == rates
+            assert not quote["reserved"] and quote["workflow"]["version_sha256"]
+
+    with operator(cfg, active_app=api.app) as remote:
+        asyncio.run(quote_with_mcp(remote))
+
+    original = api.post(root + "/prepare", json=request.model_dump(mode="json")).json()
+    assert original["gpu_rates"] == rates
+    headers = {
+        "X-Faraday-Profile-SHA256": original["profile_sha256"],
+        "X-Faraday-Workflow-SHA256": original["workflow"]["version_sha256"],
+    }
+    rates["training"]["ml.g5.xlarge"] = "1.5"
+    path.write_text(json.dumps(rates))
+    api = operator_client()
+    before = api.get(root + "/catalog").json()["compute_allowance"]
+    stale = api.post(root, headers=headers, json=original["request"])
+    assert stale.status_code == 409
+    assert api.get(root).json()["items"] == []
+    assert api.get(root + "/catalog").json()["compute_allowance"] == before
+    assert not any(op.startswith("create_") for op, _ in cloud.calls)
+    assert api.post(root + "/prepare", headers=headers, json=original["request"]).status_code == 409
+    assert (
+        api.post(
+            root,
+            headers={"X-Faraday-Profile-SHA256": original["profile_sha256"]},
+            json=original["request"],
+        ).status_code
+        == 409
+    )
+    refreshed = api.post(root + "/prepare", json=original["request"]).json()
+    assert refreshed["profile_sha256"] == original["profile_sha256"]
+    assert refreshed["workflow"]["limits_usd"] == original["workflow"]["limits_usd"]
+    assert refreshed["workflow"]["version_sha256"] != headers["X-Faraday-Workflow-SHA256"]
+    assert refreshed["gpu_rates"] == rates
+    assert api.get(root + "/catalog").json()["compute_allowance"] == before
+    headers["X-Faraday-Workflow-SHA256"] = refreshed["workflow"]["version_sha256"]
+    accepted = api.post(root, headers=headers, json=original["request"])
+    assert accepted.status_code == 202
+    assert accepted.json()["gpu_rates"] == rates
+    held = api.get(root + "/catalog").json()["compute_allowance"]["held_usd"]
+    assert held == "4.000000"
+
+    # Exact retries look up the original receipt even on an unpriced operator.
+    monkeypatch.delenv("FARADAY_SAGEMAKER_RATES")
+    api = operator_client()
+    retried = api.post(root, headers=headers, json=original["request"])
+    assert retried.status_code == 202 and retried.json() == accepted.json()
+    another = {**original["request"], "id": str(uuid4())}
+    assert api.post(root, headers=headers, json=another).status_code == 409
+    assert len(api.get(root).json()["items"]) == 1
+    assert api.get(root + "/catalog").json()["compute_allowance"]["held_usd"] == held
+    assert not any(op.startswith("create_") for op, _ in cloud.calls)

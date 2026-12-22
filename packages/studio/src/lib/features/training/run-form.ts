@@ -747,9 +747,10 @@ export function openManagedRunForm(
     // Keep the latest preview state separate from edits that invalidate it.
     const review = new FormState({ blocked: false, reviewed: false });
     const needsPreview = (values: FormValues) =>
-        runFormMethod(values, draft) === "sft" &&
-        Number(values["recipe.sample_every_steps"]) > 0 &&
-        !review.values.reviewed;
+        !review.values.reviewed &&
+        (Boolean(catalog.customer_compute && catalog.compute_rate?.gpu_rates) ||
+            (runFormMethod(values, draft) === "sft" &&
+                Number(values["recipe.sample_every_steps"]) > 0));
     let reviewedVersion: string | undefined;
     const setReview = (blocked: boolean, version?: string) => {
         review.values.blocked = blocked;

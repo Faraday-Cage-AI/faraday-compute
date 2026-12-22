@@ -15,6 +15,7 @@
     import { openSavedServing } from "./serving.ts";
     import type {
         ManagedWorkflow,
+        ManagedComputeRate,
         ManagedRun,
         SavedModelMatch,
     } from "./types.ts";
@@ -22,6 +23,8 @@
     let {
         plan,
         customer,
+        rates,
+        instance,
         runId,
         match,
         onleave,
@@ -31,6 +34,8 @@
         onreview?: (run: ManagedRun) => void;
         plan: ManagedWorkflow;
         customer?: CustomerCompute;
+        rates?: ManagedComputeRate["gpu_rates"];
+        instance?: string;
         runId?: string;
         match?: SavedModelMatch;
         onleave?: () => void;
@@ -38,6 +43,9 @@
     } = $props();
     const studio = useStudio();
     const limits = $derived(plan.limits_usd);
+    const instances = $derived(
+        rates ? (instance ? [instance] : Object.keys(rates.training)) : [],
+    );
     const options = $derived(
         (studio.managed.items ?? []).filter(
             (run) => run.workflow && run.id !== runId,
@@ -111,6 +119,33 @@
             Your account pays for compute. Estimates exclude credits.
         </p>
     </section>
+{/if}
+{#if rates && instances.length}
+    <details class="min-w-0 rounded-lg border bg-card text-sm">
+        <summary class="cursor-pointer px-3 py-2 font-medium">
+            GPU prices{rates.reviewed_on ? " · " + rates.reviewed_on : ""}
+        </summary>
+        <div class="space-y-2 border-t p-3">
+            {#each instances as gpu (gpu)}
+                <p class="break-words">
+                    <span class="font-medium">{gpu}</span>
+                    · Training {managedMoney(
+                        rates.training[gpu],
+                    )}/h{#if plan.engine !== "reward"}
+                        · {plan.serving_requests
+                            ? "Evaluation and serving"
+                            : "Evaluation"}
+                        {managedMoney(rates.serving[gpu])}/h{/if}
+                </p>
+            {/each}
+            <p class="text-xs text-muted-foreground">
+                {#if instance}Only this GPU type is eligible.
+                {:else if instances.length > 1}Each stage tries the lowest
+                    hourly price first, subject to capacity.{/if}
+                The budget hold uses the approved ceiling before credits.
+            </p>
+        </div>
+    </details>
 {/if}
 {#if match && !runId}
     <section

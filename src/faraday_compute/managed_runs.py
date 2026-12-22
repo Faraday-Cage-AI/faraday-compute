@@ -1063,6 +1063,14 @@ class ManagedRuns:
         serving_from=None,
         reviewed_workflow=None,
     ):
+        if (
+            self.profile
+            and self.profile.customer_cloud
+            and self.rates
+            and not serving_from
+            and not reviewed_workflow
+        ):
+            raise Conflict("Review the GPU prices and send the workflow version before training.")
         if request.recipe.sample_every_steps and not serving_from and not reviewed_workflow:
             raise Conflict("Review the development prompts and time limit before training")
         if request.weights_from and not serving_from and not reviewed_workflow:
