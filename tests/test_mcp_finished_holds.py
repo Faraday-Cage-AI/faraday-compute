@@ -167,3 +167,31 @@ def test_inconsistent_records_do_not_release_or_expose_a_partial_list(case):
 
     with pytest.raises(Problem, match="Cannot verify"):
         review(change=change)
+
+
+def test_reconciled_profile_needs_two_matching_empty_snapshots():
+    def empty(path, data, n):
+        if path == "workspace-budget":
+            data["compute_profile"].update(held_usd="0.000000", finished_held_usd="0.000000")
+        elif path == "managed-runs/catalog":
+            data["compute_holds"]["finished"].update(
+                training_usd="0.000000",
+                serving_usd="0.000000",
+                total_usd="0.000000",
+                run_count=0,
+                items=[],
+            )
+        else:
+            pytest.fail("Unexpected run read")
+
+    report, paths = review(change=empty)
+    assert report["finished_stages"] == [] and report["finished_held_usd"] == "0.000000"
+    assert report["billing_available"] is False
+    assert paths.count("managed-runs/catalog") == paths.count("workspace-budget") == 2
+
+    def late_charge(path, data, n):
+        if n == 1:
+            empty(path, data, n)
+
+    with pytest.raises(Problem, match="Cannot verify"):
+        review(change=late_charge)

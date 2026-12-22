@@ -40,14 +40,14 @@ async def _snapshot(op, query):
     total = _units(finished["total_usd"])
     _check(
         _units(holds["active_usd"]) == 0
-        and 0 < total == _units(profile["held_usd"]) == _units(profile["finished_held_usd"])
+        and total == _units(profile["held_usd"]) == _units(profile["finished_held_usd"])
         and total == _units(finished["training_usd"]) + _units(finished["serving_usd"])
     )
     items = finished["items"]
     _check(
         isinstance(items, list)
         and type(finished["run_count"]) is int
-        and 0 < len(items) == finished["run_count"] <= min(10, query.limit)
+        and len(items) == finished["run_count"] <= min(10, query.limit)
     )
     runs = {}
     for item in items:
