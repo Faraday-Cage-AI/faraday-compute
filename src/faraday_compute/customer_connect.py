@@ -208,7 +208,9 @@ def verify_connection(settings, profile, workspace, profile_sha256, *, backend=N
     }
     if selected:
         status = model_file_status(
-            profile.compute.shared_root / "models" / selected.sha256, aws=bound.provider == "aws"
+            profile.compute.shared_root / "models" / selected.sha256,
+            aws=bound.provider == "aws",
+            reward_sha256=selected.reward_sha256,
         )
         result["model_files"] = {"model": selected.name, "status": status}
         if status != "present":
@@ -235,7 +237,12 @@ def install_snapshot(settings, profile, workspace, pin, model, source):
         if target.exists():
             # Never repair in place or require a second copy of a valid installed snapshot.
             try:
-                require_model_files(target, aws=bool(compute.aws), role="installed")
+                require_model_files(
+                    target,
+                    aws=bool(compute.aws),
+                    role="installed",
+                    reward_sha256=selected.reward_sha256,
+                )
                 checked = inspect_model(target, selected.sha256)
             except (OSError, ValueError):
                 raise Conflict(
@@ -244,7 +251,9 @@ def install_snapshot(settings, profile, workspace, pin, model, source):
                 ) from None
             action = "reused"
         else:
-            require_model_files(source, aws=bool(compute.aws), role="source")
+            require_model_files(
+                source, aws=bool(compute.aws), role="source", reward_sha256=selected.reward_sha256
+            )
             checked = inspect_model(source, selected.sha256)
             action = copy_tree(source, target, selected.sha256, inspect_model)
     except Conflict:

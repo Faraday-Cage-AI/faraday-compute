@@ -18,6 +18,9 @@ from typer.testing import CliRunner
 
 from faraday_compute.api import create_app
 from faraday_compute.managed_cli import managed
+from faraday_compute.model_snapshot import inspect_model
+from faraday_compute.reward_artifact import write_manifest
+from faraday_compute.store import Conflict
 
 ROOT = "/v1/managed-runs"
 VERIFY = ROOT + "/verify-connection"
@@ -85,6 +88,12 @@ def test_check_model_and_refuse_unusable_files_before_any_hold(bound, damage):
         **selection,
         "status": "oversized" if damage == "oversized" else "unavailable",
     }
+    inspected = api.post(ROOT + "/prepare?include_blocked=true", headers=headers, json=body)
+    assert inspected.status_code == 200
+    preview = inspected.json()
+    assert preview["launch_blocked"] == {"reason": "model_files"}
+    assert preview["next_action"] == "restore_model_files"
+    assert not preview["reserved"] and "saved_model" not in preview
     for route in (ROOT + "/prepare", ROOT):
         denied = api.post(route, headers=headers, json=body)
         assert denied.status_code == 409
@@ -94,6 +103,55 @@ def test_check_model_and_refuse_unusable_files_before_any_hold(bound, damage):
     assert runs.catalog() == before
     assert not runs.list()["items"] and not cloud.data
     assert all(name in READS for name, _ in cloud.calls)
+
+
+@pytest.mark.parametrize("damage", ["missing", "changed", "inventory"])
+def test_reward_receipt_required_for_registered_and_saved_inputs(bound, tmp_path, damage):
+    _, runs, api, cloud, request = bound
+    base = runs.profile.models[0]
+    root = tmp_path / "rating"
+    root.mkdir()
+    for name in ("config.json", "tokenizer_config.json", "tokenizer.json", "model.safetensors"):
+        (root / name).write_text("synthetic reward model")
+    digest = write_manifest(root, "d" * 64, "synthetic", "rating")
+    snapshot = inspect_model(root)["sha256"]
+    reward = base.model_copy(
+        update={
+            "name": "rating",
+            "kind": "reward-model",
+            "sha256": snapshot,
+            "reward_sha256": digest,
+        }
+    )
+    runs.profile.models.append(reward)
+    target = runs.files.model_folder(reward.model_dump())
+    root.rename(target)
+    headers = {PIN: runs.profile_sha256()}
+    selection = {"model": "rating"}
+    checked = api.post(VERIFY, headers=headers, json=selection)
+    assert checked.status_code == 200 and checked.json()["model_files"]["status"] == "present"
+    proposal = request.model_copy(update={"reward_model": "rating"})
+    runs.files.check_training_files(proposal, base, None, None)
+    manifest = target / "reward-manifest.json"
+    if damage == "missing":
+        manifest.unlink()
+    elif damage == "changed":
+        manifest.write_text("{}")
+    else:
+        (target / "extra.json").write_text("{}")
+    checked = api.post(VERIFY, headers=headers, json=selection)
+    assert checked.status_code == 200 and checked.json()["status"] == "model_unavailable"
+    with pytest.raises(Conflict, match="reward model files"):
+        runs.files.check_training_files(proposal, base, None, None)
+    binding = {"run_id": "b" * 32, "sha256": snapshot, "reward_sha256": digest}
+    saved = runs.files.folder(binding["run_id"]) / "output" / "merged"
+    saved.parent.mkdir(parents=True)
+    target.rename(saved)
+    proposal = proposal.model_copy(update={"reward_model": "reward-" + binding["run_id"]})
+    with pytest.raises(Conflict, match="reward model files"):
+        runs.files.check_training_files(proposal, base, binding, None)
+    assert all(name in READS for name, _ in cloud.calls)
+    assert not runs.list()["items"]
 
 
 def test_only_registered_models_and_approved_local_paths_are_read(bound, monkeypatch):
@@ -281,6 +339,19 @@ def test_mcp_file_check_stays_on_selected_profile(bound):
                 and result["model_files"]["status"] == "unavailable"
             )
             assert str(runs.files.root) not in str(result)
+            quote = dict(
+                name="example",
+                dataset=request.source.id,
+                model=request.model,
+                method="sft",
+                serving_requests=2,
+            )
+            preview = await tool(client, "quote_training", inspect_only=True, **quote)
+            assert preview["launch_blocked"] == {"reason": "model_files"}
+            assert preview["next_action"] == "restore_model_files"
+            assert not preview["reserved"] and "approval_digest" not in preview
+            assert "request_fit" not in preview and "stage_budget" not in preview
+            await refused(client, "quote_training", **quote)
 
     with operator(runs.settings, active_app=app) as remote:
         asyncio.run(exercise(remote))

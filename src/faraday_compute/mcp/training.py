@@ -130,13 +130,13 @@ class Workflow(Contract):
 
 
 class Blocker(Contract):
-    reason: Literal["active_runs", "compute", "requests", "workspace", "project"]
+    reason: Literal["active_runs", "model_files", "compute", "requests", "workspace", "project"]
     available_usd: Amount | None = None
     required_usd: Amount | None = None
 
 
-class RunSlotBlock(Contract):
-    reason: Literal["active_runs"]
+class NonFinancialBlock(Contract):
+    reason: Literal["active_runs", "model_files"]
 
 
 class BudgetBlock(Contract):
@@ -148,17 +148,21 @@ class BudgetBlock(Contract):
 
 
 launch_checks = TypeAdapter(
-    Annotated[list[RunSlotBlock | BudgetBlock], Field(min_length=1, max_length=5)]
+    Annotated[list[NonFinancialBlock | BudgetBlock], Field(min_length=1, max_length=6)]
 )
 
 
-def review_blocks(preview, inspect_only):
+def review_blocks(preview, inspect_only, *, customer_training=False):
     """Accept first-failure responses from older operators. Never approve a blocked plan."""
     if "launch_blocked" not in preview and "launch_blockers" not in preview:
         return
     if not inspect_only:
         raise Problem("Training is unavailable. Check capacity and budgets in Studio.")
     first = Blocker.model_validate(preview.get("launch_blocked")).model_dump(exclude_none=True)
+    if first["reason"] == "model_files" and (
+        not customer_training or "launch_blockers" not in preview
+    ):
+        raise Problem("Unexpected model file check. Refresh the preview.")
     preview["launch_blocked"] = first
     if "launch_blockers" not in preview:
         return
@@ -168,6 +172,8 @@ def review_blocks(preview, inspect_only):
     ) != len(checks):
         raise Problem("Inconsistent training limits. Refresh the preview.")
     for block in checks:
+        if block.reason == "model_files" and first["reason"] != "model_files":
+            raise Problem("Unexpected model file check. Refresh the preview.")
         if isinstance(block, BudgetBlock):
             available = Decimal(block.available_usd)
             excess = Decimal(block.over_limit_usd)
@@ -372,7 +378,9 @@ async def prepare(op, options):
     # Never sign or forward a server's proposed alternative.
     preview.pop("request_fit", None)
     preview.pop("stage_budget", None)
-    review_blocks(preview, options.get("inspect_only", False))
+    review_blocks(
+        preview, options.get("inspect_only", False), customer_training="customer_compute" in catalog
+    )
     request = preview["request"]
     # Operators predating instance selection omit this field entirely.
     run = ManagedRunCreate.model_validate(
@@ -501,7 +509,7 @@ async def quote_training(op, args):
     against a saved run. For saved_model, use model_status with its run_id or
     quote_serving with its run_id, serving_seconds and serving_requests for action
     start. Never start training to reuse a model. Training approval always retrains.
-    inspect_only returns a read-only plan even when compute or budget is busy.
+    inspect_only also shows available saved models if fresh training needs files or budget.
     launch_blockers lists overlapping limits. Never add shortfalls. Ask admins about
     workspace/project caps, operators about compute/requests, or wait for a run slot.
     request_fit suggests fewer serving_requests with the same evaluation and training.
@@ -542,7 +550,9 @@ async def quote_training(op, args):
     # Use only the client's validated workspace. A slot or client-only cap has
     # no remedy on the Budgets page. Never pass through a server-provided URL.
     blocks = quote.get("launch_blockers") or [quote.get("launch_blocked")]
-    funding = any(block and block["reason"] != "active_runs" for block in blocks)
+    funding = any(
+        block and block["reason"] not in {"active_runs", "model_files"} for block in blocks
+    )
     fit = timing = None
     if (
         quote.get("inspect_only")

@@ -250,6 +250,7 @@ interface InferenceWindow {
 
 export type CapacityBlock =
     | { reason: "active_runs" }
+    | { reason: "model_files" }
     | {
           reason: "compute" | "requests" | "workspace" | "project";
           shortfall_usd?: string;

@@ -27,13 +27,23 @@ def write_manifest(directory: Path, dataset_digest: str, origin: str, reference:
     return file_digest(directory / MANIFEST)
 
 
-def verify_reward(directory: Path, expected: str) -> dict:
+def verify_reward_manifest(directory: Path, expected: str) -> dict:
+    """Check the bounded reward receipt and inventory without hashing the weights."""
     path = directory / MANIFEST
-    if not re.fullmatch(r"[a-f0-9]{64}", expected or "") or file_digest(path) != expected:
-        raise ValueError("Reward manifest SHA-256 mismatch")
-    if path.stat().st_size > 1024 * 1024:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Use a regular reward manifest")
+    with path.open("rb") as stream:
+        raw = stream.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024:
         raise ValueError("Reward manifest exceeds limit")
-    body = json.loads(path.read_text())
+    if (
+        not re.fullmatch(r"[a-f0-9]{64}", expected or "")
+        or hashlib.sha256(raw).hexdigest() != expected
+    ):
+        raise ValueError("Reward manifest SHA-256 mismatch")
+    body = json.loads(raw)
+    if not isinstance(body, dict) or not isinstance(body.get("dataset_sha256"), str):
+        raise ValueError("Invalid reward provenance")
     if (
         body.get("schema_version") != 1
         or body.get("method") != "reward"
@@ -52,8 +62,19 @@ def verify_reward(directory: Path, expected: str) -> dict:
         if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9._-]*", name):
             raise ValueError("Invalid reward artifact filename")
         item = directory / name
-        if item.is_symlink() or not item.is_file() or file_digest(item) != digest:
+        if (
+            item.is_symlink()
+            or not item.is_file()
+            or not isinstance(digest, str)
+            or not re.fullmatch(r"[a-f0-9]{64}", digest)
+        ):
             raise ValueError("Reward model file integrity check failed")
-    if path.is_symlink():
-        raise ValueError("Reward manifest must not be a symlink")
+    return body
+
+
+def verify_reward(directory: Path, expected: str) -> dict:
+    body = verify_reward_manifest(directory, expected)
+    for name, digest in body["files"].items():
+        if file_digest(directory / name) != digest:
+            raise ValueError("Reward model file integrity check failed")
     return body

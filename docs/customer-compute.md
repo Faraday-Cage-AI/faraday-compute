@@ -121,7 +121,13 @@ index references and sizes. They avoid reading all weight bytes. The worker
 checks the full digest at staging. Missing files block new training before
 reservation. If files change after approval, staging can fail and release the
 run slot. Previously reserved amounts remain subject to charge review.
-A saved merged checkpoint can still serve from its own archive.
+Reward models also require a matching `reward-manifest.json` and file list.
+
+A saved merged checkpoint can still serve from its own archive. To look for
+one after retiring a base model, use the Studio training preview,
+`POST /v1/managed-runs/prepare?include_blocked=true` or MCP `quote_training`
+with `inspect_only`. A `model_files` block prevents new training. If the
+preview includes `saved_model`, review that checkpoint separately.
 
 ## Use examples you saved before setup
 

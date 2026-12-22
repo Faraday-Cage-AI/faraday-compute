@@ -12,7 +12,7 @@ from pathlib import Path
 from .connectors import strict_json
 from .customer_compute import verify_data_target
 from .model_snapshot import MAX_BYTES, inspect_model, plain_path, require_components, snapshot_files
-from .reward_artifact import verify_reward
+from .reward_artifact import verify_reward, verify_reward_manifest
 from .source_data import SourceStore, encode, sha
 from .store import Conflict
 from .training_artifact import TrainingBinding, binding_for, verify, verify_adapter
@@ -38,7 +38,7 @@ class ModelFilesUnavailable(Conflict):
     """The operator rejected local files before starting a worker."""
 
 
-def model_file_status(directory: Path, *, aws: bool) -> str:
+def model_file_status(directory: Path, *, aws: bool, reward_sha256=None) -> str:
     """Inspect the selected folder, without hashing weights while reviewing a quote."""
     try:
         sizes = {}
@@ -56,6 +56,8 @@ def model_file_status(directory: Path, *, aws: bool) -> str:
                 return "unavailable"
             sizes[name] = info.st_size
         require_components({name for name, size in sizes.items() if size})
+        if reward_sha256 is not None:
+            verify_reward_manifest(directory, reward_sha256)
         # Sharded Transformers models require their weight map. Bound the total
         # index reads even if a broken snapshot contains many different indexes.
         index_limit = 4 * 1024**2
@@ -85,8 +87,8 @@ def model_file_status(directory: Path, *, aws: bool) -> str:
     return "present"
 
 
-def require_model_files(directory, *, aws, role):
-    status = model_file_status(directory, aws=aws)
+def require_model_files(directory, *, aws, role, reward_sha256=None):
+    status = model_file_status(directory, aws=aws, reward_sha256=reward_sha256)
     if status == "oversized":
         raise ModelFilesUnavailable(
             f"The {role} model has a file over 5 GiB. Use smaller shards on SageMaker."
@@ -183,8 +185,10 @@ class ManagedFiles:
             self.starting_folder(run), aws=aws, role="starting" if request.weights_from else "base"
         )
         if request.reward_model and not serving_from:
-            folder, _ = self.reward_input(run)
-            require_model_files(folder, aws=aws, role="reward")
+            folder, binding = self.reward_input(run)
+            require_model_files(
+                folder, aws=aws, role="reward", reward_sha256=binding["reward_sha256"]
+            )
 
     def stage(self, run):
         # The namespace or PVC can be replaced after preflight, before job creation.
@@ -239,7 +243,12 @@ class ManagedFiles:
         if request["recipe"]["method"] == "grpo":
             folder_path, reward = self.reward_input(run)
             verify_staged_model(folder_path, reward["sha256"])
-            receipt = verify_reward(folder_path, reward["reward_sha256"])
+            try:
+                receipt = verify_reward(folder_path, reward["reward_sha256"])
+            except (OSError, ValueError, RecursionError) as exc:
+                raise ModelFilesUnavailable(
+                    "Reward record mismatch. Restore the approved snapshot."
+                ) from exc
             if "reward_binding" in run and any(
                 receipt[k] != reward[k]
                 for k in ("dataset_sha256", "feedback_origin", "feedback_ref")

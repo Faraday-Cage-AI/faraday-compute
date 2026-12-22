@@ -90,7 +90,8 @@ export function guidedTime(
 
     let ceiling = compute;
     for (const check of checks) {
-        if (check.reason === "active_runs") return;
+        if (check.reason === "active_runs" || check.reason === "model_files")
+            return;
         if (check.reason === "requests") continue;
         const over = check.over_limit_usd ?? "0";
         if (
