@@ -33,7 +33,9 @@ your team controls. Each operator accepts one reviewed placement at a time.
    choose **Set up budget** and enter the approved allowance, per-request hold,
    concurrency and review reference. Studio uses the profile's project and budget
    name. Creating this budget starts no jobs. The allowance is immutable and
-   separate from GPU time and any monthly cap.
+   separate from GPU time and any monthly cap. In **Budgets → Compute allowance**,
+   confirm the account suffix and [check the operator's workspace](workspace-budgets.md#check-the-connected-account)
+   before setting the monthly limit.
 7. After verifying isolation, permissions and prices, the infrastructure owner
    can set `FARADAY_APPLY_ENABLED=true` on the dedicated operator. Restart it,
    select **Refresh profile** and verify the connection again. If you prepared

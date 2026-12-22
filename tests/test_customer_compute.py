@@ -377,6 +377,24 @@ def test_customer_workspace_does_not_lend_its_profile_to_home_or_neighbors(
             response = api.get(prefix + root)
             assert response.status_code == 200 and response.json()["available"] is False
             assert "customer_compute" not in response.json()
+            assert "compute_profile" not in api.get(prefix + "/v1/workspace-budget").json()
+        budget = api.get(f"/w/{a}/v1/workspace-budget").json()["compute_profile"]
+        assert budget["customer_compute"]["workspace"] == a
+        assert ACCOUNT not in str(budget)
+        with monkeypatch.context() as configured:
+            configured.setattr("faraday_compute.config.Settings.from_env", lambda: bound)
+            result = CliRunner().invoke(
+                managed,
+                [
+                    "workspace-budget",
+                    "--workspace",
+                    a,
+                    "--profile-sha256",
+                    budget["profile_sha256"],
+                ],
+            )
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["compute_profile"] == budget
         catalog = api.get(f"/w/{a}" + root)
         assert catalog.status_code == 200, catalog.text
         assert catalog.json()["available"] is enabled
@@ -399,6 +417,7 @@ def test_customer_workspace_does_not_lend_its_profile_to_home_or_neighbors(
             api.post(
                 f"/w/{a}/v1/workspace-budget",
                 json={
+                    "expected_profile_sha256": budget["profile_sha256"],
                     "limit_usd": "0",
                     "storage_reserve_usd": "0",
                     "projects": [],

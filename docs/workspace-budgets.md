@@ -146,6 +146,30 @@ The admin API and MCP `list_budgets` return this summary as `compute_profile`
 alongside the monthly amounts. The two views can include the same charges
 and holds. Never add the totals together.
 
+## Check the connected account
+
+In **Budgets → Compute allowance**, check the provider and last four characters
+against the account you connected. Select **Copy budget check**. Run the copied
+command on the dedicated operator with its usual environment. It checks the
+workspace and the full profile digest before reading the monthly policy,
+holds and remaining compute allowance. It needs no cloud credentials or GPU.
+
+```sh
+faraday managed workspace-budget --workspace "$WORKSPACE" --profile-sha256 "$PROFILE_SHA256"
+```
+
+The two flags are checks. They cannot redirect a command to a different
+workspace. For a reviewed change, append `--set-from policy.json` to that
+same command. If the check fails, verify the mounted profile and refresh
+Studio before reviewing the new account or limit.
+
+Admin clients can read `compute_profile.customer_compute`, `execution` and
+`profile_sha256` from the workspace budget. For a connected account, include
+that digest as `expected_profile_sha256` alongside `expected_revision` in
+the policy request. Studio and MCP do this automatically. The server checks
+both in one transaction. A changed account returns HTTP 409 even when the
+monthly revision is identical. The digest stays out of policy history.
+
 ## What the balance covers
 
 - Faraday subtracts recorded charges, outstanding holds and the storage reserve

@@ -1,5 +1,6 @@
 <script lang="ts">
     import { untrack } from "svelte";
+    import ComputeAccount from "#lib/features/budgets/compute-account.svelte";
     import CustomerBudget from "#lib/features/training/customer-budget.svelte";
     import { resolve } from "$app/paths";
     import { rememberLinkedWorkspace } from "#lib/session/workspace-link.ts";
@@ -243,6 +244,17 @@
                             Review in Training
                         </a>
                     </div>
+                    {#if profile.customer_compute && profile.profile_sha256}
+                        {#key profile.profile_sha256}
+                            <ComputeAccount
+                                account={profile.customer_compute}
+                                pin={profile.profile_sha256}
+                                disabled={budget.loading ||
+                                    budget.stale ||
+                                    budget.editing}
+                            />
+                        {/key}
+                    {/if}
                     <p class="tabular-nums">
                         <strong>
                             {budgetMoney(profile.available_usd)} left

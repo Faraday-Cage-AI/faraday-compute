@@ -5,11 +5,11 @@ from decimal import Decimal
 from typing import Annotated
 
 import httpx
-from pydantic import Field, ValidationError, model_validator
+from pydantic import Field, TypeAdapter, ValidationError, model_validator
 
 from .. import archive_budget, workspace_budget
 from ..inference_budget import dollars, micro
-from ..learning_models import Contract, Name
+from ..learning_models import Contract, Digest, Name
 from ..source_data import encode, sha
 from .operator import OperatorConflict, Problem, fields
 
@@ -136,7 +136,29 @@ def impact(usage, policy):
     )
 
 
-def summary(row):
+def compute_profile(op, row):
+    """Expose only the reviewed destination and allowance, never the private profile."""
+    from .training import compute_owner
+
+    if "compute_profile" not in row:
+        return {}
+    data = row["compute_profile"]
+    result = fields(
+        data,
+        "name project limit_usd available_usd recorded_charges_usd held_usd finished_held_usd",
+    )
+    if "customer_compute" in data or "profile_sha256" in data or "execution" in data:
+        if "customer_compute" not in data or "customer_setup_only" in data:
+            raise Problem("Check the connected compute profile in Studio.")
+        result.update(
+            **compute_owner(op, data),
+            execution=data["execution"],
+            profile_sha256=TypeAdapter(Digest).validate_python(data.get("profile_sha256")),
+        )
+    return {"compute_profile": result}
+
+
+def summary(op, row):
     # Never send history, contacts, credentials or arbitrary API response fields.
     keys = "held_usd recorded_usd limit_usd available_usd over_limit_usd status archive_reserve_usd"
     return dict(
@@ -146,6 +168,7 @@ def summary(row):
             " archive_usd_per_gib_month",
         ),
         projects=[fields(p, "project " + keys) for p in row["projects"]],
+        **compute_profile(op, row),
     )
 
 
@@ -163,7 +186,7 @@ async def preview(op, space, edit, enabled):
         workspace_id=space.id,
         workspace_name=space.name,
         studio_path=op.budget_path,
-        current=summary(current),
+        current=summary(op, current),
         proposed=impact(usage, policy),
         removed_project_limits=edit.remove_projects,
         effect="Only spending limits change. Existing charges, holds and jobs remain. "
@@ -173,6 +196,9 @@ async def preview(op, space, edit, enabled):
     result = dict(**plan, apply_enabled=enabled)
     if enabled:
         change = policy.model_dump(mode="json") | {"expected_revision": current["revision"]}
+        profile = plan["current"].get("compute_profile", {})
+        if "profile_sha256" in profile:
+            change["expected_profile_sha256"] = profile["profile_sha256"]
         key = op.remember("monthly-budget", (digest, space.name, change), lifetime=300)
         result.update(preview_id=key, approval_digest=digest, expires_in_seconds=300)
     return result
@@ -191,13 +217,18 @@ async def apply(op, space, args):
     )
     try:
         saved = await op.request("workspace-budget", change)
-        if saved["revision"] <= change["expected_revision"] or _policy(
-            saved
-        ) != workspace_budget.Policy.model_validate(
-            {k: v for k, v in change.items() if k != "expected_revision"}
+        view = summary(op, saved)
+        if (
+            saved["revision"] <= change["expected_revision"]
+            or view.get("compute_profile", {}).get("profile_sha256")
+            != change.get("expected_profile_sha256")
+            or _policy(saved)
+            != workspace_budget.Policy.model_validate(
+                {k: change[k] for k in workspace_budget.Policy.model_fields}
+            )
         ):
             raise Problem(uncertain)
-        return dict(workspace_id=space.id, studio_path=op.budget_path, workspace=summary(saved))
+        return dict(workspace_id=space.id, studio_path=op.budget_path, workspace=view)
     except OperatorConflict:
         raise Problem(
             "The budget changed or cannot be saved. Check list_budgets and preview again."

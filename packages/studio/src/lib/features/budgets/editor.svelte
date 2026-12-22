@@ -2,6 +2,8 @@
     import * as Dialog from "#lib/components/ui/dialog/index.js";
     import { Input } from "#lib/components/ui/input/index.js";
     import { Button } from "#lib/components/ui/button/index.js";
+    import { displayAccount } from "../training/customer-compute.ts";
+    import { matchesWorkspace } from "./budget.ts";
     import { budgetMoney } from "#lib/format/index.ts";
     import { managedMicros } from "#lib/features/training/managed.ts";
     import { archiveSize } from "#lib/features/models/storage.ts";
@@ -152,6 +154,14 @@
     let submitted = $state.raw<Policy>();
     let unchanged = $state(false);
 
+    function sameProfile(summary: Summary) {
+        return (
+            matchesWorkspace(summary, workspaceId) &&
+            summary.compute_profile?.profile_sha256 ===
+                original.compute_profile?.profile_sha256
+        );
+    }
+
     function finish(summary: Summary, verified: boolean) {
         done(summary, verified);
         if (studio.endpoints.length || studio.inferenceAliases?.items.length)
@@ -170,6 +180,11 @@
                 { signal: lifetime.signal },
             );
             if (!active()) return;
+            if (!sameProfile(latest)) {
+                error =
+                    "Compute account changed. Close and refresh to check the saved budget.";
+                return;
+            }
             if (latest.revision === original.revision) {
                 unchanged = true;
                 error = "No newer budget was found. Your draft is still here.";
@@ -221,9 +236,14 @@
             const updated = await studio.post<Summary>("/v1/workspace-budget", {
                 ...change,
                 expected_revision: original.revision,
+                expected_profile_sha256:
+                    original.compute_profile?.profile_sha256,
             });
             if (!active()) return;
-            if (!compareBudget(original.revision, change, updated).length) {
+            if (
+                sameProfile(updated) &&
+                !compareBudget(original.revision, change, updated).length
+            ) {
                 finish(updated, false);
                 return;
             }
@@ -272,8 +292,14 @@
                     : "Set monthly budget"}
             </Dialog.Title>
             <Dialog.Description>
-                Applies to this workspace. Existing charges and holds stay in
-                place.
+                {#if original.compute_profile?.customer_compute}
+                    <span class="block font-medium text-foreground">
+                        {displayAccount(
+                            original.compute_profile.customer_compute,
+                        )}
+                    </span>
+                {/if}
+                Applies to this workspace. Existing charges and holds stay in place.
             </Dialog.Description>
         </Dialog.Header>
         <form onsubmit={save}>

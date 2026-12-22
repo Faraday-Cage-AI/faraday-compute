@@ -1302,3 +1302,105 @@ it("rejects inconsistent byte totals and ignores measurements after closing", as
         .element(page.getByText("Private checkpoints"))
         .not.toBeInTheDocument();
 });
+const connected = {
+    ...profile,
+    execution: "aws-sagemaker",
+    profile_sha256: "a".repeat(64),
+    customer_compute: {
+        owner: "customer",
+        workspace: "home",
+        provider: "aws",
+        reference_suffix: "1234",
+    },
+} as const;
+
+for (const [provider, title] of [
+    ["aws", "Account"],
+    ["azure", "Subscription"],
+    ["gcp", "Project"],
+    ["kubernetes", "Namespace"],
+] as const) {
+    it("copies a scoped read-only budget check for " + provider, async () => {
+        await page.viewport(320, 780);
+        const h = show("admin", {
+            ...active,
+            compute_profile: {
+                ...connected,
+                execution: provider === "aws" ? "aws-sagemaker" : "kubernetes",
+                customer_compute: { ...connected.customer_compute, provider },
+            },
+        });
+        const section = page.getByRole("region", { name: "Compute allowance" });
+        await expect
+            .element(section.getByText(new RegExp(title + " ending in 1234")))
+            .toBeVisible();
+        const writeText = vi
+            .fn()
+            .mockRejectedValueOnce(new Error("clipboard unavailable"))
+            .mockResolvedValue(undefined);
+        vi.stubGlobal("navigator", { clipboard: { writeText } });
+        const command =
+            "faraday managed workspace-budget --workspace home --profile-sha256 " +
+            connected.profile_sha256;
+        await button("Copy budget check").click();
+        await expect.element(section.getByText(command)).toBeVisible();
+        expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
+            innerWidth,
+        );
+        await button("Copy budget check").click();
+        expect(writeText).toHaveBeenLastCalledWith(command);
+        await expect
+            .element(section.getByText(command))
+            .not.toBeInTheDocument();
+        expect(h.calls.every((c) => c.options.method !== "POST")).toBe(true);
+    });
+}
+
+it("locks budget edits and copy when the compute account belongs elsewhere", async () => {
+    show("admin", {
+        ...active,
+        compute_profile: {
+            ...connected,
+            customer_compute: {
+                ...connected.customer_compute,
+                workspace: "ws-0123456789abcdef",
+            },
+        },
+    });
+    await expect
+        .element(page.getByText(/Couldn’t load the monthly budget/))
+        .toBeVisible();
+    await expect.element(button("Copy budget check")).not.toBeInTheDocument();
+    await expect.element(button("Edit budget")).not.toBeInTheDocument();
+});
+
+it("pins the reviewed account and refuses to confirm a save on a replacement", async () => {
+    const h = show("admin", { ...active, compute_profile: connected });
+    await button("Edit budget").click();
+    await expect
+        .element(page.getByRole("dialog").getByText(/Account ending in 1234/))
+        .toBeVisible();
+    await page.getByLabelText("Monthly limit (USD)").fill("12");
+    h.route = (_, opts) =>
+        opts.method === "POST"
+            ? response(409, {})
+            : response(200, {
+                  ...active,
+                  revision: 5,
+                  limit_usd: "12",
+                  compute_profile: {
+                      ...connected,
+                      profile_sha256: "b".repeat(64),
+                  },
+              });
+    await button("Save budget").click();
+    await expect
+        .element(page.getByText(/Compute account changed/))
+        .toBeVisible();
+    const writes = h.calls.filter((c) => c.options.method === "POST");
+    expect(writes).toHaveLength(1);
+    expect(
+        JSON.parse(String(writes[0].options.body)).expected_profile_sha256,
+    ).toBe(connected.profile_sha256);
+    await expect.element(button("Keep editing")).not.toBeInTheDocument();
+});

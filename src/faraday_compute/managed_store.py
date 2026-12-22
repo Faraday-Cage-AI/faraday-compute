@@ -63,7 +63,8 @@ class ManagedStore:
             (identifier, now(), action, actor, json.dumps(detail)),
         )
 
-    def profile(self, db, config):
+    def profile(self, db, config, *, register=True):
+        """Check the saved identity. Budget inspection must never register a profile."""
         body = config.model_dump(mode="json")
         digest = sha(encode(body))
         row = db.execute("SELECT * FROM managed_profiles WHERE name=?", (config.name,)).fetchone()
@@ -74,9 +75,9 @@ class ManagedStore:
                 or sha(encode(json.loads(row["body"]))) != digest
             ):
                 raise Conflict("Compute profile changed; review and register a new profile name")
-        else:
-            if config.tenant != self.tenant:
-                raise Conflict("Compute profile belongs to another workspace")
+        elif config.tenant != self.tenant:
+            raise Conflict("Compute profile belongs to another workspace")
+        elif register:
             db.execute(
                 "INSERT INTO managed_profiles VALUES(?,?,?,?)",
                 (config.name, self.tenant, digest, json.dumps(body)),

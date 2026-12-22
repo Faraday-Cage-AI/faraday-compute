@@ -9,14 +9,25 @@ import json
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated, NamedTuple
 
 from pydantic import Field, model_validator
 
 from . import archive_budget, inference_daily
 from .inference_budget import USD, dollars, micro
-from .learning_models import Contract, Name
+from .learning_models import Contract, Digest, Name
 from .store import Conflict
+
+if TYPE_CHECKING:
+    from .managed_models import ManagedProfile
+    from .managed_store import ManagedStore
+
+
+class OperatorBudget(NamedTuple):
+    """A mounted operator can inspect the ledger offline, without starting a controller."""
+
+    journal: "ManagedStore"
+    profile: "ManagedProfile"
 
 
 class ProjectLimit(Contract):
@@ -49,6 +60,7 @@ class Policy(Contract):
 
 
 class Change(Policy):
+    expected_profile_sha256: Digest | None = None
     expected_revision: Annotated[int, Field(strict=True, ge=0, le=2**53 - 1)]
 
 
@@ -385,18 +397,30 @@ def funding_blocks(db, required: dict[str, int], *, archive_bytes=0):
 
 def _with_compute(db, report, managed):
     """Keep the active profile separate. Its lifetime costs overlap the monthly ledger."""
-    if managed is not None and managed.profile and not managed.placement_blocked():
-        profile = managed.profile
-        allowance, holds = managed.journal.capacity_with_holds(db, profile)
-        report["compute_profile"] = {
-            "name": profile.name,
-            "project": profile.project,
-            "limit_usd": allowance["limit_usd"],
-            "available_usd": allowance["available_usd"],
-            "recorded_charges_usd": allowance["recorded_charges_usd"],
-            "held_usd": allowance["held_usd"],
-            "finished_held_usd": holds["finished"]["total_usd"],
-        }
+    if isinstance(managed, OperatorBudget):
+        journal, profile = managed
+    elif managed is not None and managed.profile and not managed.placement_blocked():
+        journal, profile = managed.journal, managed.profile
+    else:
+        return report
+    allowance, holds = journal.capacity_with_holds(db, profile)
+    report["compute_profile"] = {
+        "name": profile.name,
+        "project": profile.project,
+        "limit_usd": allowance["limit_usd"],
+        "available_usd": allowance["available_usd"],
+        "recorded_charges_usd": allowance["recorded_charges_usd"],
+        "held_usd": allowance["held_usd"],
+        "finished_held_usd": holds["finished"]["total_usd"],
+    }
+    if profile.customer_cloud:
+        # A same-name replacement must not inherit another account's balance.
+        digest = journal.profile(db, profile, register=False)
+        report["compute_profile"].update(
+            customer_compute=profile.customer_cloud.summary(),
+            execution=profile.compute.backend,
+            profile_sha256=digest,
+        )
     return report
 
 
@@ -427,7 +451,7 @@ def preview(store, reset_day, *, include_projects=False):
 
 
 def save(store, change: Change, actor: str, *, managed=None, authorize=None):
-    policy = change.model_dump(mode="json", exclude={"expected_revision"})
+    policy = change.model_dump(mode="json", include=set(Policy.model_fields))
     with store.connection() as db:
         db.execute("BEGIN IMMEDIATE")
         if authorize is not None:
@@ -442,6 +466,14 @@ def save(store, change: Change, actor: str, *, managed=None, authorize=None):
             and json.loads(row["policy"]).get("archive_usd_per_gib_month")
         ):
             raise Conflict("Include the current archive rate or explicitly set it to null.")
+        # Check the reviewed destination in the same transaction as the revision.
+        # Keep both concurrency checks out of the persisted policy and audit history.
+        compute = _with_compute(db, {}, managed)
+        if "expected_profile_sha256" in change.model_fields_set and (
+            compute.get("compute_profile", {}).get("profile_sha256")
+            != change.expected_profile_sha256
+        ):
+            raise Conflict("Compute profile changed. Reload Budgets before saving again.")
         stamp = utc_now()
         at = stamp.date()
         start, _ = _edit_period(row, change.reset_day, at)
@@ -451,4 +483,4 @@ def save(store, change: Change, actor: str, *, managed=None, authorize=None):
             (stamp.isoformat(), actor, start.isoformat(), change.reset_day, json.dumps(policy)),
         )
         report = snapshot(db, history=True, at=at, include_archives=True, include_projects=True)
-        return _with_compute(db, report, managed)
+        return report | compute
