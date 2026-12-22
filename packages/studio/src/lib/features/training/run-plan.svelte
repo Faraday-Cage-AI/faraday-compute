@@ -247,7 +247,7 @@
                                 confirm this check.
                             {/if}
                         </p>
-                        {#if onreview && priorRun && previous.stages.evaluation === plan.stages.evaluation && canServeManagedRun(priorRun, studio.managed.catalog)}
+                        {#if onreview && priorRun && previous.stages.evaluation === plan.stages.evaluation && !studio.managed.catalog?.inference_budget_unavailable && canServeManagedRun(priorRun, studio.managed.catalog)}
                             {@const candidate = priorRun}
                             <Button
                                 type="button"

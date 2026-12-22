@@ -113,6 +113,13 @@ describe("inference playground", () => {
                 funding_limit: "unavailable",
             }),
         ).toContain("verify monthly usage");
+        expect(
+            inferenceBlocked(studio, {
+                ...blocked,
+                budget: null,
+                funding_limit: "unavailable",
+            }),
+        ).toContain("Request budget needs review");
     });
     it("test_partial_text_is_visible_and_stop_requires_review_before_a_new_attempt", async () => {
         const h = connected();

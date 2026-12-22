@@ -121,6 +121,12 @@
     const message = (reason: unknown) =>
         reason instanceof Error ? reason.message : String(reason);
 
+    async function recheckBudget() {
+        await refreshManagedRuns(studio);
+        if (current() && studio.managed.catalog?.inference_budget_unavailable)
+            studio.notify("The request budget still needs review.", true);
+    }
+
     async function continueWithReward() {
         // Detail polling can see the artifact before the list has refreshed its catalog.
         await refreshManagedRuns(studio);
@@ -356,6 +362,10 @@
                         >
                             View session
                         </Button>
+                    {:else if actions.recheckBudget}
+                        <ActionButton variant="outline" action={recheckBudget}>
+                            Recheck budget
+                        </ActionButton>
                     {:else if actions.serve}
                         <ActionButton
                             action={() => openSavedServing(studio, run)}

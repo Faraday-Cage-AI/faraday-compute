@@ -601,6 +601,8 @@ export interface ManagedRunActions {
     warm: ManagedRun | null;
     /** "Start inference". */
     serve: boolean;
+    /** Refresh accounting for a stopped model without quoting or launching. */
+    recheckBudget: boolean;
     /** "Try model", while the run is serving. */
     tryModel: boolean;
     /** "Model files", once weights are exported. */
@@ -629,10 +631,13 @@ export function managedRunActions(
     now = Date.now(),
 ): ManagedRunActions {
     const session = managedServingSession(run, managed);
+    const canRestart = !session && canServeManagedRun(run, managed.catalog);
+    const blocked = !!managed.catalog?.inference_budget_unavailable;
     return {
         session,
         warm: managedSessionWarm(session, now) ? session : null,
-        serve: !session && canServeManagedRun(run, managed.catalog),
+        serve: canRestart && !blocked,
+        recheckBudget: canRestart && blocked,
         tryModel: managedServing(run),
         files: Boolean(run.progress?.artifact),
         stop: managedActive(run),

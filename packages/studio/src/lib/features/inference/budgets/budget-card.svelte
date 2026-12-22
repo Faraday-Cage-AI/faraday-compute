@@ -21,6 +21,10 @@
 {#if endpoint}
     {#if endpoint.budget}
         <BudgetSummary budget={endpoint.budget} {review} />
+    {:else if endpoint.funding_limit === "unavailable"}
+        <p class="text-sm text-muted-foreground">
+            Request budget needs review. Ask the operator to verify the balance.
+        </p>
     {:else if studio.workspace?.workspace_role === "viewer"}
         <p class="text-sm text-muted-foreground">
             Ask an operator to attach an inference budget before the first

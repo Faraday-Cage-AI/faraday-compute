@@ -302,6 +302,26 @@ def test_budget_integrity_failure_prevents_dispatch(setup):
     assert not calls
 
 
+def test_endpoint_list_keeps_unrelated_budgets_usable_during_review(setup):
+    service, calls, _ = setup
+    service.budgets.create(allowance().model_copy(update={"name": "separate"}))
+    third = service.register(endpoint("three", "separate"))
+    with service.store.connection() as db:
+        db.execute("UPDATE inference_budgets SET body='{}' WHERE name='pilot-budget'")
+    listed = {entry["config"]["name"]: entry for entry in service.endpoints()}
+    assert listed["three"] == third
+    for name in ("one", "two"):
+        assert listed[name]["funding_limit"] == "unavailable"
+        assert listed[name]["budget"] is None and listed[name]["funded_requests"] == 0
+        with pytest.raises(Conflict, match="integrity"):
+            service.endpoint(name)
+        with pytest.raises(Conflict, match="integrity"):
+            service.complete(chat(name))
+    assert not calls
+    service.complete(chat("three"))
+    assert len(calls) == 1
+
+
 def test_old_holds_are_paged_and_reconciled_entries_leave_the_queue(settings):
     service = InferenceService(settings)
     spec = allowance().model_copy(update={"max_usd": Decimal("10")})

@@ -21,6 +21,7 @@ from .checkpoint_comparison import (
     compare_models,
 )
 from .db import DatabaseError
+from .inference_budget import BudgetUnavailable
 from .inference_funding import FundingPreview
 from .learning_models import Contract, Digest, Name
 from .managed_runs import compute_estimates
@@ -231,6 +232,8 @@ class ModelInventory:
             )
             if target["pending"] >= result["max_concurrency"]:
                 return {**result, "state": "busy"}
+        except BudgetUnavailable:
+            return {**result, "state": "budget_unavailable"}
         except (Conflict, KeyError, ValueError, TypeError):
             return {**result, "state": "unavailable"}
         return {**result, "available": True, "state": "serving"}

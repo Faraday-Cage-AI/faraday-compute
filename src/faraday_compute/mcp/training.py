@@ -45,11 +45,13 @@ class TrafficCost(Contract):
 
 class CustomerBudget(Contract):
     name: Name
-    status: Literal["ready", "missing", "paused", "wrong_project"]
+    status: Literal["ready", "missing", "paused", "wrong_project", "unavailable"]
 
 
 def budget_issue(catalog):
     """An active budget is required even when training saves weights without serving."""
+    if catalog.get("inference_budget_unavailable"):
+        return "inference_budget_unavailable"
     if "customer_compute" not in catalog:
         return None
     state = catalog.get("customer_budget", {}).get("status")
@@ -290,6 +292,7 @@ def _known_cleanup(record, cleanup):
 
 async def training_catalog(op, args):
     """Discover managed methods, compatible models, GPUs, rates and limits.
+    If inference_budget_unavailable, review active runs and contact the operator.
     For new text runs check minimum_text_budget_blocks before upload. Missing on older
     operators, null if accounting needs review. Recheck all holds with quote_training.
     """
@@ -367,6 +370,11 @@ async def training_catalog(op, args):
         raise Problem("Unexpected managed instance catalog. Check Studio.")
     return {
         **compute_owner(op, catalog),
+        **(
+            {"inference_budget_unavailable": True}
+            if catalog.get("inference_budget_unavailable")
+            else {}
+        ),
         **(
             {
                 "customer_budget": CustomerBudget.model_validate(

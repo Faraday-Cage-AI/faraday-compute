@@ -48,6 +48,7 @@ export function canServeTrainedModel(
     catalog: ManagedCatalog | null,
 ): boolean {
     return (
+        !catalog?.inference_budget_unavailable &&
         canReuseExport(model, catalog) &&
         !model.serving_session &&
         !model.serving.session_id &&

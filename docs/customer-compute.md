@@ -301,7 +301,12 @@ An enabled budget with zero requests remaining can still support a training
 run that saves weights without serving when that option is available.
 
 On a customer account, `GET /v1/managed-runs/catalog` returns the budget name
-and `customer_budget.status` (`missing`, `wrong_project`, `paused` or `ready`).
+and `customer_budget.status` (`missing`, `wrong_project`, `paused`, `unavailable` or `ready`).
+If the operator cannot verify the budget or its receipts, the catalog returns
+`inference_budget_unavailable: true` and a null `inference_allowance`. The worker
+can still be connected. New runs and requests against that budget are blocked.
+Open **Training**, check active runs and stop idle workers. Ask the operator to
+verify the original budget record and request receipts before retrying.
 Only for `missing`, send an [inference budget](inference.md) to
 `POST /v1/managed-runs/inference-budget` with the profile's exact project and
 budget name. Set `X-Faraday-Profile-SHA256` to `compute.profile_sha256` from

@@ -107,7 +107,7 @@
                         >
                             Review
                         </Button>
-                        {#if studio.workspace?.workspace_role !== "viewer" && endpoint && !endpoint.budget}
+                        {#if studio.workspace?.workspace_role !== "viewer" && endpoint && !endpoint.budget && endpoint.funding_limit !== "unavailable"}
                             {@const target = endpoint.config.name}
                             <ActionButton
                                 aria-label={`Attach ${budget.config.name}`}

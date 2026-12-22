@@ -17,7 +17,7 @@ from ..reviewed_uploads import CONTACT, CONTROL, MARKER
 from ..source_data import encode, sha
 from ..trace_redaction import redact
 from .benchmarks import destination
-from .operator import Page, Problem, dollars, fields, money
+from .operator import OperatorConflict, Page, Problem, dollars, fields, money
 
 
 class Inference(Contract):
@@ -105,12 +105,25 @@ class BudgetQuery(Page):
 async def list_budgets(op, args):
     """Read shared inference budgets and the workspace monthly cap.
     Use sessions_for with a request budget name to check associated runs, even when paused.
+    If balances_unavailable, inspect sessions and ask the operator to review accounting.
     Pausing requests does not stop compute. Check training_status for the exact run ID.
     Inspect reservations with list_compute_holds or list_request_holds. No billing changes.
     Admins can set measure_storage to count retained data and private saves, or pass
     storage_usd_per_gib_month to also estimate one month. Excludes model archives.
     A measurement does not change the fixed reserve or report a provider charge.
     """
+    try:
+        page = await _balances(op, args)
+    except OperatorConflict:
+        # Only recover the independently verified session list. Never show a
+        # partial balance, swallow authorization errors or skip a storage check.
+        if args.sessions_for is None:
+            raise
+        page = {"balances_unavailable": True, "studio_path": op.budget_path}
+    return await _details(op, args, page)
+
+
+async def _balances(op, args):
     page = args.select([allowance(b) for b in await op.request("inference/budgets")])
     monthly = await op.request("workspace-budget")
     keys = "limit_usd available_usd held_usd recorded_usd over_limit_usd status"
@@ -146,6 +159,10 @@ async def list_budgets(op, args):
                 "usage": _usage(item),
             }
         page["workspace"]["project_usage"] = projects
+    return page
+
+
+async def _details(op, args, page):
     if args.sessions_for is not None:
         snapshot = BudgetSessions.model_validate(
             await op.request(

@@ -22,7 +22,12 @@ const amounts = {
 };
 const config = { name: "orders-budget", project: "orders" };
 const catalog = (
-    status: "missing" | "ready" | "paused" | "wrong_project" = "missing",
+    status:
+        | "missing"
+        | "ready"
+        | "paused"
+        | "wrong_project"
+        | "unavailable" = "missing",
 ) =>
     sagemakerCatalog({
         project: config.project,
@@ -332,6 +337,30 @@ it("does not retry an uncertain create after a read returns 404 or a different n
     );
     expect(writesOf(h.calls)).toHaveLength(1);
     expect(reads).toBe(2);
+});
+
+it("keeps active runs reachable without creating or replacing a budget that needs review", async () => {
+    const { h, view } = await setup("operator", true);
+    h.studio.managed.catalog = catalog("unavailable");
+    await expect
+        .element(view.getByRole("alert"))
+        .toHaveTextContent("Active GPUs may still incur charges");
+    await expect
+        .element(view.getByRole("link", { name: "Review runs" }))
+        .toBeVisible();
+    await expect.element(view.getByRole("button")).not.toBeInTheDocument();
+    h.studio.managed.catalog = sagemakerCatalog({
+        inference_budget_unavailable: true,
+        inference_allowance: null,
+    });
+    await expect
+        .element(view.getByRole("alert"))
+        .toHaveTextContent("Request budget needs review");
+    await expect.element(view.getByRole("button")).not.toBeInTheDocument();
+    h.studio.managed.catalog = catalog("ready");
+    await expect.element(view.getByText(/20 requests left/)).toBeVisible();
+    await expect.element(view.getByRole("alert")).not.toBeInTheDocument();
+    expect(h.calls).toHaveLength(0);
 });
 
 it("keeps the viewer read-only and never redirects a budget from another project", async () => {
