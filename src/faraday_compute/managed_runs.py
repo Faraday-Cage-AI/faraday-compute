@@ -41,12 +41,53 @@ from .training_drafts import TRAINING_FILES, TrainingDrafts
 from .training_metrics import metrics_summary
 
 
+def _elapsed(start, end):
+    try:
+        begin, finish = datetime.fromisoformat(start), datetime.fromisoformat(end)
+    except (TypeError, ValueError):
+        return None
+    if begin.tzinfo is None or finish.tzinfo is None or finish < begin:
+        return None
+    return (finish - begin).total_seconds()
+
+
 def compute_estimates(run):
-    """Report observed AWS placement separately from pending holds and billing."""
+    """Report job time separately from budget holds and recorded charges."""
+
     estimates = {}
     for stage in ("training", "serving"):
         usage = run["result"].get(stage + "_usage")
-        if not isinstance(usage, dict) or usage.get("instance") not in get_args(SageMakerInstance):
+        if not isinstance(usage, dict):
+            continue
+        if usage.get("basis") == "kubernetes_job":
+            if run.get("customer_compute", {}).get("provider") not in {
+                "azure",
+                "gcp",
+                "kubernetes",
+            }:
+                continue
+            row = {"basis": "kubernetes_job", "hourly_usd": usage["hourly_usd"]}
+            estimates[stage] = row
+            start = usage.get("created_at")
+            end = usage.get("completed_at")
+            if stage == "serving":
+                ready = _elapsed(start, usage.get("ready_at"))
+                if ready is not None:
+                    row["startup_ms"] = round(ready * 1000)
+                if run["result"].get("cleanup_complete") is not True:
+                    continue
+                end = run.get("updated_at")
+                if ready is None or _elapsed(usage.get("ready_at"), end) is None:
+                    row.pop("startup_ms", None)
+                    continue
+            seconds = _elapsed(start, end)
+            if seconds is not None and seconds > 0:
+                row["seconds"] = seconds
+                row["estimated_usd"] = format(
+                    Decimal(row["hourly_usd"]) * Decimal(str(seconds)) / 3600, ".6f"
+                )
+            continue
+        if usage.get("instance") not in get_args(SageMakerInstance):
             continue
         # Observed placement and time can be checked against payer records
         # even when the operator did not configure per-instance rates.
@@ -61,14 +102,9 @@ def compute_estimates(run):
             if type(seconds) is not int or seconds < 0:
                 continue
         elif run["result"].get("cleanup_complete") is True:
-            try:
-                start = datetime.fromisoformat(usage.get("created_at"))
-                end = datetime.fromisoformat(run.get("updated_at"))
-            except (TypeError, ValueError):
+            seconds = _elapsed(usage.get("created_at"), run.get("updated_at"))
+            if seconds is None:
                 continue
-            if start.tzinfo is None or end.tzinfo is None or end < start:
-                continue
-            seconds = (end - start).total_seconds()
         else:
             continue
         row["seconds"] = seconds

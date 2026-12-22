@@ -549,6 +549,9 @@ those stages only. A missing receipt, missing estimate or mismatched total
 hides the estimate. It excludes storage, shared overhead and credits.
 The estimate never changes the available balance.
 
+For session costs per delivered reply and per million tokens, see
+[Read serving costs](customer-compute.md#read-serving-costs).
+
 ### Verify a finished SageMaker training job
 
 In Training, open the held run, expand **Compute and request details** and

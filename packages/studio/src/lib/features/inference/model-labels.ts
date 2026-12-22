@@ -18,6 +18,18 @@ const providers = new Map([
 const session = /^managed-([a-f\d]{32})$/i;
 const sessionId = (name: string) => session.exec(name)?.[1];
 
+/** Bind costs to the published endpoint, even when the caller selected an alias. */
+export function servingRun(
+    studio: Partial<Pick<Studio, "managed">>,
+    endpoint?: string,
+) {
+    const id = endpoint && sessionId(endpoint);
+    if (!id) return undefined;
+    return studio.managed?.items.find(
+        (run) => run.id === id && run.progress?.endpoint?.model === endpoint,
+    );
+}
+
 export interface ModelChoice {
     name: string;
     title: string;

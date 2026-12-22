@@ -186,7 +186,20 @@ class ManagedKubernetes:
             if status.get("active", 0)
             else "pending"
         )
-        return {"phase": phase, "uid": receipt["uid"]}
+        state = {"phase": phase, "uid": receipt["uid"]}
+        if self.profile.customer_cluster and receipt["kind"] == "Job":
+            # Price the whole verified Job at the approved cluster rate. The
+            # operator freezes this evidence before the Job can be removed.
+            usage = {
+                "basis": "kubernetes_job",
+                "hourly_usd": str(self.compute.full_hourly_usd),
+                "created_at": resource["metadata"].get("creationTimestamp"),
+            }
+            if role == "training" and phase == "succeeded":
+                state["training_usage"] = {**usage, "completed_at": status.get("completionTime")}
+            elif role == "candidate" and phase in ("running", "pending"):
+                state["serving_usage"] = usage
+        return state
 
     def remove(self, identifier, role, receipt):
         resource = self._resource(receipt["kind"], receipt["name"])

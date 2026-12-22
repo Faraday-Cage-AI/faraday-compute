@@ -4,6 +4,8 @@
     request record arrived with it.
 -->
 <script lang="ts">
+    import { useStudio } from "#lib/state/context.ts";
+    import { servingRun } from "../model-labels.ts";
     import { cn } from "#lib/utils.js";
     import type { InferenceRequestRecord } from "../types.ts";
     import { inferenceMetrics } from "./playground.ts";
@@ -15,6 +17,7 @@
     }
 
     let { role, content, record }: Props = $props();
+    const studio = useStudio();
 </script>
 
 <article
@@ -36,7 +39,7 @@
         <div
             class="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground"
         >
-            {#each inferenceMetrics(record) as metric (metric)}
+            {#each inferenceMetrics(record, Boolean(servingRun(studio, record.endpoint))) as metric (metric)}
                 <span>{metric}</span>
             {/each}
         </div>

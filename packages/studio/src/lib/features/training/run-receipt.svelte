@@ -132,14 +132,20 @@
         <p class="text-muted-foreground">
             Compute only. Storage and shared infrastructure are separate. Holds
             remain until charges are confirmed.
+            {#if run.customer_compute}Estimates exclude provider credits.{/if}
         </p>
         {#each estimates as estimate (estimate)}
             <p class="text-muted-foreground">{estimate}</p>
         {/each}
         {#if estimates.length}
             <small class="text-xs text-muted-foreground">
-                Training uses billable seconds. Serving includes startup through
-                cleanup.
+                {#if Object.values(run.compute_estimates ?? {}).some((row) => row.basis === "kubernetes_job")}
+                    Job estimates include scheduling time at the approved
+                    cluster rate.
+                {:else}
+                    Training uses billable seconds.
+                {/if}
+                Serving includes startup through cleanup.
             </small>
         {/if}
         {#if canCheck}

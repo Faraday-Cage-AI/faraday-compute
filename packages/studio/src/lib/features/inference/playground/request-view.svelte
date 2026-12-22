@@ -17,6 +17,7 @@
     import { short } from "#lib/format/index.ts";
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
     import { useStudio } from "#lib/state/context.ts";
+    import { servingRun } from "../model-labels.ts";
     import ChargeDetails from "../budgets/charge-details.svelte";
     import {
         allowNewInferenceRequest,
@@ -110,7 +111,7 @@
         {@const record = result.record}
         <div><StatusBadge status={record.status} /></div>
         <div class="flex flex-wrap gap-x-3 gap-y-1 text-muted-foreground">
-            {#each inferenceMetrics(record) as metric (metric)}
+            {#each inferenceMetrics(record, Boolean(servingRun(studio, record.endpoint))) as metric (metric)}
                 <span>{metric}</span>
             {/each}
         </div>

@@ -28,7 +28,7 @@ from .managed_store import MAX_CREATE_REJECTIONS, TERMINAL
 from .managed_wait import PlacementMismatch, ProviderWait, QuotaWait, ShutdownGuardLost
 from .managed_workflow import harness
 from .source_data import encode, sha
-from .store import Conflict
+from .store import Conflict, now
 from .trained_serving import ServingLimits, validate_token
 from .training_metrics import collect_metrics
 
@@ -403,7 +403,15 @@ class ManagedController:
                             ),
                         )
                     elif self.candidate_ready(run):
-                        self.save(identifier, phase="evaluating")
+                        observed = {}
+                        if isinstance(self.backend, KubernetesBackend) and state.get(
+                            "serving_usage"
+                        ):
+                            observed["serving_usage"] = {
+                                **state["serving_usage"],
+                                "ready_at": now(),
+                            }
+                        self.save(identifier, phase="evaluating", result=observed)
                         self.wake()
                 elif phase == "evaluating":
                     self.evaluate_and_publish(run)

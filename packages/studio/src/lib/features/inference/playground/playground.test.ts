@@ -4,6 +4,7 @@ import {
     createHarness,
     type Harness,
 } from "#lib/test/studio-harness.ts";
+import { servingRun } from "../model-labels.ts";
 import { inferenceModelOptions } from "../selection.ts";
 import { newInferenceState, refreshInference } from "../state.ts";
 import type { InferenceEndpoint } from "../types.ts";
@@ -13,6 +14,7 @@ import {
     inferenceBlocked,
     inferenceEndpoint,
     inferenceKeyField,
+    inferenceMetrics,
     interruptedOf,
     partialOf,
     sendInference,
@@ -46,6 +48,26 @@ function connected(): Harness {
 }
 
 describe("inference playground", () => {
+    it("uses only the published session for pricing and preserves provider estimates", () => {
+        const { studio } = connected();
+        const id = "c".repeat(32);
+        const name = "managed-" + id;
+        const row = { id: "reply", model: "alias", endpoint: name };
+        studio.managed.items = [
+            { id, progress: { endpoint: { model: "other" } } },
+        ];
+        expect(servingRun(studio, row.endpoint)).toBeUndefined();
+        expect(inferenceMetrics(row)).toContain("Token estimate Unknown");
+        studio.managed.items = [
+            { id, progress: { endpoint: { model: name } } },
+        ];
+        expect(servingRun(studio, row.model)).toBeUndefined();
+        expect(servingRun(studio, row.endpoint)?.id).toBe(id);
+        expect(inferenceMetrics(row, true)).toContain("Session pricing");
+        expect(
+            inferenceMetrics({ ...row, estimated_token_cost_usd: 0 }, true),
+        ).toContain("Token estimate $0.000000");
+    });
     it("never waits past a monthly limit or missing usage, even when concurrency can queue", async () => {
         const h = connected();
         const { studio } = h;

@@ -4,7 +4,11 @@
     cost stay "Unknown". A row opens the request's record.
 -->
 <script lang="ts">
-    import { modelLabels } from "#lib/features/inference/model-labels.ts";
+    import { openManagedRun } from "#lib/features/training/open.ts";
+    import {
+        modelLabels,
+        servingRun,
+    } from "#lib/features/inference/model-labels.ts";
     import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import StatusBadge from "#lib/components/studio/status-badge.svelte";
@@ -52,12 +56,13 @@
                         <Table.Head>Status</Table.Head>
                         <Table.Head>Time</Table.Head>
                         <Table.Head>Tokens</Table.Head>
-                        <Table.Head>Est. token cost</Table.Head>
+                        <Table.Head>Cost</Table.Head>
                     </Table.Row>
                 </Table.Header>
                 <Table.Body>
                     {#each rows as r (r.id)}
                         {@const title = modelLabel(r.endpoint)}
+                        {@const session = servingRun(studio, r.endpoint)}
                         <Table.Row>
                             <Table.Cell data-wide>
                                 <div class="flex flex-col items-start">
@@ -89,8 +94,28 @@
                             <Table.Cell data-label="Tokens">
                                 {r.usage?.total_tokens ?? "Unknown"}
                             </Table.Cell>
-                            <Table.Cell data-label="Est. token cost">
-                                {inferenceCost(r.estimated_token_cost_usd)}
+                            <Table.Cell data-label="Cost">
+                                {#if session && r.estimated_token_cost_usd == null}
+                                    <Button
+                                        variant="link"
+                                        size="sm"
+                                        class="h-auto px-0"
+                                        onclick={() =>
+                                            openManagedRun(
+                                                studio,
+                                                session,
+                                                "charges",
+                                            )}
+                                    >
+                                        Session costs
+                                    </Button>
+                                {:else}
+                                    {inferenceCost(
+                                        r.estimated_token_cost_usd,
+                                    )}{r.estimated_token_cost_usd != null
+                                        ? " est."
+                                        : ""}
+                                {/if}
                             </Table.Cell>
                         </Table.Row>
                     {/each}

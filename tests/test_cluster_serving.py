@@ -18,12 +18,14 @@ from faraday_compute.api import create_app
 from faraday_compute.compute_policy import cloud_only
 from faraday_compute.customer_compute import CustomerCloud
 from faraday_compute.kubernetes import ClusterError, Kubernetes
+from faraday_compute.managed_kube import ROLE, RUN
 from faraday_compute.managed_models import ManagedRunCreate
+from faraday_compute.managed_runs import compute_estimates
 from faraday_compute.managed_serving import SavedServing
 from faraday_compute.managed_weights import approved_export
 from faraday_compute.source_data import encode
 from faraday_compute.source_demo import run_data_demo
-from faraday_compute.store import Conflict
+from faraday_compute.store import Conflict, now
 from faraday_compute.training_artifact import binding_for, finalize
 
 
@@ -51,6 +53,8 @@ def cluster(settings, tmp_path, monkeypatch):
         if args[:2] in (("get", "namespace"), ("get", "pvc")):
             return Kubernetes(runs.settings).run(*args)
         result = original(*args, stdin=stdin)
+        if args[0] == "create" and ("Job", result) in driver.objects:
+            driver.objects[("Job", result)]["metadata"]["creationTimestamp"] = now()
         if args[0] == "delete":
             uid = json.loads(stdin)["preconditions"]["uid"]
             key = next(k for k, v in driver.objects.items() if v["metadata"]["uid"] == uid)
@@ -282,6 +286,8 @@ def test_customer_restart_and_recheck(cluster, monkeypatch):
             ctl.tick(identifier)
         run = runs.journal.get(identifier)
         assert run["phase"] == "evaluating", run["result"].get("reason")
+        assert run["result"]["serving_usage"]["basis"] == "kubernetes_job"
+        assert "seconds" not in runs.get(identifier)["compute_estimates"]["serving"]
         assert sum(k[0] == "Job" for k in driver.objects) == 1
         assert all(k[1].startswith(f"fc-{identifier}-candidate") for k in driver.objects)
         ctl.tick(identifier)
@@ -297,6 +303,7 @@ def test_customer_restart_and_recheck(cluster, monkeypatch):
         for _ in range(10):
             ctl.tick(identifier)
         assert runs.get(identifier)["phase"] == "stopped"
+        assert runs.get(identifier)["compute_estimates"]["serving"]["seconds"] > 0
         assert not driver.objects
     stale = api.get(start).json()
     next_id = uuid4().hex
@@ -317,3 +324,46 @@ def test_customer_restart_and_recheck(cluster, monkeypatch):
     ctl.tick(next_id)
     ctl.tick(next_id)
     assert runs.get(next_id)["phase"] == "stopping" and not driver.objects
+
+
+def test_customer_cost_follows_verified_job_lifetime_and_cleanup(cluster):
+    runs, parent, *_ = cluster
+    backend = runs.controller.backend
+    key = parent["id"]
+    result = {}
+    run = {"result": result, "customer_compute": {"provider": "kubernetes"}}
+    for role in ("training", "candidate"):
+        receipt = {"name": role, "uid": uuid4().hex, "kind": "Job"}
+        job = {
+            "metadata": {
+                **receipt,
+                "creationTimestamp": "2026-12-01T01:00:00Z",
+                "labels": {RUN: key, ROLE: role},
+            },
+            "status": {"active": 1},
+        }
+        if role == "training":
+            job["status"] = {
+                "conditions": [{"type": "Complete", "status": "True"}],
+                "completionTime": "2026-12-01T01:05:00Z",
+            }
+        backend.driver.objects[("Job", role)] = job
+        with pytest.raises(ClusterError, match="identity"):
+            backend.observe(key, role, {**receipt, "uid": "wrong"})
+        observed = backend.observe(key, role, receipt)
+        stage = "training_usage" if role == "training" else "serving_usage"
+        result[stage] = observed[stage]
+    result["serving_usage"]["ready_at"] = "2026-12-01T01:00:05Z"
+    live = compute_estimates(run)
+    assert live["training"]["seconds"] == 300
+    assert live["serving"]["startup_ms"] == 5000 and "seconds" not in live["serving"]
+    run["updated_at"] = "2026-12-01T01:06:00Z"
+    result["cleanup_complete"] = True
+    final = compute_estimates(run)["serving"]
+    assert final["seconds"] == 360
+    assert Decimal(final["estimated_usd"]) == runs.profile.compute.full_hourly_usd / 10
+    assert "uid" not in json.dumps(final)
+    run["updated_at"] = "2026-12-01T01:00:03Z"
+    assert "estimated_usd" not in compute_estimates(run)["serving"]
+    run["customer_compute"]["provider"] = "aws"
+    assert compute_estimates(run) == {}
