@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
 from .db import DatabaseError
+from .inference_budget import InferenceBudget
 from .lora_transfer import AdapterReview, review_adapter
 from .managed_meter import MeterRequest, TrainingMeter, verify_training_meter
 from .managed_models import (
@@ -68,6 +69,23 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
         if local_lora:
             result["local_lora"] = True
         return result
+
+    @router.post("/inference-budget", status_code=201)
+    def create_inference_budget(body: InferenceBudget, request: Request):
+        """Create only the missing budget in the reviewed customer profile. No GPU or holds."""
+        runs.check_profile(profile_header(request, required=True))
+        profile = runs.profile
+        if (
+            not profile
+            or not profile.customer_cloud
+            or runs.placement_blocked()
+            or body.name != profile.inference_budget
+            or body.project != profile.project
+        ):
+            raise HTTPException(
+                409, "Check the budget and project in the connected compute profile."
+            )
+        return call(runs.inference.budgets.create, body)
 
     @router.post("/prepare")
     def prepare(

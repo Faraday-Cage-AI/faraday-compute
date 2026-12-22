@@ -1322,6 +1322,39 @@ export async function retryPendingManagedRun(
     return run;
 }
 
+// Company links open Budgets before any runs are loaded. Read only the
+// reviewed catalog and never overwrite a newer connection or training refresh.
+export async function refreshBudgetCatalog(
+    studio: Studio,
+    signal?: AbortSignal,
+) {
+    const { epoch, managed, workspaceId } = studio;
+    const role = studio.workspace?.workspace_role;
+    const previous = managed.catalog;
+    const current = () =>
+        !signal?.aborted &&
+        studio.connected &&
+        epoch === studio.epoch &&
+        workspaceId === studio.workspaceId &&
+        role === studio.workspace?.workspace_role &&
+        managed === studio.managed &&
+        previous === managed.catalog;
+    try {
+        const catalog = await studio.api<ManagedCatalog>(
+            "/v1/managed-runs/catalog",
+            { signal },
+        );
+        if (!current()) return;
+        if (!catalog || !Array.isArray(catalog.models))
+            throw new Error("Invalid training catalog.");
+        managed.catalog = catalog;
+    } catch (error) {
+        if (!current()) return;
+        managed.catalog = null;
+        throw error;
+    }
+}
+
 /** Reads the run list and catalog again. Does nothing when the connection changed. */
 export async function refreshManagedRuns(studio: Studio): Promise<void> {
     const epoch = studio.epoch;

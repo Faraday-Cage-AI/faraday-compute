@@ -6,6 +6,7 @@
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import { useStudio } from "#lib/state/context.ts";
     import AwsPrices from "./aws-prices.svelte";
+    import CustomerBudget from "./customer-budget.svelte";
     import { refreshManagedRuns } from "./managed.ts";
     import {
         type CloudName,
@@ -209,4 +210,5 @@
             </div>
         </div>
     </details>
+    <CustomerBudget />
 {/if}

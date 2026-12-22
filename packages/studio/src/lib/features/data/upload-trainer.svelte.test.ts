@@ -365,6 +365,78 @@ it.each([
     },
 );
 
+it.each([
+    ["missing", "Set up budget"],
+    ["paused", "Review budget"],
+] as const)(
+    "keeps the checked dataset when its budget becomes %s during evals",
+    async (status, action) => {
+        const { h } = connectedCluster("azure");
+        const catalog = h.studio.managed.catalog!;
+        catalog.customer_budget = { name: "orders", status: "ready" };
+        vi.mocked(h.studio.refresh).mockImplementationOnce(async () => {
+            catalog.customer_budget = { name: "orders", status };
+        });
+        await (await reviewClusterFile()).click();
+        await button("Save and check evals").click();
+        await expect.element(button(action)).toBeVisible();
+        await expect.element(button("Review run")).toBeDisabled();
+        expect(writesOf(h.calls)).toHaveLength(2);
+        if (status === "missing") {
+            await button(action).click();
+            expect(h.studio.form?.title).toBe("Set up inference budget");
+            h.studio.closeForm();
+        } else {
+            await button(action).click();
+            expect(h.studio.openDetail).toHaveBeenCalledOnce();
+        }
+        catalog.customer_budget = { name: "orders", status: "ready" };
+        await button("Review run").click();
+        await expect
+            .element(button("Start training on Azure AKS"))
+            .toBeEnabled();
+        expect(writesOf(h.calls).map((c) => c.path)).toEqual([
+            "/v1/data/reviewed-uploads",
+            "/v1/data/datasets/" + "d".repeat(64) + "/eval-check",
+            "/v1/managed-runs/prepare?include_blocked=true",
+        ]);
+    },
+);
+
+it.each(["quote", "launch"])(
+    "reloads budget controls after a late %s conflict without resubmitting",
+    async (stage) => {
+        const { h } = connectedCluster("azure");
+        const catalog = h.studio.managed.catalog!;
+        catalog.customer_budget = { name: "orders", status: "ready" };
+        const route = h.route;
+        h.route = async (url, opts) => {
+            if (
+                stage === "quote"
+                    ? url.startsWith("/v1/managed-runs/prepare")
+                    : url === "/v1/managed-runs" && opts.method === "POST"
+            )
+                return h.response(409, {
+                    detail: "The managed inference budget is paused.",
+                });
+            if (url === "/v1/managed-runs/catalog")
+                return h.response(200, {
+                    ...catalog,
+                    customer_budget: { name: "orders", status: "paused" },
+                });
+            return route(url, opts);
+        };
+        await (await reviewClusterFile()).click();
+        await button("Save and check evals").click();
+        if (stage === "launch")
+            await button("Start training on Azure AKS").click();
+        await expect.element(button("Review budget")).toBeVisible();
+        await expect.element(button("Review run")).toBeDisabled();
+        expect(writesOf(h.calls)).toHaveLength(stage === "launch" ? 4 : 3);
+        expect(h.studio.managed.pending).toBeNull();
+    },
+);
+
 it("saves and stops on a customer GPU pool without silently adding requests", async () => {
     const { h } = connectedCluster("azure");
     const catalog = h.studio.managed.catalog!;

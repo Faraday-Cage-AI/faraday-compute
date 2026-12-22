@@ -11,7 +11,7 @@ from pydantic import Field, StrictBool, TypeAdapter
 from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..development_samples import Plan, schedule
 from ..evaluator import valid_failure_counts
-from ..learning_models import Contract, Digest
+from ..learning_models import Contract, Digest, Name
 from ..managed_compute_budget import minimum_text_compute, stage_budget
 from ..managed_meter import MeterRequest, TrainingMeter
 from ..managed_models import ManagedRunCreate, ManagedRunOptions
@@ -47,6 +47,25 @@ class CustomerCompute(Contract):
     owner: Literal["customer"]
     workspace: str = Field(pattern=r"^(home|ws-[0-9a-f]{16})$")
     reference_suffix: str = Field(pattern=r"^[a-z0-9-]{4}$")
+
+
+class CustomerBudget(Contract):
+    name: Name
+    status: Literal["ready", "missing", "paused", "wrong_project"]
+
+
+def budget_issue(catalog):
+    """An active budget is required even when training saves weights without serving."""
+    if "customer_compute" not in catalog:
+        return None
+    state = catalog.get("customer_budget", {}).get("status")
+    if state and state != "ready":
+        return "inference_budget_" + state
+    if "inference_allowance" in catalog or state:
+        allowance = catalog.get("inference_allowance")
+        if not isinstance(allowance, dict) or allowance.get("enabled") is not True:
+            return "inference_budget_unavailable"
+    return None
 
 
 class Compute(Contract):
@@ -284,6 +303,15 @@ async def training_catalog(op, args):
         raise Problem("Unexpected managed instance catalog. Check Studio.")
     return {
         **compute_owner(op, catalog),
+        **(
+            {
+                "customer_budget": CustomerBudget.model_validate(
+                    catalog["customer_budget"]
+                ).model_dump()
+            }
+            if "customer_compute" in catalog and "customer_budget" in catalog
+            else {}
+        ),
         **fields(
             catalog,
             "available reason profile execution project synthetic_only customer_sft_only "
@@ -309,6 +337,8 @@ async def prepare(op, options):
     catalog = await training_catalog(op, None)
     if catalog["available"] is not True:
         raise Problem("Managed compute unavailable in this workspace. Check training_catalog.")
+    if budget_issue(catalog):
+        raise Problem("Check the inference budget for this compute profile in Studio → Budgets.")
     pin = options.get("instance_type")
     if pin and pin not in catalog["instance_choices"]:
         raise Problem("Choose an advertised instance type from training_catalog or omit it.")

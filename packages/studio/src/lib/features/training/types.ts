@@ -80,6 +80,10 @@ export interface ManagedComputeRate {
 
 export interface ManagedCatalog {
     customer_compute?: CustomerCompute;
+    customer_budget?: {
+        name: string;
+        status: "missing" | "paused" | "wrong_project" | "ready";
+    };
     compute?: {
         profile_sha256?: string;
         serve_saved?: boolean;

@@ -178,10 +178,8 @@ class SavedServing:
                 "This model already has a serving session. Open its run to check progress"
             )
         archive = serving_archive_receipt(runs.journal, db, parent, previous, aws) if aws else None
-        budget = runs.inference.budgets.summary(db, profile.inference_budget)
+        budget = runs.require_inference_budget(db)
         per_request = Decimal(budget["config"]["reserve_per_request_usd"])
-        if budget["config"]["project"] != profile.project or not budget["enabled"]:
-            raise Conflict("Ask the operator to check the inference budget for this project")
         if budget["pending"] >= budget["config"]["max_concurrency"]:
             raise Conflict("The inference budget has no free request slots. Wait and check again.")
         if not budget["can_dispatch"] and (not include_blocked or not requests):
