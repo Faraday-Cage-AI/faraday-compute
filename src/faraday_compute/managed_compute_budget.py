@@ -17,6 +17,32 @@ def stage_amounts(training, serving, *, rate, overhead, cleanup, serving_only=Fa
     return {k: v.quantize(Decimal("0.000001"), rounding=ROUND_CEILING) for k, v in amounts.items()}
 
 
+def serving_preview_limit(*, available, seconds, rate, overhead, cleanup):
+    """Suggest a shorter saved-model preview within the current compute allowance.
+
+    Use the same cleanup, one-time overhead and rounding as launch. Request funding,
+    workspace caps and capacity are checked separately by the mandatory live quote.
+    """
+    high = min(900, seconds)
+    low = MIN_STAGE_SECONDS
+
+    def fits(duration):
+        amount = stage_amounts(
+            0, duration, rate=rate, overhead=overhead, cleanup=cleanup, serving_only=True
+        )
+        return amount["serving"] <= available
+
+    if low >= high or fits(high) or not fits(low):
+        return None
+    while low < high:
+        mid = (low + high + 1) // 2
+        if fits(mid):
+            low = mid
+        else:
+            high = mid - 1
+    return low
+
+
 def minimum_text_compute(*, rate, overhead, cleanup):
     """Lower bound for a new guided LoRA text run, including both cleanup windows."""
     amounts = stage_amounts(

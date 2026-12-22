@@ -185,7 +185,11 @@ const message = (error: unknown) =>
  */
 export function openSavedServing(
     studio: Studio,
-    parent: { id: string; artifact_sha256?: string },
+    parent: {
+        id: string;
+        artifact_sha256?: string;
+        original_startup_ms?: number | null;
+    },
     match?: Extract<SavedModelMatch, { action: "start" }>,
 ): boolean {
     const parentId = parent.id;
@@ -207,7 +211,16 @@ export function openSavedServing(
             !validLimit(match.serving_requests, 9999))
     )
         throw new Error("Review the saved model again.");
-    const limit = match?.serving_seconds ?? Math.min(max, 900);
+    const normalLimit = Math.min(max, 900);
+    const suggestion = studio.managed.catalog?.serving_preview_seconds;
+    const shorter =
+        !match &&
+        typeof suggestion === "number" &&
+        validLimit(suggestion, normalLimit - 1) &&
+        suggestion >= 60 &&
+        suggestion * 1000 > (parent.original_startup_ms ?? 0);
+    const limit =
+        match?.serving_seconds ?? (shorter ? suggestion : normalLimit);
     const ceiling = studio.managed.catalog?.idle_limit_seconds ?? 300;
     const idle = Math.min(defaults?.idle_seconds ?? 120, ceiling);
     const id = crypto.randomUUID();
@@ -229,6 +242,11 @@ export function openSavedServing(
             type: "number",
             notifyOnInput: true,
             label: "Time limit, including startup (seconds)",
+            ...(shorter
+                ? {
+                      hint: `Suggested ${limit} seconds based on the compute balance. Review the new estimate before starting.`,
+                  }
+                : {}),
             value: limit,
             min: 1,
             max,
@@ -360,6 +378,11 @@ export function openSavedServing(
                     pin ? { headers: { "X-Faraday-Profile-SHA256": pin } } : {},
                 );
                 if (!current() || ticket !== revision) return;
+                if (pin && reply && !reply.profile_sha256) {
+                    values[costText] =
+                        "Update the Studio operator to verify the compute profile.";
+                    return;
+                }
                 if (
                     !sameProfile() ||
                     (reply &&

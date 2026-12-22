@@ -6,6 +6,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from threading import Event
 
 import pytest
@@ -18,6 +19,7 @@ from typer.testing import CliRunner
 
 from faraday_compute.api import create_app
 from faraday_compute.managed_cli import managed
+from faraday_compute.managed_compute_budget import serving_preview_limit, stage_amounts
 from faraday_compute.model_snapshot import inspect_model
 from faraday_compute.reward_artifact import write_manifest
 from faraday_compute.store import Conflict
@@ -598,6 +600,18 @@ def test_install_never_replaces_existing_files_or_copies_unapproved_sources(
     assert not runs.list()["items"] and all(op in READS for op, _ in cloud.calls)
 
 
+def test_serving_suggestion_keeps_overhead_cleanup_and_whole_second_rounding():
+    rates = dict(rate=Decimal("1.515"), overhead=Decimal("0.10"), cleanup=1800)
+    balance = Decimal("1.145502")
+    limit = serving_preview_limit(available=balance, seconds=900, **rates)
+    assert limit == 684
+    assert stage_amounts(0, limit, serving_only=True, **rates)["serving"] <= balance
+    assert stage_amounts(0, limit + 1, serving_only=True, **rates)["serving"] > balance
+    for available in (Decimal(0), Decimal(2)):
+        assert serving_preview_limit(available=available, seconds=900, **rates) is None
+    assert serving_preview_limit(available=balance, seconds=600, **rates) is None
+
+
 def test_studio_checkpoint_inference_preview_tracks_reuse_and_release(bound, monkeypatch):
     from test_managed_sagemaker import evaluating
     from test_mcp_guide import follow
@@ -642,6 +656,9 @@ def test_studio_checkpoint_inference_preview_tracks_reuse_and_release(bound, mon
             assert plan["model_requests"] == 0 and not plan["reserved"]
             params = plan["calls"][0]["arguments"]
             assert params["inspect_only"] and params["serving_requests"] == 1
+            if action == "start":
+                assert before["serving_preview_seconds"] == 684
+                assert checked["suggested_seconds"] == params["serving_seconds"] == 684
             assert params["expected_profile_sha256"] == pin
             assert params["expected_artifact_sha256"] == artifact
             for field in ("expected_profile_sha256", "expected_artifact_sha256"):
@@ -686,6 +703,14 @@ def test_studio_checkpoint_inference_preview_tracks_reuse_and_release(bound, mon
         for _ in range(5):
             runs.controller.tick(key)
         assert runs.get(key)["phase"] == "stopped"
+        capacity = runs.journal.capacity_with_holds
+
+        def limited(db, profile):
+            allowance, holds = capacity(db, profile)
+            allowance["available_usd"] = str(runs._amounts(0, 684, serving_from=True)["serving"])
+            return allowance, holds
+
+        monkeypatch.setattr(runs.journal, "capacity_with_holds", limited)
         asyncio.run(review("start"))
     assert sum(name == "create_endpoint" for name, _ in cloud.calls) == 1
 

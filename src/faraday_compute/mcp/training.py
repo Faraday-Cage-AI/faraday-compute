@@ -12,7 +12,7 @@ from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..development_samples import Plan, schedule
 from ..evaluator import valid_failure_counts
 from ..learning_models import Contract, Digest, Name
-from ..managed_compute_budget import minimum_text_compute, stage_budget
+from ..managed_compute_budget import minimum_text_compute, serving_preview_limit, stage_budget
 from ..managed_meter import MeterRequest, TrainingMeter
 from ..managed_models import ManagedRunCreate, ManagedRunOptions
 from ..managed_recovery import CheckedStep, StepChoice, StepPage
@@ -307,6 +307,26 @@ async def training_catalog(op, args):
         ):
             raise Problem("Compute rates changed. Refresh the training catalog.")
         floor = {"minimum_text_compute_usd": dollars(minimum)}
+    seconds = (catalog.get("time_limits") or {}).get("serving_seconds")
+    balance = (catalog.get("compute_allowance") or {}).get("available_usd")
+    if (
+        type(seconds) is int
+        and 1 <= seconds <= 86400
+        and balance is not None
+        and _known_cleanup(catalog, cleanup)
+        and (catalog.get("compute") or {}).get("serve_saved") is True
+        and "hourly_usd" in rate
+        and "run_overhead_usd" in rate
+    ):
+        preview = serving_preview_limit(
+            available=money(balance),
+            seconds=seconds,
+            rate=money(rate["hourly_usd"]),
+            overhead=money(rate["run_overhead_usd"]),
+            cleanup=cleanup,
+        )
+        if preview:
+            floor["serving_preview_seconds"] = preview
     instances = rate.get("instance_types", [])
     # The operator owns placement validation. MCP only accepts advertised opaque IDs.
     if (

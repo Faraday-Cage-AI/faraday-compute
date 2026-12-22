@@ -489,10 +489,11 @@ async def saved_inference(op, args):
         raise Problem("Saved weights changed. Reopen the model in Studio.")
     if (
         info.get("kind") != "causal-lm"
+        or info.get("phase") not in {"stopped", "serving"}
         or info.get("serving_from")
         or info["evaluation"].get("gate_passed") is not True
     ):
-        raise Problem("Choose the original training run with a passing evaluation.")
+        raise Problem("Choose a stopped or serving training run with a passing evaluation.")
     reviewed = {
         "run_id": str(args.run_id),
         "profile_sha256": pin,
@@ -519,17 +520,33 @@ async def saved_inference(op, args):
     seconds = catalog.get("time_limits", {}).get("serving_seconds")
     if type(seconds) is not int or not 1 <= seconds <= 86400:
         raise Problem("Check the operator’s serving time limit in Studio.")
+    seconds = min(seconds, 900)
+    preview = catalog.get("serving_preview_seconds")
+    startup = info.get("original_startup_ms") or 0
+    if (
+        preview
+        and preview * 1000 > startup
+        and not info["serving"].get("session_id")
+        and not info.get("serving_session")
+    ):
+        seconds = preview
+        reviewed["suggested_seconds"] = seconds
     return reviewed, (
         "Check inference for this model",
         "Show the existing GPU session and remaining allowance, or the cost limit "
-        "for a new session with one request. A hold is not a charge.",
+        "for a new session with one request. A hold is not a charge."
+        + (
+            f" Suggested {seconds} seconds based on the compute balance, including startup."
+            if "suggested_seconds" in reviewed
+            else ""
+        ),
         "models",
         [
             (
                 "quote_serving",
                 {
                     "run_id": str(args.run_id),
-                    "serving_seconds": min(seconds, 900),
+                    "serving_seconds": seconds,
                     "serving_requests": 1,
                     "expected_artifact_sha256": artifact,
                     "expected_profile_sha256": pin,

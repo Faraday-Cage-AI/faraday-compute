@@ -54,6 +54,39 @@ const costText = (request: FormRequest, values: FormValues) =>
     request.update?.(values).serving_cost?.label;
 
 describe("openSavedServing", () => {
+    it.each([
+        [684, 423000, 684],
+        [684, 684000, 900],
+        [59, 21000, 900],
+        [1200, 32000, 900],
+    ])(
+        "checks the suggested %s seconds against a prior startup of %s ms",
+        async (suggestion, startup, expected) => {
+            const h = connectHarness(createHarness());
+            h.studio.managed.catalog = sagemakerCatalog({
+                serving_preview_seconds: suggestion,
+                time_limits: { serving_seconds: 900 },
+            });
+            h.route = async () =>
+                response(200, quote({ serving_seconds: expected }));
+            expect(
+                openSavedServing(h.studio, {
+                    id: parentId,
+                    original_startup_ms: startup,
+                }),
+            ).toBe(true);
+            await settle();
+            const request = h.studio.form as FormRequest;
+            expect(request.state?.values.serving_seconds).toBe(expected);
+            expect(
+                h.calls.some((r) =>
+                    r.path.includes("serving_seconds=" + expected + "&"),
+                ),
+            ).toBe(true);
+            expect(writesOf(h.calls)).toHaveLength(0);
+        },
+    );
+
     it("requires the same full cluster profile even with an identical masked payer", async () => {
         const h = connectHarness(createHarness());
         const customer_compute = {
@@ -134,7 +167,9 @@ describe("openSavedServing", () => {
             expect(costText(request, values)).toContain(
                 reason === "artifact"
                     ? "Saved weights changed"
-                    : "Compute account changed",
+                    : reason === "missing"
+                      ? "Update the Studio operator"
+                      : "Compute account changed",
             );
             expect(request.canSubmit?.(values)).toBe(false);
             expect(writesOf(h.calls)).toHaveLength(0);

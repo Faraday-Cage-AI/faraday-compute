@@ -1395,7 +1395,10 @@ and hashes. It leaves out weights, examples and account credentials.
 2. The suggested `quote_serving` call uses `inspect_only=true`. It checks for
    an existing session first. Waiting and running sessions retain their
    limits and may still incur charges. Otherwise it checks one request for
-   up to 900 seconds, capped by the operator. A preview reserves nothing and
+   up to 900 seconds, capped by the operator. When available compute would
+   run out sooner, `model_check.suggested_seconds` reports a shorter preview
+   that includes startup. Review the actual quote before relying on it.
+   A preview reserves nothing and
    returns no approval digest, even on a client allowed to start jobs.
 3. For a new session, keep `expected_profile_sha256` and
    `expected_artifact_sha256`, choose the desired limits and request another

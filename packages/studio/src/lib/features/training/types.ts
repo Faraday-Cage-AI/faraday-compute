@@ -117,6 +117,8 @@ export interface ManagedCatalog {
     /** Both shortest guided text stages, including cleanup. Excludes storage and requests. */
     minimum_text_compute_usd?: string;
     compute_rate?: ManagedComputeRate;
+    /** Shorter suggested saved-model window based on available compute only. */
+    serving_preview_seconds?: number;
     time_limits?: { training_seconds?: number; serving_seconds?: number };
     compute_allowance?: ManagedComputeAllowance;
     compute_holds?: ManagedComputeHolds;

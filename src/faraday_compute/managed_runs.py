@@ -12,7 +12,12 @@ from .compute_policy import CLOUD_REQUIRED, cloud_only
 from .evaluator import load_cases
 from .inference import InferenceService
 from .inference_economics import inference_economics
-from .managed_compute_budget import minimum_text_compute, stage_amounts, stage_budget
+from .managed_compute_budget import (
+    minimum_text_compute,
+    serving_preview_limit,
+    stage_amounts,
+    stage_budget,
+)
 from .managed_files import ManagedFiles, ModelFilesUnavailable
 from .managed_models import (
     ManagedDraftRunCreate,
@@ -290,6 +295,15 @@ class ManagedRuns:
             requests = self._request_allowance(budget)
         placement = self.profile.compute
         defaults = placement.aws and placement.aws.session_defaults
+        preview = None
+        if self.profile.serve_saved:
+            preview = serving_preview_limit(
+                available=Decimal(compute["available_usd"]),
+                seconds=placement.aws.max_serving_seconds if placement.aws else 86400,
+                rate=placement.full_hourly_usd,
+                overhead=placement.per_run_overhead_usd,
+                cleanup=placement.aws.cleanup_seconds if placement.aws else 0,
+            )
         minimum = None
         if self.profile.serve_saved and (self._models_for("sft") or self._models_for("dpo")):
             minimum = minimum_text_compute(
@@ -298,6 +312,7 @@ class ManagedRuns:
                 cleanup=placement.aws.cleanup_seconds if placement.aws else 0,
             )
         return {
+            **({"serving_preview_seconds": preview} if preview else {}),
             **({"minimum_text_compute_usd": format(minimum, ".6f")} if minimum else {}),
             "available": bool(self.controller and self.controller.accepting()),
             **(

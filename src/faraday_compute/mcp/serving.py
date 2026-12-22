@@ -365,6 +365,8 @@ async def serving_plan(op, args):
         if catalog.get("available") is not True or not catalog["compute"]["serve_saved"]:
             raise Problem("Saved inference is off. Check the compute profile in Studio.")
         quote = await op.request(path, profile_sha256=pin)
+        if "profile_sha256" not in quote:
+            raise Problem("Update the Studio operator to verify the compute profile for inference.")
         if quote.get("profile_sha256") != pin or quote.get("customer_compute") != catalog.get(
             "customer_compute"
         ):

@@ -331,7 +331,10 @@ starts a worker or sends an inference request. See
 [the MCP steps](workspace-mcp.md#serve-or-reuse-a-saved-model).
 
 Open a passing checkpoint under **Models**. Choose **Start inference** to
-review the account, serving time and request limit. Starting a new session
+review the account, serving time and request limit. If 15 minutes would
+exceed the compute balance, Studio can suggest a shorter window. It includes
+startup and accounts for cleanup costs. The final estimate also checks
+request funding and shared limits. Starting a new session
 requires a separate approval. The worker reads the original export from a
 [read-only volume subpath](https://kubernetes.io/docs/concepts/storage/volumes/#using-subpath).
 It checks the weights and reruns the held-out evaluation before serving.

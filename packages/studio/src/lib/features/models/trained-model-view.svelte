@@ -74,6 +74,7 @@
             !model ||
             model.id !== id ||
             model.kind !== "causal-lm" ||
+            (model.phase !== "stopped" && model.phase !== "serving") ||
             !model.access.allowed ||
             model.serving_from ||
             model.evaluation?.gate_passed !== true ||

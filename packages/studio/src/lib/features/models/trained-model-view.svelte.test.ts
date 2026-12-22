@@ -299,19 +299,28 @@ it.each([false, true])(
     },
 );
 
-it("excludes a failed model from the inference handoff", async () => {
-    const record = trainedModel();
-    record.evaluation!.gate_passed = false;
-    await show({
-        record,
-        setup: ({ studio }) => {
-            studio.managed.catalog = sagemakerCatalog({
-                compute: { profile_sha256: "1".repeat(64), serve_saved: true },
-            });
-        },
-    });
-    expect(page.getByRole("button", { name: "Use MCP" }).query()).toBeNull();
-});
+it.each(["failed run", "failed evaluation"])(
+    "excludes a %s from the inference handoff",
+    async (failure) => {
+        const record = trainedModel();
+        if (failure === "failed run") record.phase = "failed";
+        else record.evaluation!.gate_passed = false;
+        await show({
+            record,
+            setup: ({ studio }) => {
+                studio.managed.catalog = sagemakerCatalog({
+                    compute: {
+                        profile_sha256: "1".repeat(64),
+                        serve_saved: true,
+                    },
+                });
+            },
+        });
+        expect(
+            page.getByRole("button", { name: "Use MCP" }).query(),
+        ).toBeNull();
+    },
+);
 
 it("shows View session instead of Start inference while a session exists", async () => {
     const { h } = await show({
