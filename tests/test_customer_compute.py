@@ -232,6 +232,87 @@ def test_connect_and_dispatch_only_with_reviewed_identity(aws_managed, monkeypat
     assert runs.get(identifier)["phase"] == "training"
 
 
+@pytest.mark.parametrize(
+    "provider,account",
+    [
+        ("aws", None),
+        ("azure", "31b5dc8e-f896-43d2-9512-89568b370830"),
+        ("gcp", "customer-prod-a1"),
+        ("kubernetes", None),
+    ],
+)
+def test_check_local_only_reads_the_profile(
+    aws_managed, settings, tmp_path, monkeypatch, provider, account
+):
+    runs, _, cloud, _ = aws_managed
+    profile = runs.profile if provider == "aws" else setup(settings)[0].profile
+    source = tmp_path / "profile-review.json"
+    source.write_bytes(encode(profile.model_dump(mode="json")))
+    original = source.read_bytes()
+
+    def forbid(*args, **kwargs):
+        pytest.fail(
+            "File checks must not load operator secrets, contact providers or persist a binding"
+        )
+
+    monkeypatch.setattr("faraday_compute.managed_cli.Settings.from_env", forbid)
+    for target in ("Kubernetes", "SageMakerBackend", "pricing", "write_once"):
+        monkeypatch.setattr("faraday_compute.customer_connect." + target, forbid)
+    argv = [
+        "connect",
+        str(source),
+        "--provider",
+        provider,
+        "--workspace",
+        "home",
+        "--tenant",
+        profile.tenant,
+    ]
+    if account:
+        argv += ["--account", account]
+    runner = CliRunner()
+    result = runner.invoke(managed, [*argv, "--check-local"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert data["status"] == "profile_checked" and data["provider"] == provider
+    assert data["provider_checked"] is False and data["profile_written"] is False
+    assert (account or ACCOUNT) not in result.output and profile.approval_ref not in result.output
+    out = tmp_path / "connection.json"
+    for options in ([], ["--check-local", "--out", str(out)]):
+        error = runner.invoke(managed, [*argv, *options])
+        assert error.exit_code == 1 and "either" in error.output
+    assert source.read_bytes() == original and not out.exists() and not cloud.calls
+
+
+def test_check_local_reports_only_safe_setup_issues(settings, tmp_path):
+    profile = setup(settings)[0].profile
+    source = tmp_path / "company-profile.json"
+    args = ["connect", str(source), "--check-local", "--tenant", profile.tenant]
+
+    def rejected(message, provider="kubernetes", workspace="home", *extra):
+        result = CliRunner().invoke(
+            managed, [*args, "--provider", provider, "--workspace", workspace, *extra]
+        )
+        assert result.exit_code == 1 and message in result.output, result.output
+        assert "private-value" not in result.output
+
+    data = profile.model_dump(mode="json")
+    source.write_bytes(
+        encode({**data, "approval_ref": "REPLACE_APPROVAL", "private-value": "REPLACE_SECRET"})
+    )
+    rejected("approval_ref")
+    source.write_bytes(encode(data))
+    rejected("workspace ID", "kubernetes", "private-value")
+    rejected("tenant", "kubernetes", "ws-0123456789abcdef")
+    rejected("SageMaker", "aws")
+    rejected("Omit --account", "kubernetes", "home", "--account", "private-value")
+    rejected("--account", "gcp")
+    rejected("--account", "azure", "home", "--account", "private-value")
+    data["compute"]["network_policy_verified"] = False
+    source.write_bytes(encode(data))
+    rejected("compute.network_policy_verified")
+
+
 def test_setup_rejects_unfilled_approvals_duplicate_keys_and_hides_bad_input(settings, tmp_path):
     backend, _, _ = setup(settings)
     data = backend.profile.model_dump(mode="json")

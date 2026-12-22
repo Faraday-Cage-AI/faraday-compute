@@ -11,13 +11,13 @@ export const destinations = {
         name: "Azure",
         service: "AKS",
         scope: "Subscription",
-        setup: "Use an existing AKS cluster. Set AZURE_SUBSCRIPTION_ID on the operator. Both GPU pools need nodes for the account check.",
+        setup: "Use an existing AKS cluster. Set AZURE_SUBSCRIPTION_ID in each shell you use. Both GPU pools need nodes for the account check.",
     },
     gcp: {
         name: "Google Cloud",
         service: "GKE",
         scope: "Project",
-        setup: "Use an existing GKE cluster. Set GOOGLE_CLOUD_PROJECT on the operator. Both GPU pools need nodes for the project check.",
+        setup: "Use an existing GKE cluster. Set GOOGLE_CLOUD_PROJECT in each shell you use. Both GPU pools need nodes for the project check.",
     },
     kubernetes: {
         name: "Kubernetes",
@@ -109,6 +109,7 @@ export function connectCommand(
     provider: CloudName,
     workspace: string,
     tenant: string,
+    mode: "local" | "connect" = "connect",
 ) {
     if (
         !Object.hasOwn(destinations, provider) ||
@@ -132,7 +133,7 @@ export function connectCommand(
         workspace +
         " --tenant " +
         tenant +
-        " --out ./customer.json"
+        (mode === "local" ? " --check-local" : " --out ./customer.json")
     );
 }
 
