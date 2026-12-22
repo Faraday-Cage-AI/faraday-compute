@@ -14,6 +14,36 @@ from decimal import Decimal
 
 DAY_LIMIT = 7
 
+# Optional restrictions apply only to inference comparisons. The operator's
+# pinned baseline, pricing and connection checks always run first.
+INFERENCE_LIMITS = {
+    "min_accuracy_bps": (0, 10_000, "Minimum exact accuracy in basis points. 9500 means 95%."),
+    "max_false_releases": (0, 1_000_000_000, "Maximum false releases in one measured window."),
+    "max_p95_ms": (1, 86_400_000, "Maximum measured p95 latency in milliseconds."),
+}
+
+
+def validate_limits(limits):
+    if not isinstance(limits, dict) or any(
+        k not in INFERENCE_LIMITS
+        or type(v) is not int
+        or not INFERENCE_LIMITS[k][0] <= v <= INFERENCE_LIMITS[k][1]
+        for k, v in limits.items()
+    ):
+        raise ValueError("Invalid inference requirements")
+
+
+def misses_target(option, samples, limits):
+    # Compare exact counts before multiplying by projected traffic. Repeating a
+    # benchmark never increases the amount of independent accuracy evidence.
+    if option["correct"] * 10_000 < samples * limits.get("min_accuracy_bps", 0):
+        return "Below requested accuracy"
+    if "max_false_releases" in limits and option["unsafe"] > limits["max_false_releases"]:
+        return "Above requested false release limit"
+    if "max_p95_ms" in limits and option["p95_ms"] > limits["max_p95_ms"]:
+        return "Above requested p95 limit"
+    return None
+
 
 def number(value):
     if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
@@ -166,7 +196,16 @@ def reason(workload, option, connected, today, idle, *, public_fixture=False):
     return None
 
 
-def select(workload, connected, *, windows=1, idle=0, today=None, public_fixture=False):
+def select(
+    workload,
+    connected,
+    *,
+    windows=1,
+    idle=0,
+    today=None,
+    public_fixture=False,
+    inference_limits=None,
+):
     if (
         type(windows) is not int
         or not 1 <= windows <= 1000
@@ -176,6 +215,10 @@ def select(workload, connected, *, windows=1, idle=0, today=None, public_fixture
         raise ValueError("Invalid usage")
     if workload["operation"] not in ("train", "inference"):
         raise ValueError("Unknown operation")
+    if inference_limits is not None:
+        validate_limits(inference_limits)
+        if inference_limits and workload["operation"] != "inference":
+            raise ValueError("Inference requirements cannot qualify training")
     today = today or datetime.now(UTC).date()
     accepted = []
     rejected = []
@@ -187,6 +230,8 @@ def select(workload, connected, *, windows=1, idle=0, today=None, public_fixture
             rejected_for = reason(
                 workload, option, connected, today, idle, public_fixture=public_fixture
             )
+            if not rejected_for and inference_limits:
+                rejected_for = misses_target(option, workload["samples"], inference_limits)
             if not rejected_for:
                 total, metric = price(workload, option, windows, idle)
                 accepted.append((metric, total, option["id"], option))
@@ -202,6 +247,9 @@ def select(workload, connected, *, windows=1, idle=0, today=None, public_fixture
         rejected=rejected,
         choice=None,
     )
+    if inference_limits:
+        result["inference_limits"] = dict(inference_limits)
+        result["samples_per_window"] = workload["samples"]
     if not accepted:
         return result
     training = workload["operation"] == "train"
@@ -271,13 +319,17 @@ def warm_comparison():
         return None
 
 
-def routes(providers, windows=1, idle=0):
+def routes(providers, windows=1, idle=0, *, inference_limits=None):
+    if inference_limits is not None:
+        validate_limits(inference_limits)
     data = study()
+    if inference_limits:
+        data = [row for row in data if row["operation"] == "inference"]
     # Keys alone never qualify a GPU profile. Only a successful independent
     # cloud qualification may add a provider to the serving allowlist.
     connected = {p for p, status in providers.items() if status["status"] == "connected"}
     return [
-        select(row, connected, windows=windows, idle=idle)
+        select(row, connected, windows=windows, idle=idle, inference_limits=inference_limits)
         if row["operation"] == "inference"
         else select(row, connected)
         for row in data

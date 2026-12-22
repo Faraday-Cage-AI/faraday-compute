@@ -4,12 +4,15 @@ import json
 import os
 import re
 
-from . import execution
+from . import execution, routing
 from .gateway import error, jobs, response, roster
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 TOOLS = {
-    "recommend_compute": "Compare measured training and inference costs by workload.",
+    "recommend_compute": (
+        "Compare measured costs. Setting an accuracy, false release or p95 limit "
+        "returns only inference studies and can only tighten the operator requirements."
+    ),
     "list_compute_targets": "Read cloud connections and the launch gate for this workspace.",
     "check_compute_target": "Check Modal or Shadeform access without starting a GPU.",
     "list_training_history": "List synthetic training presets and their run status.",
@@ -36,6 +39,10 @@ def arguments(name):
         return {"provider": {"type": "string", "enum": ["modal", "shadeform"]}}
     if name == "recommend_compute":
         return {
+            **{
+                k: {"type": "integer", "minimum": low, "maximum": high, "description": description}
+                for k, (low, high, description) in routing.INFERENCE_LIMITS.items()
+            },
             "windows": {
                 "type": "integer",
                 "minimum": 1,
@@ -162,10 +169,16 @@ def serve(context, headers, body):
                 or not fields[k]["minimum"] <= v <= fields[k]["maximum"]
                 for k, v in args.items()
             ):
-                return reject(-32602, "Invalid usage window")
+                return reject(-32602, "Invalid usage or inference requirements")
         elif args:
             return reject(-32602, "Unexpected arguments")
-        report = roster(args.get("provider"), args.get("windows", 1), args.get("idle_seconds", 0))
+        limits = {k: v for k, v in args.items() if k in routing.INFERENCE_LIMITS}
+        report = roster(
+            args.get("provider"),
+            args.get("windows", 1),
+            args.get("idle_seconds", 0),
+            inference_limits=limits,
+        )
         fields = (
             ("providers", "launch_enabled", "synthetic_only")
             if name != "list_training_history"

@@ -85,6 +85,22 @@ Training prefers the cheapest run of the same recipe that reached the accuracy t
 If all trials fell short, the cheapest one appears as below target for comparison only.
 Execution independently enforces the training floor.
 
+To restrict `recommend_compute` to inference, supply any of `min_accuracy_bps`,
+`max_false_releases` or `max_p95_ms`. For example, the following request requires
+at least 95% exact matches, zero false releases in the measured window and
+p95 latency of at most 500 ms.
+
+```json
+{"name":"recommend_compute","arguments":{"windows":10,"min_accuracy_bps":9500,"max_false_releases":0,"max_p95_ms":500}}
+```
+
+These optional limits apply before ranking by cost. They can only tighten
+the study baseline. They exclude training and retired comparisons. Each result
+includes the requested limits and independent sample count per window.
+If every option fails, `choice` is null and `rejected` lists the reasons.
+Repeating a window models spend without increasing the accuracy sample size.
+A recommendation neither starts a job nor changes the operator's policy.
+
 The selected profile includes a `costs` breakdown. GPU time covers processing,
 overhead, idle time and any extra seconds from billing minimums or rounding.
 Use `transfer_usd` and `other_usd` for costs paid once per allocation. Set
