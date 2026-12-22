@@ -412,6 +412,21 @@ and again before copying the training file to shared storage.
 
 ## Stop and reuse a checkpoint
 
+For new inference sessions and base or checkpoint evaluations, review
+**Full session estimate** before approving a start. Studio lists approved
+SageMaker instances in the order the worker will try them. A Kubernetes
+workspace shows its pool rate. Availability can change the final placement.
+
+Each estimate uses the full time limit (including startup), cleanup time
+and one fixed overhead charge, before credits. The **compute hold** uses
+the workspace ceiling and can be higher. Requests have a separate hold.
+When the operator has no reviewed instance prices, use the hold as a limit.
+An existing session keeps its limits and adds no new compute hold.
+
+If prices change, choose **Refresh prices** and review the new estimate.
+This check starts no GPU. Reopen the model if the compute profile changed.
+This review follows Datta's request in Roma FC-63 on December 22, 2026.
+
 On a connected customer cluster, choose **Save and stop the GPU** in
 **Upload and train** to evaluate the new weights and stop the worker.
 The operator keeps the original training output on the shared volume.

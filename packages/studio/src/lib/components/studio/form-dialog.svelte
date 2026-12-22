@@ -210,8 +210,8 @@
                 resolved,
                 isDisabled,
             );
-            await onSubmit(values, form);
-            open = false;
+            if ((await onSubmit(values, form)) !== FormState.keepOpen)
+                open = false;
         } catch (reason) {
             error = message(reason);
             const found = issues(reason);

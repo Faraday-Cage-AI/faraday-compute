@@ -852,7 +852,8 @@ Use a single frozen test comparison to report quality on unseen cases.
 For a saved model, call `compare_base` with its training `run_id`. Use
 `latest=true` to include a newer checkpoint score. If evidence is missing,
 `quote_recheck` takes that training ID, `target` (`base` or `checkpoint`) and
-a time limit in `serving_seconds`. Show the exact hold and test digest. A quote
+a time limit in `serving_seconds`. Pass `expected_profile_sha256` from the
+selected operator to pin the review. Show the exact hold and test digest. A quote
 over the host cap is for inspection only. With approval of this exact quote,
 call `start_recheck` with the new quote's `run_id`, `approval_digest`,
 `approved=true` and `max_hold_usd`. Follow that ID with `training_status`.
@@ -1427,9 +1428,17 @@ and hashes. It leaves out weights, examples and account credentials.
    A start requires explicit approval and rechecks the same selection.
 
 API clients can send the full compute profile hash in
-`X-Faraday-Profile-SHA256` on `GET /v1/managed-runs/{id}/serve`. Verify the
+`X-Faraday-Profile-SHA256` on `GET /v1/managed-runs/{id}/serve` and
+`GET /v1/managed-runs/{id}/recheck`. Verify the
 returned `profile_sha256` and `artifact_sha256` against the selected profile
 and checkpoint before accepting the quote.
+
+For new sessions, `quote_serving` and `quote_recheck` return
+`session_pricing.options` when reviewed rates are available. Show each
+`hourly_usd` and `full_session_usd` in placement order. A full session
+includes startup, cleanup and one overhead charge, before credits.
+Keep the compute and request holds separate. These estimates are neither
+a reservation nor a bill. Refresh a stale quote and ask for approval again.
 
 - `training_metrics` reads the operator's bounded numeric history. Inspect
   `state` before using a snapshot. If updates are unavailable the snapshot

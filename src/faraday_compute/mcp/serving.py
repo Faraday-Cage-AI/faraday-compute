@@ -13,10 +13,12 @@ from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..customer_compute import CustomerCompute
 from ..development_samples import MAX_PROMPTS, MAX_ROUNDS, MAX_TOKENS, Plan
 from ..learning_models import Contract, Digest
+from ..managed_compute_budget import session_pricing, stage_amounts
 from ..managed_models import EvaluateSavedModel, ServeSavedModel
 from ..managed_request_fit import serving_fit
 from ..model_inventory import CheckpointMetadata, ModelFilters, matches_dataset
 from ..source_data import encode, sha
+from ..store import Conflict
 from ..training_metrics import MetricsSnapshot
 from .operator import Problem, dollars, fields, host_limit, money
 from .training import (
@@ -59,6 +61,9 @@ class Base(Run):
 
 class Recheck(Run):
     target: Literal["base", "checkpoint"]
+    expected_profile_sha256: Digest | None = Field(
+        None, description="Check the reviewed compute profile from Studio."
+    )
     serving_seconds: int = Field(900, ge=1, le=86400, strict=True)
 
 
@@ -226,9 +231,80 @@ def _destination(op, quote, *, warm=False):
     return {"customer_compute": owner.model_dump()}
 
 
+async def _session_terms(op, quote, catalog=None):
+    """Recompute estimates and the hold from the same reviewed pool before approval."""
+    if catalog is None and (
+        "session_pricing" in quote or "gpu_rates" in quote or "profile_sha256" in quote
+    ):
+        catalog = await training_catalog(op, None)
+    if catalog is None:
+        return {}
+    require_profile(catalog, quote.get("profile_sha256"))
+    if catalog.get("customer_compute") != quote.get("customer_compute"):
+        raise Problem("Compute settings changed. Reopen the saved model in Studio.")
+    rate = catalog["compute_rate"]
+    prices = rate.get("gpu_rates")
+    if prices != quote.get("gpu_rates"):
+        raise Problem("GPU prices changed. Check training_catalog and request a new quote.")
+    if prices is None and "session_pricing" not in quote:
+        return {}  # Unpriced AWS or a legacy cluster.
+    instances = rate.get("instance_types", [])
+    if catalog["execution"] == "kubernetes":
+        invalid_pool = bool(
+            instances or prices is not None or quote.get("instance_type") or quote.get("l4_only")
+        )
+    else:
+        invalid_pool = catalog["execution"] != "aws-sagemaker" or not instances or not prices
+    hourly = money(rate["hourly_usd"])
+    overhead = money(rate["run_overhead_usd"])
+    cleanup = rate["cleanup_seconds"]
+    if (
+        type(cleanup) is not int
+        or cleanup < 0
+        or cleanup != quote.get("cleanup_seconds")
+        or hourly != money(quote["hourly_usd"])
+        or invalid_pool
+    ):
+        raise Problem("The serving prices do not match the selected compute profile.")
+    if prices:
+        for stage in ("serving", "training"):
+            if set(prices[stage]) != set(instances) or any(
+                not 0 < money(price) <= hourly for price in prices[stage].values()
+            ):
+                raise Problem("GPU rates do not match the approved instances.")
+    seconds = quote["serving_seconds"]
+    ceiling = stage_amounts(
+        0, seconds, rate=hourly, overhead=overhead, cleanup=cleanup, serving_only=True
+    )["serving"]
+    try:
+        pricing = session_pricing(
+            seconds=seconds,
+            cleanup=cleanup,
+            overhead=overhead,
+            hourly=hourly,
+            instances=instances,
+            prices=prices["serving"] if prices else None,
+            selected=quote.get("instance_type"),
+            l4_only=quote.get("l4_only", False),
+        )
+    except Conflict:
+        raise Problem("Check the selected GPU in Studio.") from None
+    if money(quote["max_serving_usd"]) != ceiling or (
+        "session_pricing" in quote and pricing != quote["session_pricing"]
+    ):
+        raise Problem("The serving estimate changed. Review a new quote.")
+    return {"session_pricing": pricing}
+
+
 async def _recheck_plan(op, args):
-    params = urlencode(args.model_dump(exclude={"run_id"}))
-    quote = await op.request(f"managed-runs/{args.run_id}/recheck?{params}")
+    params = urlencode(args.model_dump(exclude={"run_id", "expected_profile_sha256"}))
+    pin = args.expected_profile_sha256
+    quote = await op.request(
+        f"managed-runs/{args.run_id}/recheck?{params}",
+        **({"profile_sha256": pin} if pin else {}),
+    )
+    if pin and quote.get("profile_sha256") != pin:
+        raise Problem("Refresh the compute profile in Studio before evaluating.")
     if (
         UUID(quote["run_id"]) != args.run_id
         or quote["target"] != args.target
@@ -243,6 +319,8 @@ async def _recheck_plan(op, args):
     return {
         "action": "evaluate_only",
         **_destination(op, quote),
+        **await _session_terms(op, quote),
+        **fields(quote, "profile_sha256"),
         "training_run_id": str(args.run_id),
         **{
             k: digest.validate_python(quote[k])
@@ -266,6 +344,7 @@ async def _recheck_plan(op, args):
 async def quote_recheck(op, args):
     """Quote one private, automatic-stop evaluation of a checkpoint or its original base.
     No training, inference traffic, reservation or new compute. Show the exact hold.
+    session_pricing shows full-window estimates before credits. The first GPU can be unavailable.
     """
     return _preview(op, "recheck", args, await _recheck_plan(op, args))
 
@@ -359,6 +438,7 @@ async def serving_plan(op, args):
     params = urlencode({**options, "prefer_warm": "true", "include_blocked": "true"})
     path = f"managed-runs/{args.run_id}/serve?{params}"
     pin = args.expected_profile_sha256
+    catalog = None
     if pin is not None:
         catalog = await training_catalog(op, None)
         require_profile(catalog, pin)
@@ -439,6 +519,7 @@ async def serving_plan(op, args):
         raise Problem("Missing serving request allowance.")
     plan = {
         **source,
+        **await _session_terms(op, quote, catalog),
         **fields(
             quote,
             "serving_seconds serving_requests idle_seconds ready_at "
@@ -473,6 +554,8 @@ async def serving_plan(op, args):
 async def quote_serving(op, args):
     """Prefer reuse of a warm model. Use the original training run ID. Only start needs approval.
     No compute is reserved. Review the idle limit, optional ready_at (Unix seconds), and holds.
+    session_pricing shows eligible rates in placement order for a full session, including
+    cleanup and overhead before credits. These estimates do not replace the approved hold.
     Blocked plans have no approval digest. Review launch_blockers and host_limit.
     An inspect session can still incur charges. Show its state and session ID.
     Keep both expected_* values from Studio. inspect_only never creates an approval.

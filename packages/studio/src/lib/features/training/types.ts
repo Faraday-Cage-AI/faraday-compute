@@ -435,20 +435,34 @@ export interface ManagedSubmission {
     [key: string]: unknown;
 }
 
+export interface SessionCosts {
+    hourly_usd?: string;
+    cleanup_seconds?: number;
+    serving_seconds: number;
+    max_serving_usd: string;
+    l4_only?: boolean;
+    instance_type?: string;
+    gpu_rates?: ManagedComputeRate["gpu_rates"];
+    session_pricing?: {
+        overhead_usd: string;
+        options: {
+            instance_type?: string;
+            hourly_usd: string;
+            full_session_usd: string;
+        }[];
+    };
+}
+
 /** The cost review of serving saved weights again, valid for these exact limits. */
-export interface ManagedServeQuote extends WarmSchedule {
+export interface ManagedServeQuote extends WarmSchedule, SessionCosts {
     execution?: string;
     profile_sha256?: string;
     customer_compute?: CustomerCompute;
     action: "start";
     run_id: string;
     artifact_sha256?: string;
-    serving_seconds: number;
     serving_requests: number;
     idle_seconds?: number;
-    max_serving_usd: string;
-    hourly_usd?: string;
-    cleanup_seconds?: number;
     inference_reserve_per_request_usd: string;
     quote_sha256: string;
     /** How long the first serving of these weights took to start, in milliseconds. */

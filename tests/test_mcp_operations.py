@@ -220,6 +220,21 @@ def test_scoped_serving_preserves_studio_selection_through_approval():
     )
     writes, reads = [], []
     checks = {"inspect_only", "expected_profile_sha256", "expected_artifact_sha256"}
+    rate = {
+        "hourly_usd": "1.8",
+        "run_overhead_usd": "0",
+        "cleanup_seconds": 300,
+        "instance_types": ["ml.g5.xlarge"],
+        "gpu_rates": {
+            "region": "us-east-1",
+            "reviewed_on": "2026-12-21",
+            "training": {"ml.g5.xlarge": "1.4"},
+            "serving": {"ml.g5.xlarge": "1.2"},
+        },
+    }
+    quote.update(hourly_usd="1.8", cleanup_seconds=300, gpu_rates=rate["gpu_rates"])
+    option = dict(instance_type="ml.g5.xlarge", hourly_usd="1.2", full_session_usd="0.200000")
+    quote["session_pricing"] = dict(overhead_usd="0", options=[option])
 
     def handler(req):
         if req.url.path == "/v1/managed-runs/catalog":
@@ -230,6 +245,7 @@ def test_scoped_serving_preserves_studio_selection_through_approval():
                 models=[],
                 customer_compute=owner,
                 compute=compute,
+                compute_rate=rate,
             )
         assert req.url.path == f"/v1/managed-runs/{parent}/serve"
         if req.method == "GET":
@@ -263,6 +279,16 @@ def test_scoped_serving_preserves_studio_selection_through_approval():
             assert plan["inspect_only"] and not plan["reserved"] and plan["run_id"] is None
             assert not op.pending and "approval_digest" not in plan and "quote_sha256" not in plan
             assert plan["customer_compute"] == owner and plan["total_hold_usd"] == "0.360000"
+            assert plan["session_pricing"] == quote["session_pricing"]
+            for key, bad in (("full_session_usd", "0.01"), ("instance_type", "ml.g6.xlarge")):
+                previous = option[key]
+                option[key] = bad
+                assert (await call(op, "quote_serving", opts)).is_error
+                option[key] = previous
+            quote["max_serving_usd"] = "0.2"
+            assert (await call(op, "quote_serving", opts)).is_error
+            quote["max_serving_usd"] = "0.3"
+            assert not op.pending and not writes
             for field in ("profile_sha256", "artifact_sha256", "customer_compute"):
                 plan = (await call(op, "quote_serving", opts)).structured_content
                 prior = quote.pop(field)

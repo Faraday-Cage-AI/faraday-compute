@@ -12,12 +12,16 @@
         sameServingOwner,
         type CustomerCompute,
     } from "#lib/features/training/customer-compute.ts";
+    import { ApiError } from "#lib/api/errors.ts";
+    import { sessionPrices } from "#lib/features/training/session-pricing.ts";
+    import SessionPricing from "#lib/features/training/session-pricing.svelte";
+    import type { SessionCosts } from "#lib/features/training/types.ts";
     import { modelChoice } from "./identity.ts";
     import { canServeTrainedModel } from "./status.ts";
     import type { TrainedModel } from "./types.ts";
 
     type Target = "base" | "checkpoint";
-    type Quote = {
+    type Quote = SessionCosts & {
         customer_compute?: CustomerCompute;
         profile_sha256?: string;
         execution?: string;
@@ -27,9 +31,7 @@
         base_sha256: string;
         checkpoint_sha256: string;
         test_sha256: string;
-        serving_seconds: number;
         serving_requests: number;
-        max_serving_usd: string;
         cleanup_seconds: number;
         max_samples: number;
         quote_sha256: string;
@@ -66,6 +68,7 @@
     let busy = $state(false);
     let error = $state("");
     let quote = $state<Quote | null>(null);
+    let expired = $state("");
     const seconds = $derived(
         Math.min(900, catalog?.time_limits?.serving_seconds || 86400),
     );
@@ -77,20 +80,32 @@
             void review("checkpoint");
     });
 
-    async function review(target: Target) {
-        if (!current() || busy) return;
+    async function review(target: Target, previous?: Quote) {
+        if (!current() || busy || (previous && previous !== quote)) return;
+        if (previous && !sameServingOwner(catalog, previous)) {
+            quote = null;
+            error = "The compute account changed. Reopen this model.";
+            return;
+        }
+        const pin = catalog?.compute?.profile_sha256;
+        expired = "";
         busy = true;
         quote = null;
         error = "";
         try {
             const q = await studio.api<Quote>(
                 `${path}?target=${target}&serving_seconds=${seconds}`,
+                pin ? { headers: { "X-Faraday-Profile-SHA256": pin } } : {},
             );
             if (!current()) return;
             const valid = (s: string) => /^[0-9a-f]{64}$/.test(s);
             if (
                 q?.run_id !== model.id ||
                 !sameServingOwner(catalog, q) ||
+                pin !== catalog?.compute?.profile_sha256 ||
+                (pin &&
+                    (catalog?.customer_compute || q.gpu_rates) &&
+                    pin !== q.profile_sha256) ||
                 q.target !== target ||
                 q.serving_seconds !== seconds ||
                 q.serving_requests !== 0 ||
@@ -126,6 +141,7 @@
 
     async function start(q: Quote) {
         if (!current() || busy || quote !== q || !available?.[q.target]) return;
+        if (expired || sessionPrices(catalog, q) === false) return;
         if (!sameServingOwner(catalog, q)) {
             quote = null;
             error = "The compute account changed. Review the estimate again.";
@@ -161,14 +177,19 @@
             }
             if (current()) openManagedRun(studio, run);
         } catch (e) {
-            if (current())
-                error =
-                    e instanceof Error
-                        ? e.message
-                        : "Check the run in Training.";
+            if (current()) {
+                if (e instanceof ApiError && e.status === 409)
+                    expired =
+                        e.message || "Review the new estimate before starting.";
+                else
+                    error =
+                        e instanceof Error
+                            ? e.message
+                            : "Check the run in Training.";
+            }
         } finally {
             busy = false;
-            quote = null;
+            if (!expired) quote = null;
         }
     }
 </script>
@@ -216,29 +237,51 @@
         </p>
     {:else if quote}
         {@const q = quote}
-        {#if q.customer_compute}
+        {@const sameAccount = sameServingOwner(catalog, q)}
+        {#if !sameAccount}
+            <p role="alert">Compute account changed. Reopen this model.</p>
+        {:else if q.customer_compute}
             <p class="font-medium">{displayAccount(q.customer_compute)}</p>
         {/if}
-        <strong>
-            Check the {name(q.target)} · ${q.max_serving_usd} maximum hold
-        </strong>
-        <p class="text-muted-foreground">
-            {#if model.evaluation?.total && model.evaluation.total <= q.max_samples}
-                {model.evaluation.total} held-out {model.evaluation.total === 1
-                    ? "case"
-                    : "cases"}.
-            {:else}
-                Up to {q.max_samples} test cases.
-            {/if}
-            The GPU stops after grading or {sessionDuration(q.serving_seconds)},
-            whichever comes first.
-            {#if q.cleanup_seconds > 0}
-                The hold covers an extra {sessionDuration(q.cleanup_seconds)} for
-                cleanup.
-            {/if}
-        </p>
+        {#if sameAccount && !expired && sessionPrices(catalog, q) !== false}
+            <strong>
+                Check the {name(q.target)} · ${q.max_serving_usd} maximum hold
+            </strong>
+            <p class="text-muted-foreground">
+                {#if model.evaluation?.total && model.evaluation.total <= q.max_samples}
+                    {model.evaluation.total} held-out {model.evaluation
+                        .total === 1
+                        ? "case"
+                        : "cases"}.
+                {:else}
+                    Up to {q.max_samples} test cases.
+                {/if}
+                The GPU stops after grading or {sessionDuration(
+                    q.serving_seconds,
+                )}, whichever comes first.
+                {#if q.cleanup_seconds > 0}
+                    The hold covers an extra {sessionDuration(
+                        q.cleanup_seconds,
+                    )} for cleanup.
+                {/if}
+            </p>
+        {/if}
+        {#if sameAccount}
+            <SessionPricing
+                quote={q}
+                {expired}
+                recheck={() => review(q.target, q)}
+            />
+        {/if}
         <div class="flex flex-wrap gap-2">
-            <Button size="sm" disabled={busy} onclick={() => start(q)}>
+            <Button
+                size="sm"
+                disabled={busy ||
+                    !!expired ||
+                    !sameAccount ||
+                    sessionPrices(catalog, q) === false}
+                onclick={() => start(q)}
+            >
                 {busy ? "Starting…" : "Start evaluation"}
             </Button>
             <Button

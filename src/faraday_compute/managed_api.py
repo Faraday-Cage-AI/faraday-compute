@@ -231,6 +231,16 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     def stop(identifier: UUID, request: Request):
         return call(runs.stop, identifier.hex, actor(request))
 
+    def check_saved_quote(request, fn, *args, **kwargs):
+        pin = profile_header(request)
+        runs.check_profile(pin)
+        result = call(fn, *args, **kwargs)
+        if pin is None:
+            return result
+        runs.check_profile(pin)
+        runs.check_profile(result.get("profile_sha256"))
+        return {**result, "profile_sha256": pin}
+
     @router.get("/{identifier}/serve")
     def quote(
         identifier: UUID,
@@ -244,9 +254,8 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
         include_blocked: bool = False,
     ):
         """Inspect capacity with include_blocked. Blocked sessions have no start token."""
-        pin = profile_header(request)
-        runs.check_profile(pin)
-        result = call(
+        return check_saved_quote(
+            request,
             saved.quote,
             identifier.hex,
             serving_seconds,
@@ -257,11 +266,6 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
             l4_only,
             include_blocked=include_blocked,
         )
-        if pin is None:
-            return result
-        runs.check_profile(pin)
-        runs.check_profile(result.get("profile_sha256"))
-        return {**result, "profile_sha256": pin}
 
     @router.post("/{identifier}/serve", status_code=202)
     def serve(identifier: UUID, body: ServeSavedModel, request: Request):
@@ -270,11 +274,14 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     @router.get("/{identifier}/recheck")
     def quote_evaluation(
         identifier: UUID,
+        request: Request,
         target: Literal["base", "checkpoint"],
         serving_seconds: int = Query(900, ge=1, le=86400),
     ):
         """Review one held-out evaluation. No compute is reserved."""
-        return call(saved.quote_evaluation, identifier.hex, target, serving_seconds)
+        return check_saved_quote(
+            request, saved.quote_evaluation, identifier.hex, target, serving_seconds
+        )
 
     @router.post("/{identifier}/recheck", status_code=202)
     def recheck(identifier: UUID, body: EvaluateSavedModel, request: Request):

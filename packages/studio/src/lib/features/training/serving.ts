@@ -13,6 +13,8 @@ import {
     submitManagedRun,
 } from "./managed.ts";
 import { get, writable } from "svelte/store";
+import { ApiError } from "#lib/api/errors.ts";
+import { sessionPrices } from "./session-pricing.ts";
 import { componentSection } from "#lib/forms/component-section.ts";
 import { studioContext } from "#lib/state/context.ts";
 import { checkedFit, type RequestFit } from "./request-fit.ts";
@@ -224,13 +226,20 @@ export function openSavedServing(
     const ceiling = studio.managed.catalog?.idle_limit_seconds ?? 300;
     const idle = Math.min(defaults?.idle_seconds ?? 120, ceiling);
     const id = crypto.randomUUID();
-    const blocked = writable<BlockedSession | null>(null);
+    const reviewed = writable<BlockedSession | ManagedServeQuote | null>(null);
+    const expired = writable("");
     let quote: ManagedServeOffer | null = null;
     const pin = studio.managed.catalog?.compute?.profile_sha256;
     if (pin !== undefined && !/^[a-f0-9]{64}$/.test(pin))
         throw new Error("Refresh compute before reopening the model.");
     const sameProfile = () =>
         pin === studio.managed.catalog?.compute?.profile_sha256;
+    const currentReview = () =>
+        !!quote &&
+        sameProfile() &&
+        sameServingOwner(studio.managed.catalog, quote) &&
+        (quote.action !== "start" ||
+            sessionPrices(studio.managed.catalog, quote) !== false);
     let artifact = match?.artifact_sha256 ?? parent.artifact_sha256;
     let revision = 0;
     let timer: unknown;
@@ -321,7 +330,8 @@ export function openSavedServing(
         timers.clearTimeout(timer);
         const ticket = ++revision;
         quote = null;
-        blocked.set(null);
+        reviewed.set(null);
+        expired.set("");
         values[existingSession] = false;
         values[quotedLimits] = "";
         values[factsText] = "";
@@ -445,6 +455,12 @@ export function openSavedServing(
                     throw new Error(
                         "Unable to verify this estimate. Reopen the model.",
                     );
+                artifact ??= reply.artifact_sha256;
+                if (sessionPrices(studio.managed.catalog, reply) === false) {
+                    values[costText] = "";
+                    reviewed.set(reply);
+                    return;
+                }
                 if (reply.action === "blocked") {
                     if (!/^[a-f0-9]{64}$/.test(reply.artifact_sha256))
                         throw new Error(
@@ -478,9 +494,10 @@ export function openSavedServing(
                     );
                     artifact = reply.artifact_sha256;
                     values[costText] = "";
-                    blocked.set({ ...reply, request_fit: fit });
+                    reviewed.set({ ...reply, request_fit: fit });
                     return;
                 }
+                reviewed.set(reply);
                 values[factsText] = servingQuoteFacts(reply);
                 values[costText] = servingQuoteCost(
                     reply,
@@ -508,16 +525,21 @@ export function openSavedServing(
         after: componentSection(() => import("./serving-budget.svelte"), {
             context: studioContext(studio),
             props: () => ({
-                blocked,
-                recheck(review: BlockedSession, reduce: boolean) {
+                reviewed,
+                expired,
+                recheck(
+                    review: BlockedSession | ManagedServeQuote,
+                    reduce: boolean,
+                ) {
                     if (
                         !current() ||
-                        get(blocked) !== review ||
+                        get(reviewed) !== review ||
                         limits(values) !== limits(review)
                     )
                         return;
                     if (reduce) {
-                        if (!review.request_fit) return;
+                        if (review.action !== "blocked" || !review.request_fit)
+                            return;
                         values.serving_requests =
                             review.request_fit.serving_requests;
                     }
@@ -532,7 +554,9 @@ export function openSavedServing(
             },
             [costText]: {
                 label: String(live[costText] ?? ""),
-                hidden: !live[costText],
+                hidden:
+                    !live[costText] ||
+                    (!!live[quotedLimits] && !currentReview()),
             },
             ready_at: { hidden: cluster || !!live[existingSession] },
             l4_only: { hidden: cluster || !!live[existingSession] },
@@ -558,7 +582,9 @@ export function openSavedServing(
                 return refresh(true);
         },
         canSubmit: (live) =>
-            live[quotedLimits] !== "" && live[quotedLimits] === limits(live),
+            live[quotedLimits] !== "" &&
+            live[quotedLimits] === limits(live) &&
+            currentReview(),
         submitLabel: (live) =>
             live[existingSession]
                 ? "View session"
@@ -571,8 +597,7 @@ export function openSavedServing(
             if (
                 !current() ||
                 !quote ||
-                !sameProfile() ||
-                !sameServingOwner(studio.managed.catalog, quote) ||
+                !currentReview() ||
                 values[quotedLimits] !== limits(requested)
             )
                 throw new Error("Wait for a current cost estimate.");
@@ -587,20 +612,44 @@ export function openSavedServing(
                 max_serving_usd,
                 quote_sha256,
             } = quote;
-            const run = await submitManagedRun(
-                studio,
-                {
-                    id,
-                    serving_seconds,
-                    serving_requests,
-                    idle_seconds: quote.idle_seconds ?? 0,
-                    ...(quote.ready_at ? { ready_at: quote.ready_at } : {}),
-                    ...(quote.l4_only ? { l4_only: true } : {}),
-                    max_serving_usd,
-                    quote_sha256,
-                },
-                path,
-            );
+            const revisionAtSubmit = revision;
+            let run;
+            try {
+                run = await submitManagedRun(
+                    studio,
+                    {
+                        id,
+                        serving_seconds,
+                        serving_requests,
+                        idle_seconds: quote.idle_seconds ?? 0,
+                        ...(quote.ready_at ? { ready_at: quote.ready_at } : {}),
+                        ...(quote.l4_only ? { l4_only: true } : {}),
+                        max_serving_usd,
+                        quote_sha256,
+                    },
+                    path,
+                );
+            } catch (error) {
+                // Only a definitive rejection invalidates this quote. Keep an
+                // uncertain submission for reconciliation with its original ID.
+                if (
+                    current() &&
+                    revisionAtSubmit === revision &&
+                    error instanceof ApiError &&
+                    error.status === 409
+                ) {
+                    quote = null;
+                    values[quotedLimits] = "";
+                    values[costText] = "";
+                    values[factsText] = "";
+                    expired.set(
+                        error.message ||
+                            "Review the new estimate before starting.",
+                    );
+                    return FormState.keepOpen;
+                }
+                throw error;
+            }
             if (epoch !== studio.epoch || !studio.connected) return;
             studio.modelInventory.loaded = false;
             if (!run) {

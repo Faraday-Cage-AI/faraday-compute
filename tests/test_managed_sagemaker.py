@@ -2181,6 +2181,56 @@ def test_saved_model_rechecks_consent_between_quote_and_submission(stopped_model
     assert not ModelInventory(runs).get(parent)["access"]["allowed"]
 
 
+def test_priced_saved_session_matches_placement_and_holds(stopped_model):
+    runs, cloud, parent = stopped_model
+    service = SavedServing(runs)
+    runs.profile.compute.per_run_overhead_usd = Decimal("0.10")
+    original = service.quote(parent, 900, 3)
+    assert "session_pricing" not in original
+    runs.rates = {
+        "region": "us-east-1",
+        "reviewed_on": "2026-12-12",
+        "training": {"ml.g5.xlarge": "1.4", "ml.g6.xlarge": "1.1"},
+        "serving": {"ml.g5.xlarge": "1.2", "ml.g6.xlarge": "1.3"},
+    }
+    priced = service.quote(parent, 900, 3, prefer_warm=True)
+    assert priced["max_serving_usd"] == original["max_serving_usd"] == "1.236250"
+    assert priced["session_pricing"] == {
+        "overhead_usd": "0.10",
+        "options": [
+            {"instance_type": "ml.g5.xlarge", "hourly_usd": "1.2", "full_session_usd": "1.000000"},
+            {"instance_type": "ml.g6.xlarge", "hourly_usd": "1.3", "full_session_usd": "1.075000"},
+        ],
+    }
+    options = priced["session_pricing"]["options"]
+    evaluation = service.quote_evaluation(parent, "checkpoint", 900)
+    assert evaluation["session_pricing"] == priced["session_pricing"]
+    assert evaluation["serving_requests"] == 0
+    allowed = service.quote(parent, 900, 3, l4_only=True)
+    assert allowed["session_pricing"]["options"] == options[1:]
+    limited = service.quote(parent, 900, 1001, include_blocked=True)
+    assert limited["action"] == "blocked" and "quote_sha256" not in limited
+    assert limited["session_pricing"] == priced["session_pricing"]
+    body = review_session(runs, parent)
+    runs.rates["serving"]["ml.g6.xlarge"] = "1.2"
+    with pytest.raises(Conflict, match="Review the current"):
+        service.submit(parent, body, "operator")
+    # Ties keep the profile's order.
+    again = service.quote(parent, 901, 3)
+    assert again["session_pricing"]["options"][0] == {
+        "instance_type": "ml.g6.xlarge",
+        "hourly_usd": "1.2",
+        "full_session_usd": "1.000334",
+    }
+    # Return to the registered profile after testing a hypothetical overhead.
+    runs.profile.compute.per_run_overhead_usd = Decimal("0")
+    record = service.submit(parent, review_session(runs, parent), "operator")
+    warm = service.quote(parent, 900, 3, prefer_warm=True)
+    assert warm["action"] == "wait" and "session_pricing" not in warm
+    assert warm["serving"]["session_id"] == record["id"]
+    assert not cloud.calls
+
+
 def test_serving_quote_pins_cost_model_and_budget(stopped_model):
     runs, cloud, parent = stopped_model
     service = SavedServing(runs)

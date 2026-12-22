@@ -6,6 +6,7 @@ import time
 from datetime import datetime
 from decimal import Decimal
 
+from .managed_compute_budget import session_pricing
 from .managed_files import require_model_files
 from .managed_models import EvaluateSavedModel, ManagedRunCreate, ServeSavedModel
 from .managed_request_fit import serving_fit
@@ -216,6 +217,18 @@ class SavedServing:
             "cleanup_seconds": aws.cleanup_seconds if aws else 0,
             "inference_reserve_per_request_usd": str(per_request),
         }
+        pricing = session_pricing(
+            seconds=seconds,
+            cleanup=review["cleanup_seconds"],
+            overhead=profile.compute.per_run_overhead_usd,
+            hourly=rate,
+            instances=aws.instance_types if aws else [],
+            prices=runs.rates["serving"] if runs.rates else None,
+            selected=selected,
+            l4_only=l4_only,
+        )
+        if pricing:
+            review["session_pricing"] = pricing
         if profile.customer_cloud:
             review["customer_compute"] = profile.customer_cloud.summary()
             review["execution"] = profile.compute.backend

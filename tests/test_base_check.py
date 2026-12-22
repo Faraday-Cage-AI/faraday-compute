@@ -212,6 +212,18 @@ def test_recheck_mcp_approval_to_recorded_comparison(approved, settings, monkeyp
         path = f"/v1/managed-runs/{parent}/recheck"
         assert http.get(path).status_code == 422
         assert http.get(path + "?target=typo").status_code == 422
+        runs.rates = {
+            "region": "us-east-1",
+            "reviewed_on": "2026-12-12",
+            "training": {"ml.g5.xlarge": "1.2", "ml.g6.xlarge": "1.3"},
+            "serving": {"ml.g5.xlarge": "1.4", "ml.g6.xlarge": "1.1"},
+        }
+        pin = runs.profile_sha256()
+        header = "X-Faraday-Profile-SHA256"
+        for headers in ({header: "0" * 64}, [(header, pin), (header, pin)]):
+            assert http.get(path + "?target=base", headers=headers).status_code == 409
+        terms = http.get(path + "?target=base", headers={header: pin}).json()
+        assert terms["profile_sha256"] == pin
 
         async def exercise():
             async with stdio(http, settings, max_hold="0.01") as tiny:
@@ -220,7 +232,16 @@ def test_recheck_mcp_approval_to_recorded_comparison(approved, settings, monkeyp
             async with stdio(http, settings, max_hold="3") as client:
                 empty = await tool(client, "compare_base", run_id=parent)
                 assert empty["comparison"] is None
-                plan = await tool(client, "quote_recheck", run_id=parent, target="base")
+                opts = dict(run_id=parent, target="base")
+                await refused(client, "quote_recheck", **opts, expected_profile_sha256="0" * 64)
+                plan = await tool(client, "quote_recheck", **opts, expected_profile_sha256=pin)
+                assert plan["session_pricing"] == terms["session_pricing"]
+                assert plan["session_pricing"]["options"][0]["full_session_usd"] == "0.825000"
+                assert plan["profile_sha256"] == pin
+                session = await tool(client, "quote_serving", run_id=parent, l4_only=True)
+                assert (
+                    session["session_pricing"]["options"] == plan["session_pricing"]["options"][:1]
+                )
                 await refused(client, "start_recheck", **approval(plan, approved=False))
                 await refused(client, "start_recheck", **approval(plan, max_hold_usd="0"))
                 await refused(client, "start_serving", **approval(plan))

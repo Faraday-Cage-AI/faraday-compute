@@ -41,15 +41,25 @@ export function quotePricesMatch(
         workflow?: { version_sha256: string };
     },
 ): boolean {
+    if (
+        (catalog?.compute_rate?.gpu_rates || quote.gpu_rates) &&
+        !/^[0-9a-f]{64}$/.test(quote.workflow?.version_sha256 ?? "")
+    )
+        return false;
+    return sameGpuRates(catalog, quote.gpu_rates);
+}
+
+export function sameGpuRates(
+    catalog: ManagedCatalog | null | undefined,
+    offered: ManagedComputeRate["gpu_rates"],
+): boolean {
     const expected = catalog?.compute_rate?.gpu_rates;
-    const offered = quote.gpu_rates;
     if (!expected && !offered) return true;
     if (
         !expected ||
         !offered ||
         expected.region !== offered.region ||
-        expected.reviewed_on !== offered.reviewed_on ||
-        !/^[0-9a-f]{64}$/.test(quote.workflow?.version_sha256 ?? "")
+        expected.reviewed_on !== offered.reviewed_on
     )
         return false;
     const instances = catalog?.compute_rate?.instance_types ?? [];
