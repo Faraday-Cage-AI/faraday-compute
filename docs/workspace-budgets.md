@@ -23,6 +23,28 @@ limits and application permissions continue to apply. Setting the cap to zero
 blocks new paid reservations. Lowering the cap preserves charges, holds and
 active jobs. Stopping a job still requires the normal stop action.
 
+## Check training limits before upload
+
+In **Training → Upload and train**, expand a shortfall to see the minimum
+hold and the remaining balance. Workspace and project limits cover the same
+run. Check them separately. A signed-in admin can open **Budgets** in a new
+tab. Choose **Recheck budget** on the upload to read the latest balances.
+The file stays in the form. You can still prepare examples and build evals.
+
+The minimum for new guided SFT and DPO runs covers 60 seconds of training,
+60 seconds of evaluation, cleanup and any per-run overhead. It assumes no
+inference requests. A monthly cap also includes the additional reserve for a
+new checkpoint when archive pricing applies. The GPU allowance covers
+compute alone. A full quote can require more. Starting a run always checks
+the current limits again.
+
+`GET /v1/managed-runs/catalog` and `faraday managed training-minimum` report
+`minimum_text_compute_usd` and `minimum_text_budget_blocks`. Each blocked
+scope includes the required hold, available funds, any existing overage and
+the full shortfall. An empty list means no monthly cap blocked the minimum.
+A null value means the operator needs to check the ledger. An absent field
+means the check was unsupported or did not apply.
+
 ## Find the runs holding funds
 
 Select **Budgets → Review compute holds** as an admin. All projects includes

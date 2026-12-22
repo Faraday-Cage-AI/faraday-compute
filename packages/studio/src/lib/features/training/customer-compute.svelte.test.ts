@@ -299,6 +299,60 @@ it.each(["operator", "viewer"] as const)(
         expect(writesOf(h.calls)).toHaveLength(0);
     },
 );
+it.each(["azure", "gcp", "kubernetes"] as const)(
+    "checks the bound %s budget in setup before enabling jobs",
+    async (provider) => {
+        const h = connectHarness(createHarness());
+        h.studio.workspace!.workspace_role = "operator";
+        h.studio.managed.catalog = sagemakerCatalog({
+            execution: "kubernetes",
+            project: "orders",
+            available: false,
+            customer_setup_only: true,
+            customer_compute: { ...owner, workspace: "home", provider },
+            compute: { profile_sha256: pin, serve_saved: true },
+            minimum_text_compute_usd: "0.060000",
+            compute_allowance: {
+                available_usd: "5.000000",
+                active_runs: 0,
+                max_active_runs: 1,
+            },
+            minimum_text_budget_blocks: [
+                {
+                    reason: "project",
+                    required_usd: "0.060000",
+                    available_usd: "0.010000",
+                    shortfall_usd: "0.050000",
+                    over_limit_usd: "0.000000",
+                },
+            ],
+        });
+        const view = await render(CustomerCompute, {
+            context: studioContext(h.studio),
+        });
+        const info = view.getByRole("complementary", {
+            name: "Training budget",
+        });
+        await expect.element(info).toBeVisible();
+        await expect
+            .element(info)
+            .toHaveTextContent("Monthly project budget · orders · $0.05 short");
+        await expect
+            .element(view.getByText(/Training and serving are off/))
+            .toBeVisible();
+        h.studio.managed.catalog!.minimum_text_budget_blocks = [];
+        await expect.element(info).not.toBeInTheDocument();
+        const estimate = view.getByText(
+            /Minimum compute hold for training and evaluation/,
+        );
+        await expect.element(estimate).toHaveTextContent("$0.06");
+        h.studio.managed.catalog!.customer_compute!.workspace =
+            "ws-1234567890abcdef";
+        await expect.element(estimate).not.toBeInTheDocument();
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);
+
 it("refuses missing and changed payer information even on an otherwise matching quote", () => {
     const catalog = sagemakerCatalog({
         compute: { profile_sha256: pin },

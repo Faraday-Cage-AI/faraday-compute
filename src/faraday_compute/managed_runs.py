@@ -13,7 +13,6 @@ from .evaluator import load_cases
 from .inference import InferenceService
 from .inference_economics import inference_economics
 from .managed_compute_budget import (
-    minimum_text_compute,
     serving_preview_limit,
     stage_amounts,
     stage_budget,
@@ -305,6 +304,7 @@ class ManagedRuns:
             except KeyError:
                 budget = None
             requests = self._request_allowance(budget)
+            minimum = self.journal.text_minimum(db, self.profile)
         placement = self.profile.compute
         defaults = placement.aws and placement.aws.session_defaults
         preview = None
@@ -316,16 +316,9 @@ class ManagedRuns:
                 overhead=placement.per_run_overhead_usd,
                 cleanup=placement.aws.cleanup_seconds if placement.aws else 0,
             )
-        minimum = None
-        if self.profile.serve_saved and (self._models_for("sft") or self._models_for("dpo")):
-            minimum = minimum_text_compute(
-                rate=placement.full_hourly_usd,
-                overhead=placement.per_run_overhead_usd,
-                cleanup=placement.aws.cleanup_seconds if placement.aws else 0,
-            )
         return {
             **({"serving_preview_seconds": preview} if preview else {}),
-            **({"minimum_text_compute_usd": format(minimum, ".6f")} if minimum else {}),
+            **minimum,
             "available": bool(self.controller and self.controller.accepting()),
             **(
                 {"customer_setup_only": True, "reason": SETUP_ONLY}

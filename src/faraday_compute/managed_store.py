@@ -10,6 +10,7 @@ from decimal import Decimal
 
 from . import archive_budget
 from .inference_budget import dollars, micro
+from .managed_compute_budget import minimum_text_compute
 from .managed_models import ManagedProfile
 from .source_data import encode, sha
 from .store import Conflict, now
@@ -222,6 +223,40 @@ class ManagedStore:
                     for key in list(finished)[:10]
                 ],
             },
+        }
+
+    @staticmethod
+    def text_minimum(db, profile):
+        """A new text job, with no inference requests or checkpoint reuse."""
+        methods = [
+            method
+            for model in profile.models
+            if model.kind == "causal-lm"
+            for method in model.methods
+            if method in {"sft", "dpo"}
+        ]
+        if not profile.serve_saved or not methods:
+            return {}
+        placement = profile.compute
+        minimum = minimum_text_compute(
+            rate=placement.full_hourly_usd,
+            overhead=placement.per_run_overhead_usd,
+            cleanup=placement.aws.cleanup_seconds if placement.aws else 0,
+        )
+        # Use the same incremental archive price as admission. A scope may
+        # already cover a fraction of the first microdollar of this archive.
+        size = min(archive_budget.ceiling(profile, method) for method in methods)
+        try:
+            blocks = [
+                issue.review
+                for issue in ManagedStore.monthly_blocks(db, profile, minimum, archive_bytes=size)
+            ]
+        except Conflict:
+            # Incomplete accounting must not hide existing jobs or their stop controls.
+            blocks = None
+        return {
+            "minimum_text_compute_usd": format(minimum, ".6f"),
+            "minimum_text_budget_blocks": blocks,
         }
 
     @staticmethod

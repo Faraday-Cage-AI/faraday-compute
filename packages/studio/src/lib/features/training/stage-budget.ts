@@ -1,7 +1,7 @@
 import { supportsSavedServing } from "./customer-compute.ts";
 import { managedCost, managedMicros } from "./managed.ts";
 import type { GuidedReview } from "./request-fit.ts";
-import type { ManagedCatalog } from "./types.ts";
+import type { CapacityBlock, ManagedCatalog } from "./types.ts";
 
 export interface StageBudget {
     minimum_compute_usd: string;
@@ -16,6 +16,58 @@ export function stageDuration(seconds: number) {
     const whole = Math.floor(seconds / 60);
     const rest = seconds % 60;
     return rest ? `${whole} min ${rest} sec` : `${whole} min`;
+}
+
+const money = (x: unknown): x is string =>
+    typeof x === "string" && /^\d{1,16}(?:\.\d{1,6})?$/.test(x);
+
+function checkedGap(
+    check: Extract<CapacityBlock, { required_usd: string }>,
+    affected: bigint,
+) {
+    const over = check.over_limit_usd ?? "0";
+    if (
+        !["compute", "project", "workspace"].includes(check.reason) ||
+        !money(check.required_usd) ||
+        !money(check.available_usd) ||
+        !money(check.shortfall_usd) ||
+        !money(over)
+    )
+        return;
+    const required = managedMicros(check.required_usd);
+    const available = managedMicros(check.available_usd);
+    const gap = managedMicros(check.shortfall_usd);
+    const excess = managedMicros(over);
+    if (
+        required < affected ||
+        gap <= 0n ||
+        (available > 0n && excess > 0n) ||
+        required - available + excess !== gap
+    )
+        return;
+    return gap;
+}
+
+/** An omitted field is an older operator. A failed or inconsistent check needs review. */
+export function monthlyBlocks(catalog: ManagedCatalog | null) {
+    const checks = catalog?.minimum_text_budget_blocks;
+    if (checks === undefined) return [];
+    const minimum = catalog?.minimum_text_compute_usd;
+    if (!money(minimum) || !Array.isArray(checks) || checks.length > 2)
+        return null;
+    const seen = new Set<string>();
+    for (const check of checks) {
+        if (
+            !check ||
+            !["workspace", "project"].includes(check.reason) ||
+            seen.has(check.reason) ||
+            !money(check.over_limit_usd) ||
+            !checkedGap(check, managedMicros(minimum))
+        )
+            return null;
+        seen.add(check.reason);
+    }
+    return checks;
 }
 
 /** Only offer a time change for the same text job, using the operator's full rate. */
@@ -50,8 +102,6 @@ export function guidedTime(
         return;
     const before = quote.request;
     const secs = timing.stage_limit_seconds;
-    const money = (x?: string): x is string =>
-        typeof x === "string" && /^\d{1,16}(?:\.\d{1,6})?$/.test(x);
     const limits = plan.limits_usd;
     if (
         !limits ||
@@ -93,28 +143,9 @@ export function guidedTime(
         if (check.reason === "active_runs" || check.reason === "model_files")
             return;
         if (check.reason === "requests") continue;
-        const over = check.over_limit_usd ?? "0";
-        if (
-            !["compute", "project", "workspace"].includes(check.reason) ||
-            !money(check.required_usd) ||
-            !money(check.available_usd) ||
-            !money(check.shortfall_usd) ||
-            !money(over)
-        )
-            return;
-        const required = managedMicros(check.required_usd);
-        const available = managedMicros(check.available_usd);
-        const gap = managedMicros(check.shortfall_usd);
-        const excess = managedMicros(over);
-        // A monthly cap can also include a storage increment for this scope.
         const affected = compute + (check.reason === "compute" ? 0n : requests);
-        if (
-            required < affected ||
-            gap <= 0n ||
-            (available > 0n && excess > 0n) ||
-            required - available + excess !== gap
-        )
-            return;
+        const gap = checkedGap(check, affected);
+        if (gap === undefined) return;
         const remaining = affected - gap;
         if (remaining < ceiling) ceiling = remaining;
     }

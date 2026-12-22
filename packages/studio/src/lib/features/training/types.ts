@@ -116,6 +116,12 @@ export interface ManagedCatalog {
     project?: string;
     /** Both shortest guided text stages, including cleanup. Excludes storage and requests. */
     minimum_text_compute_usd?: string;
+    /** Failed monthly scopes at that minimum, including any incremental checkpoint reserve. */
+    minimum_text_budget_blocks?:
+        | (Required<Extract<CapacityBlock, { required_usd: string }>> & {
+              reason: "workspace" | "project";
+          })[]
+        | null;
     compute_rate?: ManagedComputeRate;
     /** Shorter suggested saved-model window based on available compute only. */
     serving_preview_seconds?: number;

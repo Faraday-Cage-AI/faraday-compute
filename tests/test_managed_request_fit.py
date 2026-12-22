@@ -337,6 +337,123 @@ def test_before_upload_mcp_and_api_show_same_minimum_as_real_quote(
     assert not runs.list()["items"] and not cloud.calls
 
 
+def test_before_upload_monthly_minimum_matches_quote_across_clients(
+    settings, aws_managed, tmp_path, monkeypatch
+):
+    import json
+
+    from test_workspace_budget import change
+    from typer.testing import CliRunner
+
+    from faraday_compute.managed_cli import managed
+
+    runs, _, cloud, source = aws_managed
+    settings = managed_operator_settings(settings, aws_managed, tmp_path, monkeypatch)
+    assert runs.catalog()["minimum_text_budget_blocks"] == []
+    # Compute fits. The 1 MiB checkpoint puts the project one microdollar over.
+    change(
+        runs.store,
+        "1.566500",
+        storage_reserve_usd="0.10",
+        archive_usd_per_gib_month="1.024",
+        projects=[
+            {"project": runs.profile.project, "limit_usd": "1.566499"},
+            {"project": "other", "limit_usd": "0"},
+        ],
+    )
+    before = monthly.read(runs.store)
+    quote = runs.prepare(
+        ManagedRunOptions(
+            dataset=source.source.id,
+            name="test",
+            model="tiny",
+            method="sft",
+            stage_limit_seconds=60,
+            serving_requests=0,
+        ),
+        include_blocked=True,
+    )
+    blocks = quote["launch_blockers"]
+    assert [(b["reason"], b["required_usd"], b["shortfall_usd"]) for b in blocks] == [
+        ("workspace", "1.566500", "0.100000"),
+        ("project", "1.566500", "0.000001"),
+    ]
+
+    async def exercise(api):
+        catalog = api.get("/v1/managed-runs/catalog").json()
+        assert catalog["minimum_text_budget_blocks"] == blocks
+        async with stdio(api, settings, max_hold="5") as client:
+            assert (await tool(client, "training_catalog"))["minimum_text_budget_blocks"] == blocks
+            target = (await tool(client, "list_compute_targets"))["targets"][0]
+            preflight = target["customer_preflight"]
+            assert not preflight["ready_for_training_quote"]
+            assert preflight["minimum_text_budget_blocks"] == blocks
+            assert preflight["studio_path"].startswith("/studio/budgets?")
+            assert set(preflight["blockers"]) >= {
+                "insufficient_text_workspace",
+                "insufficient_text_project",
+            }
+            assert "insufficient_text_compute" not in preflight["blockers"]
+            assert not (await tool(client, "list_runs", kind="training"))["items"]
+
+    with operator(settings) as api:
+        asyncio.run(exercise(api))
+    monkeypatch.setattr("faraday_compute.config.Settings.from_env", lambda: settings)
+    result = CliRunner().invoke(managed, ["training-minimum"])
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    assert report["minimum_text_budget_blocks"] == blocks
+    assert report["minimum_text_compute_usd"] == quote["compute_hold_usd"]
+    assert report["project"] == runs.profile.project
+    assert before == monthly.read(runs.store) and not runs.list()["items"] and not cloud.calls
+    change(
+        runs.store,
+        "1.566500",
+        expected_revision=1,
+        archive_usd_per_gib_month="1.024",
+        projects=[{"project": runs.profile.project, "limit_usd": "1.566500"}],
+    )
+    assert runs.catalog()["minimum_text_budget_blocks"] == []
+
+
+def test_before_upload_accounting_failure_keeps_catalog_without_clearing_budget(
+    aws_managed, monkeypatch
+):
+    runs, _, cloud, source = aws_managed
+    limits(runs, "10")
+
+    def incomplete(_):
+        raise Conflict("Incomplete workspace budget accounting")
+
+    monkeypatch.setattr(monthly, "snapshot", incomplete)
+    catalog = runs.catalog()
+    assert catalog["minimum_text_budget_blocks"] is None
+    assert catalog["models"] and catalog["compute_allowance"]
+    with pytest.raises(Conflict, match="Incomplete workspace"):
+        runs.submit(source, "operator")
+    assert not runs.list()["items"] and not cloud.calls
+
+
+def test_before_upload_existing_hold_is_counted_once_after_cap_is_lowered(aws_managed):
+    from test_workspace_budget import change
+
+    runs, _, cloud, source = aws_managed
+    runs.submit(source, "operator")
+    change(
+        runs.store,
+        "4",
+        archive_usd_per_gib_month="0.1005",
+        projects=[{"project": runs.profile.project, "limit_usd": "3"}],
+    )
+    before = monthly.read(runs.store)
+    blocks = runs.catalog()["minimum_text_budget_blocks"]
+    # The second MiB costs 98 micros. Both scopes retain the prior $4 + 99 micros.
+    assert [b["over_limit_usd"] for b in blocks] == ["0.000099", "1.000099"]
+    assert [b["shortfall_usd"] for b in blocks] == ["1.565697", "2.565697"]
+    assert all(b["available_usd"] == "0.000000" for b in blocks)
+    assert before == monthly.read(runs.store) and not cloud.calls
+
+
 def test_preflight_for_older_aws_operator_reports_both_limits_without_adding_them():
     from faraday_compute.mcp import compute, training
     from faraday_compute.mcp.operator import Problem
@@ -362,6 +479,7 @@ def test_preflight_for_older_aws_operator_reports_both_limits_without_adding_the
     )
     fresh = asyncio.run(training.training_catalog(Older(), None))
     assert fresh["minimum_text_compute_usd"] == "1.665500"
+    assert "minimum_text_budget_blocks" not in fresh
     fresh["compute"] = dict(device="gpu", gpu_count=1)
     check = compute.customer_preflight(fresh, Decimal("1.5"))
     assert check["blockers"] == ["insufficient_text_compute", "insufficient_text_host_limit"]
@@ -370,6 +488,29 @@ def test_preflight_for_older_aws_operator_reports_both_limits_without_adding_the
     fresh["compute_allowance"]["available_usd"] = "1.665500"
     assert compute.customer_preflight(fresh, Decimal("1.6655"))["ready_for_training_quote"]
     assert compute.customer_preflight(fresh, None)["blockers"] == ["starts_disabled"]
+    catalog["minimum_text_budget_blocks"] = None
+    unknown = asyncio.run(training.training_catalog(Older(), None))
+    unknown["compute"] = fresh["compute"]
+    assert (
+        "monthly_budget_unavailable" in compute.customer_preflight(unknown, Decimal(5))["blockers"]
+    )
+    block = dict(
+        reason="workspace",
+        available_usd="0.000000",
+        required_usd="1.665500",
+        over_limit_usd="0.000000",
+        shortfall_usd="1.665500",
+    )
+    for invalid in [
+        [block, block],
+        [dict(block, reason="compute")],
+        [dict(block, shortfall_usd="1.665499")],
+        [dict(block, required_usd="1.600000", shortfall_usd="1.600000")],
+        [dict(block, other_project="secret")],
+    ]:
+        catalog["minimum_text_budget_blocks"] = invalid
+        with pytest.raises((Problem, ValueError)):
+            asyncio.run(training.training_catalog(Older(), None))
     catalog["minimum_text_compute_usd"] = "1.665499"
     with pytest.raises(Problem, match="rates changed"):
         asyncio.run(training.training_catalog(Older(), None))

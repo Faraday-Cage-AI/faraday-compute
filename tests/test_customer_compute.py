@@ -381,6 +381,32 @@ def test_customer_workspace_does_not_lend_its_profile_to_home_or_neighbors(
         assert catalog.json()["available"] is enabled
         assert catalog.json().get("customer_setup_only", False) is not enabled
         assert catalog.json()["customer_compute"]["workspace"] == a
+        assert catalog.json()["minimum_text_budget_blocks"] == []
+        # The operator must inspect the bound workspace even with launches off.
+        assert (
+            api.post(
+                f"/w/{a}/v1/workspace-budget",
+                json={
+                    "limit_usd": "0",
+                    "storage_reserve_usd": "0",
+                    "projects": [],
+                    "reset_day": 1,
+                    "expected_revision": 0,
+                },
+            ).status_code
+            == 200
+        )
+        seen = list(cloud.calls)
+        blocks = api.get(f"/w/{a}" + root).json()["minimum_text_budget_blocks"]
+        assert len(blocks) == 1 and blocks[0]["reason"] == "workspace"
+        with monkeypatch.context() as configured:
+            configured.setattr("faraday_compute.config.Settings.from_env", lambda: bound)
+            result = CliRunner().invoke(managed, ["training-minimum"])
+        assert result.exit_code == 0, result.output
+        report = json.loads(result.stdout)
+        assert report["workspace"] == a and report["minimum_text_budget_blocks"] == blocks
+        assert api.get("/v1/workspace-budget").json()["revision"] == 0
+        assert cloud.calls == seen
         assert (
             api.get(f"/w/{a}" + root, headers=login(access, "guest@example.com")).status_code == 403
         )

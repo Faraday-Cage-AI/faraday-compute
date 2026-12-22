@@ -143,6 +143,35 @@ class BudgetBlock(Contract):
     over_limit_usd: Amount
     shortfall_usd: Amount
 
+    def check_amounts(self, minimum=Decimal(0)):
+        available = Decimal(self.available_usd)
+        excess = Decimal(self.over_limit_usd)
+        required = Decimal(self.required_usd)
+        gap = required - available + excess
+        if (
+            (available and excess)
+            or required < minimum
+            or gap <= 0
+            or gap != Decimal(self.shortfall_usd)
+        ):
+            raise Problem("Inconsistent budget check. Refresh the preview.")
+
+
+monthly_checks = TypeAdapter(Annotated[list[BudgetBlock], Field(max_length=2)])
+
+
+def checked_monthly_blocks(raw, minimum):
+    if raw is None:
+        return None
+    checks = monthly_checks.validate_python(raw)
+    seen = set()
+    for block in checks:
+        if block.reason not in {"workspace", "project"} or block.reason in seen:
+            raise Problem("Inconsistent monthly limits. Refresh the training catalog.")
+        seen.add(block.reason)
+        block.check_amounts(minimum)
+    return [block.model_dump() for block in checks]
+
 
 launch_checks = TypeAdapter(
     Annotated[list[NonFinancialBlock | BudgetBlock], Field(min_length=1, max_length=6)]
@@ -172,11 +201,7 @@ def review_blocks(preview, inspect_only, *, customer_training=False):
         if block.reason == "model_files" and first["reason"] != "model_files":
             raise Problem("Unexpected model file check. Refresh the preview.")
         if isinstance(block, BudgetBlock):
-            available = Decimal(block.available_usd)
-            excess = Decimal(block.over_limit_usd)
-            gap = Decimal(block.required_usd) - available + excess
-            if (available and excess) or gap <= 0 or gap != Decimal(block.shortfall_usd):
-                raise Problem("Inconsistent budget check. Refresh the preview.")
+            block.check_amounts()
     preview["launch_blockers"] = [block.model_dump() for block in checks]
 
 
@@ -264,7 +289,10 @@ def _known_cleanup(record, cleanup):
 
 
 async def training_catalog(op, args):
-    """Discover managed methods, compatible base/reward models, GPU choices, rates and limits."""
+    """Discover managed methods, compatible models, GPUs, rates and limits.
+    For new text runs check minimum_text_budget_blocks before upload. Missing on older
+    operators, null if accounting needs review. Recheck all holds with quote_training.
+    """
     catalog = await op.request("managed-runs/catalog")
     if cloud_only():
         # Older operators may still advertise a local GPU or omit placement.
@@ -301,6 +329,10 @@ async def training_catalog(op, args):
         ):
             raise Problem("Compute rates changed. Refresh the training catalog.")
         floor = {"minimum_text_compute_usd": dollars(minimum)}
+        if "minimum_text_budget_blocks" in catalog:
+            floor["minimum_text_budget_blocks"] = checked_monthly_blocks(
+                catalog["minimum_text_budget_blocks"], minimum
+            )
     seconds = (catalog.get("time_limits") or {}).get("serving_seconds")
     balance = (catalog.get("compute_allowance") or {}).get("available_usd")
     if (

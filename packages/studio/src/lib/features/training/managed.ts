@@ -1358,6 +1358,7 @@ export async function retryPendingManagedRun(
 export async function refreshBudgetCatalog(
     studio: Studio,
     signal?: AbortSignal,
+    mode: "refresh" | "upload" = "refresh",
 ) {
     const { epoch, managed, workspaceId } = studio;
     const role = studio.workspace?.workspace_role;
@@ -1378,9 +1379,35 @@ export async function refreshBudgetCatalog(
         if (!current()) return;
         if (!catalog || !Array.isArray(catalog.models))
             throw new Error("Invalid training catalog.");
+        if (mode === "upload") {
+            // A balance refresh must never retarget a draft or turn setup into a launch.
+            if (
+                !previous ||
+                !trainingProfile(previous, {
+                    profile_sha256: catalog.compute?.profile_sha256,
+                    customer_compute: catalog.customer_compute,
+                }) ||
+                previous.execution !== catalog.execution ||
+                previous.project !== catalog.project ||
+                previous.customer_setup_only !== catalog.customer_setup_only ||
+                previous.available !== catalog.available ||
+                previous.minimum_text_compute_usd !==
+                    catalog.minimum_text_compute_usd ||
+                (previous.minimum_text_budget_blocks !== undefined &&
+                    catalog.minimum_text_budget_blocks === undefined)
+            ) {
+                throw new Error(changedProfile);
+            }
+        }
         managed.catalog = catalog;
     } catch (error) {
         if (!current()) return;
+        if (mode === "upload") {
+            throw new Error(
+                "Couldn’t verify the budget for this profile. Your draft is unchanged. Check the connection and try again.",
+                { cause: error },
+            );
+        }
         // Preserve the upload during an uncertain first setup. A missing
         // budget already prevents a quote and cannot authorize new work.
         if (previous?.customer_budget?.status !== "missing")

@@ -42,6 +42,17 @@ your team controls. Each operator accepts one reviewed placement at a time.
    approval, test training, evaluation, inference and Stop. Confirm resource
    removal and reconcile the hold before enabling customer data.
 
+### Check the cost before uploading
+
+Open the connected account in **Training** or run
+`faraday managed training-minimum` on the configured operator. Both work
+during setup. The CLI uses the workspace in the connected profile, even if
+the operator also has a Home workspace. It only reads the local ledger.
+
+For a new guided LoRA run, check the [minimum hold](workspace-budgets.md#check-training-limits-before-upload)
+against the GPU allowance and both monthly caps. The check uses your configured
+rates before credits. It does not reserve a GPU.
+
 ### Before enabling jobs
 
 Setup mode applies to a bound customer profile. It holds the operator lock
