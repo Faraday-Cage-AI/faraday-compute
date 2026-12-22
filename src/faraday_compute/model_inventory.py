@@ -199,7 +199,7 @@ class ModelInventory:
             if not budget or not budget["can_dispatch"]:
                 return {**result, "state": "budget_unavailable"}
             if target["requests_remaining"] < 1:
-                return {**result, "state": "request_limit"}
+                return {**result, "state": "request_limit", "requests_remaining": 0}
             target = (funding or FundingPreview(db)).describe(target)
             result.update(
                 funded_requests=target["funded_requests"], funding_limit=target["funding_limit"]

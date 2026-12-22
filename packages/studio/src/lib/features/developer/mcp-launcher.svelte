@@ -11,6 +11,7 @@
         handoff,
         datasetTasks,
         type ManagedDataset,
+        type ManagedCheckpoint,
         privateHandoff,
         privateTasks,
         tasks,
@@ -26,6 +27,7 @@
         runId,
         datasetId,
         managedDataset,
+        checkpoint,
     }: {
         goal?: Goal;
         setup?: boolean;
@@ -34,6 +36,7 @@
         runId?: string;
         datasetId?: string;
         managedDataset?: ManagedDataset;
+        checkpoint?: ManagedCheckpoint;
     } = $props();
     const studio = useStudio();
     let epoch = $state<number>();
@@ -61,7 +64,7 @@
                   studio.workspace?.tenant ?? "",
                   selected,
                   runId,
-                  managedDataset,
+                  checkpoint ?? managedDataset,
               ),
     );
     const text = $derived(
@@ -143,17 +146,21 @@
                         </Tabs.Trigger>
                     </Tabs.List>
                     <Tabs.Content value="prompt" class="grid min-w-0 gap-3">
-                        <label class="grid gap-1.5 font-medium">
-                            Task
-                            <select
-                                class="h-9 w-full min-w-0 rounded-md border border-input bg-background px-2 font-normal"
-                                bind:value={selected}
-                            >
-                                {#each Object.entries(directory ? privateTasks : managedDataset ? datasetTasks : tasks) as [key, task] (key)}
-                                    <option value={key}>{task[0]}</option>
-                                {/each}
-                            </select>
-                        </label>
+                        {#if checkpoint}
+                            <p class="font-medium">Preview inference</p>
+                        {:else}
+                            <label class="grid gap-1.5 font-medium">
+                                Task
+                                <select
+                                    class="h-9 w-full min-w-0 rounded-md border border-input bg-background px-2 font-normal"
+                                    bind:value={selected}
+                                >
+                                    {#each Object.entries(directory ? privateTasks : managedDataset ? datasetTasks : tasks) as [key, task] (key)}
+                                        <option value={key}>{task[0]}</option>
+                                    {/each}
+                                </select>
+                            </label>
+                        {/if}
                         <div class="grid gap-2 rounded-lg bg-muted/65 p-4">
                             <p class="text-base leading-relaxed">
                                 {config.request}
@@ -180,6 +187,13 @@
                                 · Checks the same account and development split.
                                 {#if selected === "train"}
                                     Uses the operator defaults.{/if}
+                            </p>
+                        {:else if checkpoint}
+                            <p class="text-sm text-muted-foreground">
+                                Weights <code class="text-foreground">
+                                    {checkpoint.artifact.slice(0, 12)}
+                                </code>
+                                · Checks the saved version before quoting.
                             </p>
                         {:else if config.args.run_id}
                             <p class="text-sm text-muted-foreground">

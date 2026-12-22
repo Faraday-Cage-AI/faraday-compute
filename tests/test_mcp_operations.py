@@ -197,6 +197,119 @@ def test_serving_prefers_existing_and_rechecks_quote(existing):
     asyncio.run(exercise())
 
 
+def test_scoped_serving_preserves_studio_selection_through_approval():
+    parent = uuid4()
+    pin = "1" * 64
+    artifact = "2" * 64
+    owner = dict(owner="customer", workspace="home", provider="aws", reference_suffix="1234")
+    compute = dict(
+        profile_sha256=pin, device="gpu", gpu_count=1, serve_saved=True, workflow_training=False
+    )
+    quote = dict(
+        action="start",
+        run_id=parent.hex,
+        profile_sha256=pin,
+        artifact_sha256=artifact,
+        customer_compute=owner,
+        quote_sha256="d" * 64,
+        serving_seconds=300,
+        serving_requests=3,
+        idle_seconds=60,
+        max_serving_usd="0.3",
+        inference_reserve_per_request_usd="0.02",
+    )
+    writes, reads = [], []
+    checks = {"inspect_only", "expected_profile_sha256", "expected_artifact_sha256"}
+
+    def handler(req):
+        if req.url.path == "/v1/managed-runs/catalog":
+            assert req.method == "GET"
+            return dict(
+                available=True,
+                execution="aws-sagemaker",
+                models=[],
+                customer_compute=owner,
+                compute=compute,
+            )
+        assert req.url.path == f"/v1/managed-runs/{parent}/serve"
+        if req.method == "GET":
+            assert req.headers["X-Faraday-Profile-SHA256"] == pin
+            assert checks.isdisjoint(req.url.params)
+            reads.append(req.url)
+            return quote
+        body = json.loads(req.content)
+        writes.append(body)
+        return {
+            "id": body["id"],
+            "phase": "queued",
+            "progress": {},
+            "request": {"recipe": {"method": "sft"}},
+        }
+
+    async def exercise():
+        op = make_op(handler)
+        op.max_hold = Decimal("1")
+        opts = dict(
+            run_id=str(parent),
+            serving_seconds=300,
+            serving_requests=3,
+            expected_profile_sha256=pin,
+            expected_artifact_sha256=artifact,
+        )
+        async with op.http:
+            preview = await call(op, "quote_serving", dict(opts, inspect_only=True))
+            assert not preview.is_error
+            plan = preview.structured_content
+            assert plan["inspect_only"] and not plan["reserved"] and plan["run_id"] is None
+            assert not op.pending and "approval_digest" not in plan and "quote_sha256" not in plan
+            assert plan["customer_compute"] == owner and plan["total_hold_usd"] == "0.360000"
+            for field in ("profile_sha256", "artifact_sha256", "customer_compute"):
+                plan = (await call(op, "quote_serving", opts)).structured_content
+                prior = quote.pop(field)
+                if field != "customer_compute":
+                    quote[field] = "3" * 64
+                assert (await call(op, "start_serving", approval(plan))).is_error
+                assert not writes
+                quote[field] = prior
+            plan = (await call(op, "quote_serving", opts)).structured_content
+            count = len(reads)
+            compute["profile_sha256"] = "4" * 64
+            assert (await call(op, "start_serving", approval(plan))).is_error
+            assert len(reads) == count and not writes
+            compute["profile_sha256"] = pin
+            plan = (await call(op, "quote_serving", opts)).structured_content
+            assert not (await call(op, "start_serving", approval(plan))).is_error
+            assert len(writes) == 1 and checks.isdisjoint(writes[0])
+            assert writes[0]["id"] == plan["run_id"] and writes[0]["quote_sha256"] == "d" * 64
+
+            quote.pop("quote_sha256")
+            state = dict(available=False, session_id="b" * 32, session_phase="queued")
+            quote.update(action="wait", serving=state, additional_compute_hold_usd="0")
+            assert (await call(op, "quote_serving", opts)).structured_content["action"] == "wait"
+            for changed in (
+                dict(session_id="bad"),
+                dict(available=True),
+                dict(evaluation_only="base"),
+                dict(session_phase="stopped"),
+            ):
+                quote["serving"] = state | changed
+                assert (await call(op, "quote_serving", opts)).is_error
+            quote["action"] = "inspect"
+            for reason in ("busy", "paused", "request_limit"):
+                quote["serving"] = dict(
+                    state, session_phase="serving", state=reason, requests_remaining=0
+                )
+                response = (await call(op, "quote_serving", opts)).structured_content
+                assert response["serving"]["state"] == reason and response["inspect_only"]
+                assert response["next_action"] == "review_session"
+                assert "approval_digest" not in response and not response["run_id"]
+            quote["serving"]["available"] = True
+            assert (await call(op, "quote_serving", opts)).is_error
+            assert len(writes) == 1
+
+    asyncio.run(exercise())
+
+
 def test_serving_aborts_a_previously_approved_start_when_limits_change():
     parent = uuid4()
     block = dict(reason="workspace", available_usd="0.319999", required_usd="0.360000")

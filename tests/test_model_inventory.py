@@ -15,6 +15,7 @@ from test_training_artifact import output as output
 from faraday_compute.api import create_app
 from faraday_compute.inference_models import AwsIam, InferenceEndpoint, SageMakerDeployment
 from faraday_compute.managed_api import managed_router
+from faraday_compute.managed_serving import SavedServing
 from faraday_compute.model_inventory import ModelFilters, ModelInventory
 from faraday_compute.source_data import encode, sha
 from faraday_compute.source_eligibility import SourceBlocked
@@ -294,6 +295,15 @@ def test_availability_uses_current_controller_budget_identity_and_lease(
                 db.execute("UPDATE inference_endpoints SET enabled=0")
     result = inventory.get(identifier)
     assert result["serving"]["state"] == state and not result["serving"]["available"]
+    if change != "stop":
+        service = SavedServing(runs)
+        with pytest.raises(Conflict):
+            service.quote(identifier, 900, 1, prefer_warm=True)
+        offer = service.quote(identifier, 900, 1, prefer_warm=True, include_blocked=True)
+        assert offer["action"] == "inspect" and "quote_sha256" not in offer
+        assert offer["serving"]["session_id"] == identifier
+        assert offer["serving"]["state"] == state and not offer["serving"]["available"]
+        assert offer["additional_compute_hold_usd"] == "0"
     assert not runs.inference.requests()
 
 

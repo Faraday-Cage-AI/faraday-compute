@@ -690,8 +690,14 @@ it.each(["start", "wait", "reuse", "saved"])(
                 expect(params.get("serving_seconds")).toBe("720");
                 expect(params.get("serving_requests")).toBe("3");
                 expect(params.get("prefer_warm")).toBe("true");
+                expect(
+                    new Headers(options.headers).get(
+                        "X-Faraday-Profile-SHA256",
+                    ),
+                ).toBe(pin);
                 return h.response(200, {
                     action: "start",
+                    profile_sha256: pin,
                     run_id: parent,
                     artifact_sha256: artifact,
                     serving_seconds: 720,

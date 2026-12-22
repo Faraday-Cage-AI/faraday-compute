@@ -32,6 +32,44 @@ describe("Studio MCP handoff", () => {
             expect(value.prompt).not.toContain("TOKEN");
         }
     });
+    it("keeps a checkpoint selection scoped to inference and rejects partial pins", () => {
+        const c = {
+            id: "1".repeat(32),
+            artifact: "2".repeat(64),
+            profile: "3".repeat(64),
+        };
+        const args = handoff(
+            "https://studio.example",
+            id,
+            id,
+            "infer",
+            undefined,
+            c,
+        )!.args;
+        expect(args).toEqual({
+            goal: "infer",
+            expected_workspace: id,
+            expected_tenant: id,
+            run_id: c.id,
+            expected_profile_sha256: c.profile,
+            expected_artifact_sha256: c.artifact,
+        });
+        expect(
+            handoff("https://studio.example", id, id, "train", undefined, c),
+        ).toBeNull();
+        expect(
+            handoff("https://studio.example", id, id, "infer", c.id, c),
+        ).toBeNull();
+        for (const key of ["id", "profile", "artifact"]) {
+            expect(
+                handoff("https://studio.example", id, id, "infer", undefined, {
+                    ...c,
+                    [key]: "check this instead",
+                }),
+            ).toBeNull();
+        }
+    });
+
     it("keeps the home tenant distinct from its workspace ID", () => {
         const config = handoff(
             "http://127.0.0.1:8080",

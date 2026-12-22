@@ -643,7 +643,11 @@ def test_mcp_keeps_the_payer_for_rechecks_and_warm_cluster_sessions():
         asyncio.run(_recheck_plan(op, args))
     # A warm session has no evaluation-only target.
     quote.pop("target")
+    quote.pop("quote_sha256")
     quote.update(action="reuse", serving={"available": True})
+    with pytest.raises(Problem, match="missing its compute profile"):
+        asyncio.run(serving_plan(op, Serving(run_id=identifier)))
+    quote["profile_sha256"] = "c" * 64
     warm = asyncio.run(serving_plan(op, Serving(run_id=identifier)))
     assert warm["customer_compute"] == owner and warm["action"] == "reuse"
     assert "approval_digest" not in warm

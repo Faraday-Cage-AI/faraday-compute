@@ -3,13 +3,13 @@
 from typing import Literal
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, TypeAdapter
 
 from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..learning_models import Contract, Digest
 from ..managed_store import TERMINAL
 from ..models import Slug
-from . import benchmarks, data, local_lora, training
+from . import benchmarks, data, local_lora, serving, training
 from .operator import OperatorConflict, Page, Problem, fields
 
 
@@ -31,8 +31,11 @@ class Guide(Contract):
         default=None,
         description="Check the development split from Studio.",
     )
+    expected_artifact_sha256: Digest | None = Field(
+        default=None, description="Check the saved model artifact from Studio for inference."
+    )
     run_id: UUID | None = Field(
-        default=None, description="For runs only. Use the exact run ID from Studio or list_runs."
+        default=None, description="Exact run to inspect, or original training run for infer."
     )
     expected_tenant: Slug | None = Field(
         default=None, description="Optional tenant check for Studio handoffs."
@@ -468,6 +471,92 @@ async def prepare(op, goal):
     )
 
 
+async def saved_inference(op, args):
+    """Inspect only the selected training export. Never fall back to another endpoint."""
+    catalog = await training.training_catalog(op, None)
+    training.require_profile(catalog, args.expected_profile_sha256)
+    compute = catalog.get("compute") or {}
+    pin = compute.get("profile_sha256")
+    if not pin or not compute.get("serve_saved"):
+        raise Problem("Connect a compute profile that can serve saved models in Studio.")
+    info = await serving.model_status(op, training.Run(run_id=args.run_id))
+    if info["access"].get("allowed") is not True:
+        raise Problem("Check source permissions for this checkpoint in Studio.")
+    artifact = info.get("artifact_sha256")
+    if not artifact or (
+        args.expected_artifact_sha256 and args.expected_artifact_sha256 != artifact
+    ):
+        raise Problem("Saved weights changed. Reopen the model in Studio.")
+    if (
+        info.get("kind") != "causal-lm"
+        or info.get("phase") not in {"stopped", "serving"}
+        or info.get("serving_from")
+        or info["evaluation"].get("gate_passed") is not True
+    ):
+        raise Problem("Choose a stopped or serving training run with a passing evaluation.")
+    reviewed = {
+        "run_id": str(args.run_id),
+        "profile_sha256": pin,
+        "artifact_sha256": TypeAdapter(Digest).validate_python(artifact),
+        **fields(catalog, "customer_compute execution"),
+    }
+    if catalog.get("customer_setup_only"):
+        return reviewed, (
+            "Verify customer compute",
+            "Jobs are off. Verify the connection and return after activation.",
+            "training",
+            [("verify_compute_connection", {"profile_sha256": pin})],
+        )
+    if catalog.get("available") is not True:
+        raise Problem("The compute operator is unavailable. Check the connection in Studio.")
+    # Even a paused budget can leave a billable session to inspect and stop.
+    if training.budget_issue(catalog) and not info["serving"].get("session_id"):
+        return reviewed, (
+            "Check the inference budget",
+            "Review this account’s budget in Studio before quoting inference.",
+            "budgets",
+            [("training_catalog", {})],
+        )
+    seconds = catalog.get("time_limits", {}).get("serving_seconds")
+    if type(seconds) is not int or not 1 <= seconds <= 86400:
+        raise Problem("Check the operator’s serving time limit in Studio.")
+    seconds = min(seconds, 900)
+    preview = catalog.get("serving_preview_seconds")
+    startup = info.get("original_startup_ms") or 0
+    if (
+        preview
+        and preview * 1000 > startup
+        and not info["serving"].get("session_id")
+        and not info.get("serving_session")
+    ):
+        seconds = preview
+        reviewed["suggested_seconds"] = seconds
+    return reviewed, (
+        "Check inference for this model",
+        "Show the existing GPU session and remaining allowance, or the cost limit "
+        "for a new session with one request. A hold is not a charge."
+        + (
+            f" Suggested {seconds} seconds based on the compute balance, including startup."
+            if "suggested_seconds" in reviewed
+            else ""
+        ),
+        "models",
+        [
+            (
+                "quote_serving",
+                {
+                    "run_id": str(args.run_id),
+                    "serving_seconds": seconds,
+                    "serving_requests": 1,
+                    "expected_artifact_sha256": artifact,
+                    "expected_profile_sha256": pin,
+                    "inspect_only": True,
+                },
+            ),
+        ],
+    )
+
+
 def inspect_run(identifier):
     return (
         "Check this run",
@@ -562,8 +651,9 @@ async def plan(op, goal):
 async def next_step(op, args):
     """Start here. Get the next safe tool calls for this workspace, in order.
     No writes, reservations or model requests. Use goal to change tasks.
-    Pass dataset_id with train or compare for a saved managed dataset. Keep all
-    expected_* fields from Studio. Stop if the operator or split has changed.
+    Pass dataset_id with train or compare for a saved managed dataset. For inference
+    on a saved checkpoint, pass infer and the original run_id. Keep every expected_*
+    field from Studio. Stop if the operator, weights or split changed.
     """
     if args.expected_workspace is not None and args.expected_workspace != op.workspace:
         raise Problem("Workspace mismatch. Check FARADAY_WORKSPACE and reconnect.")
@@ -572,11 +662,19 @@ async def next_step(op, args):
     if args.goal == "budgets" and (args.dataset_id or op.private_studio):
         raise Problem("Use the workspace MCP server without a dataset ID to review budgets.")
     selected = None
+    checkpoint = None
+    inference = args.goal == "infer" and args.run_id is not None
+    if args.expected_artifact_sha256 and not inference:
+        raise Problem("Use infer with the original training run ID to check saved weights.")
     pinned = args.expected_profile_sha256 is not None or args.expected_dev_sha256 is not None
     managed = args.dataset_id and args.goal in {"train", "compare"} and not op.private_studio
-    if pinned and not managed:
+    if inference:
+        if op.private_studio or args.dataset_id or args.expected_dev_sha256:
+            raise Problem("Use a managed training run ID by itself for saved model inference.")
+        checkpoint, (title, detail, page, calls) = await saved_inference(op, args)
+    elif pinned and not managed:
         raise Problem("Use a managed dataset ID with train or compare to check a Studio selection.")
-    if managed and not args.run_id:
+    elif managed and not args.run_id:
         catalog = await training.training_catalog(op, None)
         if catalog.get("local_dataset_lora") is True and not pinned:
             title, detail, page, calls = await private_plan(op, args.goal, args.dataset_id)
@@ -600,6 +698,7 @@ async def next_step(op, args):
         title, detail, page, calls = await plan(op, args.goal)
     return {
         **({"dataset_check": selected} if selected else {}),
+        **({"model_check": checkpoint} if checkpoint else {}),
         "title": title,
         "detail": detail,
         "studio_path": op.budget_path if page == "budgets" else f"/studio/{page}",

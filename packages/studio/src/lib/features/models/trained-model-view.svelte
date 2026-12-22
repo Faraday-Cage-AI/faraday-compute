@@ -21,6 +21,8 @@
         loadManagedFiles,
         type ManagedFiles,
     } from "#lib/features/training/files.ts";
+    import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
+    import { supportsSavedServing } from "#lib/features/training/customer-compute.ts";
     import { recipeLabel } from "#lib/features/training/managed.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
     import { openSavedServing } from "#lib/features/training/serving.ts";
@@ -65,6 +67,32 @@
 
     const id = $derived(detail.params?.id ?? "");
     const catalog = $derived(studio.managed.catalog);
+
+    const checkpoint = $derived.by(() => {
+        const profile = catalog?.compute?.profile_sha256;
+        if (
+            !model ||
+            model.id !== id ||
+            model.kind !== "causal-lm" ||
+            (model.phase !== "stopped" && model.phase !== "serving") ||
+            !model.access.allowed ||
+            model.serving_from ||
+            model.evaluation?.gate_passed !== true ||
+            !studio.connected ||
+            studio.epoch !== epoch ||
+            studio.managed.error ||
+            studio.workspace?.private_mcp_directory ||
+            !supportsSavedServing(catalog) ||
+            (catalog?.customer_compute &&
+                catalog.customer_compute.workspace !== studio.workspaceId) ||
+            !profile ||
+            !/^[0-9a-f]{64}$/.test(profile) ||
+            !model.artifact_sha256 ||
+            !/^[0-9a-f]{64}$/.test(model.artifact_sha256)
+        )
+            return undefined;
+        return { id, profile, artifact: model.artifact_sha256 };
+    });
 
     /** Whether this view's record is still the one on screen. */
     const current = () =>
@@ -156,9 +184,7 @@
                     View session
                 </Button>
             {:else if canServe}
-                <ActionButton
-                    action={() => openSavedServing(studio, { id: m.id })}
-                >
+                <ActionButton action={() => openSavedServing(studio, m)}>
                     Start inference
                 </ActionButton>
             {/if}
@@ -171,6 +197,11 @@
             >
                 Model files
             </ActionButton>
+            {#if checkpoint}
+                {#key checkpoint.profile}
+                    <McpLauncher goal="infer" {checkpoint} />
+                {/key}
+            {/if}
             {#if canExportAdapter(m)}
                 <Button
                     variant="outline"

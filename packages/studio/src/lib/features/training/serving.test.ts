@@ -54,6 +54,39 @@ const costText = (request: FormRequest, values: FormValues) =>
     request.update?.(values).serving_cost?.label;
 
 describe("openSavedServing", () => {
+    it.each([
+        [684, 423000, 684],
+        [684, 684000, 900],
+        [59, 21000, 900],
+        [1200, 32000, 900],
+    ])(
+        "checks the suggested %s seconds against a prior startup of %s ms",
+        async (suggestion, startup, expected) => {
+            const h = connectHarness(createHarness());
+            h.studio.managed.catalog = sagemakerCatalog({
+                serving_preview_seconds: suggestion,
+                time_limits: { serving_seconds: 900 },
+            });
+            h.route = async () =>
+                response(200, quote({ serving_seconds: expected }));
+            expect(
+                openSavedServing(h.studio, {
+                    id: parentId,
+                    original_startup_ms: startup,
+                }),
+            ).toBe(true);
+            await settle();
+            const request = h.studio.form as FormRequest;
+            expect(request.state?.values.serving_seconds).toBe(expected);
+            expect(
+                h.calls.some((r) =>
+                    r.path.includes("serving_seconds=" + expected + "&"),
+                ),
+            ).toBe(true);
+            expect(writesOf(h.calls)).toHaveLength(0);
+        },
+    );
+
     it("requires the same full cluster profile even with an identical masked payer", async () => {
         const h = connectHarness(createHarness());
         const customer_compute = {
@@ -82,6 +115,67 @@ describe("openSavedServing", () => {
         expect(request.canSubmit?.(values)).toBe(false);
         expect(writesOf(h.calls)).toHaveLength(0);
     });
+    it.each(["missing", "artifact", "profile"])(
+        "checks the original selection on the first AWS estimate (%s)",
+        async (reason) => {
+            const h = connectHarness(createHarness());
+            const pin = "1".repeat(64);
+            const owner = {
+                owner: "customer",
+                provider: "aws",
+                workspace: "home",
+                reference_suffix: "4444",
+            } as const;
+            h.studio.managed.catalog = sagemakerCatalog({
+                customer_compute: owner,
+                compute: { profile_sha256: pin, serve_saved: true },
+            });
+            const pending = deferred<Response>();
+            h.route = () => pending.wait();
+            expect(
+                openSavedServing(h.studio, {
+                    id: parentId,
+                    artifact_sha256: "a".repeat(64),
+                }),
+            ).toBe(true);
+            const request = h.studio.form as FormRequest;
+            const values = request.state!.values as FormValues;
+            const current = reason === "profile" ? "2".repeat(64) : pin;
+            h.studio.managed.catalog.compute!.profile_sha256 = current;
+            pending.resolve(
+                response(
+                    200,
+                    quote({
+                        customer_compute: owner,
+                        execution: "aws-sagemaker",
+                        profile_sha256:
+                            reason === "missing" ? undefined : current,
+                        artifact_sha256: (reason === "artifact"
+                            ? "b"
+                            : "a"
+                        ).repeat(64),
+                    }),
+                ),
+            );
+            await settle();
+            const check = h.calls.find((c) => c.path.startsWith(path + "?"))!;
+            expect(
+                new Headers(check.options.headers).get(
+                    "X-Faraday-Profile-SHA256",
+                ),
+            ).toBe(pin);
+            expect(costText(request, values)).toContain(
+                reason === "artifact"
+                    ? "Saved weights changed"
+                    : reason === "missing"
+                      ? "Update the Studio operator"
+                      : "Compute account changed",
+            );
+            expect(request.canSubmit?.(values)).toBe(false);
+            expect(writesOf(h.calls)).toHaveLength(0);
+        },
+    );
+
     it("binds a scheduled first request and L4 placement to the review", async () => {
         const h = connectHarness(createHarness());
         h.studio.managed.catalog = sagemakerCatalog();
@@ -370,6 +464,43 @@ describe("openSavedServing", () => {
             await request.onSubmit({}, form);
             expect(h.studio.detail?.key).toBe(`managed-run:${id}`);
             expect(h.studio.form).toBeNull();
+            expect(writesOf(h.calls)).toHaveLength(0);
+        },
+    );
+
+    it.each([
+        ["busy", "GPU busy"],
+        ["paused", "Endpoint paused"],
+        ["request_limit", "No requests left"],
+        ["budget_unavailable", "Check the inference budget"],
+    ])(
+        "shows a billed %s session without offering a second GPU",
+        async (state, label) => {
+            const h = connectHarness(createHarness());
+            const id = "d".repeat(32);
+            h.route = async () =>
+                response(200, {
+                    run_id: parentId,
+                    action: "inspect",
+                    serving: {
+                        session_id: id,
+                        session_phase: "serving",
+                        state,
+                        available: false,
+                    },
+                    additional_compute_hold_usd: "0",
+                });
+            const { request, values } = open(h);
+            await settle();
+            expect(costText(request, values)).toContain(label);
+            expect(costText(request, values)).toContain("charges may continue");
+            expect(request.canSubmit?.(values)).toBe(true);
+            expect(
+                typeof request.submitLabel === "function" &&
+                    request.submitLabel(values),
+            ).toBe("View session");
+            await request.onSubmit({}, form);
+            expect(h.studio.detail?.key).toBe(`managed-run:${id}`);
             expect(writesOf(h.calls)).toHaveLength(0);
         },
     );

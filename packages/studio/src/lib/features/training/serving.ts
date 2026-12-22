@@ -19,7 +19,6 @@ import { checkedFit, type RequestFit } from "./request-fit.ts";
 import { openManagedRun } from "./open.ts";
 import type {
     CapacityBlock,
-    ManagedRun,
     ManagedServeQuote,
     ManagedServeOffer,
     SavedModelMatch,
@@ -114,6 +113,27 @@ export type BlockedSession = Omit<
     request_fit?: RequestFit;
 };
 
+function sessionIssue(state: string) {
+    switch (state) {
+        case "busy":
+            return "GPU busy. Wait for requests to finish.";
+        case "paused":
+            return "Endpoint paused.";
+        case "request_limit":
+            return "No requests left.";
+        case "budget_unavailable":
+            return "Check the inference budget.";
+        case "expired":
+            return "Session expired. Check shutdown.";
+        case "credentials_unavailable":
+            return "Check the endpoint credentials.";
+        case "controller_unavailable":
+            return "Check the compute connection.";
+        default:
+            return "Session unavailable.";
+    }
+}
+
 function verifiedQuote(
     quote: ManagedServeOffer | BlockedSession | null,
     parent: string,
@@ -165,7 +185,11 @@ const message = (error: unknown) =>
  */
 export function openSavedServing(
     studio: Studio,
-    parent: { id: string } & Partial<ManagedRun>,
+    parent: {
+        id: string;
+        artifact_sha256?: string;
+        original_startup_ms?: number | null;
+    },
     match?: Extract<SavedModelMatch, { action: "start" }>,
 ): boolean {
     const parentId = parent.id;
@@ -187,13 +211,27 @@ export function openSavedServing(
             !validLimit(match.serving_requests, 9999))
     )
         throw new Error("Review the saved model again.");
-    const limit = match?.serving_seconds ?? Math.min(max, 900);
+    const normalLimit = Math.min(max, 900);
+    const suggestion = studio.managed.catalog?.serving_preview_seconds;
+    const shorter =
+        !match &&
+        typeof suggestion === "number" &&
+        validLimit(suggestion, normalLimit - 1) &&
+        suggestion >= 60 &&
+        suggestion * 1000 > (parent.original_startup_ms ?? 0);
+    const limit =
+        match?.serving_seconds ?? (shorter ? suggestion : normalLimit);
     const ceiling = studio.managed.catalog?.idle_limit_seconds ?? 300;
     const idle = Math.min(defaults?.idle_seconds ?? 120, ceiling);
     const id = crypto.randomUUID();
     const blocked = writable<BlockedSession | null>(null);
     let quote: ManagedServeOffer | null = null;
-    let artifact = match?.artifact_sha256;
+    const pin = studio.managed.catalog?.compute?.profile_sha256;
+    if (pin !== undefined && !/^[a-f0-9]{64}$/.test(pin))
+        throw new Error("Refresh compute before reopening the model.");
+    const sameProfile = () =>
+        pin === studio.managed.catalog?.compute?.profile_sha256;
+    let artifact = match?.artifact_sha256 ?? parent.artifact_sha256;
     let revision = 0;
     let timer: unknown;
 
@@ -204,6 +242,11 @@ export function openSavedServing(
             type: "number",
             notifyOnInput: true,
             label: "Time limit, including startup (seconds)",
+            ...(shorter
+                ? {
+                      hint: `Suggested ${limit} seconds based on the compute balance. Review the new estimate before starting.`,
+                  }
+                : {}),
             value: limit,
             min: 1,
             max,
@@ -323,13 +366,29 @@ export function openSavedServing(
         const update = async () => {
             if (!current() || ticket !== revision) return;
             try {
+                if (!sameProfile()) {
+                    values[costText] =
+                        "Compute account changed. Review this model again.";
+                    return;
+                }
                 const reply = await studio.api<
                     ManagedServeOffer | BlockedSession | null
                 >(
                     `${path}?serving_seconds=${seconds}&serving_requests=${requests}&idle_seconds=${idle}&prefer_warm=true&include_blocked=true${readyAt ? `&ready_at=${readyAt}` : ""}${l4 ? "&l4_only=true" : ""}`,
+                    pin ? { headers: { "X-Faraday-Profile-SHA256": pin } } : {},
                 );
                 if (!current() || ticket !== revision) return;
-                if (reply && !sameServingOwner(studio.managed.catalog, reply)) {
+                if (pin && reply && !reply.profile_sha256) {
+                    values[costText] =
+                        "Update the Studio operator to verify the compute profile.";
+                    return;
+                }
+                if (
+                    !sameProfile() ||
+                    (reply &&
+                        (!sameServingOwner(studio.managed.catalog, reply) ||
+                            (pin && reply.profile_sha256 !== pin)))
+                ) {
                     values[costText] =
                         "Compute account changed. Review this model again.";
                     return;
@@ -341,7 +400,14 @@ export function openSavedServing(
                 }
                 if (
                     reply?.run_id === parentId &&
-                    (reply.action === "reuse" || reply.action === "wait") &&
+                    (reply.action === "reuse" ||
+                        reply.action === "wait" ||
+                        (reply.action === "inspect" &&
+                            reply.serving?.available === false &&
+                            reply.serving.session_phase === "serving" &&
+                            !!reply.serving.state &&
+                            reply.serving.state !== "serving")) &&
+                    !("quote_sha256" in reply) &&
                     typeof reply.serving?.session_id === "string" &&
                     /^[a-f0-9]{32}$/.test(reply.serving.session_id) &&
                     reply.additional_compute_hold_usd === "0"
@@ -353,12 +419,15 @@ export function openSavedServing(
                         (reply.customer_compute
                             ? displayAccount(reply.customer_compute) + " · "
                             : "") +
-                        (reply.action === "reuse"
-                            ? "GPU already running."
-                            : reply.serving.prewarm_at &&
-                                reply.serving.prewarm_at * 1000 > Date.now()
-                              ? `GPU scheduled for ${new Date(reply.serving.prewarm_at * 1000).toLocaleString()}.`
-                              : "GPU already starting.") +
+                        (reply.action === "inspect"
+                            ? sessionIssue(reply.serving.state ?? "") +
+                              " Compute charges may continue."
+                            : reply.action === "reuse"
+                              ? "GPU already running."
+                              : reply.serving.prewarm_at &&
+                                  reply.serving.prewarm_at * 1000 > Date.now()
+                                ? `GPU scheduled for ${new Date(reply.serving.prewarm_at * 1000).toLocaleString()}.`
+                                : "GPU already starting.") +
                         " Existing limits apply. No new compute hold.";
                     return;
                 }
@@ -502,6 +571,7 @@ export function openSavedServing(
             if (
                 !current() ||
                 !quote ||
+                !sameProfile() ||
                 !sameServingOwner(studio.managed.catalog, quote) ||
                 values[quotedLimits] !== limits(requested)
             )

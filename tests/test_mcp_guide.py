@@ -3,6 +3,7 @@
 import asyncio
 from uuid import uuid4
 
+import pytest
 from test_inference import config
 from test_inference import wire as wire
 from test_managed_sagemaker import aws_managed as aws_managed
@@ -158,6 +159,39 @@ def test_guide_does_not_guess_from_incomplete_results(monkeypatch):
     monkeypatch.setattr(guide.data, "workspace", workspace)
     assert asyncio.run(guide.plan(None, "auto"))[-1] == [("training_status", {"run_id": run})]
     assert asyncio.run(guide.plan(None, "train"))[-1] == [("workspace", {})]
+
+
+def test_inference_skips_failed_exports_and_windows_shorter_than_startup(monkeypatch):
+    async def catalog(op, args):
+        return dict(
+            available=True,
+            compute=dict(profile_sha256="b" * 64, serve_saved=True),
+            serving_preview_seconds=300,
+            time_limits=dict(serving_seconds=900),
+        )
+
+    record = dict(
+        phase="failed",
+        kind="causal-lm",
+        access={"allowed": True},
+        artifact_sha256="c" * 64,
+        evaluation={"gate_passed": True},
+        original_startup_ms=301000,
+        serving={},
+    )
+
+    async def model(op, args):
+        return record
+
+    monkeypatch.setattr(guide.training, "training_catalog", catalog)
+    monkeypatch.setattr(guide.serving, "model_status", model)
+    args = guide.Guide(goal="infer", run_id=uuid4())
+    with pytest.raises(guide.Problem, match="stopped or serving"):
+        asyncio.run(guide.saved_inference(None, args))
+    record["phase"] = "stopped"
+    checked, (_, _, _, calls) = asyncio.run(guide.saved_inference(None, args))
+    assert "suggested_seconds" not in checked
+    assert calls[0][1]["serving_seconds"] == 900 and calls[0][1]["inspect_only"]
 
 
 def test_guide_wont_quote_a_different_projects_evaluation_data(monkeypatch):

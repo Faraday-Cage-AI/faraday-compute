@@ -211,6 +211,7 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     @router.get("/{identifier}/serve")
     def quote(
         identifier: UUID,
+        request: Request,
         serving_seconds: int = Query(900, ge=1, le=86400),
         serving_requests: int = Query(1, ge=1, le=9999),
         idle_seconds: int = Query(0, ge=0, le=86400),
@@ -220,7 +221,9 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
         include_blocked: bool = False,
     ):
         """Inspect capacity with include_blocked. Blocked sessions have no start token."""
-        return call(
+        pin = profile_header(request)
+        runs.check_profile(pin)
+        result = call(
             saved.quote,
             identifier.hex,
             serving_seconds,
@@ -231,6 +234,11 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
             l4_only,
             include_blocked=include_blocked,
         )
+        if pin is None:
+            return result
+        runs.check_profile(pin)
+        runs.check_profile(result.get("profile_sha256"))
+        return {**result, "profile_sha256": pin}
 
     @router.post("/{identifier}/serve", status_code=202)
     def serve(identifier: UUID, body: ServeSavedModel, request: Request):

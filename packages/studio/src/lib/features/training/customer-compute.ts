@@ -84,7 +84,10 @@ export function sameServingOwner(
     },
 ) {
     if (!sameOwner(catalog, quote)) return false;
-    if (catalog?.execution === "kubernetes" && !quote.profile_sha256)
+    if (
+        (catalog?.customer_compute || catalog?.execution === "kubernetes") &&
+        !/^[0-9a-f]{64}$/.test(quote.profile_sha256 ?? "")
+    )
         return false;
     return (
         (quote.execution === undefined ||
