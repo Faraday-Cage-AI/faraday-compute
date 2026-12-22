@@ -309,10 +309,33 @@ it("requires a new review if the operator rejects a price at submit time", async
     await expect.element(button("Refresh prices")).toBeVisible();
     await expect.element(start).toBeDisabled();
     await expect.element(panel).not.toBeInTheDocument();
+    const rejection = form().getByText(
+        /Review the current serving limits and cost/,
+    );
+    await expect.element(rejection).toBeVisible();
     expect(reads).toBe(1);
     await button("Refresh prices").click();
     await expect.element(panel).toBeVisible();
     await expect.element(start).toBeEnabled();
+    await expect.element(rejection).not.toBeInTheDocument();
     expect(reads).toBe(2);
     expect(writesOf(h.calls)).toHaveLength(1);
+});
+
+it("removes approval when the compute profile changes while viewing prices", async () => {
+    const { h } = await setup(priced, catalog());
+    const start = button("Start serving");
+    await expect.element(start).toBeEnabled();
+    h.studio.managed.catalog!.compute!.profile_sha256 = "f".repeat(64);
+    await expect.element(start).toBeDisabled();
+    await expect
+        .element(form().getByText(/Compute account changed/))
+        .toBeVisible();
+    await expect
+        .element(form().getByText(/compute hold/))
+        .not.toBeInTheDocument();
+    await expect
+        .element(form().getByRole("region", { name: "Session cost estimate" }))
+        .not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toEqual([]);
 });

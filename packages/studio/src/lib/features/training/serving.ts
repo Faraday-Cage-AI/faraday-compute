@@ -227,13 +227,19 @@ export function openSavedServing(
     const idle = Math.min(defaults?.idle_seconds ?? 120, ceiling);
     const id = crypto.randomUUID();
     const reviewed = writable<BlockedSession | ManagedServeQuote | null>(null);
-    const expired = writable(false);
+    const expired = writable("");
     let quote: ManagedServeOffer | null = null;
     const pin = studio.managed.catalog?.compute?.profile_sha256;
     if (pin !== undefined && !/^[a-f0-9]{64}$/.test(pin))
         throw new Error("Refresh compute before reopening the model.");
     const sameProfile = () =>
         pin === studio.managed.catalog?.compute?.profile_sha256;
+    const currentReview = () =>
+        !!quote &&
+        sameProfile() &&
+        sameServingOwner(studio.managed.catalog, quote) &&
+        (quote.action !== "start" ||
+            sessionPrices(studio.managed.catalog, quote) !== false);
     let artifact = match?.artifact_sha256 ?? parent.artifact_sha256;
     let revision = 0;
     let timer: unknown;
@@ -325,7 +331,7 @@ export function openSavedServing(
         const ticket = ++revision;
         quote = null;
         reviewed.set(null);
-        expired.set(false);
+        expired.set("");
         values[existingSession] = false;
         values[quotedLimits] = "";
         values[factsText] = "";
@@ -548,7 +554,9 @@ export function openSavedServing(
             },
             [costText]: {
                 label: String(live[costText] ?? ""),
-                hidden: !live[costText],
+                hidden:
+                    !live[costText] ||
+                    (!!live[quotedLimits] && !currentReview()),
             },
             ready_at: { hidden: cluster || !!live[existingSession] },
             l4_only: { hidden: cluster || !!live[existingSession] },
@@ -576,8 +584,7 @@ export function openSavedServing(
         canSubmit: (live) =>
             live[quotedLimits] !== "" &&
             live[quotedLimits] === limits(live) &&
-            (quote?.action !== "start" ||
-                sessionPrices(studio.managed.catalog, quote) !== false),
+            currentReview(),
         submitLabel: (live) =>
             live[existingSession]
                 ? "View session"
@@ -590,10 +597,7 @@ export function openSavedServing(
             if (
                 !current() ||
                 !quote ||
-                !sameProfile() ||
-                !sameServingOwner(studio.managed.catalog, quote) ||
-                (quote.action === "start" &&
-                    sessionPrices(studio.managed.catalog, quote) === false) ||
+                !currentReview() ||
                 values[quotedLimits] !== limits(requested)
             )
                 throw new Error("Wait for a current cost estimate.");
@@ -609,20 +613,23 @@ export function openSavedServing(
                 quote_sha256,
             } = quote;
             const revisionAtSubmit = revision;
-            const run = await submitManagedRun(
-                studio,
-                {
-                    id,
-                    serving_seconds,
-                    serving_requests,
-                    idle_seconds: quote.idle_seconds ?? 0,
-                    ...(quote.ready_at ? { ready_at: quote.ready_at } : {}),
-                    ...(quote.l4_only ? { l4_only: true } : {}),
-                    max_serving_usd,
-                    quote_sha256,
-                },
-                path,
-            ).catch((error: unknown) => {
+            let run;
+            try {
+                run = await submitManagedRun(
+                    studio,
+                    {
+                        id,
+                        serving_seconds,
+                        serving_requests,
+                        idle_seconds: quote.idle_seconds ?? 0,
+                        ...(quote.ready_at ? { ready_at: quote.ready_at } : {}),
+                        ...(quote.l4_only ? { l4_only: true } : {}),
+                        max_serving_usd,
+                        quote_sha256,
+                    },
+                    path,
+                );
+            } catch (error) {
                 // Only a definitive rejection invalidates this quote. Keep an
                 // uncertain submission for reconciliation with its original ID.
                 if (
@@ -635,10 +642,14 @@ export function openSavedServing(
                     values[quotedLimits] = "";
                     values[costText] = "";
                     values[factsText] = "";
-                    expired.set(true);
+                    expired.set(
+                        error.message ||
+                            "Review the new estimate before starting.",
+                    );
+                    return FormState.keepOpen;
                 }
                 throw error;
-            });
+            }
             if (epoch !== studio.epoch || !studio.connected) return;
             studio.modelInventory.loaded = false;
             if (!run) {

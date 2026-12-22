@@ -44,6 +44,9 @@ export function initialValue(field: FieldSpec): FormValue {
  * draft between openings; forms otherwise create a fresh one each time they open.
  */
 export class FormState {
+    /** Return from onSubmit when a form section handles recovery inline. */
+    static readonly keepOpen = Symbol("keep form open");
+
     values: FormValues = $state({});
 
     constructor(initial: FormValues = {}) {

@@ -68,7 +68,7 @@
     let busy = $state(false);
     let error = $state("");
     let quote = $state<Quote | null>(null);
-    let expired = $state(false);
+    let expired = $state("");
     const seconds = $derived(
         Math.min(900, catalog?.time_limits?.serving_seconds || 86400),
     );
@@ -88,7 +88,7 @@
             return;
         }
         const pin = catalog?.compute?.profile_sha256;
-        expired = false;
+        expired = "";
         busy = true;
         quote = null;
         error = "";
@@ -178,11 +178,14 @@
             if (current()) openManagedRun(studio, run);
         } catch (e) {
             if (current()) {
-                expired = e instanceof ApiError && e.status === 409;
-                error =
-                    e instanceof Error
-                        ? e.message
-                        : "Check the run in Training.";
+                if (e instanceof ApiError && e.status === 409)
+                    expired =
+                        e.message || "Review the new estimate before starting.";
+                else
+                    error =
+                        e instanceof Error
+                            ? e.message
+                            : "Check the run in Training.";
             }
         } finally {
             busy = false;
@@ -234,10 +237,13 @@
         </p>
     {:else if quote}
         {@const q = quote}
-        {#if q.customer_compute}
+        {@const sameAccount = sameServingOwner(catalog, q)}
+        {#if !sameAccount}
+            <p role="alert">Compute account changed. Reopen this model.</p>
+        {:else if q.customer_compute}
             <p class="font-medium">{displayAccount(q.customer_compute)}</p>
         {/if}
-        {#if !expired}
+        {#if sameAccount && !expired && sessionPrices(catalog, q) !== false}
             <strong>
                 Check the {name(q.target)} · ${q.max_serving_usd} maximum hold
             </strong>
@@ -260,17 +266,19 @@
                 {/if}
             </p>
         {/if}
-        <SessionPricing
-            quote={q}
-            {expired}
-            recheck={() => review(q.target, q)}
-        />
+        {#if sameAccount}
+            <SessionPricing
+                quote={q}
+                {expired}
+                recheck={() => review(q.target, q)}
+            />
+        {/if}
         <div class="flex flex-wrap gap-2">
             <Button
                 size="sm"
                 disabled={busy ||
-                    expired ||
-                    !sameServingOwner(catalog, q) ||
+                    !!expired ||
+                    !sameAccount ||
                     sessionPrices(catalog, q) === false}
                 onclick={() => start(q)}
             >

@@ -13,11 +13,11 @@
 
     let {
         quote,
-        expired = false,
+        expired = "",
         recheck,
     }: {
         quote: SessionCosts;
-        expired?: boolean;
+        expired?: string;
         recheck: () => void;
     } = $props();
     const studio = useStudio();
@@ -46,9 +46,8 @@
     <div class="grid justify-items-start gap-2 text-sm">
         <p role="alert">
             {error ||
-                (expired
-                    ? "Review the new estimate before starting."
-                    : "GPU prices changed. Check the new estimate before starting.")}
+                expired ||
+                "GPU prices changed. Check the new estimate before starting."}
         </p>
         <Button
             size="sm"
@@ -94,9 +93,15 @@
             {/each}
         </dl>
         <p class="text-xs text-muted-foreground">
-            {sessionDuration(quote.serving_seconds)} limit{#if quote.cleanup_seconds}
-                + {sessionDuration(quote.cleanup_seconds)} cleanup{/if}{#if Number(terms.overhead_usd)}
-                + {managedMoney(terms.overhead_usd)} overhead{/if}.
+            {[
+                sessionDuration(quote.serving_seconds) + " limit",
+                quote.cleanup_seconds &&
+                    sessionDuration(quote.cleanup_seconds) + " cleanup",
+                Number(terms.overhead_usd) &&
+                    managedMoney(terms.overhead_usd) + " overhead",
+            ]
+                .filter(Boolean)
+                .join(" + ")}.
             {#if terms.options.length > 1}Lowest rate first, subject to
                 availability.{/if}
             {#if quote.gpu_rates?.reviewed_on}Rates reviewed {quote.gpu_rates
