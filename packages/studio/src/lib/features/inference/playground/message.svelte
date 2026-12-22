@@ -4,6 +4,8 @@
     request record arrived with it.
 -->
 <script lang="ts">
+    import { Button } from "#lib/components/ui/button/index.js";
+    import { openManagedRun } from "#lib/features/training/open.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { servingRun } from "../model-labels.ts";
     import { cn } from "#lib/utils.js";
@@ -14,9 +16,10 @@
         role: "user" | "assistant";
         content: string;
         record?: InferenceRequestRecord | null;
+        showSession?: boolean;
     }
 
-    let { role, content, record }: Props = $props();
+    let { role, content, record, showSession = false }: Props = $props();
     const studio = useStudio();
 </script>
 
@@ -36,12 +39,23 @@
     </div>
     <div class="break-words whitespace-pre-wrap">{content}</div>
     {#if record}
+        {@const session = servingRun(studio, record.endpoint)}
         <div
             class="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground"
         >
-            {#each inferenceMetrics(record, Boolean(servingRun(studio, record.endpoint))) as metric (metric)}
+            {#each inferenceMetrics(record, Boolean(session)) as metric (metric)}
                 <span>{metric}</span>
             {/each}
+            {#if session && showSession}
+                <Button
+                    size="sm"
+                    variant="link"
+                    class="h-auto px-0"
+                    onclick={() => openManagedRun(studio, session, "charges")}
+                >
+                    Session costs
+                </Button>
+            {/if}
         </div>
     {/if}
     {#if record?.finish_reason === "length"}

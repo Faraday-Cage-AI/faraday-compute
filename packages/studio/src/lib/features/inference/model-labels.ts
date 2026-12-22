@@ -30,6 +30,21 @@ export function servingRun(
     );
 }
 
+/** Split releases choose a lane from the request ID at dispatch. */
+export function fixedDestination(
+    stage?: {
+        percent: number;
+        baseline: { endpoint: string };
+        candidate: { endpoint: string };
+    },
+    direct?: string,
+) {
+    if (!stage) return direct;
+    if (stage.percent === 0) return stage.baseline.endpoint;
+    if (stage.percent === 100) return stage.candidate.endpoint;
+    return undefined;
+}
+
 export interface ModelChoice {
     name: string;
     title: string;

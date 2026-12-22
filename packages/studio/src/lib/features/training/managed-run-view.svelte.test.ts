@@ -531,6 +531,7 @@ it("keeps time visible without turning a missing session rate into zero", async 
         },
     });
     const replies = view.getByRole("region", { name: "Delivered replies" });
+    await expect.element(replies).toHaveTextContent(/1 of 1 request\b/);
     await expect.element(replies).toHaveTextContent("Rate unavailable");
     await expect.element(replies).toHaveTextContent("25 s");
     await expect.element(replies).not.toHaveTextContent("$");
@@ -576,6 +577,11 @@ it("shows the evaluation inside the full session estimate with measured token co
         },
     });
     const region = view.getByRole("region", { name: "Inference cost" });
+    const table = view.getByRole("table", { name: "Estimated inference cost" });
+    await expect.element(table).toHaveAttribute("data-stacked");
+    await expect
+        .element(table.getByText(/446\.69/))
+        .toHaveAttribute("data-label", "Per 1M tokens");
     await expect.element(region).toHaveTextContent("252 / 20");
     await expect.element(region).toHaveTextContent("303 / 24");
     await expect.element(region).toHaveTextContent("446.69");

@@ -4,7 +4,7 @@ import {
     createHarness,
     type Harness,
 } from "#lib/test/studio-harness.ts";
-import { servingRun } from "../model-labels.ts";
+import { fixedDestination, servingRun } from "../model-labels.ts";
 import { inferenceModelOptions } from "../selection.ts";
 import { newInferenceState, refreshInference } from "../state.ts";
 import type { InferenceEndpoint } from "../types.ts";
@@ -48,6 +48,24 @@ function connected(): Harness {
 }
 
 describe("inference playground", () => {
+    it("never prices a split release from its baseline preview", () => {
+        const lanes = {
+            baseline: { endpoint: "first" },
+            candidate: { endpoint: "second" },
+        };
+        expect(fixedDestination(undefined, "direct")).toBe("direct");
+        expect(fixedDestination({ ...lanes, percent: 0 }, "first")).toBe(
+            "first",
+        );
+        for (const percent of [10, 50]) {
+            expect(
+                fixedDestination({ ...lanes, percent }, "first"),
+            ).toBeUndefined();
+        }
+        expect(fixedDestination({ ...lanes, percent: 100 }, "first")).toBe(
+            "second",
+        );
+    });
     it("uses only the published session for pricing and preserves provider estimates", () => {
         const { studio } = connected();
         const id = "c".repeat(32);

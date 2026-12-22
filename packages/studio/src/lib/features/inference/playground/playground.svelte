@@ -24,7 +24,7 @@
     import { displayAccount } from "#lib/features/training/customer-compute.ts";
     import { managedMoney } from "#lib/features/training/managed.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
-    import { servingRun } from "../model-labels.ts";
+    import { fixedDestination, servingRun } from "../model-labels.ts";
     import { budgetMoney } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { cn } from "#lib/utils.js";
@@ -66,7 +66,9 @@
     const chat = $derived(studio.inference);
     const endpoint = $derived(selectedInferenceEndpoint(studio, chat.model));
     const config = $derived(endpoint?.config);
-    const session = $derived(servingRun(studio, config?.name));
+    const rollout = $derived(endpoint?.alias?.rollout);
+    const destination = $derived(fixedDestination(rollout, config?.name));
+    const session = $derived(servingRun(studio, destination));
     const monthlyBlock = $derived(endpoint && fundingBlock(endpoint));
     const blocked = $derived(inferenceBlocked(studio, endpoint));
     const streaming = $derived(supportsStreaming(endpoint));
@@ -182,7 +184,14 @@
     {#if endpoint?.alias && config}
         <p class="flex flex-wrap items-center gap-x-2 text-sm">
             <strong class="font-medium">{chat.model}</strong>
-            <span>→ {config.name} · Version {endpoint.alias.revision}</span>
+            {#if rollout && !destination}
+                <span>
+                    Split traffic · {rollout.percent}% candidate · Session costs
+                    follow each reply
+                </span>
+            {:else}
+                <span>→ {destination} · Version {endpoint.alias.revision}</span>
+            {/if}
             <Button
                 variant="link"
                 size="sm"
@@ -316,6 +325,7 @@
                             role={message.role}
                             content={message.content}
                             record={message.record}
+                            showSession={Boolean(endpoint?.alias)}
                         />
                     {/each}
                 {:else if !chat.pending && !interrupted}

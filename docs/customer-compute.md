@@ -121,9 +121,11 @@ repair the original connection. There is no automatic rerouting.
 
 In Playground, choose the model and check the account suffix and hourly rate.
 Select **Session costs** to inspect the run. This link requires a published
-endpoint matched to a loaded run. For older runs, open the run by ID. After
-cleanup and request settlement, **Delivered replies** separates two views of
-the same session.
+endpoint matched to a loaded run. For a split rollout, use **Session costs** on
+the reply to see the model that answered. For older runs, open the run by ID.
+After cleanup and request settlement, **Delivered replies** separates two
+views of the same session. If an older receipt lacks GPU timing, you can still
+review the delivered request and token counts.
 
 - **Full session** includes startup, evaluation, idle time and cleanup.
   A recorded serving charge, including an explicit zero, takes precedence

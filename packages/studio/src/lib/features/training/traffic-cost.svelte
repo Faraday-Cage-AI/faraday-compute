@@ -24,13 +24,13 @@
 
 <section
     aria-label="Delivered replies"
-    class="flex flex-col gap-2 rounded-lg border p-3 text-sm tabular-nums"
+    class="flex flex-col gap-2 rounded-lg border p-3 text-sm wrap-anywhere tabular-nums"
 >
     <div class="flex flex-wrap items-baseline justify-between gap-1">
         <h4 class="font-medium">Delivered replies</h4>
         <span class="text-xs text-muted-foreground">
             {traffic.completed.toLocaleString()} of {traffic.requests.toLocaleString()}
-            requests
+            {traffic.requests === 1 ? "request" : "requests"}
             {#if traffic.prompt_tokens != null && traffic.completion_tokens != null}
                 · {traffic.prompt_tokens.toLocaleString()} tokens in · {traffic.completion_tokens.toLocaleString()}
                 out

@@ -66,7 +66,7 @@
         </div>
     {/if}
     {#if cost.evaluation || (cost.session && !cost.traffic)}
-        <Table.Root aria-label="Estimated inference cost">
+        <Table.Root data-stacked aria-label="Estimated inference cost">
             <Table.Header>
                 <Table.Row>
                     <Table.Head>Window</Table.Head>
@@ -79,14 +79,23 @@
                 {#each windows as { label, usage } (label)}
                     {#if usage}
                         <Table.Row class="tabular-nums">
-                            <Table.Cell>{label}</Table.Cell>
-                            <Table.Cell class="text-right">
+                            <Table.Cell data-wide>{label}</Table.Cell>
+                            <Table.Cell
+                                class="text-right"
+                                data-label="Tokens in / out"
+                            >
                                 {usage.prompt_tokens.toLocaleString()} / {usage.completion_tokens.toLocaleString()}
                             </Table.Cell>
-                            <Table.Cell class="text-right">
+                            <Table.Cell
+                                class="text-right"
+                                data-label="Estimate"
+                            >
                                 {managedMoney(usage.estimated_usd)}
                             </Table.Cell>
-                            <Table.Cell class="text-right">
+                            <Table.Cell
+                                class="text-right"
+                                data-label="Per 1M tokens"
+                            >
                                 {managedMoney(usage.effective_usd_per_million)}
                             </Table.Cell>
                         </Table.Row>

@@ -1113,7 +1113,9 @@ class ManagedRuns:
             if has_receipts(self, row, db):
                 run["private_steps"] = True
             run.update(self._comparison(db, run.get("workflow"), compare_to))
-            if costs := inference_economics(db, run):
+            if costs := inference_economics(
+                db, run, cleanup_complete=row["result"].get("cleanup_complete") is True
+            ):
                 run["inference_cost"] = costs
             return run
 

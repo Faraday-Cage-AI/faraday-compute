@@ -215,6 +215,25 @@ def test_price_only_delivered_traffic_once_even_with_overlap_and_failures(infere
         assert "traffic" not in inference_economics(db, published)
 
 
+def test_historical_receipts_need_cleanup_but_no_saved_gpu_timing(inference, published):
+    del published["compute_estimates"]
+    with inference.store.connection() as db:
+        request(db, published, "00:04:00Z", "00:04:12Z")
+        assert inference_economics(db, published) is None
+        assert inference_economics(db, published, cleanup_complete=True) == {
+            "traffic": {
+                "basis": "unpriced",
+                "requests": 1,
+                "completed": 1,
+                "shadow_requests": 0,
+                "prompt_tokens": 30,
+                "completion_tokens": 20,
+            }
+        }
+        request(db, published, "00:05:00Z", "00:05:05Z", "pending")
+        assert inference_economics(db, published, cleanup_complete=True) is None
+
+
 def test_missing_evidence_never_prices_a_hold_or_invents_tokens(inference, published):
     with inference.store.connection() as db:
         model = published["progress"]["endpoint"]["model"]

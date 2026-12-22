@@ -70,6 +70,55 @@ const writes = (h: ReturnType<typeof createHarness>) =>
 
 const orders = () => endpoint("orders-v1", { model: "base-model" });
 
+it("opens the actual answering session for split traffic without quoting the baseline", async () => {
+    const baseId = "a".repeat(32),
+        candidateId = "b".repeat(32);
+    const baseline = endpoint("managed-" + baseId);
+    const candidate = endpoint("managed-" + candidateId);
+    const model = alias("orders", baseline, {
+        rollout: {
+            percent: 10,
+            baseline: { endpoint: baseline.config.name },
+            candidate: { endpoint: candidate.config.name },
+        } as import("#lib/features/inference/access/releases.ts").Stage,
+    });
+    const h = await show({
+        view: "playground",
+        data: {
+            endpoints: [baseline, candidate],
+            aliases: aliasesOf([model]),
+        },
+    });
+    h.studio.managed.items = [baseId, candidateId].map((id) => ({
+        id,
+        progress: { endpoint: { model: "managed-" + id } },
+        compute_estimates: {
+            serving: { hourly_usd: id === baseId ? "6.5" : "1.75" },
+        },
+    }));
+    h.studio.inference.model = model.name;
+    h.studio.inference.messages = [
+        {
+            role: "assistant",
+            content: "Hold order",
+            record: requestRecord("reply", {
+                model: model.name,
+                endpoint: candidate.config.name,
+                estimated_token_cost_usd: null,
+            }),
+        },
+    ];
+    await expect.element(page.getByText(/Split traffic/)).toBeVisible();
+    await expect.element(page.getByText("$6.5/h")).not.toBeInTheDocument();
+    await page
+        .getByRole("button", { name: "Session costs", exact: true })
+        .click();
+    expect(h.studio.detail?.params).toMatchObject({
+        id: candidateId,
+        section: "charges",
+    });
+});
+
 it("lists model names and endpoints with unset prices, escaped names and status", async () => {
     const target = orders();
     const h = await show({

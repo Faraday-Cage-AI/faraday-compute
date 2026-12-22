@@ -166,7 +166,7 @@ def _traffic(rows, run, rate, seconds, recorded):
     return result
 
 
-def inference_economics(db, run):
+def inference_economics(db, run, *, cleanup_complete=False):
     """Separate evaluation, the full lease and delivery to callers. Never write a charge."""
     serving = run.get("compute_estimates", {}).get("serving", {})
     evaluation = run["progress"].get("evaluation") or {}
@@ -180,7 +180,9 @@ def inference_economics(db, run):
     # A completed cleanup supplies the end of the window. Reconciled charges
     # can also price older sessions without a saved duration or price table.
     published = (run["progress"].get("endpoint") or {}).get("model") == model
-    if not seconds and recorded is None:
+    # Older cluster records may prove cleanup without a saved creation time.
+    # A published endpoint alone does not establish that traffic has stopped.
+    if not seconds and recorded is None and not (published and cleanup_complete):
         return result or None
     if not published and not rate:
         return result or None
