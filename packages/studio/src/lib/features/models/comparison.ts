@@ -44,6 +44,7 @@ interface Metrics {
     estimated_usd_per_correct: string | null;
     // Operators released before startup costs were exposed omit this field.
     estimated_usd_per_correct_with_startup?: string | null;
+    recorded_usd_per_correct?: string | null;
 }
 export interface Observation {
     run_id: string;
@@ -59,7 +60,13 @@ export interface Observation {
     gate_passed: boolean | null;
     receipt_verified: boolean;
     scores:
-        (Metrics & { passed: number; total: number; errors: number }) | null;
+        | (Metrics & {
+              passed: number;
+              total: number;
+              errors: number;
+              serving_charge?: ServingCharge | null;
+          })
+        | null;
 }
 export interface Comparison {
     baseline: Observation;
@@ -150,6 +157,83 @@ function costUnits(value: string, signed = false) {
     return BigInt(whole + fraction.padEnd(11, "0"));
 }
 
+interface ServingCharge {
+    run_id: string;
+    status: "active" | "needs_cleanup" | "needs_evidence" | "recorded";
+    scope: "evaluation" | "session";
+    revision: number;
+    held_usd: string;
+    recorded_charge_usd: string | null;
+}
+
+function validAmount(value: unknown): value is string {
+    return (
+        typeof value === "string" &&
+        /^(0|[1-9][0-9]{0,24})\.[0-9]{6}$/.test(value)
+    );
+}
+
+function validCharge(side: Observation) {
+    const scores = side.scores!;
+    const c = scores.serving_charge;
+    const unit = scores.recorded_usd_per_correct;
+    if (c == null) return unit == null;
+    if (
+        !side.receipt_verified ||
+        c.run_id !== side.evaluation_run_id ||
+        !["evaluation", "session"].includes(c.scope) ||
+        !Number.isSafeInteger(c.revision) ||
+        !validAmount(c.held_usd)
+    )
+        return false;
+    if (c.status !== "recorded")
+        return (
+            ["active", "needs_cleanup", "needs_evidence"].includes(c.status) &&
+            c.revision === 0 &&
+            c.recorded_charge_usd === null &&
+            unit == null
+        );
+    if (
+        c.held_usd !== "0.000000" ||
+        c.revision < 1 ||
+        !validAmount(c.recorded_charge_usd)
+    )
+        return false;
+    if (c.scope === "session" || !scores.passed) return unit == null;
+    const passed = BigInt(scores.passed);
+    return (
+        unit != null &&
+        costUnits(unit) ===
+            (costUnits(c.recorded_charge_usd) + passed / 2n) / passed
+    );
+}
+
+export function recordedPrice(side: Observation) {
+    const c = side.scores?.serving_charge;
+    if (!c) return "—";
+    if (c.status === "active") return "In use";
+    if (c.status === "needs_cleanup") return "Cleanup pending";
+    if (c.status === "needs_evidence") return "Charge pending";
+    if (c.scope === "session") return "Session total only";
+    if (!side.scores?.passed) return "No correct answers";
+    return price(side.scores.recorded_usd_per_correct);
+}
+
+export function chargeDetails(c: ServingCharge) {
+    if (c.status !== "recorded") return price(c.held_usd) + " reserved";
+    const scope =
+        c.scope === "evaluation"
+            ? "Evaluation"
+            : "Entire session, including any inference";
+    return (
+        scope +
+        " · " +
+        price(c.recorded_charge_usd) +
+        " recorded · Revision " +
+        c.revision
+    );
+}
+
 export function startupShare(s: Observation["scores"]) {
     if (
         !s?.estimated_usd_per_correct ||
@@ -216,7 +300,8 @@ function validateSide(
                             costUnits(s.estimated_usd_per_correct))) &&
                 s.passed >= 0 &&
                 s.errors >= 0 &&
-                s.passed + s.errors <= s.total))
+                s.passed + s.errors <= s.total &&
+                validCharge(side)))
     );
 }
 
@@ -252,6 +337,7 @@ function verifiedChange({
             [
                 "estimated_usd_per_correct",
                 "estimated_usd_per_correct_with_startup",
+                "recorded_usd_per_correct",
             ] as const
         ).every((k) => {
             const from = a.scores![k],
@@ -260,8 +346,7 @@ function verifiedChange({
             if (from == null || to == null)
                 return (
                     change === null ||
-                    (k === "estimated_usd_per_correct_with_startup" &&
-                        change === undefined)
+                    (k !== "estimated_usd_per_correct" && change === undefined)
                 );
             return (
                 change != null &&
@@ -283,7 +368,7 @@ export async function readComparison(
     latest: boolean,
 ) {
     const result = (await studio.api(
-        `/v1/trained-models/${a.id}/compare/${b.id}?latest=${latest}&include_compute=true`,
+        `/v1/trained-models/${a.id}/compare/${b.id}?latest=${latest}&include_compute=true&include_charges=true`,
     )) as Comparison;
     return checkedComparison(result, a, b, latest, studio.workspaceId);
 }
@@ -324,6 +409,7 @@ export async function readTable(
     for (const m of candidates) query.append("candidate", m.id);
     query.set("latest", String(latest));
     query.set("include_compute", "true");
+    query.set("include_charges", "true");
     const ids = new Set([baseline.id, ...candidates.map((m) => m.id)]);
     if (
         ids.size !== candidates.length + 1 ||
@@ -393,7 +479,7 @@ export async function readBase(
         latest: boolean;
         comparison: Comparison | null;
     }>(
-        `/v1/trained-models/${model.id}/compare/base?latest=${latest}&include_compute=true`,
+        `/v1/trained-models/${model.id}/compare/base?latest=${latest}&include_compute=true&include_charges=true`,
     );
     if (
         reply?.run_id !== model.id ||

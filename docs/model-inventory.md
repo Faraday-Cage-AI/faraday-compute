@@ -329,6 +329,33 @@ pair, base or table HTTP query to include `customer_compute` and
 `estimated_usd_per_correct` always covers evaluation alone. Each difference
 uses candidate minus baseline and requires both corresponding prices.
 
+### Compare recorded charges
+
+Per Datta, Roma FC-19 and FC-53, Dec 22, 2026, keep the operator's recorded
+charge separate from both estimates. **Use latest rechecks** to see the
+charge for that specific evaluation. In **Evaluation details**, check the
+total and revision. Compare two prices only for the same tasks, settings
+and grader. A lower price can come with fewer correct answers.
+
+- **Recorded / correct** divides a dedicated evaluation's recorded serving
+  charge by its correct answers. For example, $0.06 for three correct answers
+  gives $0.02 per correct answer. A recorded zero is valid. A run with no
+  correct answers has no unit cost.
+- **Session total only** means the endpoint could also serve traffic. Keep
+  that whole charge separate. The operator cannot attribute it to grading.
+- **Charge pending** means cleanup finished and the operator is waiting
+  for evidence. A reservation is the amount held against the budget.
+  Refresh after recording a charge or correcting it.
+
+Studio, CLI and MCP include these fields. Add `include_charges=true` to
+the HTTP query for the pair, base or table. `scores.serving_charge` gives
+the selected evaluation ID, scope, status, held and recorded amounts and
+revision. `recorded_usd_per_correct` and the signed difference are nullable.
+Older operators can omit these fields. A missing receipt never implies free
+compute. Reads neither reconcile a charge nor contact a cloud provider.
+
+### Recheck a saved result
+
 When a grader or receipt is missing, check the latest rechecks first. For
 eligible models, **Review evaluation** quotes a single checkpoint on the
 same test cases. The GPU stops after grading and accepts no customer traffic.
@@ -348,6 +375,8 @@ model, use **Load more** first.
 Studio keeps the baseline at the top. Sort the matched candidates by highest
 accuracy, lowest P50 or P95 latency, or lowest estimated cost per correct task.
 Choose **Lowest cost · eval only** or **Lowest cost · with startup**.
+If a matched candidate has a dedicated evaluation price, choose
+**Lowest recorded cost / correct** to sort by that price.
 Unknown values sort last in either view. A shared dataset name does not
 guarantee matching test cases, settings or grader. **Excluded from comparison**
 lists the reason for each mismatch. Use **View pair** for the full evidence
@@ -356,7 +385,7 @@ A match does not override a failed evaluation gate.
 
 ```sh
 curl --fail --header "Authorization: Bearer $FARADAY_API_TOKEN" \
-  "$FARADAY_URL/v1/trained-models/$BASELINE/comparisons?candidate=$FIRST&candidate=$SECOND"
+  "$FARADAY_URL/v1/trained-models/$BASELINE/comparisons?candidate=$FIRST&candidate=$SECOND&include_compute=true&include_charges=true"
 faraday managed compare-models "$BASELINE" "$FIRST" --also "$SECOND"
 ```
 

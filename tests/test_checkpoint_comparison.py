@@ -57,7 +57,9 @@ def test_two_receipts_on_same_tasks(aws_managed, stopped_model, monkeypatch, set
         assert "customer_compute" not in legacy["baseline"]
         assert "estimated_usd_per_correct_with_startup" not in legacy["candidate"]["scores"]
         assert "estimated_usd_per_correct_with_startup" not in legacy["difference"]
-        actual = api.get(path + candidate, params={"include_compute": True})
+        actual = api.get(
+            path + candidate, params={"include_compute": True, "include_charges": True}
+        )
         assert actual.status_code == 200, actual.text
         assert actual.json()["difference"] == result["difference"]
 
@@ -287,7 +289,12 @@ def test_cli_and_invalid_remote_difference(stopped_model, aws_managed, monkeypat
     data = json.loads(reply.stdout)
     assert data["latest"] and data["difference"]["accuracy_points"] == 0
     assert data["difference"]["estimated_usd_per_correct"] is None
+    charge = data["candidate"]["scores"]["serving_charge"]
+    assert charge["run_id"] == b and charge["recorded_charge_usd"] is None
     data["candidate"]["receipt_verified"] = False
+    with pytest.raises(ValueError, match="Serving charge does not match"):
+        Comparison.model_validate(data)
+    data["candidate"]["scores"].pop("serving_charge")
     with pytest.raises(ValueError, match="Inconsistent comparison evidence"):
         Comparison.model_validate(data)
     assert not cloud.calls
@@ -427,7 +434,15 @@ def test_checkpoint_table(three_checkpoints, monkeypatch, settings):
         legacy = api.get(path, params={"candidate": [c, b], "latest": True})
         assert legacy.status_code == 200 and "with_startup" not in legacy.text
         assert "customer_compute" not in legacy.text
-        page = api.get(path, params={"candidate": [c, b], "latest": True, "include_compute": True})
+        page = api.get(
+            path,
+            params={
+                "candidate": [c, b],
+                "latest": True,
+                "include_compute": True,
+                "include_charges": True,
+            },
+        )
         assert page.status_code == 200, page.text
         table = page.json()
         assert table["latest"] and table["baseline"]["run_id"] == a
@@ -564,3 +579,21 @@ def test_checkpoint_table_excludes_unmatched_scores_and_refuses_denied_models(
         compare_many(runs, a, [b, c])
     assert seen == [a, b, c]
     assert not cloud.calls
+
+
+@pytest.mark.parametrize(
+    ("passed", "unit"),
+    [(0, None), (3, "0.00000033333"), (64, "0.00000001563")],
+)
+def test_recorded_unit_price_requires_an_isolated_session(passed, unit):
+    from faraday_compute.checkpoint_charges import ServingCharge
+
+    receipt = dict(
+        run_id=uuid4().hex,
+        status="recorded",
+        revision=1,
+        held_usd="0.000000",
+        recorded_charge_usd="0.000001",
+    )
+    assert ServingCharge(scope="evaluation", **receipt).per_correct(passed) == unit
+    assert ServingCharge(scope="session", **receipt).per_correct(passed) is None

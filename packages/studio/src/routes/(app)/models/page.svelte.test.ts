@@ -1036,7 +1036,7 @@ it("compares the exact selected rows across pages within the signed-in member's 
         a.id +
         "/compare/" +
         b.id +
-        "?latest=false&include_compute=true";
+        "?latest=false&include_compute=true&include_charges=true";
     const h = await show({
         items: [a],
         details: true,

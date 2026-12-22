@@ -176,7 +176,8 @@ def _check_accounts(op, *observations):
 async def compare_models(op, args):
     """Compare saved training runs without new compute. Set latest for graded rechecks.
     Add 1–8 additional_candidates for a table. Each row compares to the same baseline.
-    Only report changes when difference is present. Cost per correct covers timed evaluation.
+    Only report changes when difference is present. Timed costs are estimates.
+    Recorded cost per correct requires a reconciled evaluation without serving traffic.
     The with_startup estimate adds measured startup once. Missing costs are unknown.
     """
     if args.additional_candidates:
@@ -186,7 +187,7 @@ async def compare_models(op, args):
         query = urlencode({"candidate": candidates, "latest": str(args.latest).lower()}, doseq=True)
         table = ComparisonTable.model_validate(
             await op.request(
-                f"trained-models/{args.baseline}/comparisons?{query}&include_compute=true"
+                f"trained-models/{args.baseline}/comparisons?{query}&include_compute=true&include_charges=true"
             )
         )
         if (
@@ -202,7 +203,7 @@ async def compare_models(op, args):
     response = Comparison.model_validate(
         await op.request(
             f"trained-models/{args.baseline}/compare/{args.candidate}?latest={str(args.latest).lower()}"
-            "&include_compute=true"
+            "&include_compute=true&include_charges=true"
         )
     )
     if (
@@ -219,12 +220,13 @@ async def compare_base(op, args):
     """Read the latest untuned base check against this saved model without spending.
     Use latest for the newest graded checkpoint recheck. A missing comparison needs a
     separately approved evaluation. Never claim improvement without a difference.
-    Cost per correct covers evaluation. Only with_startup includes measured startup.
+    Timed estimates exclude startup unless marked with_startup. Recorded cost per correct
+    uses the serving charge of an evaluation without inference traffic. Holds are not spend.
     """
     reply = BaseCheck.model_validate(
         await op.request(
             f"trained-models/{args.run_id}/compare/base?latest={str(args.latest).lower()}"
-            "&include_compute=true"
+            "&include_compute=true&include_charges=true"
         )
     )
     if reply.run_id != args.run_id.hex or reply.latest != args.latest:
