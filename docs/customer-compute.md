@@ -150,6 +150,22 @@ Preference pairs, traces and unreviewed sources are excluded. Check the quote
 and account before approving any GPU work. The choice does not grant access to
 other projects or authorize an external model comparison.
 
+### Continue an upload after activation
+
+During setup, a reviewed Kubernetes profile lets you preview a company file
+in the browser. Only synthetic examples can be saved until the operator
+enables jobs. Leave the preview open. After the operator restarts, select
+**Refresh profile** in the upload. Studio checks the same account, project,
+profile and workspace permissions. You still need to review and approve
+the rows before sending them. If any destination changed, check the new
+connection in Training before starting another upload.
+
+For saved examples, select **Refresh profile** in Training and open
+**Upload and train → Use saved data**. The refresh keeps loaded datasets
+and reads the current upload rules without starting a job. API clients
+can use `GET /v1/managed-runs/catalog?include_workspace_policy=true` for
+the same settings. Check both the workspace policy and the compute profile.
+
 ## Check the live connection
 
 Open **Training**, expand the account and check its provider and account suffix.

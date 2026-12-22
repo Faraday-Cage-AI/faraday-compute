@@ -8,7 +8,12 @@ import {
     until,
     response,
 } from "#lib/test/studio-harness.ts";
-import { sagemakerCatalog, writesOf } from "./testing/fixtures.ts";
+import { savedIssue, savedUploads } from "../data/saved-uploads.ts";
+import {
+    sagemakerCatalog,
+    savedExamples,
+    writesOf,
+} from "./testing/fixtures.ts";
 import CustomerCompute from "./customer-compute.svelte";
 import { displayAccount, type CloudName } from "./customer-compute.ts";
 
@@ -297,3 +302,100 @@ it("does not treat an older operator or a mismatched model as ready", async () =
         .element(view.getByText(/Model files found/))
         .not.toBeInTheDocument();
 });
+
+it.each(["gcp", "azure", "kubernetes"] as const)(
+    "reopens reviewed examples on %s after activation in the same tab",
+    async (provider) => {
+        const { h, view } = await panel(provider, false, true);
+        const workspace = h.studio.workspace!;
+        workspace.synthetic_only = true;
+        workspace.artifacts = [savedExamples()];
+        const initial = h.studio.managed.catalog!;
+        initial.synthetic_only = true;
+        initial.reviewed_sft_only = true;
+        initial.customer_uploads = false;
+        const active = {
+            ...initial,
+            available: true,
+            customer_setup_only: undefined,
+            synthetic_only: false,
+            customer_uploads: true,
+            training_options: [{ method: "sft", models: ["base"] }],
+            workspace_policy: {
+                tenant: workspace.tenant,
+                workspace_role: "operator",
+                synthetic_only: false,
+                eval_suites: false,
+            },
+        };
+        h.route = async (path) =>
+            response(
+                200,
+                path.startsWith("/v1/managed-runs/catalog")
+                    ? active
+                    : { items: [] },
+            );
+        const refresh = view.getByRole("button", { name: "Refresh profile" });
+        await refresh.click();
+        await expect
+            .element(view.getByText(/Reviewed company examples/))
+            .toBeVisible();
+        const current = h.studio.workspace!;
+        const saved = savedUploads(current);
+        expect(saved).toHaveLength(1);
+        expect(savedIssue(saved[0], h.studio.managed.catalog!, current)).toBe(
+            "",
+        );
+        expect(current.synthetic_only).toBe(false);
+        expect(h.calls.map((c) => c.path)).toEqual([
+            "/v1/managed-runs/catalog?include_workspace_policy=true",
+            "/v1/managed-runs",
+        ]);
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);
+
+it.each(["disconnect", "access", "catalog", "missing policy"] as const)(
+    "ignores profile refresh after %s",
+    async (change) => {
+        const { h, view } = await panel("azure", false, true);
+        const workspace = h.studio.workspace!;
+        workspace.synthetic_only = true;
+        const late = deferred<Response>();
+        const now = h.studio.managed.catalog!;
+        const next = {
+            ...now,
+            customer_setup_only: undefined,
+            available: true,
+            customer_uploads: true,
+            synthetic_only: false,
+            workspace_policy:
+                change === "missing policy"
+                    ? undefined
+                    : {
+                          tenant: workspace.tenant,
+                          workspace_role: workspace.workspace_role,
+                          synthetic_only: false,
+                          eval_suites: false,
+                      },
+        };
+        h.route = async (url) =>
+            url.includes("catalog")
+                ? late.wait()
+                : response(200, { items: [] });
+        const refresh = view.getByRole("button", { name: "Refresh profile" });
+        await refresh.click();
+        await until(() => late.requested);
+        const managed = h.studio.managed;
+        if (change === "disconnect") h.studio.disconnect(false);
+        if (change === "access") workspace.workspace_role = "viewer";
+        if (change === "catalog")
+            managed.catalog = { ...now, project: "switched" };
+        late.resolve(response(200, next));
+        await expect.poll(() => managed.refreshingProfile).toBe(false);
+        expect(workspace.synthetic_only).toBe(true);
+        if (change !== "disconnect")
+            expect(h.studio.managed.catalog!.available).toBe(false);
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);

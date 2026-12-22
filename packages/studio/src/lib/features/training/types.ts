@@ -79,6 +79,12 @@ export interface ManagedComputeRate {
 }
 
 export interface ManagedCatalog {
+    workspace_policy?: {
+        tenant: string;
+        workspace_role: "admin" | "operator" | "viewer";
+        synthetic_only: boolean;
+        eval_suites: boolean;
+    };
     customer_compute?: CustomerCompute;
     /** A bound operator holding its lock without a running dispatcher. */
     customer_setup_only?: true;
@@ -408,6 +414,7 @@ export interface ManagedPending {
 }
 
 export interface ManagedState {
+    refreshingProfile?: boolean;
     draftUpload?: import("./drafts.ts").DraftTarget & { epoch: number };
     catalog: ManagedCatalog | null;
     items: ManagedRun[];

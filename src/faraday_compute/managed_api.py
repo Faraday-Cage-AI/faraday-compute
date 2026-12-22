@@ -45,6 +45,16 @@ def profile_header(request: Request, *, required=False):
     return pinned[0]
 
 
+def workspace_policy(request: Request, tenant: str):
+    """The current workspace's upload rules, including directory restrictions."""
+    return {
+        "tenant": tenant,
+        "workspace_role": getattr(request.state, "workspace_role", "admin"),
+        "synthetic_only": request.app.state.synthetic_only,
+        "eval_suites": request.app.state.managed_runs.profile is None,
+    }
+
+
 def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     saved = SavedServing(runs)
     router = APIRouter(prefix="/v1/managed-runs", tags=["Managed training"])
@@ -66,8 +76,13 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
             ) from None
 
     @router.get("/catalog")
-    def catalog():
+    def catalog(request: Request, response: Response, include_workspace_policy: bool = False):
         result = call(runs.catalog)
+        if include_workspace_policy:
+            # Bind the policy and profile to the same operator restart without
+            # re-reading the artifact inventory or fetching unrelated records.
+            response.headers["Cache-Control"] = "no-store"
+            result["workspace_policy"] = workspace_policy(request, runs.settings.tenant)
         if local_dataset_lora:
             result["local_dataset_lora"] = True
         if local_lora:

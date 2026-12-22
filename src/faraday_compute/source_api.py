@@ -24,7 +24,7 @@ from .environment_models import DatasetBenchmark
 from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
 from .learning_models import Actor, Contract, Digest, Name
-from .managed_api import profile_header
+from .managed_api import profile_header, workspace_policy
 from .record_practice import RecordPractice, practice_examples
 from .reviewed_uploads import MAX_UPLOAD, ReviewedUpload, build_reviewed, save_reviewed
 from .source_data import SourceStore, encode, sha
@@ -435,11 +435,8 @@ def data_router(
                 link["budget_notice_unavailable"] = True
         return {
             **link,
-            "tenant": settings.tenant,
-            "synthetic_only": request.app.state.synthetic_only,
-            "eval_suites": request.app.state.managed_runs.profile is None,
+            **workspace_policy(request, settings.tenant),
             "workspace_name": request.app.state.workspace_name,
-            "workspace_role": getattr(request.state, "workspace_role", "admin"),
             "artifacts": artifacts,
             "errors": errors,
             "inventory": revision,

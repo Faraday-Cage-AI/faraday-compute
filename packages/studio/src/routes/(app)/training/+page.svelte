@@ -138,11 +138,13 @@
         ["inactive", "Finished"],
     ];
 
-    // The list updates only while it shows: on the runs tab, connected, with no form
-    // or detail open, which stop managed polling when they open.
+    // A background poll must not change the destination while a file is
+    // being reviewed or race a user-initiated profile refresh.
     $effect(() => {
         if (
             managed.tab !== "runs" ||
+            uploading ||
+            managed.refreshingProfile ||
             !studio.connected ||
             !studio.workspace ||
             studio.form ||

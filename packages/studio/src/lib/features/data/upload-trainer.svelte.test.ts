@@ -785,6 +785,127 @@ it("keeps data restrictions in setup mode", async () => {
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 
+function pendingCompanyFile() {
+    const { h } = connectedCluster("azure");
+    Object.assign(h.studio.workspace!, {
+        synthetic_only: true,
+        workspace_role: "operator",
+    });
+    const catalog = h.studio.managed.catalog!;
+    Object.assign(catalog, {
+        customer_setup_only: true,
+        available: false,
+        synthetic_only: true,
+        customer_uploads: false,
+        reviewed_sft_only: true,
+        customer_sft_only: true,
+    });
+    const next = {
+        ...catalog,
+        customer_setup_only: undefined,
+        available: true,
+        synthetic_only: false,
+        customer_uploads: true,
+        workspace_policy: {
+            tenant: "synthetic",
+            workspace_role: "operator",
+            synthetic_only: false,
+            eval_suites: false,
+        },
+    };
+    const original = h.route;
+    h.route = async (url, options) => {
+        if (url === "/v1/managed-runs/catalog?include_workspace_policy=true")
+            return h.response(200, next);
+        if (url === "/v1/managed-runs") return h.response(200, { items: [] });
+        return original(url, options);
+    };
+    return { h, next };
+}
+
+it("keeps a selected company file in the browser through activation until separate review", async () => {
+    const { h } = pendingCompanyFile();
+    await pick();
+    await expect
+        .element(page.getByText(/Only synthetic examples can be saved/))
+        .toBeVisible();
+    await button("Refresh profile").click();
+    await expect.element(page.getByText(/ending in 4321/)).toBeVisible();
+    await expect
+        .element(page.getByText(/Only synthetic examples can be saved/))
+        .not.toBeInTheDocument();
+    await page.getByLabelText("Reviewer").fill("Reviewer");
+    await page.getByLabelText("Approval reference").fill("Approved policy");
+    const approval = page.getByRole("checkbox");
+    await expect.element(approval).not.toBeChecked();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await approval.click();
+    await button("Save and check evals").click();
+    await expect.element(button("Start training on Azure AKS")).toBeVisible();
+    const posts = writesOf(h.calls);
+    expect(posts[0].path).toBe("/v1/data/reviewed-uploads");
+    expect(
+        new Headers(posts[0].options.headers).get("X-Faraday-Profile-SHA256"),
+    ).toBe("c".repeat(64));
+    expect(JSON.parse(String(posts[0].options.body))).toMatchObject({
+        project: "orders",
+        evidence_kind: "customer",
+    });
+    expect(posts.some((c) => c.path === "/v1/managed-runs")).toBe(false);
+});
+
+it.each([
+    "profile",
+    "project",
+    "payer",
+    "role",
+    "tenant",
+    "directory",
+    "setup",
+] as const)(
+    "keeps the file private after a %s mismatch or restriction on refresh",
+    async (change) => {
+        const { h, next } = pendingCompanyFile();
+        if (change === "profile")
+            next.compute = { profile_sha256: "f".repeat(64) };
+        if (change === "project") next.project = "other";
+        if (change === "payer")
+            next.customer_compute = {
+                ...next.customer_compute!,
+                reference_suffix: "1111",
+            };
+        if (change === "role") next.workspace_policy.workspace_role = "viewer";
+        if (change === "tenant") next.workspace_policy.tenant = "different";
+        if (change === "directory") next.workspace_policy.synthetic_only = true;
+        if (change === "setup")
+            Object.assign(next, {
+                customer_setup_only: true,
+                available: false,
+                customer_uploads: false,
+                synthetic_only: true,
+                workspace_policy: {
+                    ...next.workspace_policy,
+                    synthetic_only: true,
+                },
+            });
+        await pick();
+        await button("Refresh profile").click();
+        await expect
+            .element(page.getByText(/Only synthetic examples can be saved/))
+            .toBeVisible();
+        await expect.element(button("Refresh profile")).toBeEnabled();
+        expect(h.studio.workspace!.synthetic_only).toBe(true);
+        expect(h.studio.managed.catalog!.project).toBe("orders");
+        expect(
+            h.studio.managed.catalog!.customer_compute!.reference_suffix,
+        ).toBe("4321");
+        expect(h.studio.managed.catalog!.compute!.profile_sha256).toBe(
+            "c".repeat(64),
+        );
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);
+
 async function reviewClusterFile() {
     await pick();
     await page.getByLabelText("Reviewer").fill("Reviewer");

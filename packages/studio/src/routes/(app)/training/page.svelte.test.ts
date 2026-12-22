@@ -18,6 +18,8 @@ import { gotoCalls } from "#lib/test/app-navigation.ts";
 import {
     connectHarness,
     createHarness,
+    deferred,
+    until,
     type Harness,
 } from "#lib/test/studio-harness.ts";
 import "../../layout.css";
@@ -372,4 +374,64 @@ it("only shows the cloud setup notice where it applies", async () => {
     h.studio.trainingDrafts.items = [savedDraft()] as never;
     await expect.element(notice).toBeVisible();
     expect(writesOf(h.calls)).toEqual([]);
+});
+
+it("pauses background run reads while a file is open and restarts after close", async () => {
+    const h = await show({ catalog: sagemakerCatalog() });
+    expect(h.readTimers()).toHaveLength(1);
+    await page
+        .getByRole("button", { name: "Upload and train" })
+        .first()
+        .click();
+    await expect
+        .element(page.getByRole("region", { name: "Upload and train" }))
+        .toBeVisible();
+    expect(h.readTimers()).toHaveLength(0);
+    await page.getByRole("button", { name: "Close", exact: true }).click();
+    await expect.poll(() => h.readTimers().length).toBe(1);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("drops an older poll while a profile refresh reads updated permissions", async () => {
+    const h = await show({
+        setup(h) {
+            h.studio.workspace!.workspace_role = "operator";
+            h.studio.workspace!.synthetic_only = true;
+        },
+    });
+    const old = deferred<Response>(),
+        fresh = deferred<Response>();
+    const prev = h.route;
+    h.route = (url, opts) =>
+        url.endsWith("/catalog")
+            ? old.wait()
+            : url.endsWith("include_workspace_policy=true")
+              ? fresh.wait()
+              : prev(url, opts);
+    await page.getByText("Bring your own compute", { exact: true }).click();
+    const priorPoll = h.tick();
+    await until(() => old.requested);
+    const button = page.getByRole("button", { name: "Refresh connection" });
+    await button.click();
+    await until(() => fresh.requested);
+    expect(h.readTimers()).toHaveLength(0);
+    old.resolve(h.response(200, sagemakerCatalog({ project: "stale" })));
+    await priorPoll;
+    expect(h.studio.managed.catalog!.project).toBeUndefined();
+    fresh.resolve(
+        h.response(200, {
+            ...offline,
+            workspace_policy: {
+                tenant: "synthetic",
+                workspace_role: "operator",
+                synthetic_only: false,
+                eval_suites: true,
+            },
+        }),
+    );
+    await expect.element(button).toBeEnabled();
+    expect(h.studio.workspace!.synthetic_only).toBe(false);
+    expect(h.studio.workspace!.eval_suites).toBe(true);
+    await expect.poll(() => h.readTimers().length).toBe(1);
+    expect(writesOf(h.calls)).toHaveLength(0);
 });

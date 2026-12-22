@@ -409,9 +409,14 @@ export function newManagedState(): ManagedState {
 
 export async function readManagedState(
     studio: Studio,
+    includeWorkspacePolicy = false,
 ): Promise<Pick<ManagedState, "catalog" | "items" | "checkedAt" | "error">> {
     const [catalog, runs] = await Promise.all([
-        studio.api<ManagedCatalog | null>("/v1/managed-runs/catalog"),
+        studio.api<ManagedCatalog | null>(
+            includeWorkspacePolicy
+                ? "/v1/managed-runs/catalog?include_workspace_policy=true"
+                : "/v1/managed-runs/catalog",
+        ),
         studio.api<{ items: ManagedRun[] } | null>("/v1/managed-runs"),
     ]);
     if (
@@ -1427,4 +1432,66 @@ export async function refreshManagedRuns(studio: Studio): Promise<void> {
     const next = await readManagedState(studio);
     if (epoch !== studio.epoch || !studio.connected) return;
     Object.assign(studio.managed, next);
+}
+
+/** Refresh compute and its data policy together without replacing paged datasets or open forms. */
+export async function refreshComputeProfile(
+    studio: Studio,
+    mode: "profile" | "upload" = "profile",
+) {
+    const { epoch, workspace, workspaceId, managed } = studio;
+    if (!workspace || !studio.connected) return false;
+    const { tenant, workspace_role: role } = workspace;
+    const previous = managed.catalog;
+    const next = await readManagedState(studio, true);
+    if (
+        epoch !== studio.epoch ||
+        !studio.connected ||
+        workspaceId !== studio.workspaceId
+    )
+        return false;
+    const catalog = next.catalog;
+    const policy = catalog?.workspace_policy;
+    if (
+        managed !== studio.managed ||
+        previous !== managed.catalog ||
+        workspace !== studio.workspace ||
+        role !== workspace.workspace_role ||
+        !policy ||
+        !tenant ||
+        tenant !== workspace.tenant ||
+        policy.tenant !== tenant ||
+        (workspaceId !== "home" && workspaceId !== tenant) ||
+        !role ||
+        policy.workspace_role !== role ||
+        typeof policy.synthetic_only !== "boolean" ||
+        typeof policy.eval_suites !== "boolean" ||
+        !sameOwner(catalog) ||
+        (catalog?.customer_compute &&
+            (policy.eval_suites ||
+                catalog.customer_compute.workspace !== workspaceId ||
+                (!policy.synthetic_only &&
+                    (catalog.synthetic_only !== false ||
+                        catalog.customer_uploads !== true))))
+    )
+        throw new Error(
+            "Couldn’t confirm upload permissions. Refresh the workspace and try again.",
+        );
+    // The setup panel can discover a new account. An open file must stay
+    // pinned to the operator, project and profile the user originally chose.
+    if (
+        mode === "upload" &&
+        (!previous?.customer_compute ||
+            !catalog?.customer_compute ||
+            catalog.project !== previous.project ||
+            !trainingProfile(previous, {
+                customer_compute: catalog.customer_compute,
+                profile_sha256: catalog.compute?.profile_sha256,
+            }))
+    )
+        throw new Error(changedProfile);
+    workspace.synthetic_only = policy.synthetic_only;
+    workspace.eval_suites = policy.eval_suites;
+    Object.assign(managed, next);
+    return true;
 }
