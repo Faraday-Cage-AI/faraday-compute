@@ -13,7 +13,12 @@ from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..customer_compute import CustomerCompute
 from ..development_samples import MAX_PROMPTS, MAX_ROUNDS, MAX_TOKENS, Plan
 from ..learning_models import Contract, Digest
-from ..managed_compute_budget import session_pricing, stage_amounts
+from ..managed_compute_budget import (
+    MIN_STAGE_SECONDS,
+    evaluation_budget,
+    session_pricing,
+    stage_amounts,
+)
 from ..managed_models import EvaluateSavedModel, ServeSavedModel
 from ..managed_request_fit import serving_fit
 from ..model_inventory import CheckpointMetadata, ModelFilters, matches_dataset
@@ -316,13 +321,15 @@ async def _recheck_plan(op, args):
     params = urlencode(args.model_dump(exclude={"run_id", "expected_profile_sha256"}))
     pin = args.expected_profile_sha256
     quote = await op.request(
-        f"managed-runs/{args.run_id}/recheck?{params}",
+        f"managed-runs/{args.run_id}/recheck?{params}&include_blocked=true",
         **({"profile_sha256": pin} if pin else {}),
     )
     if pin and quote.get("profile_sha256") != pin:
         raise Problem("Refresh the compute profile in Studio before evaluating.")
     if (
         UUID(quote["run_id"]) != args.run_id
+        or quote.get("action") not in {None, "blocked"}
+        or ("evaluation_budget" in quote and quote.get("action") != "blocked")
         or quote["target"] != args.target
         or quote["serving_requests"] != 0
         or quote["serving_seconds"] != args.serving_seconds
@@ -332,11 +339,35 @@ async def _recheck_plan(op, args):
     hold = money(quote["max_serving_usd"])
     if hold <= 0:
         raise Problem("No compute hold was provided for this evaluation.")
-    return {
-        "action": "evaluate_only",
+    blocked = quote.get("action") == "blocked"
+    review_blocks(quote, blocked)
+    checks = quote.get("launch_blockers", [])
+    if blocked and (
+        not checks
+        or quote.get("reserved") is not False
+        or "quote_sha256" in quote
+        or quote.get("inference_hold_usd") != "0.000000"
+        or quote.get("total_hold_usd") != dollars(hold)
+        or any(
+            b["reason"] != "active_runs"
+            and (b["reason"] == "requests" or money(b["required_usd"]) != hold)
+            for b in checks
+        )
+    ):
+        raise Problem("Inconsistent evaluation limits. Review the saved model again.")
+    limit = host_limit(op.max_hold, dollars(hold))
+    restricted = blocked or limit["status"] != "within_limit"
+    minimum = quote.get("evaluation_floor_seconds")
+    catalog = None
+    if restricted and minimum is not None and limit["status"] != "starts_disabled":
+        if type(minimum) is not int or minimum < MIN_STAGE_SECONDS:
+            raise Problem("Invalid evaluation timing. Review the saved model again.")
+        catalog = await training_catalog(op, None)
+    plan = {
+        "action": "blocked" if blocked else "evaluate_only",
         **_destination(op, quote),
-        **await _session_terms(op, quote),
-        **fields(quote, "profile_sha256"),
+        **await _session_terms(op, quote, catalog),
+        **fields(quote, "profile_sha256 launch_blocked launch_blockers"),
         "training_run_id": str(args.run_id),
         **{
             k: digest.validate_python(quote[k])
@@ -345,7 +376,6 @@ async def _recheck_plan(op, args):
                 "checkpoint_sha256",
                 "artifact_sha256",
                 "test_sha256",
-                "quote_sha256",
             )
         },
         **fields(
@@ -355,14 +385,50 @@ async def _recheck_plan(op, args):
         ),
         "total_hold_usd": dollars(hold),
     }
+    if not restricted:
+        plan["quote_sha256"] = digest.validate_python(quote["quote_sha256"])
+        return plan
+    if catalog:
+        # A server-side suggestion may exceed the local per-action cap.
+        rate = catalog["compute_rate"]
+        terms = dict(
+            rate=money(rate["hourly_usd"]),
+            overhead=money(rate["run_overhead_usd"]),
+            cleanup=rate["cleanup_seconds"],
+        )
+        if (
+            type(terms["cleanup"]) is not int
+            or terms["cleanup"] < 0
+            or terms["cleanup"] != quote["cleanup_seconds"]
+            or terms["rate"] != money(quote["hourly_usd"])
+            or stage_amounts(0, args.serving_seconds, serving_only=True, **terms)["serving"] != hold
+        ):
+            raise Problem("The evaluation price changed. Review a new quote.")
+        if fit := evaluation_budget(
+            args.serving_seconds, checks, minimum=minimum, host_cap=op.max_hold, **terms
+        ):
+            plan["evaluation_budget"] = fit
+    if any(b["reason"] != "active_runs" for b in checks):
+        plan["studio_path"] = op.budget_path
+    return {
+        **plan,
+        "inspect_only": True,
+        "reserved": False,
+        "host_limit": limit,
+        "next_action": "recheck_capacity" if blocked else "review_host_limit",
+        "run_id": None,
+    }
 
 
 async def quote_recheck(op, args):
     """Quote one private, automatic-stop evaluation of a checkpoint or its original base.
     No training, inference traffic, reservation or new compute. Show the exact hold.
     session_pricing shows full-window estimates before credits. The first GPU can be unavailable.
+    Inspect-only plans cannot start. If evaluation_budget offers serving_seconds, show the
+    shorter deadline and timeout risk. Call quote_recheck again before seeking approval.
     """
-    return _preview(op, "recheck", args, await _recheck_plan(op, args))
+    plan = await _recheck_plan(op, args)
+    return plan if plan.get("inspect_only") else _preview(op, "recheck", args, plan)
 
 
 async def start_recheck(op, args):
@@ -371,6 +437,8 @@ async def start_recheck(op, args):
     """
     options = op.approve("recheck", args)["args"]
     current = await _recheck_plan(op, options)
+    if current.get("inspect_only"):
+        raise Problem("The evaluation is now blocked. Review a new quote.")
     proof = sha(
         encode([op.workspace, op.tenant, op.target, {**current, "run_id": str(args.run_id)}])
     )

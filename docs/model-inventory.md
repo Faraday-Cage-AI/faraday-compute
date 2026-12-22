@@ -394,7 +394,18 @@ It stops after grading and accepts no customer requests. Opening an active
 run avoids duplicating work. Older checkpoints without a recorded grader
 may need both checks. Each one requires separate approval.
 
+If the check exceeds a limit, Studio lists the overlapping shortfalls. Choose
+**Review** next to the shorter time to price the same model and held-out cases,
+or **Recheck limits** after a budget change. Review the new maximum and select
+**Start evaluation** separately. Startup counts toward the deadline. A timeout
+can spend money without producing a score.
+
 The API uses `GET /v1/managed-runs/{id}/recheck?target=base&serving_seconds=900`.
+Add `&include_blocked=true` to inspect a refusal. A blocked response has
+`action="blocked"`, `reserved=false`, `launch_blockers` and no `quote_sha256`.
+If `evaluation_budget.serving_seconds` is present, repeat the GET with that
+duration, the original target and the same profile pin. A concurrency limit
+requires a free slot. The default GET still returns a conflict when blocked.
 Use `target=checkpoint` for the saved weights. After approval, POST to the
 same path with a fresh UUID in `id` and the quoted `target`, `serving_seconds`,
 `quote_sha256` and `max_serving_usd`. Keep the UUID and body on a lost response.

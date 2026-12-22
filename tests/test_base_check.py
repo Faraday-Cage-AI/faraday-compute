@@ -300,3 +300,210 @@ def test_worker_removed_between_staging_and_start(approved, monkeypatch):
     assert not any(name.startswith("create") for name, _ in cloud.calls)
     assert runs.get(child)["phase"] in {"failed", "attention"}
     assert compare_base(runs, parent)["comparison"] is None
+
+
+def cap(runs, workspace, project=None):
+    from test_managed_request_fit import limits
+    from test_saved_session_budget import committed
+
+    # The parent already has an outstanding GPU hold in both scopes.
+    spent = committed(runs)
+    limits(
+        runs, str(spent + workspace), project=str(spent + project) if project is not None else None
+    )
+
+
+@pytest.mark.parametrize("target", ["base", "checkpoint"])
+def test_evaluation_deadline_keeps_the_target_and_gates_the_exact_hold(approved, target):
+    runs, cloud, parent = approved
+    saved = SavedServing(runs)
+
+    def cost(seconds):
+        return runs._amounts(0, seconds, serving_from=True)["serving"]
+
+    cap(runs, cost(601), cost(451) - Decimal("0.000001"))
+    before = workspace_budget.read(runs.store)
+    with pytest.raises(Conflict, match="Monthly workspace"):
+        saved.quote_evaluation(parent, target, 900)
+    blocked = saved.quote_evaluation(parent, target, 900, include_blocked=True)
+    assert blocked["action"] == "blocked" and not blocked["reserved"]
+    assert "quote_sha256" not in blocked and blocked["target"] == target
+    assert [x["reason"] for x in blocked["launch_blockers"]] == ["workspace", "project"]
+    assert blocked["inference_hold_usd"] == "0.000000"
+    suggestion = blocked["evaluation_budget"]
+    assert suggestion["serving_seconds"] == 450
+    assert suggestion["max_serving_usd"] == "0.946875"
+    assert 60 <= suggestion["minimum_seconds"] <= 450
+    assert suggestion["minimum_shortfall_usd"] == "0.000000"
+    shorter = saved.quote_evaluation(parent, target, 450, include_blocked=True)
+    assert shorter["test_sha256"] == blocked["test_sha256"]
+    assert shorter["max_samples"] == blocked["max_samples"]
+    assert shorter["max_serving_usd"] == suggestion["max_serving_usd"]
+    assert "launch_blocked" not in shorter
+    assert workspace_budget.read(runs.store) == before
+    assert len(runs.list()["items"]) == 1 and not cloud.calls
+    request = EvaluateSavedModel(
+        id=uuid4(),
+        target=target,
+        serving_seconds=450,
+        max_serving_usd=cost(450),
+        quote_sha256=shorter["quote_sha256"],
+    )
+    cap(runs, cost(450) - Decimal("0.000001"))
+    with pytest.raises(Conflict, match="Monthly workspace"):
+        saved.submit(parent, request, "test")
+    cap(runs, cost(450))
+    with pytest.raises(Conflict):
+        saved.submit(parent, request.model_copy(update={"serving_seconds": 449}), "test")
+    child = saved.submit(parent, request, "test")
+    assert child == saved.submit(parent, request, "test")
+    assert len(runs.list()["items"]) == 2 and not cloud.calls
+    assert child["request"]["serving_requests"] == 0
+    assert child["request"]["serving_seconds"] == 450
+    assert workspace_budget.read(runs.store)["available_usd"] == "0.000000"
+    finish(runs, cloud, child["id"])
+
+
+def test_no_traffic_capacity_is_needed_for_a_check_but_the_budget_must_be_enabled(
+    approved, monkeypatch
+):
+    runs, cloud, parent = approved
+    saved = SavedServing(runs)
+    original = runs.inference.budgets.summary
+
+    def busy(*args, **kwargs):
+        budget = original(*args, **kwargs)
+        return {
+            **budget,
+            "pending": budget["config"]["max_concurrency"],
+            "can_dispatch": False,
+            "available_usd": "0.000000",
+        }
+
+    monkeypatch.setattr(runs.inference.budgets, "summary", busy)
+    with pytest.raises(Conflict, match="free request slots"):
+        saved.quote(parent, 900, 1)
+    quote = review(runs, parent, "checkpoint")
+    monkeypatch.setattr(
+        runs.inference.budgets, "summary", lambda *a, **kw: {**busy(*a, **kw), "enabled": False}
+    )
+    with pytest.raises(Conflict, match="paused"):
+        saved.submit(parent, quote, "test")
+    assert not cloud.calls and len(runs.list()["items"]) == 1
+    monkeypatch.setattr(runs.inference.budgets, "summary", busy)
+    child = saved.submit(parent, quote, "test")
+    finish(runs, cloud, child["id"])
+    assert not runs.inference.requests()
+
+
+def test_recheck_mcp_respects_the_tighter_limit_and_rechecks_before_admission(
+    approved, settings, monkeypatch
+):
+    import asyncio
+
+    from test_workspace_mcp import approval, operator, refused, stdio, tool
+
+    from faraday_compute import api
+
+    runs, cloud, parent = approved
+    monkeypatch.setattr(api, "ManagedRuns", lambda *args: runs)
+    monkeypatch.setattr(api, "ManagedController", lambda *args: runs.controller)
+    monkeypatch.setattr(runs.controller, "start", lambda: None)
+    monkeypatch.setattr(runs.controller, "close", lambda: None)
+    cap(runs, Decimal("1"))
+    with operator(settings) as http:
+        path = f"/v1/managed-runs/{parent}/recheck?target=checkpoint"
+        assert http.get(path).status_code == 409
+        response = http.get(path + "&include_blocked=true")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["evaluation_budget"]["serving_seconds"] == 576
+        assert "quote_sha256" not in body
+        pin = runs.profile_sha256()
+        headers = {"X-Faraday-Profile-SHA256": "0" * 64}
+        assert http.get(path + "&include_blocked=true", headers=headers).status_code == 409
+
+        async def exercise():
+            opts = dict(run_id=parent, target="checkpoint", expected_profile_sha256=pin)
+            async with stdio(http, settings, max_hold="0.946875") as client:
+                blocked = await tool(client, "quote_recheck", **opts)
+                assert (
+                    blocked["action"] == "blocked"
+                    and blocked["inspect_only"]
+                    and blocked["run_id"] is None
+                )
+                assert blocked["launch_blocked"]["reason"] == "workspace"
+                assert blocked["evaluation_budget"]["serving_seconds"] == 450
+                assert blocked["host_limit"]["status"] == "exceeds_limit"
+                assert "quote_sha256" not in blocked and "approval_digest" not in blocked
+                assert not blocked["reserved"]
+                cap(runs, Decimal("2"))
+                only_host = await tool(client, "quote_recheck", **opts)
+                assert only_host["next_action"] == "review_host_limit"
+                assert "approval_digest" not in only_host and "quote_sha256" not in only_host
+                assert only_host["evaluation_budget"] == blocked["evaluation_budget"]
+                opts["serving_seconds"] = 450
+                preview = await tool(client, "quote_recheck", **opts)
+                assert preview["total_hold_usd"] == "0.946875"
+                cap(runs, Decimal("0.946874"))
+                await refused(client, "start_recheck", **approval(preview))
+                assert len(runs.list()["items"]) == 1 and not cloud.calls
+                cap(runs, Decimal("0.946875"))
+                final = await tool(client, "quote_recheck", **opts)
+                assert final["test_sha256"] == blocked["test_sha256"]
+                result = await tool(client, "start_recheck", **approval(final))
+                assert result["phase"] == "queued" and result["evaluation_only"] == "checkpoint"
+                assert len(runs.list()["items"]) == 2 and not cloud.calls
+                finish(runs, cloud, result["id"])
+
+        asyncio.run(exercise())
+
+
+def test_shortening_never_discards_measured_startup_or_grading(approved, monkeypatch):
+    runs, cloud, parent = approved
+    journal_get = runs.journal.get
+
+    def observed(*args, **kwargs):
+        row = journal_get(*args, **kwargs)
+        if row["id"] == parent:
+            row["result"]["endpoint_startup_ms"] = 440000
+            row["result"]["evaluation"]["evaluation_elapsed_ms"] = 10000.01
+        return row
+
+    monkeypatch.setattr(runs.journal, "get", observed)
+    cap(runs, Decimal("0.946875"))
+    blocked = SavedServing(runs).quote_evaluation(parent, "checkpoint", 900, include_blocked=True)
+    assert blocked["evaluation_budget"] == {
+        "minimum_seconds": 451,
+        "minimum_hold_usd": "0.947296",
+        "minimum_shortfall_usd": "0.000421",
+    }
+    assert not cloud.calls
+
+
+def test_evaluation_limits_include_overhead_overage_and_busy_workers():
+    from faraday_compute.managed_compute_budget import evaluation_budget
+
+    def estimate(*blocks, host_cap=None):
+        return evaluation_budget(
+            900,
+            blocks,
+            minimum=60,
+            rate=Decimal("2"),
+            overhead=Decimal("0.10"),
+            cleanup=0,
+            host_cap=host_cap,
+        )
+
+    def limit(reason, gap):
+        return {"reason": reason, "shortfall_usd": gap, "required_usd": "0.600000"}
+
+    compute = limit("compute", "0.25")
+    assert estimate(compute, limit("project", "0.10"))["serving_seconds"] == 450
+    assert estimate(compute, host_cap=Decimal("0.349999"))["serving_seconds"] == 449
+    assert estimate(compute, {"reason": "active_runs"}) is None
+    assert estimate(limit("workspace", "0.700000")) == {
+        "minimum_seconds": 60,
+        "minimum_hold_usd": "0.133334",
+        "minimum_shortfall_usd": "0.233334",
+    }

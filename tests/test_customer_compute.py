@@ -3,6 +3,7 @@
 import asyncio
 import json
 from dataclasses import replace
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
@@ -663,6 +664,7 @@ def test_mcp_keeps_the_payer_for_rechecks_and_warm_cluster_sessions():
 
     class Operator:
         workspace = "home"
+        max_hold = Decimal("1")
 
         async def request(self, path):
             return quote
@@ -670,6 +672,10 @@ def test_mcp_keeps_the_payer_for_rechecks_and_warm_cluster_sessions():
     op = Operator()
     args = Recheck(run_id=identifier, target="base")
     assert asyncio.run(_recheck_plan(op, args))["customer_compute"] == owner
+    op.max_hold = None
+    disabled = asyncio.run(_recheck_plan(op, args))
+    assert disabled["inspect_only"] and "quote_sha256" not in disabled
+    op.max_hold = Decimal("1")
     op.workspace = "ws-" + "1" * 16
     with pytest.raises(Problem, match="destination"):
         asyncio.run(_recheck_plan(op, args))

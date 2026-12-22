@@ -21,6 +21,7 @@ from typer.testing import CliRunner
 from faraday_compute import workspace_budget as monthly
 from faraday_compute.api import create_app
 from faraday_compute.cli import app
+from faraday_compute.compute_policy import cloud_only
 from faraday_compute.environment_models import EnvironmentBenchmark
 from faraday_compute.inference import InferenceService
 from faraday_compute.inference_models import InferenceError
@@ -44,8 +45,27 @@ def change(store, limit, **options):
     return monthly.save(store, monthly.Change(**policy(limit, **options)), "reviewer")
 
 
-def test_aggregate_cap_preflight_no_spend_and_atomic_race_across_ledgers(managed, settings):
-    runs, req = managed
+@pytest.fixture(params=["aws_managed"] if cloud_only() else ["managed", "aws_managed"])
+def budget_run(request):
+    fixture = request.getfixturevalue(request.param)
+    if request.param == "managed":
+        return fixture
+    runs, _, cloud, job = fixture
+    # Keep both one-dollar limits above the synthetic AWS rate including cleanup.
+    assert not cloud.calls
+    return runs, job.model_copy(
+        update={
+            "training_timeout_seconds": 300,
+            "serving_seconds": 300,
+            "serving_requests": 0,
+            "max_training_usd": Decimal("1"),
+            "max_serving_usd": Decimal("1"),
+        }
+    )
+
+
+def test_aggregate_cap_preflight_no_spend_and_atomic_race_across_ledgers(budget_run, settings):
+    runs, req = budget_run
     inference = InferenceService(settings)
     inference.register(endpoint("fixture", "managed-inference"))
     try:
@@ -80,9 +100,9 @@ def test_aggregate_cap_preflight_no_spend_and_atomic_race_across_ledgers(managed
         inference.close()
 
 
-def test_project_usage_before_caps_and_after_charge_corrections(managed, setup, settings):
+def test_project_usage_before_caps_and_after_charge_corrections(budget_run, setup, settings):
     service, _, _ = setup
-    runs, request = managed
+    runs, request = budget_run
     service.complete(chat())
     first = service.requests()[0]["id"]
     run = runs.submit(request, "test")
@@ -169,8 +189,8 @@ def test_workspace_cap_cannot_raise_operator_allowance(
         assert not cloud.calls
 
 
-def test_lower_limit_preserves_holds_and_idempotent_retry(managed):
-    runs, req = managed
+def test_lower_limit_preserves_holds_and_idempotent_retry(budget_run):
+    runs, req = budget_run
     record = runs.submit(req, "initial")
     assert monthly.read(runs.store)["revision"] == 0
     info = change(runs.store, "1.50")

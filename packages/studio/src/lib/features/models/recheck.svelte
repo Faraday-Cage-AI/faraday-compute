@@ -5,6 +5,7 @@
     import {
         submitManagedRun,
         sessionDuration,
+        managedMoney,
     } from "#lib/features/training/managed.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
     import {
@@ -20,22 +21,30 @@
     import { canServeTrainedModel } from "./status.ts";
     import type { TrainedModel } from "./types.ts";
 
+    import LaunchBlockers from "#lib/features/training/launch-blockers.svelte";
+    import {
+        shorterEvaluation,
+        validReview,
+        type EvaluationReview,
+    } from "./evaluation-budget.ts";
+
     type Target = "base" | "checkpoint";
-    type Quote = SessionCosts & {
-        customer_compute?: CustomerCompute;
-        profile_sha256?: string;
-        execution?: string;
-        run_id: string;
-        target: Target;
-        artifact_sha256: string;
-        base_sha256: string;
-        checkpoint_sha256: string;
-        test_sha256: string;
-        serving_requests: number;
-        cleanup_seconds: number;
-        max_samples: number;
-        quote_sha256: string;
-    };
+    type Quote = SessionCosts &
+        EvaluationReview & {
+            customer_compute?: CustomerCompute;
+            profile_sha256?: string;
+            execution?: string;
+            run_id: string;
+            target: Target;
+            artifact_sha256: string;
+            base_sha256: string;
+            checkpoint_sha256: string;
+            test_sha256: string;
+            serving_requests: number;
+            cleanup_seconds: number;
+            max_samples: number;
+            metric?: string;
+        };
     let {
         model,
         scored,
@@ -69,7 +78,7 @@
     let error = $state("");
     let quote = $state<Quote | null>(null);
     let expired = $state("");
-    const seconds = $derived(
+    const defaultSeconds = $derived(
         Math.min(900, catalog?.time_limits?.serving_seconds || 86400),
     );
     const name = (t: Target) => (t === "base" ? "base model" : "checkpoint");
@@ -80,7 +89,11 @@
             void review("checkpoint");
     });
 
-    async function review(target: Target, previous?: Quote) {
+    async function review(
+        target: Target,
+        previous?: Quote,
+        seconds = previous?.serving_seconds ?? defaultSeconds,
+    ) {
         if (!current() || busy || (previous && previous !== quote)) return;
         if (previous && !sameServingOwner(catalog, previous)) {
             quote = null;
@@ -94,7 +107,7 @@
         error = "";
         try {
             const q = await studio.api<Quote>(
-                `${path}?target=${target}&serving_seconds=${seconds}`,
+                `${path}?target=${target}&serving_seconds=${seconds}&include_blocked=true`,
                 pin ? { headers: { "X-Faraday-Profile-SHA256": pin } } : {},
             );
             if (!current()) return;
@@ -121,10 +134,13 @@
                 q.cleanup_seconds < 0 ||
                 !Number.isSafeInteger(q.max_samples) ||
                 q.max_samples < 1 ||
-                !valid(q.quote_sha256) ||
+                (previous &&
+                    (previous.max_samples !== q.max_samples ||
+                        previous.metric !== q.metric)) ||
                 typeof q.max_serving_usd !== "string" ||
                 !/^[0-9]{1,12}(\.[0-9]{1,6})?$/.test(q.max_serving_usd) ||
-                Number(q.max_serving_usd) <= 0
+                Number(q.max_serving_usd) <= 0 ||
+                !validReview(q)
             )
                 throw new Error("The estimate changed. Reopen this model.");
             quote = q;
@@ -141,7 +157,12 @@
 
     async function start(q: Quote) {
         if (!current() || busy || quote !== q || !available?.[q.target]) return;
-        if (expired || sessionPrices(catalog, q) === false) return;
+        if (
+            q.action === "blocked" ||
+            expired ||
+            sessionPrices(catalog, q) === false
+        )
+            return;
         if (!sameServingOwner(catalog, q)) {
             quote = null;
             error = "The compute account changed. Review the estimate again.";
@@ -243,7 +264,7 @@
         {:else if q.customer_compute}
             <p class="font-medium">{displayAccount(q.customer_compute)}</p>
         {/if}
-        {#if sameAccount && !expired && sessionPrices(catalog, q) !== false}
+        {#if q.action !== "blocked" && sameAccount && !expired && sessionPrices(catalog, q) !== false}
             <strong>
                 Check the {name(q.target)} · ${q.max_serving_usd} maximum hold
             </strong>
@@ -259,6 +280,10 @@
                 The GPU stops after grading or {sessionDuration(
                     q.serving_seconds,
                 )}, whichever comes first.
+                {#if q.serving_seconds < defaultSeconds}
+                    Startup counts toward the shorter limit. Grading may time
+                    out.
+                {/if}
                 {#if q.cleanup_seconds > 0}
                     The hold covers an extra {sessionDuration(
                         q.cleanup_seconds,
@@ -266,24 +291,78 @@
                 {/if}
             </p>
         {/if}
-        {#if sameAccount}
+        {#if sameAccount && (q.action !== "blocked" || expired || sessionPrices(catalog, q) === false)}
             <SessionPricing
                 quote={q}
                 {expired}
                 recheck={() => review(q.target, q)}
             />
         {/if}
+        {#if q.action === "blocked" && sameAccount && !expired && sessionPrices(catalog, q) !== false}
+            {@const fit = shorterEvaluation(q, catalog)}
+            <strong>
+                Check the {name(q.target)} · {sessionDuration(
+                    q.serving_seconds,
+                )}
+            </strong>
+            <LaunchBlockers
+                first={q.launch_blocked}
+                checks={q.launch_blockers}
+            />
+            {#if fit?.serving_seconds}
+                {@const window = fit.serving_seconds}
+                <p>
+                    {sessionDuration(window)} fits at {managedMoney(
+                        fit.max_serving_usd,
+                    )} maximum. Same test cases. Startup counts toward the limit,
+                    so grading could time out.
+                </p>
+                <Button
+                    class="justify-self-start"
+                    size="sm"
+                    disabled={busy}
+                    onclick={() => review(q.target, q, window)}
+                >
+                    Review {sessionDuration(window)}
+                </Button>
+            {:else if fit}
+                <p class="text-muted-foreground">
+                    {sessionDuration(fit.minimum_seconds)} needs {managedMoney(
+                        fit.minimum_hold_usd,
+                    )}.
+                    {#if fit.minimum_seconds > 60}
+                        A shorter run could end before the previous startup and
+                        grading time.
+                    {:else}
+                        The shortest suggested run is one minute.
+                    {/if}
+                </p>
+            {/if}
+        {/if}
         <div class="flex flex-wrap gap-2">
-            <Button
-                size="sm"
-                disabled={busy ||
-                    !!expired ||
-                    !sameAccount ||
-                    sessionPrices(catalog, q) === false}
-                onclick={() => start(q)}
-            >
-                {busy ? "Starting…" : "Start evaluation"}
-            </Button>
+            {#if q.action === "blocked"}
+                {#if sameAccount && !expired && sessionPrices(catalog, q) !== false}
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onclick={() => review(q.target, q)}
+                    >
+                        Recheck limits
+                    </Button>
+                {/if}
+            {:else}
+                <Button
+                    size="sm"
+                    disabled={busy ||
+                        !!expired ||
+                        !sameAccount ||
+                        sessionPrices(catalog, q) === false}
+                    onclick={() => start(q)}
+                >
+                    {busy ? "Starting…" : "Start evaluation"}
+                </Button>
+            {/if}
             <Button
                 size="sm"
                 variant="outline"

@@ -699,7 +699,7 @@
                 </div>
             {/if}
         {/if}
-    {:else if !many && !loading && !listError && choices.length >= 2}
+    {:else if !many && !againstBase && !loading && !listError && choices.length >= 2}
         <p class="text-sm text-muted-foreground">
             Choose two models to check accuracy, latency and cost. Reading saved
             results uses no compute budget.

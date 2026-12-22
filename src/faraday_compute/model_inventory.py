@@ -29,6 +29,7 @@ from .managed_serving import (
     active_session,
     idle_deadline,
     idle_limit,
+    recorded_startup_ms,
     serving_archive_receipt,
     warm_options,
 )
@@ -173,7 +174,7 @@ class ModelInventory:
             result["instance"] = usage["instance"]
         if price:
             result["hourly_usd"] = str(price)
-        if startup := run["result"].get("endpoint_startup_ms"):
+        if startup := recorded_startup_ms(run):
             result["startup_ms"] = startup
         controller = self.runs.controller
         if not controller or not controller.accepting():
@@ -332,7 +333,7 @@ class ModelInventory:
             **({"storage": storage} if storage else {}),
             **({"metadata": metadata} if metadata and access["allowed"] else {}),
             "evaluation": evaluation,
-            "original_startup_ms": run["result"].get("endpoint_startup_ms"),
+            "original_startup_ms": recorded_startup_ms(run),
             "serving": self.serving(db, active, access["allowed"], funding),
             **({"serving_session": session_id} if session_id else {}),
             **({"serving_from": run["serving_from"]["run_id"]} if "serving_from" in run else {}),
