@@ -41,6 +41,8 @@ class Scope:
     training_seconds: int | None
     revision: int
     serving_window_seconds: int | None = None
+    held_micro: int = 0
+    binding_sha256: str = ""
 
     def query(self):
         return _query((self,))
@@ -91,6 +93,9 @@ def _scopes(settings, identifier, stage):
 
 def _stage(journal, db, run, profile, stage):
     identifier = run["id"]
+    owner = profile.customer_cloud.summary() if profile.customer_cloud else None
+    if run.get("customer_compute") != owner:
+        raise Conflict("AWS billing hold belongs to another compute account")
     hold = db.execute(
         "SELECT * FROM managed_compute_holds WHERE run_id=? AND stage=?", (identifier, stage)
     ).fetchone()
@@ -128,6 +133,8 @@ def _stage(journal, db, run, profile, stage):
         seconds,
         hold["revision"],
         ceil((end - start).total_seconds()) if stage == "serving" else None,
+        held_micro=hold["held_micro"],
+        binding_sha256=sha(encode([run["digest"], op["digest"]])),
     )
 
 
@@ -163,7 +170,8 @@ def _split(scopes, data):
         if row["TimePeriod"] != _period(day, day + DAY) or type(row["Estimated"]) is not bool:
             raise ValueError()
         groups = row["Groups"]
-        if not isinstance(groups, list) or len(groups) > len(scopes):
+        # Grouped evidence must attribute every amount to a resource.
+        if row.get("Total", {}) != {} or not isinstance(groups, list) or len(groups) > len(scopes):
             raise ValueError()
         for group in groups:
             if not isinstance(group["Keys"], list):
@@ -240,9 +248,11 @@ def _review(scopes, data, today, *, batch=False):
     start, _ = _window(scopes)
     # Multiple runs can have a training or serving charge on the same day.
     reports = [_stage_report(s, by_resource[s.arn], rows, start, today) for s in scopes]
-    if len(scopes) == 1:
+    if len(scopes) == 1 and not batch:
         return {**reports[0], **evidence}
-    ready = all(r["status"] == "review" for r in reports)
+    ready = all(r["status"] == "review" for r in reports) and not any(
+        row["Estimated"] for row in rows
+    )
     result = {
         "period": query["TimePeriod"],
         "status": "review" if ready else "incomplete",

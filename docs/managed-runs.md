@@ -579,7 +579,10 @@ changes. Use the billing review below to record a final charge.
 ### Find outstanding compute reservations
 
 On the operator host, select the workspace's existing `FARADAY_DATA_DIR` and
-`FARADAY_TENANT`. Run `faraday managed review-charges` to see every open training
+`FARADAY_TENANT`. With `FARADAY_MANAGED_PROFILE` set, a connected named
+operator uses that workspace’s tenant and database schema for charge review
+and reconciliation. A conflicting explicit schema stops the commands.
+Run `faraday managed review-charges` to see every open training
 and serving hold, including those from older profiles. Add `--profile NAME`
 to match the compute allowance in Training. The command opens the local
 journal read-only and makes no provider calls. Keep this report internal.
@@ -687,8 +690,9 @@ In **Budgets → Review compute holds**, select **Current profile** and
 **Check AWS billing**. This reads the workspace ledger. Each stage shows
 whether it has an observed SageMaker receipt and completed UTC days in
 the query window. Use **Check charge** to narrow the list to finished stages.
-The command covers eligible rows on the current page. For one eligible
-row, open its run. Evaluation endpoints use the serving hold.
+**Copy billing command** covers eligible rows on the current page. One
+eligible row uses the single-stage command. Evaluation endpoints use the
+serving hold. **Show command and review steps** displays both commands.
 
 Admins using MCP can call `list_compute_holds` with `aws_billing=true` and
 a `profile`. Use the `billing_holds` entries as arguments. The CLI accepts
@@ -713,6 +717,40 @@ Each item is matched by resource and its own UTC dates. The total stays
 empty until every stage is ready for human review. Preserve both files
 and verify the payer and filters separately. Neither command changes a
 balance. Keep resource IDs and payer files off Studio and MCP.
+
+### Record approved AWS charges
+
+Per Datta in Roma FC-19 and FC-63 on Dec 22, 2026, keep the payer handoff
+on the operator and show the resulting charges in the workspace.
+
+Use **Copy review command** on the same page, or copy a stage’s review
+command from its run. Keep the original files in a private directory.
+The command accepts 1 to 50 stages in the original query order.
+
+```sh
+faraday managed settle-aws "$FIRST:training" "$FIRST:serving" "$SECOND:training" \
+  --request request.json --response response.json
+```
+
+This previews the profile, account suffix, periods, usage, original USD
+amounts and holds. Check each stage against the final payer records. A
+matching JSON file alone cannot establish the payer, filters or completeness.
+The charge is unblended usage before credits. Each stage rounds to the
+nearest $0.000001, with ties rounded up. A negative `hold_minus_charge_usd`
+means the charges exceed the holds. Verify any overage.
+
+Only after verification, repeat the same command with
+`--approve-final-charges` followed by the reviewed `approval_sha256`.
+The operator rechecks the receipts and exact file bytes under one ledger
+lock. It records all selected stages and their evidence digests together.
+A changed hold, file or receipt invalidates approval. A replay cannot post
+the same charge twice. On interruption check `review-charges` and the run
+history before repeating any action. Refresh Budgets and reopen comparisons
+to see the recorded amounts.
+
+Neither step calls AWS, charges a payment method or applies cloud credits.
+For a zero, a different cost basis or a correction, review the specific
+stage with [manual reconciliation](#find-outstanding-compute-reservations).
 
 ### Evaluate a late SageMaker upload
 

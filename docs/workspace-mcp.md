@@ -805,6 +805,11 @@ or omit the filter to include prior profiles. Narrow the rows with
 `after` for the next page. Inspect a `run_id` with `training_status`.
 Each stage keeps its own reservation until reconciliation.
 
+Use `aws_billing=true` with a profile to check which AWS stages on this
+page are ready for review. Give the stage IDs to the operator for a
+[private preview](managed-runs.md#record-approved-aws-charges). Keep payer
+files and approval on the operator host. MCP cannot record charges.
+
 If an older operator returns 404 for the stage report, admins can request the
 current `profile` by name without a cursor or status. MCP can show
 `finished_stages` when the complete list fits in the catalog (at most ten runs),

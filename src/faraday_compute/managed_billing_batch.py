@@ -91,23 +91,28 @@ def review_page(journal, query: Query):
 
 def _batch_scopes(settings, entries):
     with read_ledger(settings) as (journal, db):
-        scopes = []
-        saved = None
-        for entry in entries:
-            identifier, stage = entry.split(":")
-            run, _ = journal._row(db, identifier)
-            if (
-                compute_holds.hold_status(run["phase"], run["result"].get("cleanup_complete"))
-                != "needs_evidence"
-            ):
-                raise Conflict("Confirm shutdown of every run before checking AWS billing")
-            if saved is None:
-                saved = journal.saved_profile(db, run)
-                digest = run["profile_digest"]
-            elif run["profile"] != saved.name or run["profile_digest"] != digest:
-                raise Conflict("Choose holds from the same saved compute profile")
-            scopes.append(_stage(journal, db, run, saved, stage))
-        return tuple(scopes)
+        return select_holds(journal, db, entries)[1]
+
+
+def select_holds(journal, db, entries):
+    """Check receipt ownership and cleanup in the caller's ledger snapshot."""
+    scopes = []
+    saved = None
+    for entry in entries:
+        identifier, stage = entry.split(":")
+        run, _ = journal._row(db, identifier)
+        if (
+            compute_holds.hold_status(run["phase"], run["result"].get("cleanup_complete"))
+            != "needs_evidence"
+        ):
+            raise Conflict("Confirm shutdown of every run before checking AWS billing")
+        if saved is None:
+            saved = journal.saved_profile(db, run)
+            digest = run["profile_digest"]
+        elif run["profile"] != saved.name or run["profile_digest"] != digest:
+            raise Conflict("Choose holds from the same saved compute profile")
+        scopes.append(_stage(journal, db, run, saved, stage))
+    return saved, tuple(scopes)
 
 
 def billing_batch(
@@ -115,12 +120,7 @@ def billing_batch(
 ):
     if (request is None) != (response is None):
         raise Conflict("Provide both the original --request and its --response for review")
-    if (
-        not 2 <= len(entries) <= 50
-        or any(not re.fullmatch(r"[0-9a-f]{32}:(training|serving)", entry) for entry in entries)
-        or len(set(entries)) != len(entries)
-    ):
-        raise Conflict("Choose 2 to 50 distinct RUN_ID:training or RUN_ID:serving entries")
+    validate_entries(entries, minimum=2)
     scopes = _batch_scopes(settings, entries)
     query = _query(scopes, batch=True)
     start, end = _window(scopes)
@@ -132,9 +132,7 @@ def billing_batch(
             raise Conflict("Outside the resource query window. Review archived billing evidence.")
         return query
     try:
-        if strict_json(read_file(request).decode("utf-8")) != query:
-            raise ValueError()
-        report = _review(scopes, read_file(response), today, batch=True)
+        report = checked_report(scopes, read_file(request), read_file(response), today)
     except OSError:
         raise Conflict("Cannot open the private AWS billing files") from None
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
@@ -142,3 +140,22 @@ def billing_batch(
     if _batch_scopes(settings, entries) != scopes:
         raise Conflict("Billing evidence changed during review. Recheck the outstanding holds.")
     return report
+
+
+def checked_report(scopes, request, response, today):
+    """Match the entire payer query, preserving resource order."""
+    try:
+        if strict_json(request.decode("utf-8")) != _query(scopes, batch=True):
+            raise ValueError()
+        return _review(scopes, response, today, batch=True)
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        raise Conflict("Incomplete or mismatched AWS billing evidence. Keep the holds.") from None
+
+
+def validate_entries(entries, *, minimum):
+    if (
+        not minimum <= len(entries) <= 50
+        or any(not re.fullmatch(r"[0-9a-f]{32}:(training|serving)", entry) for entry in entries)
+        or len(set(entries)) != len(entries)
+    ):
+        raise Conflict(f"Choose {minimum} to 50 distinct RUN_ID:training or RUN_ID:serving entries")

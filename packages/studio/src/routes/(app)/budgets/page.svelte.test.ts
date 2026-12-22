@@ -1130,11 +1130,35 @@ it("copies only eligible AWS stages on the current profile, mapping evaluation t
             "b".repeat(32) +
             ":serving",
     );
+    await button("Copy review command").click();
+    expect(clipboard).toHaveBeenLastCalledWith(
+        `faraday managed settle-aws ${"a".repeat(32)}:training ${"b".repeat(32)}:serving --request request.json --response response.json`,
+    );
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(320);
     await filter.selectOptions("");
+    await expect.element(button("Copy review command")).not.toBeInTheDocument();
     await expect
         .element(button("Copy billing command"))
         .not.toBeInTheDocument();
+    expect(
+        h.calls.every((c) => !c.options.method || c.options.method === "GET"),
+    ).toBe(true);
+});
+
+it("previews one eligible evaluation from Budgets without selecting a different stage", async () => {
+    const { items, h } = billingReview();
+    items[0].billing_status = "today";
+    await openBilling();
+    const clipboard = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText: clipboard } });
+    await button("Copy billing command").click();
+    expect(clipboard).toHaveBeenLastCalledWith(
+        `faraday managed aws-billing ${"b".repeat(32)} serving`,
+    );
+    await button("Copy review command").click();
+    expect(clipboard).toHaveBeenLastCalledWith(
+        `faraday managed settle-aws ${"b".repeat(32)}:serving --request request.json --response response.json`,
+    );
     expect(
         h.calls.every((c) => !c.options.method || c.options.method === "GET"),
     ).toBe(true);
@@ -1164,6 +1188,11 @@ it("keeps AWS review while filtering and copies only the selected page", async (
                 "8".repeat(32) +
                 ":training",
         );
+    await expect
+        .element(page.getByText(/^faraday managed settle-aws/))
+        .toHaveTextContent(
+            `faraday managed settle-aws ${"7".repeat(32)}:training ${"8".repeat(32)}:training --request request.json --response response.json`,
+        );
     await page.getByRole("button", { name: /All · 12/i }).click();
     await expect.element(page.getByText(/9 of 10 stages/)).toBeVisible();
     await expect.element(button("Previous holds")).toBeDisabled();
@@ -1183,6 +1212,9 @@ it.each(["duplicate", "malformed", "unrecognized"])(
             .toHaveTextContent("Couldn’t verify compute holds");
         await expect
             .element(button("Copy billing command"))
+            .not.toBeInTheDocument();
+        await expect
+            .element(button("Copy review command"))
             .not.toBeInTheDocument();
         await button("Refresh balances").click();
         await expect.element(button("Check AWS billing")).toBeVisible();
