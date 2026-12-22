@@ -98,7 +98,7 @@
                           ? "Customer uploads allowed"
                           : "Check data permissions"}
                 </p>
-                {#if bound.provider === "aws" && canSetUp}
+                {#if bound.provider === "aws" && (canSetUp || catalog?.compute_rate?.gpu_rates)}
                     <AwsPrices connected rate={catalog?.compute_rate} />
                 {/if}
                 {#if !catalog?.available}<p role="status">
