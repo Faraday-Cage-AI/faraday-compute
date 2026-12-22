@@ -1224,11 +1224,26 @@ class ManagedRuns:
             return {}
         return {"workflow_changes": compare(plan, self.journal.get(compare_to, db))}
 
+    def _snapshot(self, db, row):
+        # The worker lifecycle and admission are independent. Budget changes
+        # never bump the run revision. Recheck in the same read transaction.
+        run = self.public(row)
+        if row["phase"] == "serving" and not row["stop_requested"]:
+            from .model_inventory import ModelInventory
+
+            try:
+                self.artifact_access(row, db=db)
+            except (Conflict, ValueError, KeyError, OSError, TypeError):
+                run["request_state"] = "source_blocked"
+            else:
+                run["request_state"] = ModelInventory(self).serving(db, row, True)["state"]
+        return run
+
     def get(self, identifier, compare_to=None):
         with self.store.connection() as db:
             db.execute("BEGIN")
             row = self.journal.get(identifier, db)
-            run = self.public(row)
+            run = self._snapshot(db, row)
             if has_receipts(self, row, db):
                 run["private_steps"] = True
             run.update(self._comparison(db, run.get("workflow"), compare_to))
@@ -1318,7 +1333,9 @@ class ManagedRuns:
         return manifest, files.folder(identifier) / "output"
 
     def list(self):
-        return {"items": [self.public(run) for run in self.journal.list()]}
+        with self.store.connection() as db:
+            db.execute("BEGIN")
+            return {"items": [self._snapshot(db, run) for run in self.journal.list(db=db)]}
 
     def stop(self, identifier, actor):
         with self.store.connection() as db:

@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from pydantic import Field, StrictBool, TypeAdapter
 
 from .. import compute_holds, managed_billing_batch, request_holds, workspace_storage
+from ..budget_sessions import BudgetSessions
 from ..evaluator import prompt_order
 from ..inference_capacity import MAX_BATCH_SIZE
 from ..inference_monitor import Monitor
@@ -96,12 +97,15 @@ def _usage(record):
 
 
 class BudgetQuery(Page):
+    sessions_for: Name | None = None
     measure_storage: bool = Field(default=False, strict=True)
     storage_usd_per_gib_month: workspace_storage.Rate | None = None
 
 
 async def list_budgets(op, args):
     """Read shared inference budgets and the workspace monthly cap.
+    Use sessions_for with a request budget name to check associated runs, even when paused.
+    Pausing requests does not stop compute. Check training_status for the exact run ID.
     Inspect reservations with list_compute_holds or list_request_holds. No billing changes.
     Admins can set measure_storage to count retained data and private saves, or pass
     storage_usd_per_gib_month to also estimate one month. Excludes model archives.
@@ -142,6 +146,18 @@ async def list_budgets(op, args):
                 "usage": _usage(item),
             }
         page["workspace"]["project_usage"] = projects
+    if args.sessions_for is not None:
+        snapshot = BudgetSessions.model_validate(
+            await op.request(
+                "managed-runs/budget-sessions?" + urlencode({"budget": args.sessions_for})
+            )
+        )
+        if snapshot.budget != args.sessions_for or any(
+            item.customer_compute and item.customer_compute.workspace != op.workspace
+            for item in snapshot.items
+        ):
+            raise Problem("Check the budget and workspace before reviewing these runs.")
+        page["sessions"] = snapshot.model_dump(mode="json", exclude_none=True)
     rate = args.storage_usd_per_gib_month
     if args.measure_storage or rate is not None:
         path = "workspace-budget/storage"

@@ -89,6 +89,16 @@ export function modelSessionStatus(
         return { label: "Ready", tone: "good", detail: detail.join(" · ") };
     }
     const phase = s.session_phase ?? "";
+    if (phase === "serving" && s.session_id && !s.available) {
+        const rate = warmCost(s);
+        return {
+            label: modelServingLabel(model),
+            tone: "warn",
+            detail: [rate, "Compute charges may continue"]
+                .filter(Boolean)
+                .join(" · "),
+        };
+    }
     if (phase === "queued" && s.prewarm_at && s.prewarm_at * 1000 > now)
         return {
             label: "Scheduled",

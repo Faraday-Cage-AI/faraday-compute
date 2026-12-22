@@ -56,6 +56,40 @@ async function show(
     return view;
 }
 
+it("shows a blocked request budget while keeping the exact run available to stop", async () => {
+    const h = connectHarness(createHarness());
+    const run = {
+        ...managedRun("serving"),
+        request_state: "budget_unavailable",
+    };
+    const view = await show(h, runId, { [runId]: run });
+    const status = view.getByRole("region", { name: "Status" });
+    await expect.element(status.getByText("Budget unavailable")).toBeVisible();
+    await expect
+        .element(status.getByText(/Compute charges may continue/))
+        .toBeVisible();
+    await expect
+        .element(status.getByRole("button", { name: "Try model" }))
+        .not.toBeInTheDocument();
+    await expect
+        .element(status.getByRole("button", { name: "Stop run" }))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("lets viewers check a session without offering to stop the run", async () => {
+    const h = connectHarness(createHarness());
+    h.studio.workspace!.workspace_role = "viewer";
+    const view = await show(h, runId, { [runId]: managedRun("serving") });
+    await expect
+        .element(view.getByRole("button", { name: "Activity" }))
+        .toBeVisible();
+    await expect
+        .element(view.getByRole("button", { name: "Stop run" }))
+        .not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
 it("lets operators inspect synthetic misses separately from broken replies without rerunning", async () => {
     const h = connectHarness(createHarness());
     const run = managedRun("evaluation_failed");

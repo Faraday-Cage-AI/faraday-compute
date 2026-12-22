@@ -1,3 +1,4 @@
+import { modelServingLabels } from "#lib/features/models/status.ts";
 import {
     sameOwner,
     supportsSavedServing,
@@ -90,9 +91,24 @@ const statusLabels: Record<string, string> = {
     stopping: "Stopping",
 };
 
+function blockedRequests(run: Partial<ManagedRun>) {
+    return (
+        run.phase === "serving" &&
+        !run.stop_requested &&
+        run.request_state !== undefined &&
+        run.request_state !== "serving"
+    );
+}
+
 /** The run's status badge text. A serving session checks saved weights while staging. */
 export function managedStatusLabel(run: Partial<ManagedRun>): string {
     if (run.stop_requested && managedActive(run)) return "Stopping";
+    if (blockedRequests(run)) {
+        const state = run.request_state ?? "";
+        return Object.hasOwn(modelServingLabels, state)
+            ? modelServingLabels[state]
+            : "Requests blocked";
+    }
     const phase = run.phase ?? "";
     if (
         (phase === "training" || phase === "candidate") &&
@@ -114,6 +130,7 @@ export function managedStatusLabel(run: Partial<ManagedRun>): string {
 }
 
 export function managedStatusTone(run: Partial<ManagedRun>): StatusTone {
+    if (blockedRequests(run)) return "warn";
     if (run.phase === "serving" || run.phase === "artifact_ready")
         return "good";
     return ["failed", "evaluation_failed", "attention"].includes(
@@ -523,6 +540,10 @@ export function managedRunMessage(run: Partial<ManagedRun>): string {
         return "Checking saved weights and data permissions.";
     if (run.stop_requested && managedActive(run))
         return "Stop requested. Waiting for worker cleanup; compute holds remain until charges are confirmed.";
+    if (blockedRequests(run))
+        return run.request_state === "busy"
+            ? "Wait for an active request to finish."
+            : "New requests are blocked. Compute charges may continue until cleanup finishes.";
     const provider = run.progress?.provider_status ?? "";
     if (
         (phase === "training" || phase === "candidate") &&
@@ -536,7 +557,9 @@ export function managedRunMessage(run: Partial<ManagedRun>): string {
 
 /** Whether the run serves requests now. */
 export function managedServing(run: Partial<ManagedRun>): boolean {
-    return run.phase === "serving" && !run.stop_requested;
+    return (
+        run.phase === "serving" && !run.stop_requested && !blockedRequests(run)
+    );
 }
 
 /**
@@ -676,7 +699,11 @@ export function managedStages(
         },
         {
             label: "Inference",
-            value: serving ? "Serving" : "Not serving",
+            value: serving
+                ? "Serving"
+                : blockedRequests(run)
+                  ? "Blocked"
+                  : "Not serving",
             done: serving,
         },
     ];

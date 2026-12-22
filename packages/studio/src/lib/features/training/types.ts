@@ -355,6 +355,8 @@ export interface ManagedRun extends WarmSchedule {
     updated_at?: string;
     /** Such as "queued", "training", "serving" or "stopped". */
     phase?: string;
+    /** A serving worker may still reject requests when paused, busy or out of budget. */
+    request_state?: string;
     /** Increases with every change, so an older copy never replaces a newer one. */
     revision?: number;
     request?: ManagedRunRequestRecord;

@@ -19,6 +19,7 @@
     import { useStudio } from "#lib/state/context.ts";
     import { openInferenceRequest } from "../open.ts";
     import type { InferenceBudget } from "../types.ts";
+    import BudgetSessions from "./budget-sessions.svelte";
     import BudgetSummary from "./budget-summary.svelte";
     import { budgetPath, currentEndpoint } from "./budgets.ts";
     import ComparisonReturn from "./comparison-return.svelte";
@@ -124,6 +125,7 @@
                 {/if}
             </div>
         {/if}
+        <BudgetSessions {name} project={b.config.project} {current} />
         {#if b.review_required}
             <p class="font-medium text-destructive">
                 {b.review_required} request(s) exceeded their reserve. Reconcile their

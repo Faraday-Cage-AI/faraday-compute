@@ -605,20 +605,22 @@ class ManagedStore:
             )
         return self.get(identifier)
 
-    def list(self, *, active=False):
-        with self.store.connection() as db:
-            db.execute("BEGIN")
-            rows = db.execute(
-                "SELECT id FROM managed_runs WHERE tenant=? "
-                + (
-                    "AND phase NOT IN ('stopped','failed','evaluation_failed','artifact_ready') "
-                    if active
-                    else ""
-                )
-                + "ORDER BY rowid DESC LIMIT 100",
-                (self.tenant,),
-            ).fetchall()
-            return [self.get(row["id"], db) for row in rows]
+    def list(self, *, active=False, db=None):
+        if db is None:
+            with self.store.connection() as connection:
+                connection.execute("BEGIN")
+                return self.list(active=active, db=connection)
+        rows = db.execute(
+            "SELECT id FROM managed_runs WHERE tenant=? "
+            + (
+                "AND phase NOT IN ('stopped','failed','evaluation_failed','artifact_ready') "
+                if active
+                else ""
+            )
+            + "ORDER BY rowid DESC LIMIT 100",
+            (self.tenant,),
+        ).fetchall()
+        return [self.get(row["id"], db) for row in rows]
 
     def events(self, identifier):
         with self.store.connection() as db:

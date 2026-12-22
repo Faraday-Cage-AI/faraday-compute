@@ -81,6 +81,28 @@ describe("model sessions", () => {
         expect(modelSessionRank(a, now)).toBe(3);
     });
 
+    it("retains the price and session when a budget blocks new requests", () => {
+        const m = trainedModel("a");
+        const id = "c".repeat(32);
+        Object.assign(m.serving, {
+            available: false,
+            state: "budget_unavailable",
+            hourly_usd: "1.515",
+            session_phase: "serving",
+            session_id: id,
+        });
+        const catalog = sagemakerCatalog();
+        expect(modelSessionStatus(m, catalog, now)).toEqual({
+            label: "Budget unavailable",
+            tone: "warn",
+            detail: "$0.025/min · Compute charges may continue",
+        });
+        expect(modelSessionAction(m, catalog, now)).toEqual({
+            kind: "session",
+            session: id,
+        });
+    });
+
     it("keeps the server order within a rank", () => {
         const items = ["a", "b", "c"].map((id) => trainedModel(id));
         expect(sortModelsBySession(items, now)).toEqual(items);

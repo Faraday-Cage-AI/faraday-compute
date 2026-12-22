@@ -9,7 +9,7 @@ import type { ManagedRun } from "./types.ts";
 export function openManagedRun(
     studio: Studio,
     run: { id: string } & Partial<ManagedRun>,
-    section?: "charges",
+    section?: "charges" | "budget",
 ): void {
     const detail = managedRunDetail(run);
     if (section) detail.params = { ...detail.params, section };

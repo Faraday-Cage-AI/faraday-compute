@@ -288,6 +288,16 @@ def test_customer_restart_and_recheck(cluster, monkeypatch):
         assert run["phase"] == "evaluating", run["result"].get("reason")
         assert run["result"]["serving_usage"]["basis"] == "kubernetes_job"
         assert "seconds" not in runs.get(identifier)["compute_estimates"]["serving"]
+        listing = api.get(
+            "/v1/managed-runs/budget-sessions", params={"budget": runs.profile.inference_budget}
+        )
+        assert listing.status_code == 200
+        if route == start:
+            [session] = listing.json()["items"]
+            assert session["rate_basis"] == "cluster" and session["run_id"] == identifier
+            assert session["customer_compute"] == runs.profile.customer_cloud.summary()
+        else:
+            assert listing.json()["items"] == []
         assert sum(k[0] == "Job" for k in driver.objects) == 1
         assert all(k[1].startswith(f"fc-{identifier}-candidate") for k in driver.objects)
         ctl.tick(identifier)
@@ -296,6 +306,7 @@ def test_customer_restart_and_recheck(cluster, monkeypatch):
             warm = SavedServing(runs).quote(parent["id"], 900, 3, prefer_warm=True)
             assert warm["action"] == "reuse" and warm["additional_compute_hold_usd"] == "0"
             assert warm["serving"]["session_id"] == identifier
+            assert warm["serving"]["hourly_usd"] == session["hourly_usd"]
             runs.stop(identifier, "operator")
         else:
             assert runs.get(identifier)["phase"] == "stopping"

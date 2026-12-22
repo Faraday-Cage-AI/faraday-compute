@@ -23,6 +23,7 @@ from .checkpoint_comparison import (
 from .db import DatabaseError
 from .inference_funding import FundingPreview
 from .learning_models import Contract, Digest, Name
+from .managed_runs import compute_estimates
 from .managed_serving import (
     active_session,
     idle_deadline,
@@ -166,7 +167,7 @@ class ModelInventory:
         if limit := idle_limit(run):
             result.update(idle_seconds=limit, idle_expires_at=deadline)
         usage = run["result"].get("serving_usage", {})
-        price = run.get("gpu_rates", {}).get("serving", {}).get(usage.get("instance"))
+        price = compute_estimates(run).get("serving", {}).get("hourly_usd")
         if usage.get("instance"):
             result["instance"] = usage["instance"]
         if price:

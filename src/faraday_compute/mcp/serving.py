@@ -10,6 +10,7 @@ from pydantic import Field, StrictBool, TypeAdapter
 
 from ..checkpoint_comparison import MAX_CANDIDATES, BaseCheck, Comparison, ComparisonTable
 from ..compute_policy import CLOUD_REQUIRED, cloud_only
+from ..customer_compute import CustomerCompute
 from ..development_samples import MAX_PROMPTS, MAX_ROUNDS, MAX_TOKENS, Plan
 from ..learning_models import Contract, Digest
 from ..managed_models import EvaluateSavedModel, ServeSavedModel
@@ -19,7 +20,6 @@ from ..source_data import encode, sha
 from ..training_metrics import MetricsSnapshot
 from .operator import Problem, dollars, fields, host_limit, money
 from .training import (
-    CustomerCompute,
     Run,
     evaluation_fields,
     require_profile,
@@ -482,7 +482,18 @@ async def quote_serving(op, args):
     if args.inspect_only:
         plan.update(inspect_only=True, reserved=False)
     if plan["action"] == "inspect":
-        return {**plan, "inspect_only": True, "reserved": False, "next_action": "review_session"}
+        return {
+            **plan,
+            "inspect_only": True,
+            "reserved": False,
+            "next_action": "review_session",
+            "review_session": {
+                "tool": "training_status",
+                "arguments": {"run_id": plan["serving"]["session_id"]},
+                "guidance": "Compute charges can continue while requests are blocked. "
+                "Check this session before deciding whether to stop it.",
+            },
+        }
     if plan["action"] in {"wait", "reuse"}:
         return plan
     limit = host_limit(op.max_hold, plan["total_hold_usd"])

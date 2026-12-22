@@ -410,6 +410,102 @@ function reviewRoutes(h: () => Harness, b: () => InferenceBudget): Routes {
     };
 }
 
+it("shows a paused budget's exact session until the operator confirms cleanup", async () => {
+    const id = "a".repeat(32);
+    const session = {
+        run_id: id,
+        name: "pilot-model",
+        model: "base",
+        phase: "serving",
+        stop_requested: false,
+        serving_hold_usd: "1.000000",
+        hourly_usd: "1.1267",
+        rate_basis: "instance",
+        expires_at: 1_900_000_000,
+        idle_expires_at: 1_899_999_950,
+        customer_compute: {
+            owner: "customer",
+            provider: "aws",
+            reference_suffix: "1234",
+            workspace: "home",
+        },
+    };
+    let items = [session];
+    const h: Harness = harness({
+        ...reviewRoutes(
+            () => h,
+            () => budget({ enabled: false, can_dispatch: false }),
+        ),
+        "GET /v1/managed-runs/budget-sessions?budget=pilot": () =>
+            h.response(200, { budget: "pilot", project: "lab", items }),
+    });
+    mountHosts(h);
+    openInferenceBudget(h.studio, "pilot");
+    const panel = detail().getByRole("region", { name: "Managed compute" });
+    const refresh = panel.getByRole("button", { name: "Refresh sessions" });
+    await expect.element(panel.getByText(/Charges can continue/)).toBeVisible();
+    await expect
+        .element(panel.getByText(/AWS SageMaker · Account ending in 1234/))
+        .toBeVisible();
+    await expect
+        .element(panel.getByText(/\$1\.1267\/h before\s+credits/))
+        .toBeVisible();
+    await expect.element(panel.getByText(/Idle stop/)).toBeVisible();
+    items = [{ ...session, stop_requested: true }];
+    await refresh.click();
+    await expect.element(panel.getByText(/Stopping/)).toBeVisible();
+    await expect.element(panel.getByText(/Idle stop/)).not.toBeInTheDocument();
+    items = [];
+    await refresh.click();
+    await expect
+        .element(panel.getByText(/No active managed runs/))
+        .toBeVisible();
+    items = [session];
+    await refresh.click();
+    await panel.getByRole("button", { name: "View session" }).click();
+    expect(h.studio.detail?.key).toBe("managed-run:" + id);
+    expect(h.studio.detail?.params?.section).toBe("budget");
+    expect(writes(h)).toEqual([]);
+});
+
+it("keeps budget controls available when a session check cannot verify the workspace", async () => {
+    const h: Harness = harness({
+        ...reviewRoutes(
+            () => h,
+            () => budget(),
+        ),
+        "GET /v1/managed-runs/budget-sessions?budget=pilot": () =>
+            h.response(200, {
+                budget: "pilot",
+                project: "lab",
+                items: [
+                    {
+                        run_id: "b".repeat(32),
+                        name: "foreign",
+                        customer_compute: {
+                            provider: "aws",
+                            owner: "customer",
+                            reference_suffix: "4321",
+                            workspace: "ws-" + "7".repeat(16),
+                        },
+                    },
+                ],
+            }),
+    });
+    mountHosts(h);
+    openInferenceBudget(h.studio, "pilot");
+    await expect
+        .element(detail().getByText(/Couldn’t check sessions/))
+        .toBeVisible();
+    await expect
+        .element(detail().getByRole("button", { name: "View session" }))
+        .not.toBeInTheDocument();
+    await expect
+        .element(detail().getByRole("button", { name: "Pause budget" }))
+        .toBeVisible();
+    expect(writes(h)).toEqual([]);
+});
+
 it("locks the original allowance and only checks status when both the write reply and the first read are lost", async () => {
     let reads = 0;
     const h: Harness = harness({
