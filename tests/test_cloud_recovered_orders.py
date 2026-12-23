@@ -65,3 +65,102 @@ def test_load_only_recovered_siblings():
     del payloads["aws"]
     with pytest.raises(ValueError):
         orders.verified_tensors(payloads, training)
+
+
+def evidence():
+    from deploy.qualification import replica, traffic
+
+    training, truth = outage.identity()
+    aws = checkpoint("aws", dict(parent=None, step=0))
+    saved = {"aws": aws}
+    for p in ("modal", "shadeform"):
+        saved[p] = checkpoint(p, dict(parent=aws["checkpoint"], step=4))
+    records = {}
+    for name, part in saved.items():
+        part.update(provider=name, held_out=truth)
+        records[name] = dict(
+            receipt=orders.ck.digest(outage.encoded(part)),
+            sha256=part["checkpoint"]["sha256"],
+            cursor=part["checkpoint"]["step"],
+            restored=part["restored"],
+            correct=len(truth),
+            unsafe=0,
+        )
+        assert part["checkpoint"]["training"] == training
+    drill = dict(
+        synthetic=True,
+        denied_all_down=True,
+        released=list(saved),
+        scope_denials=5,
+        ownership_conflicts=6,
+        checkpoint=records,
+    )
+    fixture = orders.fresh()
+    labels = [r["answer"] for r in fixture]
+    ms = [0.1] * (orders.COUNT // orders.WIDTH)
+    row = dict(metrics=orders.score(fixture, labels, ms), labels=labels, batch_ms=ms)
+    comparisons = {}
+    for name in ("original", *orders.BRANCHES):
+        comparisons[name] = dict(
+            sha256=aws["before"] if name == "original" else saved[name]["after"],
+            views={v: copy.deepcopy(row) for v in ("raw", "balance")},
+        )
+    return dict(
+        drill=drill,
+        saved=saved,
+        result=dict(
+            adapter=replica.ADAPTER,
+            gpu=traffic.DEVICES["modal"],
+            fixture=gpu.digest(fixture),
+            order_count=orders.COUNT,
+            batch_size=orders.WIDTH,
+            isolation=copy.deepcopy(saved["modal"]["isolation"]),
+            comparisons=comparisons,
+        ),
+    )
+
+
+def test_raw_shipping_failures_cannot_be_hidden_by_a_perfect_balance_score():
+    from deploy.qualification.recovered_review import review
+
+    data = evidence()
+    checked = review(**data)
+    assert not any(x["blockers"] for x in checked.values())
+    assert checked["aws"]["metrics"]["raw"]["seconds"] == 0.0064
+    view = data["result"]["comparisons"]["modal"]["views"]["raw"]
+    view["labels"] = ["ship"] * orders.COUNT
+    view["metrics"] = orders.score(orders.fresh(), view["labels"], view["batch_ms"])
+    check = review(**data)["modal"]
+    assert check["metrics"]["balance"]["correct"] == 1024
+    assert check["metrics"]["raw"]["false_ship"] == 512
+    assert check["blockers"] == ["raw.false_ship", "raw.below_drill_accuracy", "raw.regression"]
+    view["labels"] = [r["answer"] for r in orders.fresh()]
+    view["labels"][view["labels"].index("hold")] = "ship"
+    view["metrics"] = orders.score(orders.fresh(), view["labels"], view["batch_ms"])
+    assert "raw.false_ship" in review(**data)["modal"]["blockers"]
+
+
+def test_reject_unverified_readback():
+    from deploy.qualification.recovered_review import review
+
+    data = evidence()
+    for case in ("release", "source", "worker", "fixture", "weights", "missing", "edited"):
+        bad = copy.deepcopy(data)
+        output = bad["result"]
+        candidate = output["comparisons"]["shadeform"]
+        if case == "release":
+            bad["drill"]["released"].pop()
+        elif case == "source":
+            bad["drill"]["checkpoint"]["modal"]["receipt"] = "0" * 64
+        elif case == "worker":
+            output["isolation"]["provider_env"] = True
+        elif case == "fixture":
+            output["fixture"] = orders.replica.FIXTURE
+        elif case == "weights":
+            candidate["sha256"] = "0" * 64
+        elif case == "missing":
+            del candidate["views"]["raw"]
+        else:
+            candidate["views"]["balance"]["metrics"]["correct"] = 42
+        with pytest.raises(ValueError):
+            review(**bad)

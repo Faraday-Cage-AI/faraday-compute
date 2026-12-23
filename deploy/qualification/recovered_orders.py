@@ -83,7 +83,8 @@ def score(orders, decisions, timings):
         wrong_by_stratum=[sum(r["stratum"] == k for r in missed) for k in range(8)],
         batch_p50_ms=round(statistics.median(timings), 3),
         batch_p95_ms=round(sorted(timings)[math.ceil(0.95 * len(timings)) - 1], 3),
-        seconds=sum(timings) / 1000,
+        # Python 3.12 changed sum(float). Replays on older controllers must match.
+        seconds=math.fsum(timings) / 1000,
     )
 
 

@@ -16,13 +16,20 @@ def require(ok, message):
 
 
 def device(reply, provider):
-    evidence = reply.get("isolation", {})
-    digest = evidence.get("device_sha256", "")
     require(
         reply.get("gpu") == traffic.DEVICES[provider]
         and reply.get("adapter") == replica.ADAPTER
-        and reply.get("fixture") == replica.FIXTURE
-        and evidence.get("policy_version") == "linux-x86_64-v2"
+        and reply.get("fixture") == replica.FIXTURE,
+        "Unverified GPU process",
+    )
+    return process_device(reply.get("isolation", {}))
+
+
+def process_device(evidence):
+    """Validate the worker independently of which fixed fixture it evaluated."""
+    digest = evidence.get("device_sha256", "")
+    require(
+        evidence.get("policy_version") == "linux-x86_64-v2"
         and evidence.get("seccomp_installed") is True
         and evidence.get("denied") is True
         and evidence.get("outbound_connect_denied") is True

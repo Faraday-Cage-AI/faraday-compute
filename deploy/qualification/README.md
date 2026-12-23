@@ -228,3 +228,21 @@ change between variants. Original weights are restored and checked on
 exit. A second run with this seed repeats the same test. Treat the set
 as spent when choosing another checkpoint. No score promotes a model,
 changes an allowance or authorizes a production data transfer.
+
+From the operator, run the following offline check before accepting a
+recovered checkpoint for further testing. Select the candidate before
+looking at the results. Feed one private JSON object on standard input.
+Its keys are `drill` (the trusted completed isolation report), `saved`
+(the three committed records indexed by provider) and `result` (the
+authenticated GPU receipt). Obtain the first two from the operator's
+immutable store independently of the evaluator. Never commit this input.
+
+```sh
+python -m deploy.qualification.recovered_review --candidate modal < evidence.json
+```
+
+A nonzero exit rejects incomplete evidence or a candidate with any false
+shipment, accuracy below the original adapter, or accuracy below the
+drill's 90/96 floor in either view. This conservative screen only applies
+to this shipping fixture. A passing result permits further review only.
+The program prints aggregate scores and reasons without checkpoint bytes.
