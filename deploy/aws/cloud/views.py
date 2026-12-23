@@ -244,7 +244,7 @@ def job(result):
             text += (
                 "<p>The provider has not confirmed the job. Its reservation remains in place.</p>"
             )
-        if row["provider"] == "shadeform" and "routes" not in row:
+        if row["provider"] == "shadeform" and ("routes" not in row or row.get("capacity_failover")):
             text += "<p>This status tracks the rental. Verify the model output separately.</p>"
     elif "jobs" in result:
         text = job_panel(result)
@@ -254,7 +254,17 @@ def job(result):
             choice = result["choice"]
             amount = f"${result['hold_cents'] / 100:.2f}"
             capacity = ""
-            if "routes" in result:
+            if result.get("capacity_failover"):
+                capacity = "<p>Synthetic batch. Switch only when capacity is confirmed unavailable.</p><ol>"
+                for r in result["routes"]:
+                    label = (
+                        f"{r['provider']} · {r['sku']} · {r['region']} · "
+                        f"{r['correct']}/{r['samples']} correct · {r['runtime_s']}s limit · "
+                        f"${r['estimate_usd']:.4f} estimate · ${r['hold_cents'] / 100:.2f} hold"
+                    )
+                    capacity += "<li>" + escape(label) + "</li>"
+                capacity += "</ol>"
+            elif "routes" in result:
                 mode = (
                     "Run each eligible provider once for comparison"
                     if result["qualify_all"]

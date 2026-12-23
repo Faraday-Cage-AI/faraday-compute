@@ -8,6 +8,7 @@ from pathlib import Path
 
 from deploy.qualification import gpu, verify
 
+from . import capacity as aws_capacity
 from . import routing
 from .access import aws
 
@@ -237,6 +238,8 @@ def inspect(job, stop):
     if status in ("InProgress", "Stopping"):
         return ("running" if status == "InProgress" else "stopping"), updates
     check_termination(row)
+    if not stop and job.get("fleet_fallback") is True and aws_capacity.refused(row):
+        return "unavailable", dict(stage="AWS confirmed no allocation")
     billed = row.get("BillableTimeInSeconds")
     if sku and type(billed) is int and billed >= 0:
         updates.update(

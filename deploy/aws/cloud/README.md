@@ -424,3 +424,21 @@ recurring committed USD per hour. A break-even fraction over one means this quot
 cannot beat on-demand even at full utilization. Do not pool unrelated tenants'
 hours or count a single short probe as recurring demand. Commitments never enter
 automatic placement. Older reviewed on-demand studies may omit the capacity field.
+
+### Capacity failover for synthetic batches
+
+A release operator can set `capacity_failover: true` on a batch ticket. The
+client still previews and submits a single quote. The preview lists one eligible
+worker per provider in benchmark order. Each worker must run the same image
+digest. The full set of holds must fit the workspace budget. The approval
+expires at the ticket deadline and each attempt shares the original job
+deadline. No client parameter can add a provider or switch this on.
+
+A preflight failure before submission skips the worker. A capacity refusal
+during SageMaker creation or a verified failure while still pending can move
+the job to the next approved provider. A lost acknowledgment, ambiguous
+termination, prior allocation, cancellation or evaluation failure cannot.
+The routed LoRA recipe uses its separate checkpoint and release checks.
+Review the ordered attempts and reconcile every hold against provider evidence.
+A Shadeform rental status alone does not verify model output. This route accepts
+only the reviewed synthetic image and never receives Studio customer records.

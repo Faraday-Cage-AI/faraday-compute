@@ -9,7 +9,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from . import lora, targets
+from . import capacity, lora, targets
 from .access import aws
 from .routing import number
 
@@ -244,6 +244,14 @@ def inspect(job, stop=False):
             raise ValueError("Unexpected AWS capacity")
         if state not in ("running", "stopping"):
             lora.check_termination(row)
+            if not stop and job.get("capacity_failover") and capacity.refused(row):
+                if (
+                    row.get("Environment")
+                    != {"FARADAY_OPERATION": job["operation"], "FARADAY_PROFILE": job["profile"]}
+                    or row["OutputDataConfig"]["S3OutputPath"] != os.environ["OUTPUT_PREFIX"]
+                ):
+                    raise ValueError("Different worker")
+                return "unavailable"
         return state
     if provider == "modal":
         headers = modal_headers(job["host"])

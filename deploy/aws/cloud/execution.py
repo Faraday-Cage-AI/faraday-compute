@@ -11,7 +11,7 @@ from functools import cache
 
 from botocore.exceptions import ClientError
 
-from . import fleet, ledger, lora, providers, routing
+from . import fleet, ledger, lora, portable, providers, routing
 from .access import aws
 
 ID = r"[a-zA-Z0-9_.-]{1,96}"
@@ -90,6 +90,7 @@ def public(job):
         "attempts",
         "routes",
         "qualify_all",
+        "capacity_failover",
         "selected_provider",
         "reconciliation",
     ):
@@ -127,6 +128,8 @@ def inspect(job, stop=False):
         job = request_stop(job, now)
     if job["state"] in TERMINAL:
         return public(job)
+    if job.get("capacity_failover") is True:
+        return public(portable.advance(job, policy()))
     if job.get("recipe") == fleet.WORK:
         if stop:
             return public(job)
@@ -297,6 +300,14 @@ def preview(workload, jobs, now):
         region=choice["region"],
         **spec,
     )
+    if type(ticket.get("capacity_failover", False)) is not bool:
+        raise ValueError("Invalid routing mode")
+    if ticket.get("capacity_failover"):
+        plan = portable.prepare(work, ticket, options, runtime, left, job_id)
+        if not plan:
+            return dict(report, reason="Insufficient budget for the approved routes"), None
+        spec = plan
+        report.update(routes=plan["routes"], capacity_failover=True, qualify_all=False)
     if plan.get("recipe") == lora.WORKLOAD:
         plan["capacity"] = lora.capacity(plan, options, runtime, work)
         report["capacity"] = plan["capacity"]
@@ -332,7 +343,7 @@ def submit(args, jobs, etag, now):
         handle=providers.name(plan) if plan["provider"] == "aws" else None,
         stop_at=now + plan["runtime_s"],
     )
-    if plan.get("recipe") == fleet.WORK:
+    if plan.get("recipe") == fleet.WORK or plan.get("capacity_failover"):
         job.update(
             state="queued", policy=os.environ["POLICY_SHA"], dispatch_before=result["expires"]
         )
@@ -356,6 +367,8 @@ def dispatch(job):
     now = int(time.time())
     if job["policy"] != os.environ["POLICY_SHA"] or now >= job["dispatch_before"]:
         return ledger.transition(key, job, state="stopped", stage="Approval expired", updated=now)
+    if job.get("capacity_failover"):
+        return portable.advance(job, policy())
     if job.get("recipe") == fleet.WORK:
         return fleet.advance(job)
     claimed = dict(job, state="submitting", updated=now)

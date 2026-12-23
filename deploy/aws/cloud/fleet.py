@@ -14,7 +14,7 @@ from botocore.exceptions import ClientError
 
 from deploy.qualification import gpu, verify
 
-from . import ledger, lora, routing
+from . import capacity, ledger, lora, routing
 from .access import aws
 
 WORK = "qwen3-4b-lora-routed-v1"
@@ -143,6 +143,7 @@ def preview(cfg, jobs, left, now, fingerprint):
         routes=routes,
         qualify_all=cfg["qualify_all"],
         attempts=[],
+        launch_until=cfg["expires"],
         worker_sha=os.environ["LORA_WORKER"],
         image=os.environ["LORA_IMAGE"],
         min_correct=cfg["study"]["min_correct"],
@@ -179,6 +180,7 @@ def aws_child(job, route):
         handle="fc-batch-" + job["job_id"],
         runtime_s=route["runtime_s"],
         capacity=[route],
+        fleet_fallback=True,
     )
 
 
@@ -186,7 +188,9 @@ def start(job, route):
     p = route["provider"]
     if p == "aws":
         name = lora.spec(aws_child(job, route))
-        aws("sagemaker").create_training_job(**name)
+        receipt = aws("sagemaker").create_training_job(**name)
+        if not receipt["TrainingJobArn"].endswith("/" + name["TrainingJobName"]):
+            raise ValueError("SageMaker receipt mismatch")
     else:
         aws("stepfunctions").start_execution(
             stateMachineArn=os.environ[p.upper() + "_FLOW"], name="fc-" + job["job_id"], input="{}"
@@ -273,6 +277,7 @@ def advance(job, stop=False):
         p = route["provider"]
         if (
             job["stop_at"] - now < route["runtime_s"]
+            or now >= job.get("launch_until", job["stop_at"])
             or job["policy"] != os.environ["POLICY_SHA"]
             or (not attempts and now >= job["dispatch_before"])
         ):
@@ -301,10 +306,7 @@ def advance(job, stop=False):
             start(job, route)
             state, detail = "running", dict(stage="Waiting for capacity")
         except ClientError as exc:
-            if p == "aws" and exc.response["Error"]["Code"] in (
-                "ResourceLimitExceeded",
-                "InsufficientInstanceCapacity",
-            ):
+            if p == "aws" and capacity.rejected(exc):
                 state, detail = "unavailable", dict(stage="AWS rejected capacity")
         except Exception:
             pass
@@ -343,4 +345,15 @@ def advance(job, stop=False):
         )
     if final == "completed":
         change["stage"] = "Checkpoint verified"
-    return ledger.transition(job["job_id"], job, **change)
+    saved = ledger.transition(job["job_id"], job, **change)
+    # There is at most one AWS route. Avoid another scheduler interval without
+    # bypassing the conditional claim or starting a second rental on a timeout.
+    if (
+        p == "aws"
+        and state == "unavailable"
+        and saved["state"] == "running"
+        and not saved.get("cancel")
+        and saved["attempts"] == attempts
+    ):
+        return advance(saved)
+    return saved

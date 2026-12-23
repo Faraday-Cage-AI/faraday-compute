@@ -1177,3 +1177,186 @@ def test_training_completion_alone_cannot_release_retained_compute(env):
             lora.check_termination(row)
     row["WarmPoolStatus"] = {"Status": "Terminated"}
     lora.check_termination(row)
+
+
+@pytest.fixture
+def portable(env, monkeypatch):
+    env.policy["limit_cents"] = 120
+    env.ticket["capacity_failover"] = True
+    env.work["options"][0]["hourly_usd"] = 0.7
+    env.sign()
+    ready(env, monkeypatch)
+    monkeypatch.setattr(env.e.portable, "time", env.e.time)
+    env.calls = []
+    env.preview = lambda: env.call("preview_job", workload="mixed")
+    env.submit = lambda q: env.call("submit_job", workload="mixed", quote=q["quote"])
+    env.poll = lambda: env.call("get_job", job_id=env.id)["job"]
+    env.id = env.e.fingerprint(["mixed", "one"])[:32]
+
+    def start(job):
+        env.calls.append(job["provider"])
+        if job["provider"] == "aws":
+            raise ClientError(
+                {"Error": {"Code": "InsufficientInstanceCapacity"}}, "CreateTrainingJob"
+            )
+        return "private-handle"
+
+    monkeypatch.setattr(env.p, "start", start)
+    return env
+
+
+@pytest.mark.parametrize("operation", ["train", "inference"])
+def test_approved_routes_reserve_once_and_switch_immediately(portable, operation, monkeypatch):
+    from deploy.aws.cloud import views
+
+    r = portable
+    r.work["operation"] = operation
+    r.sign()
+    q = r.preview()
+    assert q["hold_cents"] == 120 and q["capacity_failover"]
+    assert [v["provider"] for v in q["routes"]] == ["aws", "shadeform", "modal"]
+    assert "95/100 correct" in views.job(q)
+    j = r.submit(q)["job"]
+    assert [v["state"] for v in j["attempts"]] == ["unavailable", "running"]
+    assert j["provider"] == "shadeform" and r.calls == ["aws", "shadeform"]
+    assert "workers" not in j and "private-handle" not in str(j) and IMAGE not in str(q)
+    assert r.submit(q)["replayed"]
+    monkeypatch.setattr(r.p, "inspect", lambda worker, stop: "submitted")
+    assert r.poll()["state"] == "submitted"
+    monkeypatch.setattr(r.p, "inspect", lambda worker, stop: "failed")
+    assert r.poll()["state"] == "failed"
+    assert r.calls == ["aws", "shadeform"] and r.call("list_jobs")["held_cents"] == 120
+
+
+def test_capacity_refresh_moves_past_unavailable_worker_without_renting(portable, monkeypatch):
+    r = portable
+    q = r.preview()
+
+    def check(item, binding, cache):
+        if item["id"] == "two" and r.calls:
+            raise ValueError("Rate no longer available")
+        return {}
+
+    monkeypatch.setattr(r.p, "preflight", check)
+    j = r.submit(q)["job"]
+    assert j["provider"] == "modal" and r.calls == ["aws", "modal"]
+    assert [v["state"] for v in j["attempts"]] == ["unavailable", "unavailable", "running"]
+    assert not r.call("list_jobs")["available_cents"]
+
+
+def test_capacity_quote_commits_to_all_providers_and_images(portable):
+    r = portable
+    q = r.preview()
+    r.policy["limit_cents"] = 119
+    assert not r.preview()["launch_enabled"]
+    r.policy["limit_cents"] = 120
+    r.ticket["profiles"]["two"]["image"] = IMAGE[:-1] + "c"
+    assert "error" in r.submit(q)
+    r.sign()
+    r.work["options"][2]["hourly_usd"] = 1.2
+    r.sign()
+    assert "error" in r.submit(q)
+    assert not r.calls and r.store.revision == 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        TimeoutError(),
+        ClientError({"Error": {"Code": "AccessDenied"}}, "CreateTrainingJob"),
+        ClientError({"Error": {"Code": "InsufficientInstanceCapacity"}}, "DescribeTrainingJob"),
+    ],
+)
+def test_capacity_no_second_create_on_unconfirmed(portable, monkeypatch, error):
+    r = portable
+
+    def start(job):
+        r.calls.append(job["provider"])
+        raise error
+
+    monkeypatch.setattr(r.p, "start", start)
+    q = r.preview()
+    assert r.submit(q)["job"]["state"] == "unconfirmed"
+    assert r.poll()["state"] == "unconfirmed"
+    assert r.submit(q)["replayed"] and r.calls == ["aws"]
+    assert r.call("list_jobs")["held_cents"] == 120
+
+
+def test_capacity_stop_races_create_and_sweep(portable, monkeypatch):
+    r = portable
+
+    def start(job):
+        r.calls.append(job["provider"])
+        r.call("stop_job", job_id=r.id)
+        return "private-handle"
+
+    r.work["options"].pop(0)
+    monkeypatch.setattr(r.p, "start", start)
+    j = r.submit(r.preview())["job"]
+    assert j["cancel"] and j["state"] == "stopping"
+
+    def inspect(job, stop):
+        assert stop and job["handle"] == "private-handle"
+        return "stopped"
+
+    monkeypatch.setattr(r.p, "inspect", inspect)
+    assert r.poll()["state"] == "stopped" and r.calls == ["shadeform"]
+
+
+def refusal():
+    return dict(
+        TrainingJobStatus="Failed",
+        SecondaryStatus="Failed",
+        FailureReason="CapacityError: Insufficient capacity for this instance type.",
+        SecondaryStatusTransitions=[{"Status": "Pending"}, {"Status": "Failed"}],
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"TrainingStartTime": 1},
+        {"ModelArtifacts": {"S3ModelArtifacts": "bad"}},
+        {"BillableTimeInSeconds": 1},
+        {"TrainingTimeInSeconds": 2},
+        {"FailureReason": "AlgorithmError: CapacityError: insufficient instances"},
+        {"SecondaryStatusTransitions": []},
+        {"WarmPoolStatus": {"Status": "Available"}},
+        {"SecondaryStatusTransitions": [{"Status": "Downloading"}, {"Status": "Failed"}]},
+        {"SecondaryStatus": "Training"},
+        {"TrainingJobStatus": "InProgress"},
+        {"ResourceConfig": {"SelectedInstanceType": "ml.g5.4xlarge"}},
+    ],
+)
+def test_capacity_requires_positive_no_allocation_evidence(env, change):
+    from deploy.aws.cloud import capacity
+
+    assert not capacity.refused(dict(refusal(), **change))
+
+
+@pytest.mark.parametrize("case", ["refused", "used", "different", "expired", "cancel"])
+def test_fleet_aws_accepted_then_failed(routed, case, monkeypatch):
+    r = routed
+    r.cfg["study"]["options"][0]["hourly_usd"] = 0.7
+    assert r.submit(r.preview())["job"]["state"] == "running"
+    assert r.calls == ["aws"]
+    j = r.e.ledger.load()[0][r.id]
+    row = r.lora.spec(r.fleet.aws_child(j, j["routes"][0]))
+    row.update(refusal())
+    r.rows.append(row)
+    if case == "used":
+        row["BillableTimeInSeconds"] = 1
+    if case == "different":
+        row["RoleArn"] = "another"
+    if case == "expired":
+        monkeypatch.setattr(r.fleet, "time", SimpleNamespace(time=lambda: j["launch_until"]))
+    if case == "cancel":
+        r.call("stop_job", job_id=r.id)
+    receipt = r.get()
+    if case == "refused":
+        assert r.calls == ["aws", "shadeform"]
+        assert receipt["attempts"][0]["state"] == "unavailable"
+        assert receipt["state"] == "running"
+    else:
+        assert r.calls == ["aws"] and receipt["state"] != "completed"
+    assert r.call("list_jobs")["held_cents"] == 330
