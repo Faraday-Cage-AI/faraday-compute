@@ -67,6 +67,13 @@ def report():
     }
 
 
+@pytest.mark.parametrize("sku", ["ml.g5.4xlarge", "ml.g6.4xlarge"])
+def test_single_gpu_serving_costs_include_larger_hosts(sku):
+    data = report()
+    data["ResultsByTime"][0]["Groups"][0] = group(RUN, f"USE1-Host:{sku}", "0.25")
+    assert billing.review(data, **SCOPE)[RUN] == {"status": "review", "serving_usd": "0.250001"}
+
+
 def test_totals_round_up_once_and_exclude_training():
     data = report()
     assert billing.review(data, **SCOPE) == {
@@ -84,6 +91,7 @@ def test_totals_round_up_once_and_exclude_training():
         group(RUN[:8]),
         group("d" * 32),
         group(SECOND, "USE1-Host:ml.unknown"),
+        group(SECOND, "USE1-Host:ml.g6.8xlarge"),
         group(SECOND, amount="-1"),
         group(SECOND, amount="NaN"),
         group(SECOND, amount="0"),

@@ -114,7 +114,7 @@ def review(response, *, runs, start, end):
             seen.add((run, usage))
             if usage.startswith(TRAIN):
                 continue
-            if not re.fullmatch(r"USE1-Host:ml[.]g[56][.](?:2)?xlarge", usage):
+            if not re.fullmatch(r"USE1-Host:ml[.]g[56][.][24]?xlarge", usage):
                 raise ValueError("Unexpected instance class or operation")
             positive(group["Metrics"]["UsageQuantity"], "Hrs")
             totals[run] += positive(group["Metrics"]["UnblendedCost"], "USD")
