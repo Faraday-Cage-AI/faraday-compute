@@ -191,14 +191,19 @@ export function parseUpload(
             if (!sample.errors.length) delimiter = sample.meta.delimiter;
             else if (
                 allowSingle &&
-                !/[,\t;|]/.test(text.trimStart().split(/[\r\n]/, 1)[0]) &&
                 sample.errors.every(
                     (err) => err.code === "UndetectableDelimiter",
                 )
             ) {
-                // A single-column CSV has no separator to guess. Still parse
-                // quotes and check the width of every record below.
-                delimiter = ",";
+                // Parse the header alone so quoted commas and pipes stay
+                // inside the field. Reject a real separator with missing cells.
+                const first = text.split(/[\r\n]/).find((line) => line.trim());
+                if (
+                    first &&
+                    Papa.parse<string[]>(first, { delimitersToGuess }).data[0]
+                        ?.length === 1
+                )
+                    delimiter = ",";
             }
         }
         const rows = Papa.parse<string[]>(text, {

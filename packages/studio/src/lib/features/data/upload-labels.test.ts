@@ -425,3 +425,32 @@ it("allows one text field across formats only in the guided importer", () => {
         ),
     ).toThrow(/Mixed answer columns/);
 });
+
+it("recognizes a quoted request header without mistaking punctuation for a separator", () => {
+    for (const [raw, column] of [
+        ['"Customer question, verbatim"', "Customer question, verbatim"],
+        ['"Ask ""as is""; Q | A"', 'Ask "as is"; Q | A'],
+    ]) {
+        const csv = raw + '\r\nFirst?\r\n"Second, please?"\r\nThird?';
+        const file = parseUpload(csv, "questions.csv", "guided");
+        expect(file.columns).toEqual([column]);
+        expect(
+            mapRequests(file, column, independent)?.rows.map((r) => r.prompt),
+        ).toEqual(["First?", "Second, please?", "Third?"]);
+        expect(() => parseUpload(csv, "questions.csv")).toThrow();
+    }
+    for (const header of [
+        '"Customer question",',
+        "message;",
+        "prompt|",
+        "prompt\t",
+    ]) {
+        expect(() =>
+            parseUpload(
+                header + "\nFirst?\nSecond?\nThird?",
+                "bad.csv",
+                "guided",
+            ),
+        ).toThrow();
+    }
+});
