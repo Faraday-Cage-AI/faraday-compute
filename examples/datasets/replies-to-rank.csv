@@ -1,0 +1,7 @@
+group,prompt,reply_a,reply_b
+"a","Reply to someone whose replacement is late.","I’m sorry you’ve had to wait. I’ll check with shipping today and update you by four.","It should arrive soon."
+"b","Reply when an invoice arrived twice.","Just pay one.","Thanks for flagging it. I’ll check both invoice numbers before you pay."
+"c","Reply to a customer who needs a different delivery date.","Which day works for you? I’ll check what we can change.","Changing dates is hard."
+"d","Tell someone their requested color is unavailable.","Blue is sold out.","We’re out of blue. I can check another store or help you pick another color."
+"e","Explain a delivery fee to a new customer.","That fee covers delivery. I can check whether pickup is available.","It’s a surcharge."
+"f","Write a short thank-you for a bug report.","Noted.","Thanks for the clear steps. I passed them on to the team."

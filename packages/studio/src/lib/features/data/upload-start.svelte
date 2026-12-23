@@ -203,6 +203,10 @@
             Or drop the folder or ZIP above · ZIP up to 64 MiB
         </span>
     </div>
+    <p class="mt-3 text-xs text-muted-foreground">
+        No approved answers yet? Use <code>prompt</code> and <code>group</code>.
+        Add <code>reply_a</code> and <code>reply_b</code> to compare two options.
+    </p>
     <MediaImport bind:this={media} {busy} {load} pairs={canUseMediaPairs} />
     <details class="mt-4 rounded-xl border p-4 text-sm">
         <summary class="cursor-pointer font-medium">
