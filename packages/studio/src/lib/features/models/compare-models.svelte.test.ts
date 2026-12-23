@@ -164,15 +164,48 @@ it("explains why rechecking the unscored pair cannot align their limits", async 
     const rows = mismatch().getByRole("row");
     await expect
         .element(rows.nth(1))
-        .toHaveTextContent(/Required score.*90%.*100%/);
+        .toHaveTextContent(/Requested score.*90%.*100%/);
     await expect
         .element(rows.nth(2))
         .toHaveTextContent(/Output token limit.*256.*32/);
     expect(rows.elements()).toHaveLength(3);
     await expect
-        .element(page.getByText(/Rechecks keep these settings/))
+        .element(page.getByText(/Rechecks keep the original request/))
         .toBeVisible();
     expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("distinguishes raw order policy from the requested score", async () => {
+    const data = report();
+    data.baseline.settings = limits;
+    data.baseline.raw_order_minimum = 0.95;
+    data.candidate.settings = limits;
+    data.candidate.raw_order_minimum = 1;
+    data.candidate.settings_sha256 = "8".repeat(64);
+    data.reasons = ["different_settings"];
+    data.difference = null;
+    show((url) => (url === bPath ? response(200, data) : undefined));
+    await choose.selectOptions(b.id);
+    await expect
+        .element(mismatch())
+        .toHaveTextContent(
+            /90% · 95% required for orders.*90% · 100% required for orders/,
+        );
+});
+
+it("reports Harbor limits in model requests", async () => {
+    const data = report();
+    data.baseline.settings = limits;
+    data.candidate.settings = { ...limits, max_samples: 5 };
+    data.baseline.latency_unit = data.candidate.latency_unit = "model_request";
+    data.candidate.settings_sha256 = "8".repeat(64);
+    data.reasons = ["different_settings"];
+    data.difference = null;
+    show((url) => (url === bPath ? response(200, data) : undefined));
+    await choose.selectOptions(b.id);
+    await expect
+        .element(mismatch())
+        .toHaveTextContent(/14 requests.*5 requests/);
 });
 
 it.each([
@@ -990,7 +1023,7 @@ it("identifies the changed limits for an excluded model on the dataset page", as
     await expect
         .element(mismatch())
         .toHaveTextContent(
-            /Test case limit.*14.*7.*Request timeout.*30 s.*60 s/,
+            /Evaluation limit.*14 cases.*7 cases.*Request timeout.*30 s.*60 s/,
         );
     expect(writesOf(h.calls)).toHaveLength(0);
 });

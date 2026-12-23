@@ -63,6 +63,7 @@ export interface Observation {
     grader_sha256: string | null;
     settings_sha256: string;
     settings?: EvaluationSettings | null;
+    raw_order_minimum?: number | null;
     metric: string;
     has_recheck: boolean;
     latency_unit: "case" | "model_request";
@@ -269,25 +270,36 @@ function duration(value: number | null) {
 
 export const settingLabels = {
     metric: "Grading rule",
-    min_score: "Required score",
+    min_score: "Requested score",
     max_tokens: "Output token limit",
-    max_samples: "Test case limit",
+    max_samples: "Evaluation limit",
     request_timeout_seconds: "Request timeout",
 } satisfies Record<keyof EvaluationSettings, string>;
 
 export function differentSettings(a: Observation, b: Observation) {
     const keys = Object.keys(settingLabels) as (keyof EvaluationSettings)[];
     return a.settings && b.settings
-        ? keys.filter((k) => a.settings![k] !== b.settings![k])
+        ? keys.filter(
+              (k) =>
+                  a.settings![k] !== b.settings![k] ||
+                  (k === "max_samples" && a.latency_unit !== b.latency_unit) ||
+                  (k === "min_score" &&
+                      (a.raw_order_minimum ?? null) !==
+                          (b.raw_order_minimum ?? null)),
+          )
         : [];
 }
 
 function validSettings(side: Observation) {
     const s = side.settings;
-    if (s == null) return true;
+    if (s == null) return side.raw_order_minimum == null;
     const bounded = (n: number, limit: number) =>
         Number.isSafeInteger(n) && n >= 1 && n <= limit;
     return (
+        (side.raw_order_minimum == null ||
+            (Number.isFinite(side.raw_order_minimum) &&
+                side.raw_order_minimum >= s.min_score &&
+                side.raw_order_minimum <= 1)) &&
         s.metric === side.metric &&
         ["exact_match", "contains", "json_match"].includes(s.metric) &&
         Number.isFinite(s.min_score) &&

@@ -70,6 +70,7 @@ class Observation(Contract):
     latency_unit: Literal["case", "model_request"]
     settings_sha256: Digest
     settings: ManagedEvaluation | None = None
+    raw_order_minimum: float | None = Field(None, ge=0, le=1, allow_inf_nan=False)
     receipt_verified: StrictBool
     scores: Scores | None
     customer_compute: CustomerCompute | None = None
@@ -78,6 +79,10 @@ class Observation(Contract):
     def metadata_matches(self):
         if self.settings and self.settings.metric != self.metric:
             raise ValueError("Evaluation metric does not match its recorded settings")
+        if self.raw_order_minimum is not None and (
+            not self.settings or self.raw_order_minimum < self.settings.min_score
+        ):
+            raise ValueError("Raw order minimum must cover the requested score")
         charge = self.scores and self.scores.serving_charge
         if charge and (charge.run_id != self.evaluation_run_id or not self.receipt_verified):
             raise ValueError("Serving charge does not match the verified evaluation")
@@ -108,7 +113,7 @@ class ComparisonRow(Contract):
         if (
             a.settings
             and b.settings
-            and a.settings != b.settings
+            and (a.settings != b.settings or a.raw_order_minimum != b.raw_order_minimum)
             and a.settings_sha256 == b.settings_sha256
         ):
             raise ValueError("Different evaluation settings cannot have a matching receipt")
@@ -364,6 +369,11 @@ def _observation(runs, db, run, profile, identifier, has_recheck, include_charge
     if raw is not None and not isinstance(raw, dict):
         raise Conflict("Invalid raw order evaluation")
     minimum = raw.get("min_score") if raw is not None else config.min_score
+    # A capacity failure can precede the grading receipt. Preserve the
+    # workflow's reviewed floor even when no score has been recorded yet.
+    order_minimum = (
+        minimum if raw is not None else plan.get("minimum") if plan.get("raw_order_check") else None
+    )
     # Aggregate scores alone cannot identify the test inputs or the executable grader.
     verified = (
         scores is not None
@@ -412,12 +422,13 @@ def _observation(runs, db, run, profile, identifier, has_recheck, include_charge
         metric=config.metric,
         latency_unit="model_request" if harbor else "case",
         settings=config,
+        raw_order_minimum=order_minimum,
         settings_sha256=sha(
             encode(
                 [
                     settings,
-                    minimum,
-                    raw is not None,
+                    order_minimum if order_minimum is not None else minimum,
+                    raw is not None or order_minimum is not None,
                     harbor,
                     worker,
                     report.get("max_batch_used" if harbor else "batch_size", 1),
@@ -486,6 +497,7 @@ def _snapshot(result, include_compute, include_charges, include_settings):
     side = {}
     if not include_settings:
         side["settings"] = True
+        side["raw_order_minimum"] = True
     if not include_compute:
         price.add("estimated_usd_per_correct_with_startup")
         side["customer_compute"] = True

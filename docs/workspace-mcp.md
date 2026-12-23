@@ -915,8 +915,9 @@ Use a single frozen test comparison to report quality on unseen cases.
 
 When `compare_models` reports `different_settings`, check `baseline.settings`
 and each candidate's `settings`. Compare the requested grading rule, minimum
-score, output token limit, test case limit and request timeout. A recheck
-preserves these values. The serving worker, batching and execution contract
+score, output token limit, evaluation limit and request timeout. For raw orders,
+`raw_order_minimum` includes the workspace policy. For Harbor, `max_samples`
+limits model requests across the workflow. A recheck preserves the original request. The serving worker, batching and execution contract
 can also prevent a match. Only a returned `difference` supports a ranking.
 REST clients can request the same fields with `include_settings=true` on
 the pair, multi-model and base comparison routes.

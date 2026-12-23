@@ -33,6 +33,28 @@ def second(aws_managed, monkeypatch, *, passing=True, name="candidate"):
     return run["id"]
 
 
+def test_planned_raw_order_floor_survives_missing_scores(settings, aws_managed):
+    from test_base_check import failed_endpoint
+    from test_managed_orders import orders
+
+    runs, backend, cloud, request = orders(settings, aws_managed, threshold=0.95)
+
+    def failed(minimum):
+        evaluation = request.evaluation.model_copy(update={"min_score": minimum})
+        run = request.model_copy(update={"evaluation": evaluation, "id": uuid4()})
+        return failed_endpoint((runs, backend, cloud, run))[2]
+
+    a, b = failed(0.9), failed(1.0)
+    summary = compare_models(runs, a, b)
+    assert summary["baseline"]["settings"]["min_score"] == 0.9
+    assert summary["baseline"]["raw_order_minimum"] == 0.95
+    assert summary["candidate"]["raw_order_minimum"] == 1.0
+    assert summary["difference"] is None and "different_settings" in summary["reasons"]
+    legacy = compare_models(runs, a, b, include_settings=False)
+    assert "raw_order_minimum" not in legacy["baseline"]
+    assert not cloud.calls
+
+
 def test_two_receipts_on_same_tasks(aws_managed, stopped_model, monkeypatch, settings):
     runs, cloud, baseline = stopped_model
     candidate = second(aws_managed, monkeypatch, passing=False)
