@@ -12,6 +12,7 @@
         candidate,
         samplePrompts,
         checkPrompts,
+        promptLines,
         promptsFromFile,
         promptPath,
         type Spec,
@@ -48,12 +49,7 @@
         live = false;
     });
     const models = $derived(studio.endpoints.filter((e) => candidate(e, kind)));
-    const lines = $derived(
-        raw
-            .split(/\r?\n/)
-            .map((v) => v.trim())
-            .filter(Boolean),
-    );
+    const lines = $derived(promptLines(raw));
     const problem = $derived(checkPrompts(lines));
     const selected = $derived(
         [left, right].every((n) => models.some((e) => e.config.name === n)) &&
@@ -99,7 +95,6 @@
         const current = context();
         busy = "read";
         notice = "";
-        raw = "";
         try {
             if (input.size > 1048576)
                 throw new Error("Choose a file up to 1 MiB.");

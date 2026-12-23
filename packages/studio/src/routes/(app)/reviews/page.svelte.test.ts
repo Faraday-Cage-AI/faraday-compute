@@ -428,6 +428,29 @@ it("lists only completed development comparisons with two captured replies", asy
     expect(h.studio.detail?.key).toBe("reply-review:eligible");
 });
 
+it("keeps typed prompts on a failed import and replaces them only after a valid read", async () => {
+    show();
+    await tab("Replies").click();
+    await panel().getByRole("button", { name: "Compare prompts" }).click();
+    const draft = page.getByLabelText(/Prompts ·/);
+    await draft.fill("Keep this question");
+    const file = page.getByLabelText("Prompt file");
+    for (const [content, name, reason] of [
+        ["group,answer\n1,sample", "wrong.csv", /prompt, question or input/],
+        [" ".repeat(1048577), "large.txt", /1 MiB/],
+        ["test\nTest", "repeat.txt", /duplicate/],
+    ] as const) {
+        await file.upload(new File([content], name));
+        await expect.element(panel().getByText(reason)).toBeVisible();
+        await expect.element(draft).toHaveValue("Keep this question");
+    }
+    await file.upload(new File(["question\nFirst\nSecond"], "prompts.csv"));
+    await expect.element(draft).toHaveValue("First\nSecond");
+    await expect
+        .element(panel().getByText(/duplicate/))
+        .not.toBeInTheDocument();
+});
+
 async function promptsFlow(problem?: "stop" | "failed" | "permission") {
     const h = show();
     const sent: string[] = [];

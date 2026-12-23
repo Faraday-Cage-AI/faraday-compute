@@ -70,27 +70,42 @@ export function candidate(endpoint: InferenceEndpoint, kind: Kind) {
     );
 }
 
+export function promptLines(text: string) {
+    return text
+        .split(/\r\n?|\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+}
+
 export function promptsFromFile(text: string, name: string) {
-    if (name.toLowerCase().endsWith(".txt")) return text;
-    const data = parseUpload(text, name);
+    if (!text.trim() || text.includes("\uFFFD"))
+        throw new Error("Choose a nonempty UTF-8 export.");
+    const lines = name.toLowerCase().endsWith(".txt")
+        ? promptLines(text)
+        : readPromptColumn(text, name);
+    const problem = checkPrompts(lines);
+    if (problem) throw new Error(problem);
+    return lines.join("\n");
+}
+
+function readPromptColumn(text: string, name: string) {
+    const data = parseUpload(text, name, "prompts");
     const column = suggest(data.columns).prompt;
     if (!column) throw new Error("Include a prompt, question or input column.");
-    return data.inputs
-        .map((row) => {
-            const value = editableCell(row, column).trim();
-            if (
-                !value ||
-                /[\r\n]/.test(value) ||
-                typeof row.data?.[column] !== "string"
-            )
-                throw new Error(
-                    "Check row " +
-                        row.row +
-                        ". Use one line of text and remove private details.",
-                );
-            return value;
-        })
-        .join("\n");
+    return data.inputs.map((row) => {
+        const value = editableCell(row, column).trim();
+        if (
+            !value ||
+            /[\r\n]/.test(value) ||
+            typeof row.data?.[column] !== "string"
+        )
+            throw new Error(
+                "Check row " +
+                    row.row +
+                    ". Use one line of text and remove private details.",
+            );
+        return value;
+    });
 }
 
 export function checkPrompts(lines: string[]) {

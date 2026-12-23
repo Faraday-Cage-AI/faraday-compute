@@ -31,8 +31,10 @@ a delivery date might be happy with several different replies.
 1. Use a workspace that permits uploads. Choose **Use sample** for six
    fictional requests, or paste up to 25 distinct prompts, one per line.
    You can also import [the sample CSV](../examples/datasets/requests-to-draft.csv)
-   or your own CSV, TSV, JSON, JSONL or text file. Studio extracts the prompt
-   column locally. Check the projected text and remove private details.
+   or your own CSV, TSV, JSON, JSONL or text file. One column named `prompt`,
+   `question` or `input` is enough. Use one prompt per line in plain text.
+   Studio extracts the prompts locally. A failed import keeps your draft.
+   Check the text and remove private details.
 2. Choose the data origin and two funded endpoints with the same evaluation
    permissions. **Check budget** sends the prompts to the workspace for
    validation and checks their combined hold, including shared budgets.

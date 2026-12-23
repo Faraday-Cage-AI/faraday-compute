@@ -4,6 +4,7 @@ import {
     checkPrompts,
     promptsFromFile,
 } from "./prompt-comparisons.ts";
+import { parseUpload } from "../data/upload.ts";
 import { endpoint } from "../environments/comparisons/testing/fixtures.ts";
 
 it("projects only prompts from a file, never reference answers or group IDs", () => {
@@ -31,6 +32,37 @@ it("projects only prompts from a file, never reference answers or group IDs", ()
     expect(checkPrompts(["Same text", "same    Text"])).toMatch(/duplicate/);
     expect(checkPrompts(["First", "Bearer tokenValueHere"])).toMatch(/row 2/);
     expect(checkPrompts(new Array(26).fill("q"))).toMatch(/25/);
+});
+
+it.each([
+    ["prompts.csv", 'prompt\n"Next, please"\nCan you help?'],
+    ["prompts.tsv", "question\nNext, please\nCan you help?"],
+    ["prompts.json", '[{"input":"Next, please"},{"input":"Can you help?"}]'],
+    ["prompts.jsonl", '{"prompt":"Next, please"}\n{"prompt":"Can you help?"}'],
+    [
+        "prompts.ndjson",
+        '{"question":"Next, please"}\n{"question":"Can you help?"}',
+    ],
+    ["prompts.txt", "Next, please\r\nCan you help?\r\n"],
+])("accepts an unlabeled prompt list from %s", (name, content) => {
+    expect(promptsFromFile(content, name)).toBe("Next, please\nCan you help?");
+});
+
+it("accepts prompt-only files just for comparison and rejects invalid replacements", () => {
+    expect(() => parseUpload("input\nRequest", "a.tsv")).toThrow(/2 to 100/);
+    expect(() => promptsFromFile('prompt\n"Broken', "a.csv")).toThrow(/quotes/);
+    expect(() => promptsFromFile("prompt\nA,B", "a.csv")).toThrow(/row 2/);
+    expect(() => promptsFromFile("  \n ", "a.txt")).toThrow(/empty/);
+    expect(() => promptsFromFile("corrupt \uFFFD file", "a.txt")).toThrow(
+        /UTF-8/,
+    );
+    expect(() => promptsFromFile("test\n TEST ", "a.txt")).toThrow(/duplicate/);
+    expect(() => promptsFromFile("call me@example.org", "a.txt")).toThrow(
+        /row 1/,
+    );
+    expect(() => promptsFromFile("prompt\none\none", "a.csv")).toThrow(
+        /duplicate/,
+    );
 });
 
 it("only offers direct endpoints with funded evaluation capture matching the selected data type", () => {
