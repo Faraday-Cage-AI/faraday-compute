@@ -815,6 +815,14 @@ def test_capacity_retry_limited_original_traffic_after_fresh_grade(
     assert "capacity_retry" not in ModelInventory(runs).get(parent)
     with pytest.raises(Conflict):
         saved.quote(parent, 900, 4)
+    assert compare_base(runs, parent)["test_sha256"] is None
+    assert (
+        compare_base(runs, parent, latest=True)["test_sha256"]
+        == original["workflow"]["test_file_sha256"]
+    )
+    update_record(runs, identifier, lambda run: run["serving_from"].pop("capacity_retry"))
+    with pytest.raises(Conflict, match="Recheck does not match"):
+        compare_base(runs, parent, latest=True)
 
 
 @pytest.mark.parametrize(

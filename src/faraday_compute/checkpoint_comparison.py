@@ -12,7 +12,7 @@ from .customer_compute import CustomerCompute
 from .inference_economics import inference_economics
 from .learning_models import Contract, Digest
 from .managed_models import ManagedEvaluation
-from .managed_serving import base_identity, capacity_test_digest
+from .managed_serving import base_identity, capacity_test_digest, retry_limits
 from .models import Image
 from .source_data import encode, sha
 from .store import Conflict, now
@@ -182,14 +182,28 @@ def _latest(runs, db, parent, *, base=False):
     link = child["serving_from"]
     artifact = base_identity(parent) if base else parent["result"]["artifact"]
     test = (parent["result"].get("evaluation") or {}).get("dataset_sha256")
-    if not test and not base and link.get("evaluation_only") == "checkpoint":
-        # A capacity failure has no original scores. Bind the first private
-        # receipt to both saved plans, independent of today's compute profile.
+    if not test and not base:
+        # Capacity failures have no original grade. Verify the exact child
+        # contract before using the first score, including a failed gate.
         plan = child.get("workflow") or {}
-        test = capacity_test_digest(parent)
+        request = child["request"]
+        if link.get("capacity_retry") is True:
+            limits = retry_limits(parent, db, child_id=child["id"])
+            if (
+                not limits
+                or "evaluation_only" in link
+                or "checkpoint_share" in link
+                or request["recipe"] != parent["request"]["recipe"]
+                or not 0 < request["serving_requests"] <= limits["serving_requests"]
+                or not 0 < request["serving_seconds"] <= limits["serving_seconds"]
+                or not 0 < link.get("idle_seconds", 0) <= limits["idle_seconds"]
+            ):
+                raise Conflict("Recheck does not match the saved model and test data")
+            test = parent["workflow"]["test_file_sha256"]
+        elif link.get("evaluation_only") == "checkpoint" and not request["serving_requests"]:
+            test = capacity_test_digest(parent)
         if (
             not test
-            or child["request"]["serving_requests"]
             or plan.get("test_file_sha256") != test
             or plan.get("engine") != "text"
             or plan.get("raw_order_check") is not False
