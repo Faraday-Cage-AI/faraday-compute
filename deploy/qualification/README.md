@@ -184,6 +184,12 @@ Keep SageMaker network isolation, Modal network blocking, and the independent
 provider lifetime limits in force. The Shadeform controller needs network
 access to its mailbox. Only the child loading model weights is fenced.
 
+For this exercise, a live Shadeform bootstrap must report before the controller
+starts an AWS endpoint. If the Des Moines offer fails, confirm its deletion
+and check the remaining budget before starting a fresh, independent exercise
+with `qualification_region=kansascity-usa-1`. The same L40S, price and expiry
+checks apply. This option has no effect on Studio routing.
+
 The controller verifies the worker process, checks conflicting workspace
 and physical device claims, and commits four optimizer steps on AWS. It
 terminates that test CUDA process and retries an idempotent request through

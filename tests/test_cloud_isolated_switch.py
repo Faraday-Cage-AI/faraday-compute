@@ -16,6 +16,7 @@ with pytest.MonkeyPatch.context() as paths:
         continuation,
         outage,
         replica,
+        replica_pool,
         traffic,
     )
     from deploy.qualification import (
@@ -197,3 +198,47 @@ def test_dedicated_run(monkeypatch, fault):
     assert set(receipt["traffic"]) == {"modal", "shadeform"}
     assert set(saved) == {"aws-4", "modal-8", "shadeform-8"}
     assert all(s["state"]["S"] == "released" for s in table.state.values())
+
+
+def test_second_region_requires_scoped_exercise():
+    assert replica_pool.shade_region({}) == "desmoines-usa-1"
+    cfg = dict(qualification_region="kansascity-usa-1")
+    with pytest.raises(ValueError):
+        replica_pool.shade_region(cfg)
+    cfg["exercise"] = "isolated-switch"
+    assert replica_pool.shade_region(cfg) == "kansascity-usa-1"
+    with pytest.raises(ValueError):
+        replica_pool.shade_region(dict(cfg, qualification_region="unknown"))
+
+
+@pytest.mark.parametrize("boot", [True, False])
+def test_standby_must_boot_before_primary(monkeypatch, tmp_path, boot):
+    from contextlib import contextmanager
+
+    calls = []
+
+    @contextmanager
+    def standby(*args, on_boot, **kw):
+        calls.append("standby")
+        if boot:
+            on_boot()
+        raise RuntimeError("stop here")
+        yield
+
+    @contextmanager
+    def primary(*args):
+        calls.append("primary")
+        try:
+            yield lambda: None
+        finally:
+            calls.append("retired")
+
+    monkeypatch.setattr(replica_pool, "shade", standby)
+    monkeypatch.setattr(replica_pool, "endpoint", primary)
+    monkeypatch.setattr(replica_pool, "prepare_modal", lambda *a: None)
+    plan = dict(name="fixture", exercise="isolated-switch", guard="guard", bucket="b", prefix="f")
+    with pytest.raises(RuntimeError, match="stop here"):
+        replica_pool.exercise(
+            tmp_path, plan, lambda k: {"key": "test"}, lambda *a: None, lambda *a: None
+        )
+    assert calls == (["standby", "primary", "retired"] if boot else ["standby"])

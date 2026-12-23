@@ -237,8 +237,30 @@ base64 -d <<'PACKAGE' | tar xzf -
     return base64.b64encode(script).decode()
 
 
+def shade_region(plan):
+    """A second location is opt-in only for the public fixture. Never change fleet policy."""
+    region = plan.get("qualification_region", "desmoines-usa-1")
+    if region == "desmoines-usa-1" or (
+        plan.get("exercise") == "isolated-switch" and region == "kansascity-usa-1"
+    ):
+        return region
+    raise ValueError("Unapproved qualification region")
+
+
 @contextmanager
-def shade(key, name, folder, bucket, base, summary, progress, cuts=None):
+def shade(
+    key,
+    name,
+    folder,
+    bucket,
+    base,
+    summary,
+    progress,
+    cuts=None,
+    *,
+    region="desmoines-usa-1",
+    on_boot=None,
+):
     import boto3
 
     s3 = boto3.client(
@@ -289,7 +311,8 @@ def shade(key, name, folder, bucket, base, summary, progress, cuts=None):
             time.sleep(0.022)
         raise TimeoutError("Shadeform reply overdue")
 
-    route = dict(sku="L40S", region="desmoines-usa-1", hourly_usd=0.98)
+    route = dict(sku="L40S", region=region, hourly_usd=0.98)
+    summary["shade_region"] = route["region"]
     if listed() or not controller.available(api("/types?available=true"), route):
         raise live.Unavailable("No exact capacity at approved price")
     stop = int(time.time()) + 1260
@@ -361,13 +384,19 @@ def shade(key, name, folder, bucket, base, summary, progress, cuts=None):
             ):
                 raise ValueError("Shadeform price or deadline changed")
             stage = read("progress")
-            progress("shadeform", phase=stage.get("step", "starting"), status=row["status"])
-            if stage.get("step") == "ready":
+            phase = stage.get("step", "starting")
+            progress("shadeform", phase=phase, status=row["status"], region=region)
+            if phase == "failed" or row["status"] in ("error", "deleting", "deleted"):
+                raise RuntimeError("Shadeform boot failed")
+            # An accepted rental can still fail before its bootstrap starts.
+            # Overlap startup only after the VM has reported a working mailbox.
+            if on_boot is not None and phase in ("install", "weights", "worker", "ready"):
+                on_boot()
+                on_boot = None
+            if phase == "ready":
                 summary.update(shade_ready=stage)
                 yield send
                 return
-            if stage.get("step") == "failed" or row["status"] in ("error", "deleting", "deleted"):
-                raise RuntimeError("Shadeform boot failed")
             time.sleep(6)
         raise TimeoutError("Shadeform missed readiness deadline")
     finally:
@@ -611,10 +640,34 @@ def exercise(folder, plan, secret, progress, write):
         )
         with ExitStack() as stack:
             progress("armed")
-            ready = stack.enter_context(endpoint(name, plan["guard"], summary, progress, cuts))
+            region = shade_region(plan)
+            ready = None
+
+            def start_endpoint():
+                nonlocal ready
+                if ready is not None:
+                    raise RuntimeError("Duplicate primary")
+                ready = stack.enter_context(endpoint(name, plan["guard"], summary, progress, cuts))
+
+            delayed = plan.get("exercise") == "isolated-switch"
+            if not delayed:
+                start_endpoint()
             shade_send = stack.enter_context(
-                shade(key, name, folder, plan["bucket"], plan["prefix"], summary, progress, cuts)
+                shade(
+                    key,
+                    name,
+                    folder,
+                    plan["bucket"],
+                    plan["prefix"],
+                    summary,
+                    progress,
+                    cuts,
+                    region=region,
+                    on_boot=start_endpoint if delayed else None,
+                )
             )
+            if ready is None:
+                raise RuntimeError("No confirmed standby boot")
             aws_send = ready()
             progress("modal")
             modal_send = stack.enter_context(modal(folder, setup, summary, cuts))
