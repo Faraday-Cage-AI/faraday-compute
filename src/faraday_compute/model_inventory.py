@@ -16,8 +16,10 @@ from .checkpoint_comparison import (
     BaseCheck,
     Comparison,
     ComparisonTable,
+    MatchedReview,
     compare_base,
     compare_many,
+    compare_matched,
     compare_models,
     latest_recheck,
 )
@@ -551,6 +553,11 @@ def model_inventory_router(runs):
             include_charges=include_charges,
             include_settings=include_settings,
         )
+
+    @router.get("/{identifier}/compare/{candidate}/matched", response_model=MatchedReview)
+    def matched(identifier: UUID, candidate: UUID):
+        """Inspect common test settings and any matched receipts. Starts no work."""
+        return read(compare_matched, runs, identifier.hex, candidate.hex)
 
     @router.get(
         "/{identifier}/compare/{candidate}",

@@ -22,10 +22,12 @@ def capacity_failure(aws_managed):
     return failed_endpoint(aws_managed)
 
 
-def failed_endpoint(aws_managed, *, requests=0, before_cleanup=None):
+def failed_endpoint(
+    aws_managed, *, requests=0, before_cleanup=None, weights="synthetic artifact contract fixture"
+):
     runs, backend, cloud, request = aws_managed
     request = request.model_copy(update={"serving_requests": requests})
-    run, _ = exported((runs, backend, cloud, request))
+    run, _ = exported((runs, backend, cloud, request), weights=weights)
     key = run["id"]
     for _ in range(5):
         runs.controller.tick(key)

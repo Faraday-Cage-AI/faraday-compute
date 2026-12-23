@@ -1357,3 +1357,189 @@ it("cannot shorten an evaluation by changing the cases", async () => {
     await expect.element(startButton).not.toBeInTheDocument();
     expect(writesOf(h.calls)).toHaveLength(0);
 });
+
+const sharedTest = {
+    models: { [a.id]: a.model_sha256, [b.id]: b.model_sha256 },
+    test_sha256: "7".repeat(64),
+    settings: { ...stricter, max_samples: 4 },
+};
+async function matchScreen(
+    patch: Record<string, unknown> = {},
+    role: "admin" | "viewer" = "admin",
+    resume = false,
+) {
+    const source = { ...a.source, kind: "datasets", id: "f".repeat(32) };
+    let active: string | null = resume ? "e".repeat(32) : null;
+    const left = active
+        ? {
+              ...checkpoint,
+              source,
+              phase: "failed",
+              evaluation: null,
+              serving_session: active,
+              serving: {
+                  ...checkpoint.serving,
+                  evaluation_only: "checkpoint",
+                  session_id: active,
+              },
+          }
+        : { ...checkpoint, source };
+    const data = report();
+    data.baseline.settings = limits;
+    data.candidate.settings = stricter;
+    data.candidate.settings_sha256 = "8".repeat(64);
+    data.difference = null;
+    data.reasons = ["different_settings"];
+    const h = show((url) => {
+        if (url === root + "?kind=causal-lm&limit=50")
+            return response(200, {
+                items: [left, { ...b, source }],
+                errors: [],
+                filters: { kind: "causal-lm" },
+                next_cursor: null,
+            });
+        if (url === root + "/" + a.id) return response(200, left);
+        if (url === bPath) return response(200, data);
+        if (url === prefix + b.id + "/matched") {
+            const finished =
+                resume && h.calls.filter((x) => x.path === url).length > 1;
+            return response(200, {
+                matched_test: sharedTest,
+                baseline: {
+                    run_id: a.id,
+                    state: finished ? "retry" : active ? "active" : "ready",
+                    evaluation_run_id: active,
+                },
+                candidate: {
+                    run_id: b.id,
+                    state: "ready",
+                    evaluation_run_id: null,
+                },
+                comparison: null,
+            });
+        }
+        if (
+            url ===
+            checkPath +
+                "?target=checkpoint&serving_seconds=900&include_blocked=true&match_with=" +
+                b.id
+        )
+            return checkQuote("checkpoint", false, false, {
+                matched_test: sharedTest,
+                metric: "exact_match",
+                remaining_checks: 2,
+                remaining_hold_usd: "2.272500",
+                pair_fits_budget: true,
+                ...patch,
+            });
+        if (url === checkPath) {
+            active = JSON.parse(
+                String(writesOf(h.calls)[0].options.body),
+            ).id.replaceAll("-", "");
+            return response(202, {
+                id: active,
+                revision: 1,
+                progress: {},
+                compute: [],
+                serving_from: a.id,
+                phase: "queued",
+                evaluation_only: "checkpoint",
+                request: { serving_requests: 0 },
+            });
+        }
+        return undefined;
+    });
+    h.studio.workspace!.workspace_role = role;
+    h.studio.managed.catalog = sagemakerCatalog({
+        evaluation_only: { base: false, checkpoint: true },
+    });
+    await choose.selectOptions(b.id);
+    await button("Match test settings").click();
+    await expect
+        .element(page.getByText("4 test cases · exact match · 100% required"))
+        .toBeVisible();
+    return h;
+}
+
+it("reopens an active pair after reload and lets the operator review an ungraded retry after cleanup", async () => {
+    const h = await matchScreen({}, "admin", true);
+    await expect
+        .element(page.getByText("In progress", { exact: true }))
+        .toBeVisible();
+    expect(h.calls.some((x) => x.path.includes("/recheck"))).toBe(false);
+    await button("Refresh results").click();
+    await button("Review baseline cost").click();
+    await expect.element(startButton).toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("shows both holds up front but submits only the approved checkpoint with its peer", async () => {
+    const h = await matchScreen({ pair_fits_budget: false });
+    await button("Review baseline cost").click();
+    await expect
+        .element(page.getByText("Both checks · $2.272500", { exact: false }))
+        .toBeVisible();
+    await expect
+        .element(
+            page.getByText("current budget covers only one", { exact: false }),
+        )
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await startButton.click();
+    await expect
+        .element(page.getByText("In progress", { exact: true }))
+        .toBeVisible();
+    await expect
+        .element(button("Review candidate cost"))
+        .not.toBeInTheDocument();
+    const writes = writesOf(h.calls);
+    expect(writes).toHaveLength(1);
+    expect(JSON.parse(String(writes[0].options.body))).toEqual({
+        id: expect.any(String),
+        target: "checkpoint",
+        match_with: b.id,
+        serving_seconds: 900,
+        max_serving_usd: "1.136250",
+        quote_sha256: "4".repeat(64),
+    });
+});
+
+it.each([
+    { remaining_hold_usd: "1.136250" },
+    {
+        matched_test: {
+            ...sharedTest,
+            models: { ...sharedTest.models, [b.id]: c.model_sha256 },
+        },
+    },
+    {
+        matched_test: {
+            ...sharedTest,
+            settings: { ...sharedTest.settings, max_tokens: 256 },
+        },
+    },
+])("refuses a mismatched pair quote %#", async (patch) => {
+    const h = await matchScreen(patch);
+    await button("Review baseline cost").click();
+    await expect
+        .element(page.getByText("The estimate changed. Reopen this model."))
+        .toBeVisible();
+    await expect.element(startButton).not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("shows viewers the test without quoting either checkpoint", async () => {
+    const h = await matchScreen({}, "viewer");
+    await expect
+        .element(
+            page.getByText(
+                "Ask a workspace operator or admin to run this evaluation.",
+            ),
+        )
+        .toBeVisible();
+    await expect
+        .element(button("Review baseline cost"))
+        .not.toBeInTheDocument();
+    expect(h.calls.some((x) => x.path.includes("/recheck"))).toBe(false);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});

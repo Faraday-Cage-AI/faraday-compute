@@ -7,7 +7,7 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import uuid4
 
-from . import evaluation_funding
+from . import evaluation_funding, matched_evaluation
 from .managed_compute_budget import MIN_STAGE_SECONDS, evaluation_budget, session_pricing
 from .managed_files import require_model_files
 from .managed_models import EvaluateSavedModel, ManagedRunCreate, ServeSavedModel
@@ -165,8 +165,8 @@ def retry_limits(parent, db, *, child_id=None):
         and parent.get("idle_seconds")
         and not db.execute(
             "SELECT 1 FROM managed_runs WHERE tenant=? AND id<>? "
-            "AND CASE WHEN json_valid(body) THEN json_extract(body, '$.serving_from.run_id')=? END "
-            "LIMIT 1",
+            "AND CASE WHEN json_valid(body) THEN json_extract(body, '$.serving_from.run_id')=? "
+            "AND json_extract(body, '$.serving_from.match_with') IS NULL END LIMIT 1",
             (parent["tenant"], child_id or "", parent["id"]),
         ).fetchone()
     ):
@@ -213,9 +213,11 @@ def _retry_check(runs, parent, db, seconds, requests, idle, *, child_id=None):
     return original.compute.aws, digest
 
 
-def _capacity_check(runs, parent, db, *, funded=None, child=None):
+def _capacity_check(runs, parent, db, *, funded=None, child=None, matched=False):
     """Qualify only a private test after SageMaker failed to allocate the endpoint."""
-    expected = capacity_test_digest(parent)
+    # A new matched test always uses an ordinary, separately approved private hold.
+    # It cannot consume one-off evaluation funding or the original traffic allowance.
+    expected = _ungraded_digest(parent) if matched else capacity_test_digest(parent)
     if (
         not expected
         or not runs.profile.compute.aws
@@ -224,7 +226,7 @@ def _capacity_check(runs, parent, db, *, funded=None, child=None):
         or registered_model(parent) not in [m.model_dump(mode="json") for m in runs.profile.models]
     ):
         raise Conflict("Choose a synthetic checkpoint that could not obtain evaluation capacity")
-    if parent["profile_digest"] == runs.profile_sha256():
+    if matched or parent["profile_digest"] == runs.profile_sha256():
         runs.profile_matches(parent, db)
     else:
         if child is not None:
@@ -243,6 +245,30 @@ def _capacity_check(runs, parent, db, *, funded=None, child=None):
     if check or digest != expected:
         raise Conflict("Held-out evaluation set changed")
     return profile.compute.aws, digest
+
+
+def matched_exports(runs, db, parent, peer_id):
+    """Check both exports before spending on either. The test has no traffic or release grant."""
+    peer = runs.journal.get(peer_id, db)
+    spec = matched_evaluation.plan(runs, db, parent, peer)
+
+    def validate(run):
+        if run["phase"] == "failed":
+            previous, test = _capacity_check(runs, run, db, matched=True)
+        else:
+            previous, check = approved_export(runs, run, db)
+            runs.profile_matches(run, db)
+            test = run["result"]["evaluation"].get("dataset_sha256")
+            if check:
+                raise Conflict("Use the original workflow to verify raw orders")
+        if test != spec.test_sha256:
+            raise Conflict("The checkpoints no longer share the same held-out test")
+        if runs.profile.compute.aws:
+            serving_archive_receipt(runs.journal, db, run, previous, runs.profile.compute.aws)
+        return previous
+
+    validate(peer)
+    return spec, validate(parent), peer
 
 
 class SavedServing:
@@ -330,6 +356,7 @@ class SavedServing:
         l4_only=False,
         *,
         target=None,
+        match_with=None,
         include_blocked=False,
     ):
         runs, parent = self.runs, self.runs.journal.get(identifier, db)
@@ -347,7 +374,22 @@ class SavedServing:
         amount = runs._amounts(0, seconds, serving_from=True)["serving"]
         capacity = runs.journal.capacity(db, profile)
         funded = None
-        if target is None and parent["phase"] == "failed":
+        spec = None
+        if match_with is not None:
+            from .checkpoint_comparison import matched_side
+
+            if target != "checkpoint" or requests:
+                raise Conflict("A matched test is only available for a private checkpoint check")
+            spec, previous, peer = matched_exports(runs, db, parent, match_with)
+            side, _ = matched_side(runs, db, parent, peer, spec)
+            other, _ = matched_side(runs, db, peer, parent, spec)
+            if side.state == "active":
+                raise Conflict("Wait for the private evaluation to finish")
+            if side.state == "graded":
+                raise Conflict("This checkpoint has already been graded for this pair")
+            request = {**request, "evaluation": spec.settings.model_dump(mode="json")}
+            test_sha, check = spec.test_sha256, None
+        elif target is None and parent["phase"] == "failed":
             if ready_at is not None or l4_only:
                 raise Conflict("Retry a capacity failure with an immediate session")
             idle = idle or profile.session_idle(seconds)
@@ -473,6 +515,20 @@ class SavedServing:
                 max_samples=request["evaluation"]["max_samples"],
                 max_concurrency=0,
             )
+        if spec:
+            review["matched_test"] = spec.model_dump(mode="json")
+            review["previous_attempt"] = side.evaluation_run_id
+            count = 2 if other.state in ("ready", "retry") else 1
+            review["remaining_checks"] = count
+            review["remaining_hold_usd"] = format(count * amount, ".6f")
+            # No reservation for a second job. Show a preflight for the pair at
+            # the same duration and recheck the exact balance before each start.
+            review["pair_fits_budget"] = not runs.review_capacity(
+                runs.funding_blocks(db, count * amount, budget, 0),
+                capacity,
+                count * amount,
+                True,
+            )
         review.update(warm_schedule(result, ready_at, seconds, idle))
         if l4_only:
             review["l4_only"] = True
@@ -499,13 +555,15 @@ class SavedServing:
         gate = harness(runs.settings, request["recipe"]["method"], check is not None)
         terms = [profile.model_dump(mode="json"), parent["digest"], budget["digest"], gate, review]
         first_evaluation = False
-        if target == "checkpoint" and parent["phase"] == "failed":
+        if not spec and target == "checkpoint" and parent["phase"] == "failed":
             # Another operator may have already finished the first check. A
             # subsequent evaluation needs a fresh quote, even at the same price.
             if previous_grade := latest_evaluation_id(db, parent):
                 terms.append({"previous_grade": previous_grade})
             else:
                 first_evaluation = True
+        if spec:
+            terms.append(peer["digest"])
         if funded:
             terms.append(funded["approval_sha256"])
         digest = sha(encode(terms))
@@ -703,11 +761,19 @@ class SavedServing:
                 }
             return quote
 
-    def quote_evaluation(self, identifier, target, seconds, *, include_blocked=False):
+    def quote_evaluation(
+        self, identifier, target, seconds, *, include_blocked=False, match_with=None
+    ):
         with self.runs.store.connection() as db:
             db.execute("BEGIN")
             parent, _, quote = self._review(
-                db, identifier, seconds, 0, target=target, include_blocked=include_blocked
+                db,
+                identifier,
+                seconds,
+                0,
+                target=target,
+                include_blocked=include_blocked,
+                match_with=match_with,
             )
             if not include_blocked:
                 return quote
@@ -749,6 +815,9 @@ class SavedServing:
         """Admit under the caller's write lock so a grant and the hold commit together."""
         runs = self.runs
         target = body.target if isinstance(body, EvaluateSavedModel) else None
+        match_with = body.match_with.hex if target and body.match_with else None
+        if share is not None and match_with:
+            raise Conflict("Run matched tests in the original workspace")
         requests = 0 if target else body.serving_requests
         # Preserve idempotency for pre-idle-timeout requests.
         request_body = body.model_dump(mode="json", exclude_defaults=True)
@@ -769,6 +838,7 @@ class SavedServing:
             None if target else body.ready_at,
             False if target else body.l4_only,
             target=target,
+            match_with=match_with,
         )
         if body.quote_sha256 != quote["quote_sha256"] or body.max_serving_usd != Decimal(
             quote["max_serving_usd"]
@@ -777,6 +847,7 @@ class SavedServing:
         request = ManagedRunCreate.model_validate(
             {
                 **parent["request"],
+                **({"evaluation": quote["matched_test"]["settings"]} if match_with else {}),
                 "id": body.id,
                 "max_training_usd": 0,
                 "capacity_retry_usd": None,
@@ -801,6 +872,9 @@ class SavedServing:
             link["checkpoint_share"] = share
         if target:
             link["evaluation_only"] = target
+        if match_with:
+            spec = matched_evaluation.MatchPlan.model_validate(quote["matched_test"])
+            link.update(spec.binding(match_with))
         if quote.get("idle_seconds"):
             link["idle_seconds"] = quote["idle_seconds"]
         if archive is None:
@@ -825,7 +899,14 @@ class SavedServing:
         runs.artifact_access(parent, verify_files=True)
         _, digest = runs.files.held_out(run)
         target = link.get("evaluation_only")
-        if link.get("capacity_retry"):
+        if "match_with" in link:
+            with runs.store.connection() as db:
+                db.execute("BEGIN")
+                runs.profile_matches(run, db)
+                spec, _, peer = matched_exports(runs, db, parent, link["match_with"])
+                matched_evaluation.verify(run, parent, peer["id"], spec)
+                expected = spec.test_sha256
+        elif link.get("capacity_retry"):
             if target or "checkpoint_share" in link or run["model"] != parent["model"]:
                 raise Conflict("The capacity retry target changed")
             request = run["request"]
@@ -909,6 +990,7 @@ def latest_evaluation_id(db, parent, *, base=False):
     row = db.execute(
         """SELECT id FROM managed_runs WHERE tenant=? AND CASE WHEN json_valid(body)
            THEN json_extract(body, '$.serving_from.run_id')=?
+           AND json_extract(body, '$.serving_from.match_with') IS NULL
            AND CASE WHEN json_extract(body, '$.serving_from.evaluation_only') = 'base'
                THEN 1 ELSE 0 END=?
            AND json_type(body, '$.result.evaluation')='object' END

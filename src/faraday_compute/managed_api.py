@@ -288,6 +288,7 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
         identifier: UUID,
         request: Request,
         target: Literal["base", "checkpoint"],
+        match_with: UUID | None = None,
         serving_seconds: int = Query(900, ge=1, le=86400),
         include_blocked: bool = False,
     ):
@@ -298,6 +299,7 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
             identifier.hex,
             target,
             serving_seconds,
+            match_with=match_with.hex if match_with else None,
             include_blocked=include_blocked,
         )
 

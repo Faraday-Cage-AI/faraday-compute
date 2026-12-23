@@ -1106,8 +1106,22 @@ class ManagedRuns:
                 raise Conflict(
                     "Start from weights with zero serving requests. Serve after evaluation."
                 )
+            snapshot = request
+            if serving_from and "match_with" in serving_from:
+                # Validate the lineage against the original training settings.
+                # Only the private evaluation uses the stricter pair limits.
+                export = self.journal.get(serving_from["run_id"], db)
+                original = ManagedRunCreate.model_validate(export["request"])
+                if (
+                    export["digest"] != serving_from["parent_digest"]
+                    or serving_from.get("evaluation_only") != "checkpoint"
+                    or request.serving_requests
+                    or original.weights_from != request.weights_from
+                ):
+                    raise Conflict("The starting checkpoint changed. Review the pair again.")
+                snapshot = request.model_copy(update={"evaluation": original.evaluation})
             model = training_snapshot(
-                self, db, request, source, model, serving=serving_from is not None
+                self, db, snapshot, source, model, serving=serving_from is not None
             )
         if request.feedback_origin == "human" and source["evidence_kind"] == "synthetic":
             raise Conflict("Synthetic data cannot establish human feedback")
