@@ -148,3 +148,56 @@ it("allows identical questions on different records to be disambiguated before r
             .rows.map((r) => r.prompt),
     ).toEqual(["Status? Still open", "Status? Done"]);
 });
+
+it.each([
+    ["csv", ","],
+    ["tsv", "\t"],
+    ["csv", ";"],
+])(
+    "keeps spreadsheet row numbers through blank records in %s with %j",
+    (extension, delimiter) => {
+        const sheet = (rows: string[]) =>
+            rows.join("\r\n").replaceAll("|", delimiter);
+        const name = "export." + extension;
+        const requests = sheet([
+            " ",
+            "ticket_id|request",
+            "",
+            "id-1|When will it ship?",
+            "|",
+            "id-2|Is pickup available?",
+        ]);
+        const records = sheet([
+            "ticket_id|context",
+            "",
+            "id-2|Saturday only.",
+            "   |  ",
+            "id-1|Tuesday.",
+        ]);
+        const source = startLabels(parseUpload(requests, name))!;
+        const lookup = source.lookup!;
+        expect(lookup.match(records, name).rows).toMatchObject([
+            { row: 4, matchedRow: 5 },
+            { row: 6, matchedRow: 3 },
+        ]);
+        expect(() =>
+            lookup.match(records.replace("id-1", "id-2"), name),
+        ).toThrow(/rows 3 and 5/);
+        expect(() =>
+            lookup.match(records.replace("id-2", "id-3"), name),
+        ).toThrow(/request row 6/);
+        expect(() => lookup.match(records.replace("id-1", ""), name)).toThrow(
+            /context row 5/,
+        );
+    },
+);
+
+it("counts a quoted line break inside a field as one spreadsheet row", () => {
+    const records =
+        'ticket_id,context,note\n\nid-3,Friday,"a\nb"\n\nid-1,Tuesday,x';
+    expect(
+        labels()
+            .lookup!.match(records, "rows.csv")
+            .rows.map((r) => r.matchedRow),
+    ).toEqual([5, 3, 5]);
+});
