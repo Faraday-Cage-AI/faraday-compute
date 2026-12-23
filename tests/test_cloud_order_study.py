@@ -91,3 +91,23 @@ def test_evaluation_cannot_reorder_or_hide_failures():
     rows["v1_v1"]["labels"].pop()
     with pytest.raises(ValueError):
         study.review(rec)
+
+
+def test_network_isolated_result_transfer():
+    import hashlib
+
+    data = b"sample adapter" * 450000
+    chunks = [data[i : i + 262144] for i in range(0, len(data), 262144)]
+    digest = hashlib.sha256(data).digest()
+    assert order_fit.receive(iter([digest, *chunks])) == data
+    for parts in [
+        [],
+        [digest],
+        [digest, data],
+        [digest, None],
+        [digest, *chunks[1:]],
+        [digest, *chunks[::-1]],
+        [digest, b""],
+    ]:
+        with pytest.raises(ValueError):
+            order_fit.receive(iter(parts))

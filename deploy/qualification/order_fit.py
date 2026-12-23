@@ -17,6 +17,25 @@ WIDTH = 16
 LABELS = ("hold", "ship")
 
 
+def receive(parts):
+    """Assemble a bounded, digest-checked result on the private controller."""
+    expected = next(parts, None)
+    if type(expected) is not bytes or len(expected) != 32:
+        raise ValueError("Missing receipt checksum")
+    data = bytearray()
+    for part in parts:
+        if (
+            type(part) is not bytes
+            or not 0 < len(part) <= 262144
+            or len(data) + len(part) > 20_000_000
+        ):
+            raise ValueError("Invalid result chunk")
+        data.extend(part)
+    if not data or hashlib.sha256(data).digest() != expected:
+        raise ValueError("Incomplete training receipt")
+    return bytes(data)
+
+
 def read_input(data):
     if hashlib.sha256(data).hexdigest() != INPUT_SHA:
         raise ValueError("Unrecognized study")

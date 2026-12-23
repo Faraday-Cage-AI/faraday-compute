@@ -17,7 +17,7 @@ app = modal.App("faraday-orders-training")
     memory=24576,
     max_containers=1,
     min_containers=0,
-    timeout=1000,
+    timeout=750,
     scaledown_window=2,
     retries=0,
     block_network=True,
@@ -53,7 +53,7 @@ def evaluate(payload):
         [sys.executable, "-u", "/opt/qual/order_fit.py"],
         input=payload,
         env=env,
-        timeout=970,
+        timeout=720,
         capture_output=True,
     )
     if proc.returncode:
@@ -71,11 +71,19 @@ def evaluate(payload):
         lines = re.findall(rb'order_fit.py", line ([0-9]+)', proc.stderr)
         kind = next((k for k in kinds if k.encode() in proc.stderr), "Evaluation failed")
         raise RuntimeError(kind + " step " + (lines[-1].decode() if lines else "unknown"))
-    return proc.stdout
+    # Keep results on the Modal stream. A single large return switches to a
+    # blob upload, which is deliberately unreachable with egress blocked.
+    import hashlib
+
+    yield hashlib.sha256(proc.stdout).digest()
+    for offset in range(0, len(proc.stdout), 262144):
+        yield proc.stdout[offset : offset + 262144]
 
 
 if __name__ == "__main__":
+    from order_fit import receive
+
     with app.run():
         print("APP " + app.app_id, flush=True)
-        result = evaluate.remote(sys.stdin.buffer.read(1_000_000))
+        result = receive(iter(evaluate.remote_gen(sys.stdin.buffer.read(1_000_000))))
         print("RECEIPT " + result.decode().strip(), flush=True)
