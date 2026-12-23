@@ -202,3 +202,51 @@ The latency figures cover authenticated catalog and worker reads only.
 The check makes no GPU reservation. Test company sign-in, workspace
 isolation, real training, inference, cleanup and provider failover separately
 before enabling customer traffic.
+
+## Verify company sign-in on the replacement
+
+Use a dedicated Cloudflare Access application, audience and test hostname.
+Keep the production DNS record and Access application unchanged. Run the check
+on a **disposable** database and artifact copy with the same controls as the
+read-only canary above. Startup initializes workspace membership on that copy.
+The separate Access audience creates its own membership records. Recheck
+production grants during the handoff.
+
+1. Pin the reviewed operator image by digest. Compute its fingerprint offline
+   on a trusted machine. Mount the same reviewed script for both commands.
+
+```sh
+PROBE="$PWD/deploy/aws/studio/sign_in.py"
+RELEASE=$(docker run --rm --network none --entrypoint python \
+  -v "$PROBE:/sign_in.py:ro" "${IMAGE:?select the reviewed operator digest}" \
+  -I /sign_in.py --fingerprint)
+```
+
+2. On the disposable host, set `FARADAY_ACCESS_TEAM`, `FARADAY_ACCESS_AUDIENCE`,
+   `FARADAY_ACCESS_EMAILS` and `FARADAY_STUDIO_ORIGIN` for the test application.
+   Limit the application policy and email list to the reviewers. Preserve the
+   original HTTPS host header. Use the same private container configuration
+   as above, mount `sign_in.py` at `/sign_in.py` read-only and replace its normal
+   entrypoint with `python -I /sign_in.py --serve`. Keep health checks off.
+   Connect the test Access tunnel to port 8080 over loopback within that network
+   namespace. Do not publish a port or connect the tunnel to the normal operator.
+
+3. On the reviewer's machine, install Studio's pinned npm dependencies and
+   Playwright Chromium. Set `ORIGIN` to the test HTTPS origin without a trailing
+   slash and `TEAM` to the Access team slug. Use the offline digest from step 1.
+
+```sh
+node deploy/aws/studio/sign_in.cjs "${ORIGIN:?}" "${TEAM:?}" "${RELEASE:?}"
+```
+
+Sign in in the temporary browser. The command checks the Access login redirect
+and anonymous API refusal before and after sign-in. The only available route
+is a challenge on `GET /v1/session`. It requires company authentication, an
+allowlisted identity and an active operator or admin role. It discards the
+session body and returns a fresh challenge with the image's Python and Studio
+file fingerprint. A shared token, viewer, cached reply, unexpected redirect or
+different build fails the check. Keep only the final JSON from a successful
+command. Remove the temporary route and container after the test.
+
+This checks access and build identity. It does not exercise the production
+directory, a database cutover, workload credential refresh or any model calls.
