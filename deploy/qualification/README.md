@@ -246,3 +246,39 @@ shipment, accuracy below the original adapter, or accuracy below the
 drill's 90/96 floor in either view. This conservative screen only applies
 to this shipping fixture. A passing result permits further review only.
 The program prints aggregate scores and reasons without checkpoint bytes.
+
+### Train on the synthetic order preview
+
+This isolated study spends all 480 preview rows on training. Recreate the
+frozen input with the package installed and keep the answer key offline.
+
+```sh
+umask 077
+python - <<'PY'
+from pathlib import Path
+from deploy.qualification.order_study import prepare
+from faraday_compute.source_data import encode
+
+payload, truth = prepare()
+Path("inputs.json").write_bytes(encode(payload))
+Path("truth.json").write_bytes(encode(truth))
+PY
+```
+
+Use the same pinned adapter directory, worker egress module and private Modal
+runner as the recovery drill. In the staged qualification folder run
+`python order_fit_modal.py < inputs.json` only with a reserved L4 budget and
+a supervisor that stops the app. The APP line identifies the ephemeral app.
+Store the RECEIPT line privately. It contains the adapter weights and outputs.
+Verify shutdown and check the training receipt, artifact hashes and worker
+isolation before accepting any scores. Pass the decoded receipt to
+`deploy.qualification.order_study.review` in the installed package.
+
+Both fits start from the same adapter. One sees shuffled raw fields, the
+other sees the Studio order format with the computed inventory balance.
+The scorer checks greedy responses including the end token. Forced
+two-label predictions are diagnostic only. It reports 1,024 fresh orders
+and 384 paired edge cases separately. Each group needs at least 90/96
+accuracy, no false shipments and no invalid outputs. Durations cover
+warm batches of 16 on the worker. They exclude provisioning and transport.
+No live routing, customer access or promotion is changed by this study.
