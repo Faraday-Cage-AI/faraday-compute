@@ -845,9 +845,12 @@ decision on the original run. No GPU starts and no funds are reserved yet.
 Get a fresh MCP quote for the same checkpoint and duration. Review the full
 hold and approve the evaluation separately. The ordinary workspace, project,
 host and concurrency limits still apply. A different duration, changed balance
-or expired approval requires a fresh review. The start records the full hold
-and consumes the increase in a single transaction. The profile's general cap
-stays fixed. Its available balance can remain zero until receipts settle.
+or expired approval requires a fresh review. A changed balance supersedes
+the earlier offer as soon as the operator approves the new terms.
+The start records the full hold and consumes the increase in a single
+transaction. The displayed limit covers only the extra amount still in use
+by the evaluation. Settlement and corrections recalculate that amount.
+Unused funding never increases the general allowance.
 
 ### Evaluate a late SageMaker upload
 

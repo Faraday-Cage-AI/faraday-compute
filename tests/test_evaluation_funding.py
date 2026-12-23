@@ -97,10 +97,17 @@ def test_operator_mcp_and_worker(limited, settings, aws_managed, monkeypatch):
         runs.controller.tick(key)
     assert runs.get(key)["phase"] == "stopped"
     assert not any(op == "create_training_job" for op, _ in cloud.calls)
-    runs.journal.reconcile(key, "serving", Decimal("0"), "fixture", 0, "admin")
+    assert runs.catalog()["compute_allowance"]["limit_usd"] == plan["evaluation_limit_usd"]
+    runs.journal.reconcile(key, "serving", Decimal("0.10"), "fixture", 0, "admin")
+    balance = runs.catalog()["compute_allowance"]
+    assert balance["available_usd"] == "0.000000" and balance["limit_usd"] == "4.100000"
+    assert runner.invoke(managed_cli.managed, args).exit_code == 0
     with pytest.raises(Conflict):
         review(runs, parent, "checkpoint")
     assert runner.invoke(managed_cli.managed, approved).exit_code != 0
+    runs.journal.reconcile(key, "serving", Decimal("0"), "correction", 1, "admin")
+    balance = runs.catalog()["compute_allowance"]
+    assert balance["limit_usd"] == "4.010000" and balance["available_usd"] == "0.010000"
 
 
 @pytest.mark.parametrize("change", ["expired", "month", "project", "ledger", "stop"])
@@ -125,6 +132,13 @@ def test_approval_stays_bound_to_scope(limited, monkeypatch, change):
         saved.submit(parent, body, "test")
     assert not cloud.calls and len(runs.list()["items"]) == 1
     assert all(e["action"] != funding.USED for e in runs.journal.events(parent))
+    if change == "ledger":
+        fresh = funding.fund(runs.journal, runs.profile, parent, 900, expires)
+        assert fresh["available_usd"] == "0.020000"
+        funding.fund(runs.journal, runs.profile, parent, 900, expires, fresh["approval_sha256"])
+        with pytest.raises(Conflict):
+            saved.submit(parent, body, "test")
+        assert review(runs, parent, "checkpoint").quote_sha256 != body.quote_sha256
 
 
 def test_expiry_and_rollback(limited, monkeypatch):

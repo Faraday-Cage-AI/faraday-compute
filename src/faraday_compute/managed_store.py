@@ -201,6 +201,7 @@ class ManagedStore:
                 key = row["id"]
                 finished[key] = finished.get(key, 0) + row["held_micro"]
         pending = sum(by_stage.values())
+        limit = evaluation_funding.effective_limit(self, db, profile, held + charged)
         # Release checks compare the complete allowance before and after a rollout.
         # Keep display details out of that record even when the balance is unchanged.
         allowance = {
@@ -209,8 +210,8 @@ class ManagedStore:
             "max_active_runs": profile.max_active_runs,
             "held_usd": dollars(held),
             "recorded_charges_usd": dollars(charged),
-            "limit_usd": dollars(micro(profile.max_reserved_usd)),
-            "available_usd": dollars(max(0, micro(profile.max_reserved_usd) - held - charged)),
+            "limit_usd": dollars(limit),
+            "available_usd": dollars(max(0, limit - held - charged)),
         }
         return allowance, {
             "active_usd": dollars(held - pending),
@@ -294,7 +295,7 @@ class ManagedStore:
         if capacity["active_runs"] >= profile.max_active_runs:
             yield CapacityBlocked("Managed compute is at its concurrent run limit", "active_runs")
         committed = Decimal(capacity["held_usd"]) + Decimal(capacity["recorded_charges_usd"])
-        limit = Decimal(funding["evaluation_limit_usd"]) if funding else profile.max_reserved_usd
+        limit = Decimal(funding["evaluation_limit_usd"] if funding else capacity["limit_usd"])
         if committed + amount > limit:
             yield CapacityBlocked(
                 "Compute budget has insufficient uncommitted funds. "
@@ -381,6 +382,11 @@ class ManagedStore:
             "stop_requested": False,
             "result": {},
         }
+        if funded:
+            body["evaluation_funding"] = {
+                "approval_sha256": funded["approval_sha256"],
+                "additional_usd": funded["additional_usd"],
+            }
         # Part of the immutable submission, never supplied by a run request.
         # Keep the project, LoRA rank and data origin in their bound records.
         if profile.customer_cloud:

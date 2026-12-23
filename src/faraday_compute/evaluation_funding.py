@@ -4,6 +4,7 @@ import json
 import time
 from decimal import Decimal
 
+from .inference_budget import micro
 from .managed_compute_budget import MIN_STAGE_SECONDS, stage_amounts
 from .source_data import encode, sha
 from .store import Conflict
@@ -43,7 +44,7 @@ def _terms(parent, profile, capacity, seconds, expires, previous):
         serving_only=True,
     )["serving"]
     committed = Decimal(capacity["recorded_charges_usd"]) + Decimal(capacity["held_usd"])
-    limit = profile.max_reserved_usd
+    limit = Decimal(capacity["limit_usd"])
     if not committed <= limit < committed + amount <= 1_000_000:
         raise Conflict(
             "Only an uncovered evaluation on a profile within its current cap is eligible"
@@ -83,12 +84,12 @@ def fund(journal, profile, identifier, seconds, expires, approval=None):
         parent = journal.get(identifier, db)
         capacity = journal.capacity(db, profile)
         last = _last(db, identifier)
-        if (
-            last
-            and last["action"] == APPROVED
-            and json.loads(last["detail"])["expires_at"] > time.time()
-        ):
-            raise Conflict("Funding for this checkpoint is already pending")
+        if last and last["action"] == APPROVED:
+            old = json.loads(last["detail"])
+            if matching(
+                db, profile, parent, capacity, old["serving_seconds"], Decimal(old["hold_usd"])
+            ):
+                raise Conflict("Funding for this checkpoint is already pending")
         terms = _terms(parent, profile, capacity, seconds, expires, last["seq"] if last else 0)
         if capacity["history_full"] or capacity["active_runs"]:
             raise Conflict("Check the run history and wait for active work to finish")
@@ -117,3 +118,31 @@ def matching(db, profile, parent, capacity, seconds, amount):
     if current != terms or Decimal(current["hold_usd"]) != amount:
         return None
     return current
+
+
+def effective_limit(journal, db, profile, committed):
+    """Count only the part of an approved increase still in use by that evaluation."""
+    base = micro(profile.max_reserved_usd)
+    if committed <= base:
+        return base
+    # The parent has an audit event. The child has the immutable allocation
+    # and a single serving hold, which a correction can replace with a charge.
+    covered = 0
+    for row in db.execute(
+        """SELECT id FROM managed_runs WHERE tenant=? AND profile=?
+           AND CASE WHEN json_valid(body)
+                    THEN json_type(body,'$.evaluation_funding')='object' END""",
+        (journal.tenant, profile.name),
+    ):
+        child = journal.get(row["id"], db)
+        (stage,) = child["compute"]
+        if (
+            stage["stage"] != "serving"
+            or child["serving_from"]["evaluation_only"] != "checkpoint"
+            or child["request"]["serving_requests"]
+        ):
+            raise Conflict("Unexpected evaluation funding record")
+        amount = Decimal(stage["recorded_charge_usd"] or stage["held_usd"])
+        covered += micro(min(Decimal(child["evaluation_funding"]["additional_usd"]), amount))
+    # No part of a supplement becomes available to unrelated jobs.
+    return min(committed, base + covered)
