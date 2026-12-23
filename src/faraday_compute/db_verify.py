@@ -1,4 +1,4 @@
-"""Recheck an offline SQLite cutover through the operator's Postgres login."""
+"""Check a Studio installation or offline SQLite cutover through the runtime login."""
 
 from pathlib import Path
 
@@ -82,6 +82,26 @@ def _check_schemas(conn, schemas):
         (sorted(schemas | {db.CONTROL}),),
     ).fetchone():
         raise ValueError("Missing runtime sequence grants")
+    if not db.review_cleanup_ready(conn):
+        raise ValueError(db.REVIEW_CLEANUP_ERROR)
+    for schema in sorted(schemas):
+        # Restoring the trigger does not fix missed deletions. Test both sides
+        # of each pair using only identifiers and eligibility flags.
+        stale = sql.SQL("""
+            WITH reviews AS (
+                SELECT first_trace, second_trace FROM {s}.environment_reply_reviews
+                UNION ALL
+                SELECT first_trace, second_trace FROM {s}.prompt_reply_reviews
+            )
+            SELECT 1 FROM reviews r
+            LEFT JOIN {s}.traces a ON a.id = r.first_trace
+            LEFT JOIN {s}.traces b ON b.id = r.second_trace
+            WHERE a.status IS DISTINCT FROM 'pending' OR a.redactions <> 0
+               OR b.status IS DISTINCT FROM 'pending' OR b.redactions <> 0
+            LIMIT 1
+        """).format(s=sql.Identifier(schema))
+        if conn.execute(stale).fetchone():
+            raise ValueError("Reply reviews still reference ineligible traces")
 
 
 def _check_daily(conn, schema):
@@ -156,6 +176,41 @@ def _check_tables(conn, schema, copied):
         query = sql.SQL("SELECT 1 FROM {} LIMIT 1").format(sql.Identifier(schema, table))
         if conn.execute(query).fetchone():
             raise ValueError("Postgres has extra records absent from the SQLite backup")
+
+
+def _verified_workspaces(conn):
+    """Check an existing installation, including its recorded inference charges."""
+    _check_runtime(conn)
+    schemas = {db.HOME_SCHEMA}
+    schemas.update(
+        db.workspace_schema(k) for (k,) in conn.execute("SELECT id FROM control.workspaces")
+    )
+    _check_schemas(conn, schemas)
+    for schema in sorted(schemas):
+        _check_daily(conn, schema)
+    return schemas
+
+
+def check_runtime(url: str) -> dict[str, int]:
+    """Check this release against the existing database with no writes or model requests."""
+    try:
+        db._check_url(url)
+    except (RuntimeError, ValueError):
+        raise ValueError("Use the direct Postgres endpoint with the Studio runtime login") from None
+    try:
+        with psycopg.connect(url, prepare_threshold=None, connect_timeout=10) as conn:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            conn.execute("SET LOCAL search_path TO pg_catalog")
+            conn.execute("SET LOCAL row_security = off")
+            conn.execute("SET LOCAL statement_timeout = '30s'")
+            schemas = _verified_workspaces(conn)
+    except psycopg.Error:
+        raise ValueError("Could not check the database with the Studio runtime login") from None
+    return {
+        "workspaces": len(schemas),
+        "control_migrations": len(db._migrations(db.CONTROL)),
+        "workspace_migrations": len(db._migrations("workspace")),
+    }
 
 
 def verify_import(url: str, data_dir: Path) -> dict[str, int]:

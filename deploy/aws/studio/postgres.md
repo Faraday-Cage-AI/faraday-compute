@@ -111,6 +111,12 @@ PostgreSQL check. An incomplete installation, active writer, mismatched disk
 or failed TLS check stops verification. Only the current step names leave
 the instance. The same database check runs at each service start.
 
+Match the stack's `SourceCommit` and the installed image to the candidate
+before relying on this check. An older image checks its own schema version.
+Run the candidate's [database check](../../../docs/database.md#check-an-existing-installation)
+inside the private network with the restricted runtime secret after migration.
+Keep the host, TLS, backup and import checks in the release procedure.
+
 A result of `staged` keeps `cloud_ready` false. It covers the stopped operator
 only. Use the migration procedure below before routing traffic.
 

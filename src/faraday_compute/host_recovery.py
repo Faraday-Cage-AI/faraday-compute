@@ -37,14 +37,7 @@ def _snapshot(conn):
     conn.execute("SET LOCAL bytea_output = 'hex'")
     conn.execute("SET LOCAL statement_timeout = '60s'")
     at = conn.execute("SELECT clock_timestamp()").fetchone()[0].astimezone(UTC)
-    db_verify._check_runtime(conn)
-    schemas = {db.HOME_SCHEMA}
-    schemas.update(
-        db.workspace_schema(k) for (k,) in conn.execute("SELECT id FROM control.workspaces")
-    )
-    db_verify._check_schemas(conn, schemas)
-    for schema in sorted(schemas):
-        db_verify._check_daily(conn, schema)
+    schemas = db_verify._verified_workspaces(conn)
     # The installer owns the private migration SQL. The version ledgers are
     # readable and checked above. Temporary scratch schemas are not workspaces.
     tables = conn.execute(

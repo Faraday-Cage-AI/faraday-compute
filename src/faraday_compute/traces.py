@@ -58,6 +58,25 @@ class TraceService:
         return removed
 
     @staticmethod
+    def _change_status(db, identifier, status, *, body=None, review=None):
+        # The triggers also protect old writers. Remove reviews explicitly if a
+        # trigger is disabled after startup, without an extra database round trip.
+        db.execute(
+            """
+            WITH changed AS (
+                UPDATE traces SET status=?, body=COALESCE(?, body), review=?
+                WHERE id=? RETURNING id
+            ), removed AS (
+                DELETE FROM environment_reply_reviews USING changed
+                WHERE first_trace=changed.id OR second_trace=changed.id
+            )
+            DELETE FROM prompt_reply_reviews USING changed
+            WHERE first_trace=changed.id OR second_trace=changed.id
+            """,
+            (status, body, review, identifier),
+        )
+
+    @staticmethod
     def _remove_content(db, row, status):
         try:
             body = json.loads(row["body"])
@@ -67,10 +86,7 @@ class TraceService:
             body = {}
         body["content"] = None
         body["consent"] = None
-        db.execute(
-            "UPDATE traces SET status=?,body=?,review=NULL WHERE id=?",
-            (status, json.dumps(body), row["id"]),
-        )
+        TraceService._change_status(db, row["id"], status, body=json.dumps(body))
         db.execute("UPDATE trace_outcomes SET body=NULL WHERE trace_record_id=?", (row["id"],))
 
     @staticmethod
@@ -257,13 +273,11 @@ class TraceService:
                 if not content or not content.get("input"):
                     raise Conflict("This trace has no consented input to review")
                 self._task({**record, "review": reviewed})
-            db.execute(
-                "UPDATE traces SET status=?,review=? WHERE id=?",
-                (
-                    "approved" if review.decision == "approve" else "rejected",
-                    json.dumps(reviewed),
-                    str(identifier),
-                ),
+            self._change_status(
+                db,
+                str(identifier),
+                "approved" if review.decision == "approve" else "rejected",
+                review=json.dumps(reviewed),
             )
             self._event(db, str(identifier), review.decision, actor, {"digest": row["digest"]})
         return self.get(identifier)

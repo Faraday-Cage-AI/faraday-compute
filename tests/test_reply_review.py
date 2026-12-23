@@ -166,7 +166,10 @@ def test_separate_reviewers_compare_decisions_with_opposite_sides(access, wire, 
         assert result["summary"]["models"][1]["usd_per_accepted"] is None
 
 
-def test_withdrawal_hides_results_invalidates_ballot_and_clears_edits(settings, wire):
+@pytest.mark.parametrize("disable_cleanup", [False, True])
+def test_withdrawal_hides_results_invalidates_ballot_and_clears_edits(
+    settings, wire, disable_cleanup
+):
     service, run, path = run_pair(settings, wire, count=1, repeats=2)
     with client_for(settings) as api:
         one = review(api, path).raise_for_status().json()
@@ -178,6 +181,9 @@ def test_withdrawal_hides_results_invalidates_ballot_and_clears_edits(settings, 
             trace_id = db.execute(
                 "SELECT second_trace FROM environment_reply_reviews WHERE id=?", (edit["id"],)
             ).fetchone()[0]
+            if disable_cleanup:
+                # Simulate a restore error after the operator opened its pool.
+                db.execute("ALTER TABLE traces DISABLE TRIGGER remove_ineligible_reply_reviews")
         traces = TraceService(settings)
         record = traces.get(trace_id)
         traces.revoke(

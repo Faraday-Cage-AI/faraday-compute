@@ -6,6 +6,20 @@ import pytest
 from faraday_compute import db
 
 
+def test_migration_refuses_missing_database_function_before_writes(monkeypatch):
+    from unittest.mock import MagicMock
+
+    connection = MagicMock()
+    connection.execute.return_value.fetchone.return_value = (False,)
+    with monkeypatch.context() as patch:
+        patch.setattr(psycopg, "connect", MagicMock())
+        psycopg.connect.return_value.__enter__.return_value = connection
+        with pytest.raises(ValueError, match="pg_input_is_valid"):
+            db.migrate("postgresql://test/db")
+    connection.execute.assert_called_once()
+    assert connection.execute.call_args.args[0].startswith("SELECT to_regprocedure")
+
+
 def test_startup_requires_workspace_migrations_even_if_control_is_current(
     database_url, monkeypatch
 ):
@@ -48,4 +62,29 @@ def test_startup_checks_for_gaps_before_the_last_workspace_migration(database_ur
             "AND version = (SELECT min(version) FROM control.workspace_migrations)"
         )
     with pytest.raises(RuntimeError, match="faraday db migrate"):
+        db.database(database_url)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "ALTER TABLE traces DISABLE TRIGGER remove_ineligible_prompt_reviews",
+        "ALTER TABLE traces ENABLE REPLICA TRIGGER remove_ineligible_reply_reviews",
+        "DROP TRIGGER remove_ineligible_reply_reviews ON traces",
+        "ALTER TABLE prompt_reply_reviews DROP COLUMN criteria",
+        "ALTER FUNCTION remove_prompt_reviews() SET search_path TO home, pg_catalog",
+        "DROP TRIGGER remove_ineligible_prompt_reviews ON traces; "
+        "CREATE TRIGGER remove_ineligible_prompt_reviews AFTER UPDATE OF status "
+        "ON traces FOR EACH ROW EXECUTE FUNCTION remove_prompt_reviews()",
+    ],
+)
+def test_current_versions_cannot_mask_broken_review_cleanup(database_url, change):
+    db.database(database_url)
+    db.close_database(database_url)
+    with psycopg.connect(database_url) as conn:
+        conn.execute("INSERT INTO control.workspaces VALUES ('ws-1234567890abcdef','Two','two')")
+        conn.execute("SELECT control.provision_workspace('ws_1234567890abcdef')")
+        conn.execute("SET LOCAL search_path TO ws_1234567890abcdef, pg_catalog")
+        conn.execute(change)
+    with pytest.raises(RuntimeError, match="Reply review cleanup"):
         db.database(database_url)
