@@ -282,7 +282,7 @@ def data_router(
 
     @router.post("/prompt-comparisons/{run_id}/reply-review")
     def review_prompt_pair(run_id: UUID, body: ReplyReview, request: Request):
-        """Blind review of available pairs. No additional model calls."""
+        """Review blind pairs or inspect a miss after voting. No additional model calls."""
         return prompt_comparisons.review(environments, str(run_id), review_actor(request), body)
 
     @router.post("/synthetic-examples")

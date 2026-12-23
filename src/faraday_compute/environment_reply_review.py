@@ -11,7 +11,7 @@ from pydantic import Field, model_validator
 
 from .environment_regrade import verified_development_replies
 from .environment_runtime import canonical
-from .learning_models import Contract, Name
+from .learning_models import Contract, Digest, Name
 from .reviewed_uploads import CONTACT, CONTROL, same_answer
 from .source_data import encode, sha
 from .store import Conflict, now
@@ -41,9 +41,25 @@ class ReplyDecision(Contract):
         return self
 
 
+class ReplyMiss(Contract):
+    review_digest: Digest
+    model: Name
+    criterion: Criterion | None = None
+    index: int = Field(default=0, ge=0, strict=True)
+
+
 class ReplyReview(Contract):
     models: tuple[Name, Name]
     vote: ReplyDecision | None = None
+    inspect_miss: ReplyMiss | None = None
+
+    @model_validator(mode="after")
+    def read_or_vote(self):
+        if self.vote and self.inspect_miss:
+            raise ValueError("Save the decision before inspecting results.")
+        if self.inspect_miss and self.inspect_miss.model not in self.models:
+            raise ValueError("Choose a model in this comparison.")
+        return self
 
 
 @dataclass(frozen=True)
@@ -242,6 +258,41 @@ def _summary(charges, models, pairs, mine, others):
     }
 
 
+def _inspect_miss(query, models, pairs, mine):
+    """Resolve one eligible miss from this reviewer's final decisions, in pair order."""
+    position = models.index(query.model)
+    side = "second" if position else "first"
+
+    def missed(row):
+        if query.criterion is None:
+            return row["decision"] not in (side, "tie")
+        decision = (row["criteria"] or {}).get(query.criterion)
+        return decision is not None and decision not in (side, "tie")
+
+    keys = [key for key in pairs if missed(mine[key])]
+    if query.index >= len(keys):
+        raise Conflict("That reply is unavailable. Refresh your results.")
+    key = keys[query.index]
+    pair, row = pairs[key], mine[key]
+    reply = pair.replies[position]
+    return {
+        "model": query.model,
+        "criterion": query.criterion,
+        "index": query.index,
+        "total": len(keys),
+        "task_id": pair.task["id"],
+        "repetition": reply.case["repetition"],
+        "prompt": pair.task["input"],
+        "observations": pair.observations,
+        "reply": reply.answer,
+        "accepted": row["decision"] in (side, "tie"),
+        "criteria": {
+            name: decision in (side, "tie") for name, decision in (row["criteria"] or {}).items()
+        },
+        "revision": row["revision"],
+    }
+
+
 def review_replies(service, run_id, actor, body):
     # A shared operator token represents one reviewer, even across browsers.
     reviewer = sha(encode([service.tenant, run_id, actor]))
@@ -256,13 +307,13 @@ def review_replies(service, run_id, actor, body):
             reviewer,
             models,
             pairs,
-            body.vote,
+            body,
             expected=report["plan"]["measured_cases_per_model"],
             charges=trial_charges(report),
         )
 
 
-def review_pairs(db, run_id, reviewer, models, pairs, vote, *, expected, charges, prompts=False):
+def review_pairs(db, run_id, reviewer, models, pairs, body, *, expected, charges, prompts=False):
     """Share blind assignment and decisions across both kinds of evaluation."""
     table = "prompt_reply_reviews" if prompts else "environment_reply_reviews"
     mine, others = {}, []
@@ -279,8 +330,8 @@ def review_pairs(db, run_id, reviewer, models, pairs, vote, *, expected, charges
                 mine[key] = dict(row)
             elif row["decision"]:
                 others.append((key, row["decision"]))
-    if vote:
-        _record(db, table, mine, pairs, vote)
+    if body.vote:
+        _record(db, table, mine, pairs, body.vote)
 
     pending = [key for key in pairs if key not in mine or not mine[key]["decision"]]
     result = {
@@ -290,6 +341,16 @@ def review_pairs(db, run_id, reviewer, models, pairs, vote, *, expected, charges
         "reviewed": len(pairs) - len(pending),
         "model_requests_made": 0,
     }
+    # Bind navigation to the precise ordered set of eligible, finalized votes.
+    # Never assign a new pair on a stale detail request, even if the count is unchanged.
+    if pairs and not pending:
+        result["review_digest"] = sha(
+            encode([run_id, reviewer, models, [(k, mine[k]["id"]) for k in pairs]])
+        )
+    if body.inspect_miss:
+        if body.inspect_miss.review_digest != result.get("review_digest"):
+            raise Conflict("The review changed. Refresh your results.")
+        result["miss"] = _inspect_miss(body.inspect_miss, models, pairs, mine)
     if pending:
         key = pending[0]
         result["pair"] = _next(db, table, run_id, reviewer, key, pairs[key], mine.get(key))

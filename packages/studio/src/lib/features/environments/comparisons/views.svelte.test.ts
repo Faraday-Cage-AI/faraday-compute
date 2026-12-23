@@ -1245,6 +1245,114 @@ it("rates criteria independently, clears them between pairs and reveals counts a
     ]);
 });
 
+it("opens an exact missed reply, pages without voting and forgets it on withdrawal", async () => {
+    const { h } = await setup();
+    const url = reportPath(runId) + "/reply-review";
+    const digest = "f".repeat(64);
+    const common = {
+        wins: 0,
+        recorded_usd: null,
+        usd_per_accepted: null,
+        p50_ms: null,
+        p95_ms: null,
+    };
+    const card = {
+        ...baseCard,
+        total: 2,
+        reviewed: 2,
+        review_digest: digest,
+        summary: {
+            models: [
+                {
+                    ...common,
+                    model: "baseline",
+                    accepted: 2,
+                    criteria: { tone: { met: 1, rated: 2 } },
+                },
+                {
+                    ...common,
+                    model: "candidate",
+                    accepted: 0,
+                    criteria: { tone: { met: 2, rated: 2 } },
+                },
+            ],
+            ties: 0,
+            neither: 0,
+            revisions: [],
+            agreement: { matches: 0, comparisons: 0 },
+        },
+    };
+    let withdrawn = false;
+    h.route = async (path, options) => {
+        if (path === reportPath(runId)) return h.response(200, reviewed());
+        if (path !== url) return h.normal(path);
+        const query = JSON.parse(String(options.body)).inspect_miss;
+        if (withdrawn) return h.response(409, { detail: "gone" });
+        if (!query) return h.response(200, card);
+        const accepted = query.model === "baseline";
+        return h.response(200, {
+            ...card,
+            miss: {
+                model: query.model,
+                criterion: query.criterion,
+                index: query.index,
+                total: accepted ? 1 : 2,
+                task_id: "task",
+                repetition: query.index + 1,
+                prompt: "When will this ship?",
+                observations: [{ tool: "shipping", result: "Packed today." }],
+                reply: query.index ? "Check later." : "Call us tomorrow.",
+                accepted,
+                criteria: { tone: !accepted },
+                revision: null,
+            },
+        });
+    };
+    openEnvironmentReport(h.studio, runId);
+    await reviewButton("Review replies").click();
+    await expect
+        .element(reviewButton("Review declined replies for baseline"))
+        .not.toBeInTheDocument();
+    await reviewButton(
+        "Review misses for baseline · Uses the right tone · 1 of 2 met",
+    ).click();
+    await expect
+        .element(dialog().getByText("Reply · Accepted overall"))
+        .toBeVisible();
+    await expect.element(dialog().getByText("Packed today.")).toBeVisible();
+    await expect.element(reviewButton("Next reply")).not.toBeInTheDocument();
+    await reviewButton("Back to results").click();
+    await reviewButton("Review declined replies for candidate").click();
+    await expect.element(reviewButton("Previous reply")).toBeDisabled();
+    await reviewButton("Next reply").click();
+    await expect.element(dialog().getByText("Check later.")).toBeVisible();
+    await expect.element(reviewButton("Next reply")).toBeDisabled();
+    withdrawn = true;
+    await reviewButton("Previous reply").click();
+    await expect.element(reviewButton("Resume review")).toBeVisible();
+    await expect
+        .element(dialog())
+        .not.toHaveTextContent(/Check later|Packed today|Call us tomorrow/);
+    const inspect = (
+        model: string,
+        criterion: string | null,
+        index: number,
+    ) => ({ model, criterion, index, review_digest: digest });
+    expect(writes(h).map((c) => JSON.parse(String(c.options.body)))).toEqual(
+        [
+            undefined,
+            inspect("baseline", "tone", 0),
+            undefined,
+            inspect("candidate", null, 0),
+            inspect("candidate", null, 1),
+            inspect("candidate", null, 0),
+        ].map((filter) => ({
+            models: ["baseline", "candidate"],
+            ...(filter ? { inspect_miss: filter } : {}),
+        })),
+    );
+});
+
 it("keeps an invalid suggestion editable without advancing to another pair", async () => {
     const { h } = await setup();
     const original = reviewed();

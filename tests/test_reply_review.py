@@ -149,6 +149,18 @@ def test_separate_reviewers_compare_decisions_with_opposite_sides(access, wire, 
         refreshed = review(api, path, headers=first).json()["summary"]
         assert refreshed["agreement"] == result["summary"]["agreement"]
         assert refreshed["models"] == saved["summary"]["models"]
+        inspect = {
+            "review_digest": saved["review_digest"],
+            "model": MODELS[0],
+            "criterion": "relevance",
+        }
+        request = {"models": MODELS, "inspect_miss": inspect}
+        assert api.post(path, json=request, headers=second).status_code == 409
+        mine = api.post(path, json=request, headers=first).raise_for_status().json()
+        assert mine["miss"]["reply"] == one["a"] == two["b"]
+        assert mine["miss"]["accepted"] and not mine["miss"]["criteria"]["relevance"]
+        inspect["review_digest"] = result["review_digest"]
+        assert api.post(path, json=request, headers=second).status_code == 409
         assert "operator@example" not in json.dumps(result)
         assert result["summary"]["models"][1]["usd_per_accepted"] is None
 
@@ -373,6 +385,14 @@ def test_tool_results_in_review_match_the_shared_replay_and_do_not_expose_inputs
             finals = [
                 req["messages"] for _, req, _ in wire["requests"] if len(req["messages"]) == 5
             ]
+            saved = review(api, path, decide(pair, "neither")).raise_for_status().json()
+            request = {
+                "models": MODELS,
+                "inspect_miss": {"review_digest": saved["review_digest"], "model": MODELS[1]},
+            }
+            detail = api.post(path, json=request).raise_for_status()
+            assert detail.json()["miss"]["observations"] == pair["observations"]
+            assert "Hidden reference" not in detail.text and "Internal review" not in detail.text
             assert len(finals) == 2
             assert all(
                 [m["content"] for m in messages[2::2]] == observations for messages in finals

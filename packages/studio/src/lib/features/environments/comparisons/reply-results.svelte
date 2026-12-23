@@ -1,15 +1,32 @@
 <script lang="ts">
     import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import { useStudio } from "#lib/state/context.ts";
-    import { criteria, type ReviewResult } from "./reply-review.ts";
+    import {
+        criteria,
+        type ReviewResult,
+        type MissFilter,
+    } from "./reply-review.ts";
 
     let {
         summary,
         total,
-    }: { summary: NonNullable<ReviewResult["summary"]>; total: number } =
-        $props();
+        inspect,
+        busy,
+    }: {
+        summary: NonNullable<ReviewResult["summary"]>;
+        total: number;
+        busy: boolean;
+        inspect?: (filter: MissFilter) => void;
+    } = $props();
     const studio = useStudio();
     const label = $derived(modelLabels(studio));
+    const anyMissedCheck = $derived(
+        summary.models.some((row) =>
+            Object.values(row.criteria ?? {}).some(
+                (score) => score && score.met < score.rated,
+            ),
+        ),
+    );
 
     const usd = (n: number | null) =>
         n === null
@@ -43,8 +60,32 @@
                     ></div>
                 </div>
             </div>
+            {#if inspect && row.accepted < total}
+                {@const count = total - row.accepted}
+                <button
+                    type="button"
+                    class="block min-h-7 text-left text-sm font-medium text-primary underline-offset-4 hover:underline"
+                    aria-label={"Review declined replies for " +
+                        label(row.model)}
+                    disabled={busy}
+                    onclick={() =>
+                        inspect?.({
+                            model: row.model,
+                            criterion: null,
+                            index: 0,
+                        })}
+                >
+                    Review {count} declined {count === 1 ? "reply" : "replies"} →
+                </button>
+            {:else if inspect && summary.models.some((model) => model.accepted < total)}
+                <p
+                    class="flex min-h-7 items-center text-sm text-muted-foreground"
+                >
+                    All replies accepted
+                </p>
+            {/if}
             <dl
-                class="grid grid-cols-[1fr_auto] items-baseline gap-x-2 gap-y-1 text-xs tabular-nums"
+                class="grid grid-cols-[1fr_auto] items-center gap-x-2 gap-y-1 text-xs tabular-nums"
             >
                 <dt class="text-muted-foreground">Preferred</dt>
                 <dd class="text-right">{row.wins}</dd>
@@ -52,8 +93,35 @@
                     {@const score = row.criteria?.[check.id]}
                     {#if score}
                         <dt>{check.label}</dt>
-                        <dd class="text-right font-medium">
-                            {score.met} / {score.rated}
+                        <dd
+                            class="flex min-h-6 items-center justify-end font-medium"
+                        >
+                            {#if inspect && score.met < score.rated}
+                                <button
+                                    type="button"
+                                    class="min-h-6 min-w-10 text-right text-primary underline underline-offset-4"
+                                    aria-label={"Review misses for " +
+                                        label(row.model) +
+                                        " · " +
+                                        check.label +
+                                        " · " +
+                                        score.met +
+                                        " of " +
+                                        score.rated +
+                                        " met"}
+                                    disabled={busy}
+                                    onclick={() =>
+                                        inspect?.({
+                                            model: row.model,
+                                            criterion: check.id,
+                                            index: 0,
+                                        })}
+                                >
+                                    {score.met} / {score.rated}
+                                </button>
+                            {:else}
+                                {score.met} / {score.rated}
+                            {/if}
                         </dd>
                     {/if}
                 {/each}
@@ -79,6 +147,8 @@
         <p class="text-xs text-muted-foreground">
             Checklist scores count only the pairs you rated for each
             requirement. Your overall choice determines acceptance.
+            {#if inspect && anyMissedCheck}Select an underlined score to review
+                missed replies.{/if}
         </p>
     {/if}
     {#if summary.agreement.comparisons}

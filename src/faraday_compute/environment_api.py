@@ -115,7 +115,7 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
 
     @router.post("/reports/{run_id}/reply-review")
     def reply_review(run_id: UUID, body: ReplyReview, request: Request):
-        """Open or resume a blind comparison. Save at most one decision per pair and reviewer."""
+        """Review blind pairs or inspect a miss after voting. No additional model calls."""
         return review_replies(service, str(run_id), review_actor(request), body)
 
     @router.get("/reports/{run_id}/paired-comparison")
