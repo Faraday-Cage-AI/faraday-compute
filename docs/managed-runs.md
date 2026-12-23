@@ -134,6 +134,14 @@ different capacity pool. Check both regional quotas, the workload policy,
 training and serving prices, and the reservation ceiling before enabling a
 new size. Existing profiles keep their current choices.
 
+If AWS ran out of capacity after synthetic SFT exported weights and before
+grading began, open the saved model and choose **Retry with saved weights**.
+Review the new serving quote. Studio records one linked session against the
+current budget and keeps the original job and its holds intact. The session
+must pass the original held-out test before it can accept requests. The
+original request, runtime and idle limits still apply. Evaluation-only jobs
+remain private.
+
 For the API, read `compute_rate.instance_types` from
 `GET /v1/managed-runs/catalog` in the same workspace. Omit `instance_type`
 for automatic placement. If a listed type fits the model, include it in

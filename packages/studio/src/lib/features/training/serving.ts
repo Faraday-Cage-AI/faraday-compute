@@ -191,6 +191,11 @@ export function openSavedServing(
         id: string;
         artifact_sha256?: string;
         original_startup_ms?: number | null;
+        capacity_retry?: {
+            serving_requests: number;
+            serving_seconds: number;
+            idle_seconds: number;
+        };
     },
     match?: Extract<SavedModelMatch, { action: "start" }>,
 ): boolean {
@@ -202,7 +207,11 @@ export function openSavedServing(
     const epoch = studio.epoch;
     const timers = studio.env.timers;
     const path = `/v1/managed-runs/${parentId}/serve`;
-    const max = studio.managed.catalog?.time_limits?.serving_seconds || 86400;
+    const retry = parent.capacity_retry;
+    const max = Math.min(
+        studio.managed.catalog?.time_limits?.serving_seconds || 86400,
+        retry?.serving_seconds ?? 86400,
+    );
     const defaults = studio.managed.catalog?.session_defaults;
     const cluster = studio.managed.catalog?.execution === "kubernetes";
     if (
@@ -223,8 +232,14 @@ export function openSavedServing(
         suggestion * 1000 > (parent.original_startup_ms ?? 0);
     const limit =
         match?.serving_seconds ?? (shorter ? suggestion : normalLimit);
-    const ceiling = studio.managed.catalog?.idle_limit_seconds ?? 300;
-    const idle = Math.min(defaults?.idle_seconds ?? 120, ceiling);
+    const ceiling = Math.min(
+        studio.managed.catalog?.idle_limit_seconds ?? 300,
+        retry?.idle_seconds ?? 86400,
+    );
+    const idle = Math.min(
+        retry?.idle_seconds ?? defaults?.idle_seconds ?? 120,
+        ceiling,
+    );
     const id = crypto.randomUUID();
     const reviewed = writable<BlockedSession | ManagedServeQuote | null>(null);
     const expired = writable("");
@@ -270,12 +285,12 @@ export function openSavedServing(
             value:
                 match?.serving_requests ??
                 Math.min(
-                    defaults?.serving_requests ?? 5,
+                    retry?.serving_requests ?? defaults?.serving_requests ?? 5,
                     studio.managed.catalog?.inference_allowance
                         ?.remaining_requests || 5,
                 ),
             min: 1,
-            max: 9999,
+            max: retry?.serving_requests ?? 9999,
             step: 1,
             required: true,
         },
@@ -517,9 +532,10 @@ export function openSavedServing(
     }
 
     const request: FormRequest = {
-        title: "Start inference",
-        description:
-            "Reuse one GPU across batches. It stops at the first limit.",
+        title: retry ? "Retry with saved weights" : "Start inference",
+        description: retry
+            ? "AWS ran out of capacity. Review a new GPU session. The same tests must pass before you can send requests."
+            : "Reuse one GPU across batches. It stops at the first limit.",
         fields,
         state: form,
         after: componentSection(() => import("./serving-budget.svelte"), {
@@ -558,8 +574,8 @@ export function openSavedServing(
                     !live[costText] ||
                     (!!live[quotedLimits] && !currentReview()),
             },
-            ready_at: { hidden: cluster || !!live[existingSession] },
-            l4_only: { hidden: cluster || !!live[existingSession] },
+            ready_at: { hidden: cluster || !!retry || !!live[existingSession] },
+            l4_only: { hidden: cluster || !!retry || !!live[existingSession] },
             serving_seconds: { hidden: !!live[existingSession] },
             serving_requests: { hidden: !!live[existingSession] },
             idle_seconds: {

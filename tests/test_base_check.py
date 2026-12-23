@@ -22,9 +22,9 @@ def capacity_failure(aws_managed):
     return failed_endpoint(aws_managed)
 
 
-def failed_endpoint(aws_managed):
+def failed_endpoint(aws_managed, *, requests=0):
     runs, backend, cloud, request = aws_managed
-    request = request.model_copy(update={"serving_requests": 0})
+    request = request.model_copy(update={"serving_requests": requests})
     run, _ = exported((runs, backend, cloud, request))
     key = run["id"]
     for _ in range(5):
@@ -758,3 +758,107 @@ def test_comparison_uses_only_the_approved_evaluation_ledger(approved, settings)
             with pytest.raises(ValueError):
                 BaseCheck.model_validate(damaged)
         assert not cloud.calls
+
+
+@pytest.mark.parametrize("passes", [True, False])
+def test_capacity_retry_limited_original_traffic_after_fresh_grade(
+    aws_managed, monkeypatch, passes
+):
+    from test_managed_sagemaker import review_session
+
+    runs, cloud, parent = failed_endpoint(aws_managed, requests=4)
+    original = runs.journal.get(parent)
+    saved = SavedServing(runs)
+    limits = ModelInventory(runs).get(parent)["capacity_retry"]
+    assert limits["serving_requests"] == 4 and limits["serving_seconds"] == 900
+    with pytest.raises(Conflict):
+        saved.quote_evaluation(parent, "checkpoint", 900)
+    for sec, n in [(901, 4), (900, 5)]:
+        with pytest.raises(Conflict):
+            saved.quote(parent, sec, n)
+    assert not cloud.calls
+    # A different approved GPU and a fresh fully funded quote. No authority carries over.
+    runs.profile.name = "hosting-retry"
+    runs.profile.compute.aws.instance_types = ["ml.g5.4xlarge"]
+    runs.profile.compute.full_hourly_usd = Decimal("2.03")
+    request = review_session(runs, parent, requests=4)
+    child = saved.submit(parent, request, "operator")
+    assert child["serving_from"] == parent and child["request"]["max_training_usd"] == "0"
+    assert [h["stage"] for h in child["compute"]] == ["serving"]
+    assert saved.submit(parent, request, "operator")["id"] == child["id"]
+    assert runs.journal.get(parent) == original
+    identifier = child["id"]
+    assert "capacity_retry" not in ModelInventory(runs).get(parent)
+    _, key = evaluating(aws_managed, monkeypatch, pass_gate=passes, prepared=(child, None))
+    runs.controller.tick(identifier)
+    record = runs.journal.get(identifier)
+    if passes:
+        assert record["phase"] == "serving" and record["result"]["evaluation"]["gate_passed"]
+        runs.controller.stopping(identifier, "Test finished")
+    else:
+        assert "endpoint" not in record["result"]
+    for _ in range(4):
+        runs.controller.tick(identifier)
+    assert cloud.objects[key]["EndpointStatus"] == "Deleting"
+    cloud.objects.pop(key)
+    for _ in range(6):
+        runs.controller.tick(identifier)
+    assert runs.journal.get(identifier)["result"]["cleanup_complete"]
+    assert runs.journal.get(parent) == original
+    assert not any(name == "create_training_job" for name, _ in cloud.calls)
+    assert sum(name == "create_endpoint" for name, _ in cloud.calls) == 1
+    config = next(b for name, b in cloud.calls if name == "create_endpoint_config")
+    variant = config["ProductionVariants"][0]
+    assert variant.get("InstanceType") == "ml.g5.4xlarge" or variant.get("InstancePools") == [
+        {"InstanceType": "ml.g5.4xlarge", "Priority": 1}
+    ]
+    assert "capacity_retry" not in ModelInventory(runs).get(parent)
+    with pytest.raises(Conflict):
+        saved.quote(parent, 900, 4)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "source",
+        "stop",
+        "evaluation",
+        "endpoint",
+        "budget",
+        "test",
+        "failed",
+        "region",
+        "unapproved",
+    ],
+)
+def test_capacity_retry_cannot_change_contract(aws_managed, change):
+    from test_managed_sagemaker import review_session
+
+    runs, cloud, parent = failed_endpoint(aws_managed, requests=4)
+    request = review_session(runs, parent, requests=4)
+    if change == "unapproved":
+        runs.profile.compute.aws.inference_ami = "another-image"
+    elif change == "region":
+        runs.profile.compute.aws.region = "us-west-2"
+    elif change == "budget":
+        runs.profile.max_reserved_usd = Decimal("0")
+    else:
+
+        def edit(p):
+            if change == "source":
+                p["source"]["evidence_kind"] = "customer"
+            if change == "stop":
+                p["stop_requested"] = True
+            if change == "evaluation":
+                p["result"]["evaluation"] = {"gate_passed": False}
+            if change == "endpoint":
+                p["result"]["endpoint"] = {}
+            if change == "test":
+                p["workflow"]["test_file_sha256"] = "a" * 64
+            if change == "failed":
+                p["result"]["provider_status"] = "health_check_failed"
+
+        update_record(runs, parent, edit)
+    with pytest.raises(Conflict):
+        SavedServing(runs).submit(parent, request, "operator")
+    assert not cloud.calls

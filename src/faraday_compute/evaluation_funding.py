@@ -32,6 +32,14 @@ def _location(profile):
     return data
 
 
+def same_retry_location(original, profile):
+    """Compare a separately quoted retry without transferring any funding."""
+    before, after = _location(original), _location(profile)
+    for config in (before, after):
+        config["compute"].pop("full_hourly_usd")
+    return before == after
+
+
 def check_rotation(journal, db, parent, profile, pin):
     original = journal.saved_profile(db, parent)
     before, after = original.compute.aws, profile.compute.aws

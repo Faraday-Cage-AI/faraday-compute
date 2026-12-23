@@ -852,3 +852,40 @@ it("keeps customer data out of the synthetic adapter transfer flow", async () =>
     ).toHaveLength(0);
     expect(h.calls.some((c) => c.path === exportPath)).toBe(false);
 });
+
+it("reviews a limited AWS retry without publishing or retraining an ungraded model", async () => {
+    const m = trainedModel();
+    const { h } = await show({
+        record: {
+            ...m,
+            phase: "failed",
+            method: "sft",
+            source: { ...m.source, evidence_kind: "synthetic" },
+            evaluation: null,
+            capacity_retry: {
+                serving_requests: 4,
+                serving_seconds: 900,
+                idle_seconds: 300,
+            },
+        },
+        setup: (h) => {
+            h.studio.managed.catalog = sagemakerCatalog();
+        },
+    });
+    await expect
+        .element(page.getByRole("button", { name: "Start inference" }))
+        .not.toBeInTheDocument();
+    await page
+        .getByRole("button", { name: "Retry with saved weights" })
+        .click();
+    await expect
+        .poll(() =>
+            h.calls.some((c) =>
+                c.path.startsWith(
+                    `/v1/managed-runs/${id}/serve?serving_seconds=900&serving_requests=4&idle_seconds=300`,
+                ),
+            ),
+        )
+        .toBe(true);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});

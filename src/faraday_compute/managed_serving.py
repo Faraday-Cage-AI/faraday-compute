@@ -111,7 +111,7 @@ def serving_archive_receipt(journal, db, parent, previous, aws):
     return archive
 
 
-def capacity_test_digest(parent):
+def _ungraded_digest(parent):
     """Read the original split pin when capacity loss left no grading receipt."""
     result, request = parent["result"], parent["request"]
     plan = parent.get("workflow") or {}
@@ -124,7 +124,6 @@ def capacity_test_digest(parent):
         or parent["source"]["evidence_kind"] != "synthetic"
         or parent["source"]["kind"] != "datasets"
         or request["recipe"]["method"] != "sft"
-        or request["serving_requests"] != 0
         or result.get("provider_status") != "capacity_unavailable"
         or result.get("cleanup_complete") is not True
         or result.get("final_phase") != "failed"
@@ -140,6 +139,77 @@ def capacity_test_digest(parent):
     ):
         return None
     return plan.get("test_file_sha256")
+
+
+def capacity_test_digest(parent):
+    """Private evaluation funding is never valid for an inference request."""
+    if parent["request"]["serving_requests"] == 0:
+        return _ungraded_digest(parent)
+    return None
+
+
+def retry_limits(parent, db, *, child_id=None):
+    """An unscored export is not approved for inference or further training."""
+    request = parent.get("request") or {}
+    count = request.get("serving_requests")
+    if (
+        parent.get("phase") == "failed"
+        and (parent.get("result") or {}).get("provider_status") == "capacity_unavailable"
+        and type(count) is int
+        and count > 0
+        and _ungraded_digest(parent)
+        and parent["workflow"].get("serving_requests") == count
+        and not request.get("weights_from")
+        and "learning_draft" not in parent
+        and parent.get("idle_seconds")
+        and not db.execute(
+            "SELECT 1 FROM managed_runs WHERE tenant=? AND id<>? "
+            "AND CASE WHEN json_valid(body) THEN json_extract(body, '$.serving_from.run_id')=? END "
+            "LIMIT 1",
+            (parent["tenant"], child_id or "", parent["id"]),
+        ).fetchone()
+    ):
+        return {
+            **{key: request[key] for key in ("serving_seconds", "serving_requests")},
+            "idle_seconds": parent["idle_seconds"],
+        }
+    return None
+
+
+def _retry_check(runs, parent, db, seconds, requests, idle, *, child_id=None):
+    """Require an ordinary, fully funded new session and the original test gate."""
+    limits = retry_limits(parent, db, child_id=child_id)
+    profile = runs.profile
+    if (
+        not limits
+        or not 0 < requests <= limits["serving_requests"]
+        or not 0 < seconds <= limits["serving_seconds"]
+        or not 0 < idle <= limits["idle_seconds"]
+        or not profile.compute.aws
+        or profile.customer_cloud
+        or parent.get("serving_digest") != runs.serving_digest
+        or registered_model(parent) not in [m.model_dump(mode="json") for m in profile.models]
+    ):
+        raise Conflict("Retry only the original ungraded session within its reviewed limits")
+    identifier = parent["id"]
+    if (
+        runs.journal.operation(db, identifier, "evaluation") is not None
+        or db.execute("SELECT 1 FROM managed_endpoints WHERE run_id=?", (identifier,)).fetchone()
+    ):
+        raise Conflict("A previous evaluation or release prevents a capacity retry")
+    original = runs.artifact_access(parent, db=db)
+    if not original.compute.aws or original.customer_cloud:
+        raise Conflict("The original AWS environment must match")
+    # A new reviewed GPU pool has its own rate ceiling and ledger. Keep all
+    # other model, storage, network, role, account and worker settings identical.
+    if not evaluation_funding.same_retry_location(original, profile):
+        raise Conflict("The original AWS environment must match")
+    source = runs.current_source(parent, db)
+    runs.require_source_policy(source, "sft")
+    digest, check = review_split(runs, source, parent["request"])
+    if check or digest != _ungraded_digest(parent):
+        raise Conflict("Held-out evaluation set changed")
+    return original.compute.aws, digest
 
 
 def _capacity_check(runs, parent, db, *, funded=None, child=None):
@@ -206,7 +276,13 @@ class SavedServing:
         amount = runs._amounts(0, seconds, serving_from=True)["serving"]
         capacity = runs.journal.capacity(db, profile)
         funded = None
-        if target == "checkpoint" and parent["phase"] == "failed":
+        if target is None and parent["phase"] == "failed":
+            if ready_at is not None or l4_only:
+                raise Conflict("Retry a capacity failure with an immediate session")
+            idle = idle or profile.session_idle(seconds)
+            previous, test_sha = _retry_check(runs, parent, db, seconds, requests, idle)
+            check = None
+        elif target == "checkpoint" and parent["phase"] == "failed":
             funded = evaluation_funding.matching(db, profile, parent, capacity, seconds, amount)
             previous, test_sha = _capacity_check(runs, parent, db, funded=funded)
             check = None
@@ -633,6 +709,10 @@ class SavedServing:
             "submission_sha256": digest,
             **warm_options(quote),
         }
+        if target is None and parent["phase"] == "failed":
+            if share is not None:
+                raise Conflict("Retry the saved session only in its original workspace")
+            link["capacity_retry"] = True
         if share is not None:
             link["checkpoint_share"] = share
         if target:
@@ -659,7 +739,29 @@ class SavedServing:
         runs.artifact_access(parent, verify_files=True)
         _, digest = runs.files.held_out(run)
         target = link.get("evaluation_only")
-        if target == "checkpoint" and parent["phase"] == "failed":
+        if link.get("capacity_retry"):
+            if target or "checkpoint_share" in link or run["model"] != parent["model"]:
+                raise Conflict("The capacity retry target changed")
+            request = run["request"]
+            if (
+                request["evaluation"] != parent["request"]["evaluation"]
+                or request["recipe"] != parent["request"]["recipe"]
+                or request.get("instance_type") != parent["request"].get("instance_type")
+            ):
+                raise Conflict("The capacity retry contract changed")
+            with runs.store.connection() as db:
+                db.execute("BEGIN")
+                runs.profile_matches(run, db)
+                _, expected = _retry_check(
+                    runs,
+                    parent,
+                    db,
+                    request["serving_seconds"],
+                    request["serving_requests"],
+                    link["idle_seconds"],
+                    child_id=run["id"],
+                )
+        elif target == "checkpoint" and parent["phase"] == "failed":
             with runs.store.connection() as db:
                 db.execute("BEGIN")
                 _, expected = _capacity_check(runs, parent, db, child=run)
