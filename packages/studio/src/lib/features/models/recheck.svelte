@@ -76,6 +76,12 @@
         studio.detail?.key === detail;
     const catalog = $derived(studio.managed.catalog);
     const available = $derived(catalog?.evaluation_only);
+    const role = $derived(studio.workspace?.workspace_role);
+    const canEvaluate = $derived(
+        role === "admin" ||
+            role === "operator" ||
+            (role === undefined && !model.first_evaluation && !studio.session),
+    );
     const session = $derived(model.serving_session ?? model.serving.session_id);
     const first = $derived(
         canCheckPrivateExport(model, catalog)
@@ -107,7 +113,13 @@
         previous?: Quote,
         seconds = previous?.serving_seconds ?? defaultSeconds,
     ) {
-        if (!current() || busy || (previous && previous !== quote)) return;
+        if (
+            !current() ||
+            !canEvaluate ||
+            busy ||
+            (previous && previous !== quote)
+        )
+            return;
         if (model.first_evaluation && (!first || target !== "checkpoint"))
             return;
         if (previous && !sameServingOwner(catalog, previous)) {
@@ -206,6 +218,7 @@
     async function start(q: Quote) {
         if (
             !current() ||
+            !canEvaluate ||
             busy ||
             quote !== q ||
             !available?.[q.target] ||
@@ -312,6 +325,8 @@
         >
             View active run
         </Button>
+    {:else if !canEvaluate}
+        <p>Ask a workspace operator or admin to run this evaluation.</p>
     {:else if studio.managed.pending && !busy}
         <p role="status">Check the previous submission in Training first.</p>
     {:else if !first && (!canServeTrainedModel(model, catalog) || !model.evaluation?.dataset_sha256)}
@@ -504,7 +519,7 @@
         <p>New evaluations are unavailable in this workspace.</p>
     {/if}
     {#if error}<p role="alert">{error}</p>{/if}
-    {#if pair && !quote}
+    {#if pair && (!quote || !canEvaluate)}
         <Button
             size="sm"
             variant="outline"

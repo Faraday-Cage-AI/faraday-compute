@@ -869,6 +869,7 @@ const privateModel: TrainedModel = {
 };
 
 function privateCatalog(h: Harness) {
+    h.studio.workspace!.workspace_role = "operator";
     h.studio.managed.catalog = sagemakerCatalog({
         evaluation_only: { base: true, checkpoint: true },
     });
@@ -912,6 +913,31 @@ it("can review a first score with zero traffic even when the worker also support
         .not.toBeInTheDocument();
     expect(writesOf(h.calls)).toHaveLength(0);
 });
+
+it.each(["viewer", undefined] as const)(
+    "keeps private checks read-only for role %s",
+    async (role) => {
+        const { h } = await show({
+            record: privateModel,
+            setup: (h) => {
+                privateCatalog(h);
+                h.studio.workspace!.workspace_role = role;
+            },
+        });
+        await expect
+            .element(page.getByText(/Ask a workspace operator/))
+            .toBeVisible();
+        await expect
+            .element(
+                page.getByRole("button", {
+                    name: /Review evaluation|Start evaluation/,
+                }),
+            )
+            .not.toBeInTheDocument();
+        expect(h.calls.some((c) => c.path.includes("/recheck"))).toBe(false);
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);
 
 it("links to the separate result without treating the original as passed", async () => {
     const child = "b".repeat(32);

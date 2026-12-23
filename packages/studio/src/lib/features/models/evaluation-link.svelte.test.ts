@@ -109,6 +109,17 @@ it("requires a separate approval at the original price for the exact private tes
     await expect.element(start()).not.toBeInTheDocument();
 });
 
+it("withdraws the start action after the operator becomes a viewer", async () => {
+    const h = await review();
+    await expect.element(start()).toBeVisible();
+    h.studio.workspace!.workspace_role = "viewer";
+    await expect.element(start()).not.toBeInTheDocument();
+    await expect
+        .element(page.getByText(/Ask a workspace operator/))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
 it.each([
     { quote_sha256: "8".repeat(64) },
     { serving_requests: 1 },
