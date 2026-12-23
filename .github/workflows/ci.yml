@@ -266,7 +266,7 @@ jobs:
         working-directory: .
       - run: npm ci --ignore-scripts
       - uses: ./.github/actions/studio-speech
-      - run: node --test scripts/speech-weights.test.mjs
+      - run: node --test scripts/speech-weights.test.mjs ../../tests/studio_sign_in.test.cjs
       - run: npx playwright install --with-deps chromium
       - run: npm run test:component
       - run: npm run test:e2e
