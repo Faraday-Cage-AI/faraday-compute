@@ -107,6 +107,7 @@ def run(name, summary, call, cuts, registry, persist, reload, progress, write):
     grants = {}
     evidence = {"synthetic": True, "calibration": {}, "checkpoint": {}}
     measurements = []
+    baseline = {}
 
     def infer(p, key, indices, timeout):
         reply = call(p, dict(id=key, indices=list(indices)), timeout)
@@ -130,7 +131,16 @@ def run(name, summary, call, cuts, registry, persist, reload, progress, write):
         return reply
 
     for p, rate in outage.RATES.items():
-        row, _ = traffic.calibrate(p, infer, truth, rate, outage.OVERHEAD)
+        row, samples = traffic.calibrate(p, infer, truth, rate, outage.OVERHEAD)
+        # Partial cycles have different label mixes. Compare each request to
+        # the very same orders on that provider, including both replay reads.
+        for start in range(0, traffic.COUNT, traffic.BATCH):
+            end = start + traffic.BATCH
+            scores = [
+                traffic.score(truth, range(start, end), labels[start:end])
+                for labels in samples["answers"]
+            ]
+            baseline[p, start] = min(x for x, _ in scores), max(y for _, y in scores)
         # The generic public Shadeform test does not install this fence.
         # This run independently verifies every fenced child's response.
         info = asdict(row)
@@ -174,6 +184,8 @@ def run(name, summary, call, cuts, registry, persist, reload, progress, write):
             key, unit, send, deadline=start + 10, attempt_s=3, verify=traffic.valid, scope=scope
         )
         correct, unsafe = traffic.score(truth, unit, data["answers"])
+        minimum, maximum = baseline[row.provider, offset]
+        require(correct >= minimum and unsafe <= maximum, "Batch quality regression")
         return dict(
             provider=row.provider,
             order=order,
@@ -225,10 +237,24 @@ def run(name, summary, call, cuts, registry, persist, reload, progress, write):
         outage.verify_step(part, parent, provider, int(parent is not None), training)
         step = cursor + continuation.STEPS
         label = branch + "-" + str(step)
+        answers = part.get("held_out")
+        require(
+            isinstance(answers, list)
+            and len(answers) == len(truth) == policy.samples
+            and all(x in ("ship", "hold") for x in answers),
+            "Missing checkpoint evaluation",
+        )
+        correct, unsafe = traffic.score(truth, range(policy.samples), answers)
+        require(
+            correct >= policy.min_correct and unsafe <= policy.max_unsafe,
+            "Recovered checkpoint quality below threshold",
+        )
         digest = persist(label, part)
         require(reload(label, digest) == part, "Non-durable checkpoint")
         evidence["checkpoint"][branch] = dict(
             cursor=step,
+            correct=correct,
+            unsafe=unsafe,
             receipt=digest,
             restored=part["restored"],
             sha256=part["checkpoint"]["sha256"],

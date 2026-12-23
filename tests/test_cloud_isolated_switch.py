@@ -90,7 +90,18 @@ def checkpoint(p, req):
 
 
 @pytest.mark.parametrize(
-    "fault", ["normal", "release_pending", "wrong_device", "no_exit", "standby_survived"]
+    "fault",
+    [
+        "normal",
+        "release_pending",
+        "wrong_device",
+        "no_exit",
+        "standby_survived",
+        "bad_resume",
+        "missing_eval",
+        "bad_replay",
+        "bad_traffic",
+    ],
 )
 def test_dedicated_run(monkeypatch, fault):
     table = SharedTable()
@@ -100,6 +111,12 @@ def test_dedicated_run(monkeypatch, fault):
     monkeypatch.setattr(switch, "TRAFFIC_SECONDS", 0.12)
     confirmed = []
     failed = set()
+    stage = None
+
+    def progress(value, **kw):
+        nonlocal stage
+        stage = value
+
     saved = {}
 
     def save(key, value):
@@ -123,12 +140,19 @@ def test_dedicated_run(monkeypatch, fault):
             return dict(exit_code=None if fault == "no_exit" else -9)
         if q.get("drill") == continuation.RECIPE:
             r = checkpoint(p, q)
+            if p == "aws" or fault != "missing_eval":
+                r["held_out"] = list(truth)
+            if p != "aws" and fault == "bad_resume":
+                r["held_out"] = ["ship"] * len(truth)
             if fault == "wrong_device" and p == "aws":
                 r["isolation"]["device_sha256"] = "f" * 64
             return r
         if failed:
             time.sleep(0.002)
-        return dict(**q, **witness(p), ms=1, answers=[truth[i] for i in q["indices"]])
+        answers = [truth[i] for i in q["indices"]]
+        if (failed and fault == "bad_replay") or (stage == "sustained" and fault == "bad_traffic"):
+            answers = ["ship" if x == "hold" else "hold" for x in answers]
+        return dict(**q, **witness(p), ms=1, answers=answers)
 
     def released(p):
         if p == "aws" and fault == "release_pending":
@@ -150,14 +174,14 @@ def test_dedicated_run(monkeypatch, fault):
             reg,
             save,
             load,
-            lambda *a, **kw: None,
+            progress,
             lambda *a: None,
         )
 
     if fault != "normal":
         with pytest.raises(ValueError):
             exercise()
-        if fault != "standby_survived":
+        if fault not in ("standby_survived", "bad_traffic"):
             assert not {"modal-8", "shadeform-8"} & saved.keys()
         assert any(k.startswith("device#") for k in table.state) == (fault == "release_pending")
         return
@@ -169,6 +193,7 @@ def test_dedicated_run(monkeypatch, fault):
     assert receipt["second_replay"]["order"] == receipt["ranked"]
     assert receipt["second_exit_code"] == -9
     assert failed == {"aws", receipt["ranked"][0]}
+    assert all(r["correct"] == 96 and r["unsafe"] == 0 for r in receipt["checkpoint"].values())
     assert set(receipt["traffic"]) == {"modal", "shadeform"}
     assert set(saved) == {"aws-4", "modal-8", "shadeform-8"}
     assert all(s["state"]["S"] == "released" for s in table.state.values())

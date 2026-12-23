@@ -191,8 +191,13 @@ the dedicated pool. Only after provider-confirmed deletion can two separate
 qualification branches resume the saved optimizer state on Modal and
 Shadeform. The test also checks concurrent requests for 60 seconds, loss
 of the first standby CUDA process, a second automatic replay to the
-remaining GPU and refusal with no workers. The two branches must never
-publish a shared checkpoint. Keep the claim on any unconfirmed termination.
+remaining GPU and refusal with no workers. Score each checkpoint while
+the updated weights are still loaded. Require at least 90 of 96 correct
+and at most three false shipments. Compare every replay and traffic batch
+to the same 16 orders on the same GPU during calibration.
+
+Never publish a shared checkpoint across branches. Retain the ownership
+claim whenever a termination is unconfirmed.
 
 This exercises already-running alternatives under a customer-style scope
 using public inputs. It cannot certify a provider's hardware tenancy, allow

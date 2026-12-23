@@ -275,7 +275,9 @@ def cuda():
     for line in sys.stdin:
         query = json.loads(line)
         if query.get("drill") in (continuation.RECIPE, continuation.EPOCH):
-            part = continuation.advance(query, net, token, train, training, ADAPTER, predict)
+            part = continuation.advance(
+                query, net, token, train, training, ADAPTER, predict, score_update=proof is not None
+            )
             print("FC " + json.dumps(dict(**part, **intro)), flush=True)
             continue
         result, ms = serving([test[i]["prompt"] for i in batch(query)])
