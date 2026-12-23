@@ -402,7 +402,7 @@ call or application-driven infrastructure apply was used. Local fresh-volume
 restore passed; a cloud fresh-volume restore has not yet been demonstrated.
 Private browser access, EBS encryption and retention verification, automated
 off-host backups and restore drills, and backup failure alerts remain open.
-See [Porter setup and its current limits](porter-hosting.md).
+This deployment was retired. See [AWS hosting](aws-hosting.md) for current instructions.
 
 ## Protected Studio access (8 December 2026, Pacific)
 
@@ -415,8 +415,7 @@ An adjacent pinned `cloudflared` connector now supplies the Studio route through
 Cloudflare Access. The policy allows the approved operator's exact company email,
 uses the existing company identity provider and a six-hour session, and validates
 Access at the connector. The operator still has no Kubernetes Ingress and no
-internet egress. The connector has only the destination/port rules documented in
-the [setup guide](porter-hosting.md#add-company-sign-in-with-cloudflare-access).
+internet egress. For current gateway requirements, see [company sign-in](studio.md#company-sign-in).
 
 Normal TLS requests without an Access session to `/studio/`, `/healthz` and
 `/openapi.json` all returned 302 to company sign-in. After company authentication,

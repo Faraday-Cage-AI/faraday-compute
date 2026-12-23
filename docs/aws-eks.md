@@ -1,4 +1,4 @@
-# Run Studio and the API directly on AWS
+# Install Studio on an existing EKS cluster
 
 Use an existing EKS cluster for the CPU operator. The operator submits GPU work to
 [SageMaker](managed-aws.md). The installer calls AWS and Kubernetes directly.
@@ -109,36 +109,5 @@ network enforcement or invoke a model.
 
 ## Release an existing Studio installation from GitHub
 
-The **Release Studio** workflow is a manual handoff to an existing AWS release
-pipeline. It has no checkout, accepts no image or command, and never runs
-training. Installing Studio does not automatically grant GitHub deployment access.
-
-1. On the Actions tab, choose **Release Studio**, select `main` and run **Verify**.
-   This checks the production path without replacing the running image.
-2. To ship, run **Deploy** on `main`. Both **Checks** and **Cloud Studio bundle**
-   must pass for that exact commit. If the bundle was skipped by its path filter,
-   dispatch it manually on `main` first.
-3. Wait for the AWS result in the run summary. A branch change, failed check or
-   failed AWS operation blocks a successful release. Canceling a GitHub run does
-   not cancel an AWS execution already started. Inspect that execution before
-   dispatching again. The application has one writer, so schedule the restart
-   between active jobs. A brief interruption is possible during replacement.
-
-### Operator setup
-
-Create a `studio-production` GitHub environment with a deployment branch rule
-for `main` only. Set its `STUDIO_RELEASE_ROLE` and `STUDIO_RELEASE_MACHINE`
-secrets to the ARNs for the federation role and Standard Step Functions workflow
-in us-east-1. The identifiers are sufficient. Never add AWS keys or SSO tokens.
-Configure [GitHub OIDC in AWS](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws)
-for audience `sts.amazonaws.com`. Match the exact environment subject issued by
-GitHub, repository and owner IDs, main ref, workflow and approved release actors.
-Do not use wildcard subjects. The role only needs `states:StartExecution` on
-the designated state machine and `states:DescribeExecution` on its executions.
-
-The AWS workflow accepts only a revision and mode. Keep the project names,
-build commands, private assets, deployment target, health checks and rollback
-policy inside AWS. Revalidate the main tip inside AWS before switching images.
-Keep the build identity separate from the workload update identity. Never give
-the GitHub role access to cluster credentials or registry contents. Restrict
-execution metadata to non-sensitive summaries and keep diagnostics in private logs.
+For the single-host service, follow [EC2 releases](aws-hosting.md#release-an-existing-studio-installation-from-github).
+The cluster installer does not configure a release pipeline. Keep a single writer when moving an existing workspace.

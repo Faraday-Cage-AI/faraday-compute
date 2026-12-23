@@ -898,10 +898,11 @@ restart, rejects streaming before reserving budget, blocks use of unavailable so
 data and confirms stop/cleanup. A local CPU qualification proves the lifecycle but not GPU performance,
 model quality or production deployment. A bounded, authorized AWS run remains required.
 
-The operator credential currently cannot list nodes. Porter's separate read-only
-inventory is accessible, but does not establish usable GPU capacity or artifact-store
-access. Those capabilities and a permitted real-data/model/spend combination still
-need qualification. These are tracked in Roma FC-39; they do not block independent code work.
+Verify the [operator](aws-hosting.md#check-an-ec2-release) separately from
+compute. A successful release does not reserve GPU capacity. Check the active
+profile, available allowance and cleanup permissions before submitting a job.
+For an end-to-end result, verify the training artifact, invoke the deployed
+model, and confirm the endpoint is gone after shutdown.
 
 ## Product reference: River
 
