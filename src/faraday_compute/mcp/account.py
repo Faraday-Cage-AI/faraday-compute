@@ -399,6 +399,8 @@ class Account(StudioScope):
                 return await self.manage(space, directory, args)
             if space.invitation:
                 raise Problem("Accept the invitation before using this workspace.")
+            if space.role == "viewer" and name in server.reviews.TOOLS:
+                raise Problem("Sign in as a workspace operator to review replies.")
             if space.role == "viewer" and name in server.WRITES:
                 raise Problem("Viewer access cannot change this workspace.")
             op = self.client(space)
@@ -415,7 +417,9 @@ class Account(StudioScope):
                 return answer
             data = answer.structured_content
             allowed = (
-                self.allowed if space.role != "viewer" else self.allowed.intersection(server.READS)
+                self.allowed
+                if space.role != "viewer"
+                else self.allowed.intersection(server.READS) - server.reviews.TOOLS
             )
             if name == "capabilities":
                 data["workflows"] = {

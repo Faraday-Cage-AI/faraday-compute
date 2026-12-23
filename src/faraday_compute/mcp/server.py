@@ -35,6 +35,7 @@ from . import (
     prompts,
     regrade,
     releases,
+    reviews,
     revisions,
     serving,
     study,
@@ -179,6 +180,8 @@ async def capabilities(op, args):
                 "benchmark_status",
                 "stop_benchmark",
                 "compare_results",
+                "list_prompt_reviews",
+                "compare_saved_reviews",
                 "task_economics",
                 "cost_plan",
             ],
@@ -276,6 +279,8 @@ READS = {
     "plan_benchmark": (benchmarks.Benchmark, benchmarks.plan_benchmark),
     "benchmark_status": (training.Run, benchmarks.benchmark_status),
     "compare_results": (benchmarks.Compare, benchmarks.compare_results),
+    "list_prompt_reviews": (Page, reviews.history),
+    "compare_saved_reviews": (reviews.SavedReviews, reviews.compare),
     "list_runs": (benchmarks.History, benchmarks.list_runs),
 }
 if media.configured():

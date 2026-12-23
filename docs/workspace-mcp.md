@@ -1188,6 +1188,23 @@ endpoint names from `list_runs(kind="benchmark", dataset_id=...)`. Choose
 complete results with matching `comparison_group` values. The response includes
 fixes, regressions, shared misses and shared passes. There is no provider call.
 
+### Compare saved blind reviews
+
+For tasks where several replies could be right, open **Reviews → Replies** in
+Studio and finish a blind comparison. Use `list_prompt_reviews` to find recent
+IDs and follow `next_offset` to see more. Each completed comparison has
+`completed` equal to twice `prompt_count`. Call `compare_saved_reviews` with
+two to five distinct `run_ids` sharing a `comparison_key`. Read each run
+separately. The same baseline can earn different preferences against
+different opponents. Only `ready` rows have scores.
+
+These two tools are read-only. Company sign-in shows your own judgments.
+An installation token uses the shared operator's judgments. Viewers cannot
+read either. Prompts, answers, edits, free-text revision names and reviewer
+emails stay in Studio. Use `endpoint_digest` to identify an endpoint version.
+Check [saved comparisons](paired-workflow-comparisons.md#compare-saved-runs-on-the-same-requests)
+for retention and cost rules.
+
 ### Continue a comparison after an operator restart
 
 `benchmark_status` reports `continuation_available` for an eligible interrupted

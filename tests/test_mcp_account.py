@@ -96,7 +96,11 @@ def test_directory_and_roles(access):
             assert (await read(guest, "list_workspaces"))["workspaces"][0]["invitation"] == invite
             assert (await guest.call("capabilities", dict(workspace_id=space))).is_error
             assert await apply(guest, space, action="accept") == space
-            assert not (await read(guest, "capabilities", workspace_id=space))["requires_approval"]
+            capabilities = await read(guest, "capabilities", workspace_id=space)
+            assert not capabilities["requires_approval"]
+            for name in ("list_prompt_reviews", "compare_saved_reviews"):
+                assert name not in capabilities["workflows"]["evaluate"]
+                assert (await guest.call(name, dict(workspace_id=space))).is_error
             assert (await guest.call("list_workspace_members", dict(workspace_id=space))).is_error
             assert (await guest.call("save_data", dict(workspace_id=space))).is_error
             members = (await read(owner, "list_workspace_members", workspace_id=space))["items"]
@@ -107,7 +111,10 @@ def test_directory_and_roles(access):
                 == invite
             )
             assert (await owner.call("apply_workspace_change", stale)).is_error
-            assert (await read(guest, "capabilities", workspace_id=space))["requires_approval"]
+            capabilities = await read(guest, "capabilities", workspace_id=space)
+            assert capabilities["requires_approval"]
+            assert "compare_saved_reviews" in capabilities["workflows"]["evaluate"]
+            assert (await read(guest, "list_prompt_reviews", workspace_id=space))["items"] == []
             assert await apply(owner, space, action="remove", member_id=invite) == invite
             assert (await guest.call("capabilities", dict(workspace_id=space))).is_error
         finally:
