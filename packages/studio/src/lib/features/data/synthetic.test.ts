@@ -55,7 +55,7 @@ it("keeps paired worksheets separate from matched order groups", async () => {
             seed: 42,
             pairs: true,
         }),
-    ).rejects.toThrow("stock and QA");
+    ).rejects.toThrow("Order fulfillment");
     expect(post).toHaveBeenCalledTimes(1);
 });
 
