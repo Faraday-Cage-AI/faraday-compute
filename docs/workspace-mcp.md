@@ -238,10 +238,15 @@ The login command listens only on IPv4 loopback during authorization, uses
 PKCE, verifies the Studio company email and writes the session to an owner-only
 file under `~/.local/state/faraday-compute/oauth/`. Protect this directory
 like a credential store. Each origin, team and email has a separate session.
-`list_workspaces` checks for expiry and refreshes when needed. A changed token
-discards previous approvals and previews. If the grant expires, run
-`faraday-studio-login` on the host and call `list_workspaces` again.
-Check existing runs before resubmitting any action.
+Start with `list_workspaces`. After an idle period, reads and previews can
+renew the same OAuth session automatically if it expires within 45 seconds.
+Studio checks the signed-in email and workspace access before returning data.
+A changed login or token discards earlier previews and approvals.
+
+If a change needs a fresh sign-in, let active calls finish, call
+`list_workspaces`, then preview and approve the change again. If the grant
+has expired, run `faraday-studio-login` on the host first. The connection
+never replays a request. Check existing runs before resubmitting an action.
 
 ## Connect to the open Private Studio on a Mac
 

@@ -94,6 +94,10 @@ def _authorize(url, state, issuer, *, require_issuer=False):
     return replies[0]
 
 
+class SessionCheckRequired(Exception):
+    """A new login or a pending action requires explicit workspace discovery."""
+
+
 class StudioOAuth:
     """A public client bound to one trusted app, Access team and company email."""
 
@@ -300,10 +304,16 @@ class StudioOAuth:
                 self._discard_grant(http, meta, data)
                 raise
 
-    def token(self):
+    def token(self, *, current=None, allow_refresh=True):
         with self._locked():
             data = self._read()
+            # Checking and rotating under the same lock keeps a different host
+            # login from silently replacing the session that opened this client.
+            if current is not None and not secrets.compare_digest(current, data["access"]):
+                raise SessionCheckRequired
             if data["expires"] <= time.time() + 45:
+                if not allow_refresh:
+                    raise SessionCheckRequired
                 if not data.get("refresh"):
                     raise ValueError
                 with httpx.Client(trust_env=False, follow_redirects=False) as http:

@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import pytest
 from test_access import access as _access
-from test_mcp_account import OWNER, read
+from test_mcp_account import OWNER, preview, read
 
 from faraday_compute.api import create_app
 from faraday_compute.mcp import account
@@ -346,6 +346,265 @@ def test_oauth_account_checks_live_identity_before_workspace_calls(
                 "review_data", dict(preview_id=preview["preview_id"], workspace_id="home")
             )
             assert result.is_error and "expired" in str(result)
+        finally:
+            await host.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.fixture
+def connected_company(access, session, monkeypatch):
+    """A rotating OAuth grant in front of a real Studio directory."""
+    settings, sign, *_ = access
+    issued = []
+    requests = []
+    refreshes = []
+    changed_email = [OWNER]
+    real_account = account.Account
+
+    class Edge(httpx.ASGITransport):
+        async def handle_async_request(self, request):
+            bearer = request.headers.pop("Authorization")
+            requests.append((request.method, request.url.path, bearer))
+            request.headers["Cf-Access-Jwt-Assertion"] = sign(email=changed_email[0])
+            return await super().handle_async_request(request)
+
+    def factory(*a, **kw):
+        op = real_account(*a, transport=Edge(app=app), **kw)
+        issued.append(op)
+        return op
+
+    def exchange(r):
+        if r.url.path == "/.well-known/oauth-authorization-server":
+            return metadata()
+        assert r.url.path == "/token"
+        grant = parse_qs(r.content.decode())
+        assert grant["grant_type"] == ["refresh_token"] and grant["refresh_token"] == [REFRESH]
+        refreshes.append(1)
+        return httpx.Response(
+            200,
+            json=dict(
+                access_token=UPDATED,
+                refresh_token=REFRESH + "-new",
+                token_type="Bearer",
+                expires_in=900,
+            ),
+        )
+
+    app = create_app(settings)
+    http_stub(monkeypatch, exchange)
+    monkeypatch.setattr(account, "Account", factory)
+    monkeypatch.setattr(login, "_authorize", lambda *a, **kw: pytest.fail("unexpected browser"))
+    monkeypatch.setenv("FARADAY_MCP_READ_ONLY", "0")
+    monkeypatch.setenv("FARADAY_MCP_ALLOW_ADMIN", "1")
+    monkeypatch.setenv("FARADAY_MCP_ALLOW_BUDGETS", "1")
+    with session._locked():
+        session._store(dict(access=ACCESS, refresh=REFRESH, expires=10**10, client_id="test"))
+    return account.configured(), issued, requests, refreshes, changed_email
+
+
+def test_idle_oauth_refresh_before_studio_reads(connected_company, session):
+    host, issued, requests, refreshes, _ = connected_company
+
+    async def exercise():
+        try:
+            assert (await host.call("list_compute_targets", dict(workspace_id="home"))).is_error
+            assert not requests
+            await read(host, "list_workspaces")
+            preview = await read(
+                host, "preview_synthetic", workspace_id="home", task="order_release", count=48
+            )
+            requests.clear()
+            session._store({**session._read(), "expires": 0})
+            targets, caps = await asyncio.gather(
+                read(host, "list_compute_targets", workspace_id="home"),
+                read(host, "capabilities", workspace_id="home"),
+            )
+            assert targets["model_requests_made"] == 0 and "workflows" in caps
+            assert refreshes == [1] and session._read()["refresh"] == REFRESH + "-new"
+            assert len(issued) == 2 and issued[0].home.http.is_closed
+            assert requests and all(auth == "Bearer " + UPDATED for _, _, auth in requests)
+            assert sum(path == "/v1/workspaces" for _, path, _ in requests) == 2
+            stale = await host.call(
+                "review_data", dict(workspace_id="home", preview_id=preview["preview_id"])
+            )
+            assert stale.is_error and "expired" in str(stale)
+        finally:
+            await host.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    "name", ["start_training", "apply_workspace_budget", "apply_workspace_change"]
+)
+def test_oauth_change_does_not_refresh_or_dispatch_on_expiry(connected_company, session, name):
+    host, _, requests, refreshes, _ = connected_company
+
+    async def exercise():
+        try:
+            await read(host, "list_workspaces")
+            requests.clear()
+            session._store({**session._read(), "expires": 0})
+            result = await host.call(name, dict(workspace_id="home"))
+            assert result.is_error and "list_workspaces" in str(result)
+            assert not requests and not refreshes
+            await read(host, "list_workspaces")
+            assert refreshes == [1]
+            assert [(method, path) for method, path, _ in requests] == [("GET", "/v1/workspaces")]
+        finally:
+            await host.close()
+
+    asyncio.run(exercise())
+
+
+def test_external_login_change_requires_discovery_before_a_read(connected_company, session):
+    host, issued, requests, refreshes, _ = connected_company
+
+    async def exercise():
+        try:
+            await read(host, "list_workspaces")
+            requests.clear()
+            session._store({**session._read(), "access": UPDATED})
+            result = await host.call("capabilities", dict(workspace_id="home"))
+            assert result.is_error and "list_workspaces" in str(result)
+            assert not requests and not refreshes
+            await read(host, "list_workspaces")
+            assert len(issued) == 2 and issued[0].home.http.is_closed
+        finally:
+            await host.close()
+
+    asyncio.run(exercise())
+
+
+def test_operator_still_pins_email_after_automatic_renewal(connected_company, session):
+    host, _, requests, refreshes, email = connected_company
+
+    async def exercise():
+        try:
+            await read(host, "list_workspaces")
+            requests.clear()
+            email[0] = "guest@example.com"
+            session._store({**session._read(), "expires": 0})
+            result = await host.call("list_compute_targets", dict(workspace_id="home"))
+            assert result.is_error and refreshes == [1]
+            assert all(needle not in str(result) for needle in (ACCESS, UPDATED, REFRESH, email[0]))
+            assert requests == [("GET", "/v1/workspaces", "Bearer " + UPDATED)]
+        finally:
+            await host.close()
+
+    asyncio.run(exercise())
+
+
+def test_renewal_waits_for_inflight_calls_and_drops_real_approval(
+    connected_company, session, monkeypatch
+):
+    host, issued, requests, refreshes, _ = connected_company
+
+    async def exercise():
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        try:
+            await read(host, "list_workspaces")
+            approval = await preview(host, "home", action="create", name="Second space")
+            original = host.account.call
+
+            async def wait_for_release(*args):
+                entered.set()
+                await release.wait()
+                return await original(*args)
+
+            monkeypatch.setattr(host.account, "call", wait_for_release)
+            active = asyncio.create_task(read(host, "capabilities", workspace_id="home"))
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            requests.clear()
+            session._store({**session._read(), "expires": 0})
+            blocked = await host.call("list_compute_targets", dict(workspace_id="home"))
+            assert blocked.is_error and "current calls" in str(blocked)
+            assert not requests and not refreshes and not issued[0].home.http.is_closed
+            release.set()
+            await active
+            requests.clear()
+            refused = await host.call("apply_workspace_change", approval)
+            assert refused.is_error and "No action" in str(refused)
+            assert not requests and not refreshes
+            await read(host, "list_workspaces")
+            assert issued[0].home.http.is_closed and refreshes == [1]
+            stale = await host.call("apply_workspace_change", approval)
+            assert stale.is_error and "expired" in str(stale)
+            assert all(method == "GET" for method, _, _ in requests)
+            fresh = await preview(host, "home", action="create", name="Second space")
+            await read(host, "apply_workspace_change", **fresh)
+            assert [method for method, _, _ in requests if method != "GET"] == ["POST"]
+        finally:
+            release.set()
+            await host.close()
+
+    asyncio.run(exercise())
+
+
+def test_idle_refresh_denial_never_falls_back_or_replays(connected_company, session, monkeypatch):
+    host, _, requests, refreshes, _ = connected_company
+
+    async def exercise():
+        try:
+            await read(host, "list_workspaces")
+            requests.clear()
+            session._store({**session._read(), "expires": 0})
+
+            def denied(*args, **kwargs):
+                refreshes.append(1)
+                raise httpx.ConnectError(REFRESH)
+
+            monkeypatch.setattr(host.oauth, "_exchange", denied)
+            result = await host.call("list_compute_targets", dict(workspace_id="home"))
+            assert result.is_error and "faraday-studio-login" in str(result)
+            assert REFRESH not in str(result) and ACCESS not in str(result)
+            assert (await host.call("list_compute_targets", dict(workspace_id="home"))).is_error
+            assert not requests and refreshes == [1]
+        finally:
+            await host.close()
+
+    asyncio.run(exercise())
+
+
+def test_host_rotation_lock_is_retryable_without_contacting_studio(connected_company, session):
+    host, issued, requests, refreshes, _ = connected_company
+
+    async def exercise():
+        try:
+            await read(host, "list_workspaces")
+            requests.clear()
+            with session._locked():
+                blocked = await host.call("capabilities", dict(workspace_id="home"))
+            assert blocked.is_error and "busy" in str(blocked)
+            assert not requests and not refreshes
+            await read(host, "list_workspaces")
+            await read(host, "capabilities", workspace_id="home")
+            assert len(issued) == 1 and not refreshes
+        finally:
+            await host.close()
+
+    asyncio.run(exercise())
+
+
+def test_return_to_prior_login_cannot_restore_an_old_approval(connected_company, session):
+    host, _, requests, refreshes, _ = connected_company
+
+    async def exercise():
+        try:
+            await read(host, "list_workspaces")
+            old = await preview(host, "home", action="create", name="Expired intent")
+            requests.clear()
+            saved = session._read()
+            session._store({**saved, "access": UPDATED})
+            assert (await host.call("apply_workspace_change", old)).is_error
+            assert not requests and not refreshes
+            session._store(saved)
+            await read(host, "list_workspaces")
+            stale = await host.call("apply_workspace_change", old)
+            assert stale.is_error and "expired" in str(stale)
+            assert requests and all(method == "GET" for method, _, _ in requests)
         finally:
             await host.close()
 
