@@ -1172,6 +1172,79 @@ it("keeps model names hidden until voting and sends only the vote and pair refer
     ]);
 });
 
+it("rates criteria independently, clears them between pairs and reveals counts at the end", async () => {
+    const { h } = await setup();
+    const url = reportPath(runId) + "/reply-review";
+    const score = (model: string, met: number) => ({
+        model,
+        accepted: 2,
+        wins: 0,
+        recorded_usd: null,
+        usd_per_accepted: null,
+        p50_ms: null,
+        p95_ms: null,
+        criteria: { grounding: { met, rated: 1 } },
+    });
+    let reviewedCount = 0;
+    h.route = async (path, options) => {
+        if (path === reportPath(runId)) return h.response(200, reviewed());
+        if (path !== url) return h.normal(path);
+        if (JSON.parse(String(options.body)).vote) reviewedCount++;
+        const card = { ...baseCard, total: 2, reviewed: reviewedCount };
+        if (reviewedCount < 2)
+            return h.response(200, {
+                ...card,
+                pair: {
+                    ...firstPair.pair,
+                    id: String(reviewedCount + 1).repeat(32),
+                },
+            });
+        return h.response(200, {
+            ...card,
+            summary: {
+                models: [score("baseline", 1), score("candidate", 0)],
+                ties: 2,
+                neither: 0,
+                revisions: [],
+                agreement: { matches: 0, comparisons: 0 },
+            },
+        });
+    };
+    openEnvironmentReport(h.studio, runId);
+    await reviewButton("Review replies").click();
+    await dialog()
+        .getByText(/Review checklist/)
+        .click();
+    const fact = dialog().getByRole("group", { name: "Sticks to the facts" });
+    const a = fact.getByRole("button", { name: "A", exact: true });
+    const both = fact.getByRole("button", { name: "Both" });
+    await both.click();
+    await both.click();
+    await expect.element(both).toHaveAttribute("aria-pressed", "false");
+    await a.click();
+    await expect.element(reviewButton("Save and next")).toBeDisabled();
+    await reviewButton("Both work").click();
+    await reviewButton("Save and next").click();
+    await expect.element(dialog().getByText("Reply pair 2 of 2")).toBeVisible();
+    await expect.element(a).toHaveAttribute("aria-pressed", "false");
+    await expect.element(dialog()).not.toHaveTextContent(/baseline|candidate/);
+    await reviewButton("Both work").click();
+    await reviewButton("Save and see results").click();
+    await expect
+        .element(dialog().getByText("1 / 1", { exact: true }))
+        .toBeVisible();
+    await expect
+        .element(dialog().getByText("0 / 1", { exact: true }))
+        .toBeVisible();
+    expect(
+        writes(h).map((c) => JSON.parse(String(c.options.body)).vote),
+    ).toEqual([
+        undefined,
+        { id: firstPair.pair.id, choice: "tie", criteria: { grounding: "a" } },
+        { id: "2".repeat(32), choice: "tie" },
+    ]);
+});
+
 it("keeps an invalid suggestion editable without advancing to another pair", async () => {
     const { h } = await setup();
     const original = reviewed();
@@ -1223,6 +1296,16 @@ it("chooses a pair from larger runs and clears an expired reply before retry", a
     await reviewButton("candidate vs third").click();
     await expect.element(dialog().getByText(/The replies match/)).toBeVisible();
     await expect.element(reviewButton("Prefer A")).not.toBeInTheDocument();
+    await dialog()
+        .getByText(/Review checklist/)
+        .click();
+    const tone = dialog().getByRole("group", { name: "Uses the right tone" });
+    await expect
+        .element(tone.getByRole("button", { name: "A", exact: true }))
+        .not.toBeInTheDocument();
+    await expect
+        .element(tone.getByRole("button", { name: "Both" }))
+        .toBeVisible();
     await reviewButton("Both work").click();
     await reviewButton("Save and see results").click();
     await expect.element(reviewButton("Resume review")).toBeVisible();

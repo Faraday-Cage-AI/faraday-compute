@@ -1,7 +1,7 @@
 <script lang="ts">
     import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import { useStudio } from "#lib/state/context.ts";
-    import type { ReviewResult } from "./reply-review.ts";
+    import { criteria, type ReviewResult } from "./reply-review.ts";
 
     let {
         summary,
@@ -48,6 +48,15 @@
             >
                 <dt class="text-muted-foreground">Preferred</dt>
                 <dd class="text-right">{row.wins}</dd>
+                {#each criteria as check (check.id)}
+                    {@const score = row.criteria?.[check.id]}
+                    {#if score}
+                        <dt>{check.label}</dt>
+                        <dd class="text-right font-medium">
+                            {score.met} / {score.rated}
+                        </dd>
+                    {/if}
+                {/each}
                 <dt class="text-muted-foreground">Recorded charges</dt>
                 <dd class="text-right">{usd(row.recorded_usd)}</dd>
                 <dt class="text-muted-foreground">Cost per accepted reply</dt>
@@ -66,6 +75,12 @@
         <span class="mx-2 text-muted-foreground">/</span>
         Neither works · {summary.neither}
     </p>
+    {#if summary.models.some((row) => row.criteria)}
+        <p class="text-xs text-muted-foreground">
+            Checklist scores count only the pairs you rated for each
+            requirement. Your overall choice determines acceptance.
+        </p>
+    {/if}
     {#if summary.agreement.comparisons}
         <p>
             Reviewer agreement · {summary.agreement.matches} of {summary

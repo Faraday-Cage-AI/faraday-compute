@@ -120,6 +120,49 @@ def test_blind_comparison_without_expected_answers(settings, wire):
         assert len(wire["requests"]) == 4
 
 
+def test_ratings_follow_the_answer_skip_unrated_pairs_and_do_not_change_acceptance(
+    settings, wire, monkeypatch
+):
+    spec = setup(settings, wire)
+    with client(settings) as api:
+        digest = approve(api, spec)
+        for i in range(4):
+            send(api, spec, digest, i).raise_for_status()
+        flips = iter([1, 0])
+        monkeypatch.setattr(
+            "faraday_compute.environment_reply_review.secrets.randbelow", lambda n: next(flips)
+        )
+        first = vote(api, spec).raise_for_status().json()["pair"]
+        assert first["b"] == "What day works?"
+        decision = {
+            "id": first["id"],
+            "choice": "a",
+            "criteria": {"next_step": "b", "grounding": "tie", "instructions": "neither"},
+        }
+        for invalid in [{"custom": "a"}, {"tone": "wrong"}, {"relevance": 1}]:
+            assert vote(api, spec, {**decision, "criteria": invalid}).status_code == 422
+        card = vote(api, spec, decision).raise_for_status().json()
+        assert "summary" not in card and "criteria" not in json.dumps(card)
+        assert card["pair"]["a"] == "What day works?"
+        same = {**decision, "criteria": dict(reversed(decision["criteria"].items()))}
+        assert vote(api, spec, same).json() == card
+        assert vote(api, spec, {**decision, "criteria": {"tone": "a"}}).status_code == 409
+        assert vote(api, spec, {**decision, "criteria": {}}).status_code == 409
+        last = {"id": card["pair"]["id"], "choice": "neither", "criteria": {"next_step": "a"}}
+        done = vote(api, spec, last).raise_for_status().json()
+        assert done == vote(api, spec, models=MODELS[::-1]).json()
+        assert done["model_requests_made"] == 0 and len(wire["requests"]) == 4
+        left, right = done["summary"]["models"]
+        assert [left["accepted"], right["accepted"]] == [0, 1]
+        for model, met in [(left, 2), (right, 0)]:
+            assert model["criteria"] == {
+                "next_step": {"met": met, "rated": 2},
+                "grounding": {"met": 1, "rated": 1},
+                "instructions": {"met": 0, "rated": 1},
+            }
+        assert "criteria" not in api.get(PATH).text
+
+
 def test_unmatched_or_changed_approval_makes_no_calls(settings, wire):
     spec = setup(settings, wire)
     with client(settings) as api:
@@ -256,6 +299,7 @@ def test_review_uses_reconciled_charges_and_expires_with_either_source(settings,
             "id": pair["id"],
             "choice": "neither",
             "revision": "Can you share two possible dates?",
+            "criteria": {"tone": "tie"},
         }
         last = vote(api, spec, decision).json()["pair"]
         vote(api, spec, {"id": last["id"], "choice": "tie"}).raise_for_status()
@@ -272,6 +316,7 @@ def test_review_uses_reconciled_charges_and_expires_with_either_source(settings,
         assert summary["revisions"][0]["revision"] == decision["revision"]
         for model in summary["models"]:
             assert model["recorded_usd"] == model["usd_per_accepted"] == 0.01
+            assert model["criteria"] == {"tone": {"met": 1, "rated": 1}}
         with service.store.connection() as db:
             record = db.execute("SELECT body FROM prompt_comparisons").fetchone()[0]
             assert QUESTIONS[0] not in record and "What day works?" not in record
@@ -289,11 +334,13 @@ def test_review_uses_reconciled_charges_and_expires_with_either_source(settings,
             result["total"] == 1
             and result["excluded"] == 1
             and result["summary"]["revisions"] == []
+            and all("criteria" not in row for row in result["summary"]["models"])
         )
         with service.store.connection() as db:
             assert (
                 db.execute(
-                    "SELECT count(*) FROM prompt_reply_reviews WHERE revision IS NOT NULL"
+                    "SELECT count(*) FROM prompt_reply_reviews "
+                    "WHERE revision IS NOT NULL OR criteria IS NOT NULL"
                 ).fetchone()[0]
                 == 0
             )
