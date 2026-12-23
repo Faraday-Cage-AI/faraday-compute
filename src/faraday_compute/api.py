@@ -64,6 +64,7 @@ from .prompt_comparisons import PromptSet, SendPrompt, StartComparison
 from .provider_config import provider_catalog
 from .providers import ProviderComparison
 from .reply_drafts import ReplyDraft
+from .reply_trials import ReplyTrialRequest
 from .reviewed_uploads import ReviewedUpload
 from .rollout_api import release_router
 from .service import Service
@@ -642,6 +643,7 @@ def create_app(
             FollowUpApproval,
             PromptSet,
             SendPrompt,
+            ReplyTrialRequest,
             StartComparison,
             ReviewedUpload,
             EvalSuiteUpload,

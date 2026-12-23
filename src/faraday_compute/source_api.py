@@ -8,11 +8,11 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import Field, StrictBool, field_validator
 from starlette.concurrency import run_in_threadpool
 
-from . import cpu_revisions, cpu_trial, prompt_comparisons, workspace_budget
+from . import cpu_revisions, cpu_trial, prompt_comparisons, reply_trials, workspace_budget
 from .api_examples import SOURCE_EXAMPLES
 from .api_schema import json_request
 from .column_plan import PlanRequest, suggest_columns
@@ -20,7 +20,7 @@ from .config import Settings
 from .connectors import strict_json
 from .dataset_checks import DatasetChecks
 from .db import DatabaseError
-from .environment_api import comparison_keys, review_actor
+from .environment_api import PERSONAL_KEY_PARAMETERS, comparison_keys, review_actor
 from .environment_models import DatasetBenchmark
 from .environment_reply_review import ReplyReview
 from .environment_runs import ComparisonRuns
@@ -155,7 +155,7 @@ def data_router(
         try:
             body = model.model_validate(strict_json(raw.decode()))
         except (ValueError, TypeError, RecursionError):
-            if model in (PromptSet, SendPrompt, StartComparison):
+            if model in (PromptSet, SendPrompt, StartComparison, reply_trials.ReplyTrialRequest):
                 raise HTTPException(
                     422, "Check approval and select distinct prompts without private details."
                 ) from None
@@ -235,6 +235,34 @@ def data_router(
         if model is not PromptSet and profile and profile.customer_cloud:
             await run_in_threadpool(managed.verify_customer_connection, pin, allow_setup=True)
         return body, actor, pin
+
+    @router.post(
+        "/reply-trials/preview",
+        openapi_extra=upload_request(
+            PromptSet,
+            description="Check a tab-only comparison. No model requests or saved prompts.",
+        ),
+    )
+    async def preview_trial(request: Request):
+        comparison_keys(request)
+        args = await comparison_input(request, PromptSet)
+        return await run_in_threadpool(reply_trials.preview, environments, *args)
+
+    @router.post(
+        "/reply-trials/requests",
+        openapi_extra={
+            **upload_request(
+                reply_trials.ReplyTrialRequest,
+                description="Send one prompt. Supply only the requested provider header.",
+            ),
+            "parameters": [*PROFILE_PARAMETERS["parameters"], *PERSONAL_KEY_PARAMETERS],
+        },
+    )
+    async def send_trial(request: Request):
+        body, actor, pin = await comparison_input(request, reply_trials.ReplyTrialRequest)
+        keys = comparison_keys(request, [body.personal_provider] if body.personal_provider else [])
+        data = await run_in_threadpool(reply_trials.send, environments, body, actor, pin, keys)
+        return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
     @router.get("/prompt-comparisons")
     def prompt_history(request: Request):

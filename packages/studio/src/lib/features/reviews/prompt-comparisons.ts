@@ -130,12 +130,7 @@ export function pendingQuote(
     return { start, count, hold };
 }
 
-/** The first unmet requirement. A quote still checks both endpoints together. */
-export function endpointIssue(
-    endpoint: InferenceEndpoint,
-    kind: Kind,
-    needsFunds = true,
-) {
+export function directIssue(endpoint: InferenceEndpoint, needsFunds = true) {
     if (!endpoint.enabled) return "Paused";
     if (endpoint.alias) return "Use a direct endpoint";
     if (!endpoint.digest || !endpoint.budget?.digest)
@@ -143,9 +138,24 @@ export function endpointIssue(
     if (needsFunds) {
         if (endpoint.requests_remaining === 0) return "Request limit reached";
         if (endpoint.budget.enabled === false) return "Budget paused";
-        if (!endpoint.budget.can_dispatch || !(capacity(endpoint) > 0))
+        if (
+            endpoint.funding_limit === "unavailable" ||
+            !endpoint.budget.can_dispatch ||
+            !(capacity(endpoint) > 0)
+        )
             return "No request funding available";
     }
+    return "";
+}
+
+/** The first unmet requirement. A quote still checks both endpoints together. */
+export function endpointIssue(
+    endpoint: InferenceEndpoint,
+    kind: Kind,
+    needsFunds = true,
+) {
+    const issue = directIssue(endpoint, needsFunds);
+    if (issue) return issue;
     if (endpoint.credential_configured === false) return "Missing credentials";
     const trace = endpoint.config.trace;
     const consent = trace?.consent;

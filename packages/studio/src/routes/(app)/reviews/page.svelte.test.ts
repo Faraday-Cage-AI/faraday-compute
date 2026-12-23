@@ -1114,3 +1114,198 @@ it("explains missing endpoints and reviews existing replies without sending a dr
         h.calls.filter((c) => c.options.method && c.options.method !== "GET"),
     ).toHaveLength(0);
 });
+
+async function trialFlow(trouble?: "blocked" | "stop" | "lost" | "leave") {
+    const h = show();
+    const base = "/v1/data/reply-trials";
+    const route = h.route!;
+    const models = ["Alpha", "Beta"];
+    h.studio.endpoints = models.map((name, i) =>
+        endpoint(
+            name,
+            {
+                model_revision: name + "-v1",
+                provider: i ? "anthropic" : "openai",
+            },
+            {
+                enabled: true,
+                digest: name,
+                credential_configured: false,
+                budget: {
+                    digest: "budget",
+                    can_dispatch: true,
+                    available_usd: "1",
+                    config: { name: "review", reserve_per_request_usd: "0.01" },
+                },
+            },
+        ),
+    );
+    const posts: { path: string; headers: Headers; raw: string }[] = [];
+    let release!: () => void;
+    const wait = new Promise<void>((r) => (release = r));
+    h.route = async (url, options) => {
+        if (!url.startsWith(base)) return route(url, options);
+        const raw = String(options.body);
+        posts.push({ path: url, headers: new Headers(options.headers), raw });
+        const sent = JSON.parse(raw);
+        if (url === base + "/preview") {
+            return h.response(200, {
+                id: sent.run_id,
+                mode: "tab",
+                evidence_kind: sent.evidence_kind,
+                approval_digest: "f".repeat(64),
+                prompt_digests: ["1".repeat(64), "2".repeat(64)],
+                hold_usd: "0.040000",
+                max_tokens: 64,
+                endpoints: h.studio.endpoints.map((e) => ({
+                    name: e.config.name,
+                    digest: e.digest,
+                    model: e.config.model,
+                    revision: e.config.model_revision,
+                    data_policy: e.config.data_policy_ref,
+                    destination: e.config.base_url,
+                    personal_provider: e.config.provider,
+                    budget: "review",
+                    budget_digest: "budget",
+                    hold_usd: "0.01",
+                })),
+            });
+        }
+        if ((trouble === "stop" || trouble === "leave") && sent.position === 0)
+            await wait;
+        if (trouble === "lost" && sent.position === 1)
+            return h.response(503, { detail: "fixture failed" });
+        return h.response(200, {
+            id: sent.run_id,
+            position: sent.position,
+            request_id: "request-" + sent.position,
+            // Formatting is part of the answer for a case-sensitive identifier.
+            reply: ["Same reply", "Same reply", "sku_ab", "SKU_AB"][
+                sent.position
+            ],
+            elapsed_ms: 12 + sent.position,
+            estimated_token_cost_usd: 0.001,
+        });
+    };
+    const button = (name: string) =>
+        panel().getByRole("button", { name, exact: true });
+    await tab("Replies").click();
+    await button("Compare prompts").click();
+    const draft = "When can I collect the item?\nWhere is the store?";
+    await page.getByLabelText(/Prompts ·/).fill(draft);
+    await button("Compare in this tab").click();
+    await page
+        .getByLabelText("First model")
+        .selectOptions(page.getByRole("option", { name: /Alpha/ }).first());
+    await page
+        .getByLabelText("Second model")
+        .selectOptions(page.getByRole("option", { name: /Beta/ }).last());
+    await button("Check trial budget").click();
+    const run = button("Run comparison in this tab");
+    await expect.element(run).toBeDisabled();
+    await page.getByLabelText(/I approve sending these company/).click();
+    await page.getByLabelText("OpenAI API key").fill("fixture-first");
+    await expect.element(run).toBeDisabled();
+    expect(posts.length).toBe(1);
+    await page.getByLabelText("Anthropic API key").fill("fixture-second");
+    if (trouble === "blocked") {
+        h.studio.endpoints[1].credential_configured = true;
+    } else {
+        await run.click();
+    }
+    return { button, posts, draft, release };
+}
+
+it("only sends a personal key to the matching provider and discards tab votes", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    const { button, posts, draft } = await trialFlow();
+    try {
+        await expect.element(button("Use A")).toBeDisabled();
+        expect(timeout.mock.calls.filter(([ms]) => ms === 150000)).toHaveLength(
+            4,
+        );
+    } finally {
+        timeout.mockRestore();
+    }
+    expect(posts.length).toBe(5);
+    for (const [i, post] of posts.entries()) {
+        expect(post.raw).not.toContain("fixture-");
+        expect(post.headers.get("X-Faraday-OpenAI-Key")).toBe(
+            i % 2 ? "fixture-first" : null,
+        );
+        expect(post.headers.get("X-Faraday-Anthropic-Key")).toBe(
+            i && !(i % 2) ? "fixture-second" : null,
+        );
+        if (i) {
+            expect(post.path).toBe("/v1/data/reply-trials/requests");
+            expect(JSON.parse(post.raw)).toMatchObject({
+                position: i - 1,
+                prompt: draft.split("\n")[Math.floor((i - 1) / 2)],
+                approve_one_request: true,
+            });
+        }
+    }
+    expect(panel().element().textContent).not.toMatch(/Alpha|Beta|p50/);
+    await button("Both work").click();
+    await expect.element(button("Use A")).toBeEnabled();
+    await button("Neither works").click();
+    await expect
+        .element(panel().getByText("Alpha", { exact: true }))
+        .toBeVisible();
+    await expect
+        .element(
+            panel()
+                .getByText(/1 of 2 accepted/)
+                .first(),
+        )
+        .toBeVisible();
+    await button("Discard trial and return to prompts").click();
+    await expect.element(page.getByLabelText(/Prompts ·/)).toHaveValue(draft);
+    expect(posts).toHaveLength(5);
+    for (const storage of [localStorage, sessionStorage])
+        expect(JSON.stringify(storage)).not.toMatch(
+            /fixture-first|fixture-second|Same reply/,
+        );
+});
+it("withdraws approval when the credential route changes", async () => {
+    const { button, posts } = await trialFlow("blocked");
+    await expect
+        .element(panel().getByText(/endpoint or budget changed/))
+        .toBeVisible();
+    await expect
+        .element(button("Run comparison in this tab"))
+        .not.toBeInTheDocument();
+    expect(posts).toHaveLength(1);
+});
+it.each(["lost", "stop", "leave"] as const)(
+    "halts a tab comparison after %s without retrying",
+    async (trouble) => {
+        const { button, posts, release } = await trialFlow(trouble);
+        await vi.waitFor(() => expect(posts.length).toBeGreaterThanOrEqual(2));
+        if (trouble === "stop") await button("Stop after this request").click();
+        if (trouble === "leave") await tab("Corrections").click();
+        release();
+        if (trouble !== "leave") {
+            await expect
+                .element(panel().getByText(/0 of 2 pairs ready/))
+                .toBeVisible();
+            await expect
+                .element(
+                    panel().getByText(
+                        trouble === "lost"
+                            ? /Nothing was retried/
+                            : /Stopped early/,
+                    ),
+                )
+                .toBeVisible();
+        } else {
+            await vi.waitFor(() =>
+                expect(panel().element().textContent).toContain("Correction"),
+            );
+            await new Promise<void>((resolve) =>
+                requestAnimationFrame(() => resolve()),
+            );
+        }
+        expect(posts).toHaveLength(trouble === "lost" ? 3 : 2);
+    },
+);

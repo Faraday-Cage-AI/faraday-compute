@@ -38,7 +38,9 @@ a delivery date might be happy with several different replies.
    data. Replacing or editing the sample, or typing your own instructions,
    switches the default back to company data and clears the sample endpoints.
    An explicit data selection takes precedence.
-2. Choose the data origin and two funded endpoints with the same evaluation
+2. Choose the data origin. For a temporary comparison, select
+   [**Compare in this tab**](#compare-in-this-tab). For a saved review,
+   continue here with two funded endpoints that have the same evaluation
    permissions. **Check budget** sends the prompts to the workspace for
    validation and checks their combined hold, including shared budgets.
    Neither provider receives a request at this step.
@@ -69,7 +71,7 @@ a file** to [review them locally](company-data.md#review-two-replies-from-a-file
 Closing the file brings back your prompt draft. File choices are separate
 from model comparisons and have no measured costs or timings.
 
-When setting up a dedicated endpoint, turn on **Capture request metadata**
+When setting up a dedicated endpoint for saved reviews, turn on **Capture request metadata**
 and **Also keep prompts and replies for evaluation**. This applies to every
 request on the endpoint. Set the same project, approver and evaluation
 permission reference on both endpoints. Specify the redaction check and
@@ -77,6 +79,52 @@ retention for each. The existing endpoint setup still requires host approval.
 The workspace stores prompt fingerprints and request IDs in the journal.
 The original text stays in the consented traces. Withdrawing or redacting
 either source removes the linked decisions. Expired pairs are unavailable.
+
+### Compare in this tab
+
+Use this option to try two models without saving a review. It appears when
+two funded, direct endpoints have trace capture turned off. A metadata-only
+trace policy also excludes an endpoint. Studio leaves endpoint policies alone.
+
+1. Enter your prompts, choose **Compare in this tab**, then select two models.
+   **Check trial budget** validates the text and shared limits in the workspace.
+   It sends nothing to the providers.
+2. Check the destination, revision, policy, output limit and total hold.
+   A hold is the amount reserved across requests. Each request still needs
+   available funds when it starts. An official OpenAI or Anthropic endpoint
+   without a workspace key can use your key over a secure connection.
+   Only the requests to that provider carry its key.
+3. Approve only if both destinations can receive this data. Keep the tab open.
+   Choose A, B, both or neither for each complete pair. Identical answers get
+   the same vote. Results reveal the model names after the last vote.
+4. Compare accepted counts and p50/p95 latency on the same complete pairs.
+   The estimated token cost uses all returned requests, even if their replies
+   were filtered or cut short. Missing prices or usage leave the estimate
+   unknown. A provider can bill separately. Check request history after
+   interruptions before starting another trial.
+
+Studio keeps ordinary usage and budget records. It does not save the trial
+prompts, replies, keys or votes. Returning to the draft discards the replies
+and votes. Trials cannot be resumed or used for training. Provider retention
+policies still apply.
+
+#### API for a temporary comparison
+
+Send the [same preview body](#prompt-comparison-api) to
+`POST /v1/data/reply-trials/preview` with no provider keys. Use a new run
+UUID for each trial and keep the operator and compute profile fixed.
+After approval, call `POST /v1/data/reply-trials/requests` once per position.
+Send `run_id`, `models`, `evidence_kind`, the returned `prompt_digests` and
+`approval_digest`, plus `position`, the matching `prompt`,
+`approve_one_request: true` and the selected endpoint's `personal_provider`.
+Positions 0 and 1 send prompt 0 to the first and second endpoint respectively.
+Continue alternating for the remaining prompts.
+
+For `openai` or `anthropic`, supply only the corresponding
+`X-Faraday-OpenAI-Key` or `X-Faraday-Anthropic-Key` header. For a null
+`personal_provider`, omit both. Each position uses a stable request ID.
+A repeated position cannot spend twice. Stop after an ambiguous failure.
+A null reply still counts toward usage. Skip the pair when voting.
 
 ### Compare saved runs on the same requests
 
