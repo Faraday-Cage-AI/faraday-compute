@@ -315,3 +315,28 @@ def test_kubernetes_support_rechecks_company_upload_policy_before_save(settings,
         assert revised["counts"]["train"] == parent["counts"]["train"] + 1
         assert verified == [(cluster.settings.context, profile.name)] * 4
         assert managed.list()["items"] == []
+
+
+def test_follow_up_and_variant_contracts_describe_the_reviewed_profile(settings):
+    from faraday_compute.api import create_app
+
+    spec = create_app(settings).openapi()
+    root = "/v1/data/datasets/{identifier}/"
+    schemas = spec["components"]["schemas"]
+    for action in ("follow-ups", "training-variants"):
+        for suffix in ("/preview", ""):
+            post = spec["paths"][root + action + suffix]["post"]
+            parameters = post["parameters"]
+            assert any(p["in"] == "path" and p["name"] == "identifier" for p in parameters)
+            assert any(
+                p["in"] == "header" and p["name"] == "X-Faraday-Profile-SHA256" for p in parameters
+            )
+            if action == "follow-ups":
+                name = "FollowUpRequest" if suffix else "FollowUpApproval"
+                schema = post["requestBody"]["content"]["application/json"]["schema"]
+                assert schema == {"$ref": f"#/components/schemas/{name}"}
+                assert {"situation", "evidence_kind"} <= set(schemas[name]["required"])
+    fields = schemas["FollowUpApproval"]["properties"]
+    assert fields["approved_for_training"]["const"] is True
+    assert fields["replies"]["items"]["$ref"] == "#/components/schemas/ReviewedReply"
+    assert "prompt" not in schemas["ReviewedReply"]["properties"]

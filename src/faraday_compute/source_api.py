@@ -52,18 +52,23 @@ class EvalSuiteUpload(ReviewedUpload):
     approve_retained_copy: StrictBool
 
 
+PROFILE_PARAMETERS = {
+    "parameters": [
+        {
+            "in": "header",
+            "name": "X-Faraday-Profile-SHA256",
+            "description": "Use compute.profile_sha256 from the reviewed managed run catalog. "
+            "Required for company data on a customer compute account.",
+            "schema": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        }
+    ]
+}
+
+
 def upload_request(model, *, description):
     return {
         **json_request(model, examples={}, limit=MAX_UPLOAD, description=description),
-        "parameters": [
-            {
-                "in": "header",
-                "name": "X-Faraday-Profile-SHA256",
-                "description": "Use compute.profile_sha256 from the reviewed managed run catalog. "
-                "Required for company data on a customer compute account.",
-                "schema": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
-            }
-        ],
+        **PROFILE_PARAMETERS,
     }
 
 
@@ -480,6 +485,7 @@ def data_router(
 
     @router.post(
         "/datasets/{identifier}/training-variants/preview",
+        openapi_extra=PROFILE_PARAMETERS,
         summary="Preview synthetic inputs from approved SFT training rows without writing data",
     )
     def preview_variants(identifier: str, body: VariantRequest, request: Request):
@@ -487,6 +493,7 @@ def data_router(
 
     @router.post(
         "/datasets/{identifier}/training-variants",
+        openapi_extra=PROFILE_PARAMETERS,
         status_code=201,
         summary="Save reviewed training variants in a new dataset with unchanged holdouts",
     )
