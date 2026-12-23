@@ -180,7 +180,7 @@ paste the rows. Use one of these two layouts.
 
 | Columns | What to do |
 | --- | --- |
-| `prompt,group` | Write a reply you would accept, or skip the request. |
+| `prompt,group` | Write a reply, review model drafts or skip the request. |
 | `prompt,group,reply_a,reply_b` | Pick the better reply, mark both or neither, or write your own. |
 
 Keep related requests in the same group. JSON and JSONL can mix the two
@@ -207,6 +207,45 @@ The existing upload API, data checks and training approval still apply.
 Exact match can reject an equally good paraphrase, so use human review to
 judge open-ended quality. A successful grader check only confirms that the
 saved examples run through the grader.
+
+### Draft replies for review
+
+Try [six fictional requests](../examples/datasets/requests-to-draft.csv) in
+**Data → Upload and train**. You can write replies offline. To get suggestions,
+choose **Draft replies with a model**, pick a funded endpoint, then check the
+prompts you have permission to send. Studio shows up to ten distinct pending
+requests at a time. Check the destination, data policy, selected row numbers
+and total budget hold before choosing **Approve and send**.
+
+Each selected prompt goes to the chosen model in a separate request for two
+alternatives. The file, group IDs and other rows stay in the browser. The
+provider can charge for an unusable response. The hold is an allowance
+reservation and actual charges may differ. **Stop after this request** leaves
+earlier drafts available. A failed request stops the batch. Check request
+history before sending that prompt again.
+
+Review the facts and the right to use the replies for training. Choose a
+winner for preference training, edit a draft for supervised training, or
+skip the request. Both options come from one model. This step supplies
+candidates only. It never grades the model or approves an upload. Measure
+performance on independently reviewed tasks.
+
+Drafting requires operator access, a workspace that accepts company
+uploads and a direct endpoint with available budget and no content
+capture. A private training account does not make another provider
+private. Check the destination separately. Provider retention rules
+still apply. A synthetic-only workspace can review examples locally.
+
+For the API, send one `POST /v1/data/reply-drafts` per approved prompt.
+Use a new `request_id` (UUID), the `prompt`, the endpoint name as
+`model`, `endpoint_digest`, `budget_digest` and `approve_one_request: true`.
+Use the current values from `GET /v1/inference/endpoints`. Include
+`X-Faraday-Profile-SHA256` for a connected customer compute account.
+The result includes `request_id`, `model`, `model_requests` and two unranked
+`replies`. Request IDs are single use after admission. A separate reviewed
+upload can mark assisted rows with `model_assisted: true`. Studio does this
+for retained rows that used the drafting tool. The declaration stays in
+the source snapshot and is excluded from training and evaluation inputs.
 
 ## From a spreadsheet to an AWS run
 

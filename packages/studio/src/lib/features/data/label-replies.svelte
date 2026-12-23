@@ -8,19 +8,35 @@
         type Decision,
         type Labels,
     } from "./upload-labels.ts";
+    import { useStudio } from "#lib/state/context.ts";
+    import DraftReplies from "./draft-replies.svelte";
+    import {
+        draftModels,
+        pendingPrompts,
+        type Drafts,
+        type DraftResult,
+    } from "./reply-drafts.ts";
     import type { ParsedUpload } from "./upload.ts";
 
     let {
         source,
         allowPairs,
         requirePairs,
+        allowDrafts,
+        profile,
         finish,
         cancel,
     }: {
         source: Labels;
         allowPairs: boolean;
         requirePairs: boolean;
-        finish: (data: ParsedUpload, pairs: boolean) => void;
+        allowDrafts: boolean;
+        profile: string | undefined;
+        finish: (
+            data: ParsedUpload,
+            pairs: boolean,
+            assisted: Set<number>,
+        ) => void;
         cancel: () => void;
     } = $props();
     let history = $state.raw<Decision[]>([]);
@@ -29,17 +45,54 @@
     let written = $state("");
     let writing = $state(false);
     let heading = $state<HTMLHeadingElement>();
-    const row = $derived(paused ? undefined : source.rows[index]);
+    const studio = useStudio();
+    let drafting = $state(false);
+    let drafts = $state.raw<Drafts>({});
+    let notice = $state("");
+    const rows = $derived(
+        source.rows.map((r) =>
+            drafts[r.row] ? { ...r, replies: drafts[r.row]!.replies } : r,
+        ),
+    );
+    const row = $derived(paused ? undefined : rows[index]);
+    const pending = $derived(
+        allowDrafts && row && !row.replies && !written.trim() && !writing
+            ? pendingPrompts(rows, index)
+            : [],
+    );
+    function closeDrafts(result?: DraftResult) {
+        drafting = false;
+        if (result) {
+            drafts = { ...drafts, ...result.drafts };
+            const count = Object.keys(result.drafts).length;
+            notice = [
+                count
+                    ? "Drafts ready for " +
+                      count +
+                      (count === 1 ? " request." : " requests.")
+                    : "",
+                result.notice,
+            ]
+                .filter(Boolean)
+                .join(" ");
+        }
+        void focusRow();
+    }
+    function review(data: ParsedUpload, paired: boolean) {
+        finish(
+            data,
+            paired,
+            new Set(data.inputs.filter((r) => drafts[r.row]).map((r) => r.row)),
+        );
+    }
     const done = $derived(!row);
     const pairs = $derived(
-        done && source.paired && allowPairs
-            ? projectLabels(source.rows, history, true)
+        done && (source.paired || Object.keys(drafts).length > 0) && allowPairs
+            ? projectLabels(rows, history, true)
             : null,
     );
     const answers = $derived(
-        done && !requirePairs
-            ? projectLabels(source.rows, history, false)
-            : null,
+        done && !requirePairs ? projectLabels(rows, history, false) : null,
     );
     const needsText = $derived(
         !!row && ((!row.replies && !requirePairs) || writing),
@@ -56,6 +109,7 @@
         heading?.scrollIntoView({ block: "nearest" });
     }
     function save(decision: Decision) {
+        notice = "";
         history = [...history, decision];
         written = "";
         writing = false;
@@ -101,7 +155,17 @@
             </p>
         </details>
     {/if}
-    {#if row}
+    {#if notice}
+        <p
+            role="status"
+            class="text-xs [overflow-wrap:anywhere] text-muted-foreground"
+        >
+            {notice}
+        </p>
+    {/if}
+    {#if drafting && allowDrafts && pending.length}
+        <DraftReplies rows={pending} {profile} close={closeDrafts} />
+    {:else if row}
         <Progress
             value={index}
             max={source.rows.length}
@@ -113,7 +177,24 @@
         >
             {row.prompt}
         </p>
+        {#if pending.length && draftModels(studio.endpoints).length}
+            <Button
+                variant="outline"
+                onclick={() => {
+                    drafting = true;
+                    notice = "";
+                }}
+            >
+                Draft replies with a model
+            </Button>
+        {/if}
         {#if row.replies}
+            {#if drafts[row.row]}
+                <p class="text-xs break-words text-muted-foreground">
+                    Both drafts came from {drafts[row.row]?.model}. Check the
+                    facts before choosing.
+                </p>
+            {/if}
             <div class="grid gap-3 sm:grid-cols-2">
                 {#each row.replies as reply, side (side)}
                     <div
@@ -132,6 +213,18 @@
                         >
                             Choose {side === 0 ? "A" : "B"}
                         </Button>
+                        {#if !requirePairs && !writing && drafts[row.row]}
+                            <Button
+                                size="sm"
+                                variant="ghost"
+                                onclick={() => {
+                                    written = reply;
+                                    writing = true;
+                                }}
+                            >
+                                Edit {side === 0 ? "A" : "B"}
+                            </Button>
+                        {/if}
                     </div>
                 {/each}
             </div>
@@ -153,7 +246,7 @@
                     {/if}
                 </div>
                 <p class="text-xs text-muted-foreground">
-                    A tie or two unsuitable replies leave this request out. {allowPairs
+                    A tie or a rejection skips this request. {allowPairs
                         ? "Only a clear choice creates a preference pair."
                         : "Only the selected answer continues."}
                 </p>
@@ -237,7 +330,7 @@
                 <Button
                     disabled={pairs.review.groups < 3}
                     onclick={() => {
-                        if (pairs) finish(pairs.parsed, true);
+                        if (pairs) review(pairs.parsed, true);
                     }}
                 >
                     Review {pairs.review.rows.length} preference {pairs.review
@@ -251,7 +344,7 @@
                     variant={pairs ? "outline" : "default"}
                     disabled={answers.review.groups < 3}
                     onclick={() => {
-                        if (answers) finish(answers.parsed, false);
+                        if (answers) review(answers.parsed, false);
                     }}
                 >
                     Review {answers.review.rows.length}
@@ -265,40 +358,42 @@
                 : ""}
         </p>
     {/if}
-    <div class="flex flex-wrap items-center gap-2 border-t pt-3">
-        {#if paused}
-            <Button
-                variant="outline"
-                size="sm"
-                onclick={() => {
-                    paused = false;
-                    void focusRow();
-                }}
-            >
-                Continue reviewing
-            </Button>
-        {:else if row && index >= 3 && !written.trim() && !writing}
-            <Button
-                variant="outline"
-                size="sm"
-                onclick={() => {
-                    paused = true;
-                    void focusRow();
-                }}
-            >
-                Review so far
-            </Button>
-        {/if}
-        {#if index > 0 && !written.trim()}<Button
-                variant="outline"
-                size="sm"
-                onclick={back}
-            >
-                Undo last choice
-            </Button>{/if}
-        <p class="text-xs text-muted-foreground">
-            Your choices stay in this tab until you approve the upload. Closing
-            it clears them.
-        </p>
-    </div>
+    {#if !drafting || !allowDrafts}
+        <div class="flex flex-wrap items-center gap-2 border-t pt-3">
+            {#if paused}
+                <Button
+                    variant="outline"
+                    size="sm"
+                    onclick={() => {
+                        paused = false;
+                        void focusRow();
+                    }}
+                >
+                    Continue reviewing
+                </Button>
+            {:else if row && index >= 3 && !written.trim() && !writing}
+                <Button
+                    variant="outline"
+                    size="sm"
+                    onclick={() => {
+                        paused = true;
+                        void focusRow();
+                    }}
+                >
+                    Review so far
+                </Button>
+            {/if}
+            {#if index > 0 && !written.trim()}<Button
+                    variant="outline"
+                    size="sm"
+                    onclick={back}
+                >
+                    Undo last choice
+                </Button>{/if}
+            <p class="text-xs text-muted-foreground">
+                Your choices stay in this tab until you approve the upload.
+                Closing it clears them.
+            </p>
+        </div>
+    {/if}
 </section>

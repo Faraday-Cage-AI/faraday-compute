@@ -61,6 +61,7 @@ from .open_models import Search as OpenModelSearch
 from .open_models import search as search_open_models
 from .provider_config import provider_catalog
 from .providers import ProviderComparison
+from .reply_drafts import ReplyDraft
 from .reviewed_uploads import ReviewedUpload
 from .rollout_api import release_router
 from .service import Service
@@ -634,6 +635,7 @@ def create_app(
             TraceOutcome,
             EnvironmentImport,
             UploadSource,
+            ReplyDraft,
             ReviewedUpload,
             EvalSuiteUpload,
             PreviewRevision,

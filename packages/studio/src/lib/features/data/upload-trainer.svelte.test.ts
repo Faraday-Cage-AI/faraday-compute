@@ -2830,3 +2830,191 @@ it("handles unranked replies next to requests that need a written answer", async
     await expect.element(page.getByText("3 ready")).toBeVisible();
     expect(writesOf(h.calls)).toHaveLength(0);
 });
+
+async function drafting(
+    options: {
+        synthetic?: boolean;
+        onRequest?: (index: number) => Promise<boolean>;
+    } = {},
+) {
+    const { h } = show(options.synthetic);
+    h.studio.managed.catalog!.auto_recipe = true;
+    const fixture = endpoint(
+        "writer",
+        {},
+        {
+            enabled: true,
+            digest: "d".repeat(64),
+            funded_requests: 3,
+            budget: {
+                can_dispatch: true,
+                digest: "b".repeat(64),
+                available_usd: "2",
+                config: { name: "support", reserve_per_request_usd: "0.0015" },
+            },
+        },
+    );
+    h.studio.endpoints = [fixture];
+    vi.spyOn(h.studio, "refreshWorkspace").mockResolvedValue(undefined);
+    const route = h.route!;
+    const received: string[] = [];
+    h.route = async (url, optionsForRequest) => {
+        if (url !== "/v1/data/reply-drafts")
+            return route(url, optionsForRequest);
+        const payload = JSON.parse(String(optionsForRequest.body));
+        received.push(payload.prompt);
+        if (options.onRequest && !(await options.onRequest(received.length)))
+            return h.response(422, { detail: "bad-reply-canary" });
+        return h.response(200, {
+            request_id: payload.request_id,
+            model_requests: 1,
+            model: payload.model,
+            replies: ["First " + payload.prompt, "Second " + payload.prompt],
+        });
+    };
+    await page
+        .getByLabelText(/CSV, TSV/)
+        .upload(
+            new File(
+                [
+                    "group,prompt\nprivate1,Alpha\nprivate2,Beta\nprivate3,Gamma\nprivate4,Delta",
+                ],
+                "messages.csv",
+            ),
+        );
+    const open = button("Draft replies with a model");
+    if (!options.synthetic) {
+        await open.click();
+        await page
+            .getByLabelText("Draft with")
+            .selectOptions(
+                page.getByRole("option", { name: "writer · fixture" }),
+            );
+        await button("Select first 3").click();
+        await expect
+            .element(page.getByText(/\$0.0045 total hold/))
+            .toBeVisible();
+        await expect
+            .element(page.getByRole("checkbox", { name: /Delta/ }))
+            .toBeDisabled();
+    }
+    expect(writesOf(h.calls)).toHaveLength(0);
+    return { h, received, open, send: button("Approve and send 3 requests") };
+}
+
+it("drafts only approved prompts and keeps the rank and upload approvals separate", async () => {
+    const { h, received, send } = await drafting();
+    await send.click();
+    await expect
+        .element(page.getByText(/Drafts ready for 3 requests/))
+        .toBeVisible();
+    expect(received).toEqual(["Alpha", "Beta", "Gamma"]);
+    const calls = writesOf(h.calls);
+    expect(calls).toHaveLength(3);
+    const ids = new Set();
+    for (const call of calls) {
+        const body = JSON.parse(String(call.options.body));
+        expect(body).toEqual({
+            model: "writer",
+            request_id: expect.any(String),
+            endpoint_digest: "d".repeat(64),
+            budget_digest: "b".repeat(64),
+            prompt: expect.any(String),
+            approve_one_request: true,
+        });
+        expect(
+            new Headers(call.options.headers).get("X-Faraday-Profile-SHA256"),
+        ).toBe("c".repeat(64));
+        ids.add(body.request_id);
+    }
+    expect(ids.size).toEqual(3);
+    await button("Choose A").click();
+    await button("Choose B").click();
+    await button("Choose A").click();
+    await button("Review so far").click();
+    await button("Review 3 preference pairs").click();
+    await expect
+        .element(page.getByText(/A model helped draft 3 of 3/))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(3);
+    await page.getByLabelText("Reviewer").fill("Reviewer");
+    await page.getByLabelText("Approval reference").fill("Reviewed drafts");
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const upload = JSON.parse(String(writesOf(h.calls)[3].options.body));
+    expect(upload.rows).toHaveLength(3);
+    for (const row of upload.rows) {
+        expect(row.model_assisted).toBe(true);
+        expect([row.answer, row.rejected].sort()).toEqual([
+            "First " + row.prompt,
+            "Second " + row.prompt,
+        ]);
+    }
+    expect(JSON.stringify(upload)).not.toMatch(/private|Delta/);
+});
+
+it("keeps successes on a failed draft and lets the reviewer edit without a preference", async () => {
+    const { h, received, send } = await drafting({
+        onRequest: async (i) => i !== 2,
+    });
+    await send.click();
+    await expect
+        .element(page.getByText(/Check usage before retrying/))
+        .toBeVisible();
+    expect(received).toEqual(["Alpha", "Beta"]);
+    await button("Edit A").click();
+    const input = page.getByLabelText("Your answer");
+    expect((input.element() as HTMLTextAreaElement).value).toContain("Alpha");
+    await input.fill("Edited");
+    await button("Use answer").click();
+    for (const reply of ["Reviewed beta", "Reviewed gamma"]) {
+        await input.fill(reply);
+        await button("Use answer").click();
+    }
+    await button("Review so far").click();
+    await expect.element(button("Review 0 preference pairs")).toBeDisabled();
+    await button("Review 3 answers").click();
+    await expect
+        .element(page.getByText(/A model helped draft 1 of 3/))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(2);
+});
+
+it.each(["stop", "session", "budget"] as const)(
+    "stops drafting on %s without retrying",
+    async (mode) => {
+        let resume!: () => void;
+        const wait = new Promise<void>((r) => (resume = r));
+        const { h, received, send } = await drafting({
+            onRequest: async () => {
+                await wait;
+                return true;
+            },
+        });
+        await send.click();
+        await vi.waitFor(() => expect(received).toHaveLength(1));
+        if (mode === "stop") await button("Stop after this request").click();
+        if (mode === "session") h.studio.epoch++;
+        if (mode === "budget") h.studio.endpoints = [];
+        resume();
+        if (mode === "session") {
+            await expect
+                .element(page.getByText(/Drafting replies for request/))
+                .not.toBeInTheDocument();
+            await expect.element(button("Choose A")).not.toBeInTheDocument();
+        } else {
+            await expect
+                .element(page.getByText(/Drafts ready for 1 request/))
+                .toBeVisible();
+        }
+        expect(received).toEqual(["Alpha"]);
+        expect(writesOf(h.calls)).toHaveLength(1);
+    },
+);
+
+it("leaves drafting unavailable for personal uploads on synthetic-only targets", async () => {
+    const { open } = await drafting({ synthetic: true });
+    await expect.element(open).not.toBeInTheDocument();
+    await expect.element(page.getByLabelText("Your answer")).toBeVisible();
+});

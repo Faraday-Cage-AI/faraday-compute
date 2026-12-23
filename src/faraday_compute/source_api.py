@@ -26,6 +26,7 @@ from .environment_service import EnvironmentService
 from .learning_models import Actor, Contract, Digest, Name
 from .managed_api import profile_header, workspace_policy
 from .record_practice import RecordPractice, practice_examples
+from .reply_drafts import ReplyDraft, draft_replies
 from .reviewed_uploads import MAX_UPLOAD, ReviewedUpload, build_reviewed, save_reviewed
 from .source_data import SourceStore, encode, sha
 from .source_demo import run_data_demo
@@ -145,6 +146,10 @@ def data_router(
         try:
             body = model.model_validate(strict_json(raw.decode()))
         except (ValueError, TypeError, RecursionError):
+            if model is ReplyDraft:
+                raise HTTPException(
+                    422, "Check the prompt for private details and approve one request"
+                ) from None
             raise HTTPException(422, "Check the approved fields, rows and group hashes") from None
         if unreviewed_account and body.evidence_kind == "customer":
             raise HTTPException(
@@ -176,6 +181,31 @@ def data_router(
     def column_plan(body: PlanRequest):
         """Suggest a mapping with one approved model call using only headers and counts."""
         return suggest_columns(environments.inference, body)
+
+    @router.post(
+        "/reply-drafts",
+        summary="Draft two unranked replies with one approved inference request",
+        openapi_extra=upload_request(
+            ReplyDraft,
+            description="Send one checked prompt to a budgeted endpoint. No dataset is saved.",
+        ),
+    )
+    async def reply_drafts(request: Request):
+        if getattr(request.state, "workspace_role", "admin") == "viewer":
+            raise HTTPException(403, "An operator must approve drafting")
+        state = request.app.state
+        managed = state.managed_runs
+        profile = managed.profile
+        if state.synthetic_only or (
+            profile and not profile.compute.customer_uploads_enabled(managed.settings)
+        ):
+            raise HTTPException(403, "This workspace cannot send uploaded prompts for drafting")
+        pin = profile_header(request, required=bool(profile and profile.customer_cloud))
+        managed.check_profile(pin)
+        body = await approved_rows(request, ReplyDraft)
+        if profile and profile.customer_cloud:
+            await run_in_threadpool(managed.verify_customer_connection, pin, allow_setup=True)
+        return await run_in_threadpool(draft_replies, environments.inference, body)
 
     @router.post("/synthetic-examples")
     def generate_examples(body: SyntheticExamples):
