@@ -500,6 +500,7 @@ class ManagedRuns:
                         "reason",
                         "lease_expires_at",
                         "provider_status",
+                        "capacity_retry",
                         "endpoint_startup_ms",
                     )
                     if k in result
@@ -762,8 +763,28 @@ class ManagedRuns:
         resolved = ManagedRunOptions.model_validate(fields)
         return resolved, {"method": method, "reason": reason, "adapter": "lora"}
 
+    def _capacity_retry(self, request, source, check, draft):
+        # Only the same cases covered by managed_serving.retry_limits, before any training.
+        if (
+            not self.profile.compute.aws
+            or self.profile.customer_cloud
+            or draft is not None
+            or request.weights_from
+            or request.recipe.method != "sft"
+            or source["evidence_kind"] != "synthetic"
+            or source["kind"] != "datasets"
+            or check is not None
+            or not request.serving_requests
+            or not self.profile.session_idle(request.serving_seconds)
+        ):
+            return None
+        return self._amounts(0, request.serving_seconds, serving_from=True)["serving"]
+
     def _request_blocks(self, db, request, budget, *, reuse=False):
         amount = request.max_training_usd + request.max_serving_usd
+        if request.capacity_retry_usd is not None:
+            # Check the whole exposure now. Reserve the second session only if it is needed.
+            amount += request.capacity_retry_usd
         count = (
             request.serving_requests
             if self.profile.serve_saved and request.recipe.method != "reward"
@@ -809,7 +830,15 @@ class ManagedRuns:
             blocked["launch_blockers"].append(issue.review)
         return blocked
 
-    def prepare(self, options, compare_to=None, include_blocked=False, *, draft_id=None):
+    def prepare(
+        self,
+        options,
+        compare_to=None,
+        include_blocked=False,
+        *,
+        draft_id=None,
+        include_capacity_retry=False,
+    ):
         if self.placement_blocked():
             raise Conflict(CLOUD_REQUIRED)
         if self.profile is None:
@@ -853,12 +882,18 @@ class ManagedRuns:
                 request = ManagedRunCreate.model_validate(body)
             if self.journal.existing(db, request.id.hex, sha(encode(body))):
                 raise Conflict("Run already submitted. Check the existing run ID")
+            retry = self._capacity_retry(request, source, check, draft)
+            if request.capacity_retry_usd is not None and request.capacity_retry_usd != retry:
+                raise Conflict("Review the current AWS capacity retry and its full cost")
             amount = request.max_training_usd + request.max_serving_usd
             # Render the same balances we check, even if a hold changed after
             # the form opened. Submission always checks again in its transaction.
             compute, holds = self.journal.capacity_with_holds(db, self.profile)
             blocked = self.review_capacity(
-                self._request_blocks(db, request, budget), compute, amount, include_blocked
+                self._request_blocks(db, request, budget),
+                compute,
+                amount + (request.capacity_retry_usd or 0),
+                include_blocked,
             )
             count = 0 if request.recipe.method == "reward" else request.serving_requests
             plan = workflow(self, request, model, source, budget, reward, check, test_sha, db=db)
@@ -877,7 +912,29 @@ class ManagedRuns:
                         "launch_blockers": [files, *blocked.get("launch_blockers", [])],
                         "next_action": "restore_model_files",
                     }
-            if blocked and self.profile.serve_saved and not (check and check.minimum is None):
+            alternative = {}
+            if (
+                include_capacity_retry
+                and retry
+                and request.capacity_retry_usd is None
+                and not blocked
+            ):
+                optional = request.model_copy(update={"capacity_retry_usd": retry})
+                if not self.review_capacity(
+                    self._request_blocks(db, optional, budget), compute, amount + retry, True
+                ):
+                    alternative["capacity_retry"] = {
+                        "max_serving_usd": format(retry, ".6f"),
+                        "workflow": workflow(
+                            self, optional, model, source, budget, reward, check, test_sha, db=db
+                        ),
+                    }
+            if (
+                blocked
+                and self.profile.serve_saved
+                and request.capacity_retry_usd is None
+                and not (check and check.minimum is None)
+            ):
                 if fit := request_fit(plan, blocked["launch_blockers"]):
                     blocked["request_fit"] = fit
                 elif short and (
@@ -916,6 +973,7 @@ class ManagedRuns:
                 **({"save_after_evaluation": True} if request.serving_requests == 0 else {}),
                 "counts": source["counts"],
                 "data_origin": source["evidence_kind"],
+                **alternative,
                 "compute_hold_usd": format(amount, ".6f"),
                 "inference_hold_usd": plan["limits_usd"]["requests"],
                 "workflow": plan,
@@ -1099,6 +1157,18 @@ class ManagedRuns:
         for issue in self._request_blocks(db, request, budget, reuse=serving_from is not None):
             raise issue
         test_sha, check = review_split(self, source, request.model_dump(mode="json"))
+        if request.capacity_retry_usd is not None and (
+            serving_from is not None
+            or not reviewed_workflow
+            or request.capacity_retry_usd != self._capacity_retry(request, source, check, draft)
+        ):
+            raise Conflict("Review the current AWS capacity retry and its full cost")
+        if request.capacity_retry_usd is not None:
+            self.journal.check_allowance(
+                self.journal.capacity(db, self.profile),
+                self.profile,
+                request.max_training_usd + request.max_serving_usd + request.capacity_retry_usd,
+            )
         if check:
             check.require_policy()
         plan = workflow(
@@ -1393,6 +1463,22 @@ class ManagedRuns:
 
     def request_stop(self, db, identifier, actor):
         current = self.journal.get(identifier, db)
+        # A stop may race the handoff after cleanup. A separately approved manual
+        # restart never belongs to the original automatic retry authorization.
+        retry_id = current["result"].get("capacity_retry", {}).get("run_id")
+        if current["phase"] == "failed" and retry_id:
+            child = self.journal.get(retry_id, db)
+            link = child.get("serving_from", {})
+            if (
+                not link.get("start_before")
+                or link.get("run_id") != identifier
+                or link.get("parent_digest") != current["digest"]
+            ):
+                raise Conflict("Check the linked capacity retry before stopping")
+            self._stop_active(db, child, actor)
+        return self._stop_active(db, current, actor)
+
+    def _stop_active(self, db, current, actor):
         if current["phase"] not in TERMINAL and not current["stop_requested"]:
             current = self.journal.save(db, current, stop=True, actor=actor)
             endpoint = current["result"].get("endpoint", {}).get("model")

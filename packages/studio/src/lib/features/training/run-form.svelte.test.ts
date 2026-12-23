@@ -15,6 +15,7 @@ import { openManagedRunForm, runFormContext } from "./run-form.ts";
 import { readyFor, savedDraft } from "./testing/draft-fixtures.ts";
 import {
     budgetReview,
+    retryReview,
     gpuRates,
     managedRun,
     sagemakerCatalog,
@@ -87,7 +88,10 @@ it("test_preview_copies_the_same_request_and_invalidates_on_change", async () =>
         });
     const h = await host();
     h.route = async (url, options) => {
-        if (url === "/v1/managed-runs/prepare?include_blocked=true")
+        if (
+            url ===
+            "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true"
+        )
             return prepare(JSON.parse(String(options.body)));
         if (url === "/v1/managed-runs" && options.method === "POST")
             return h.response(201, {
@@ -122,7 +126,7 @@ it("test_preview_copies_the_same_request_and_invalidates_on_change", async () =>
         .toBeVisible();
     const [prepared] = bodies(
         h,
-        "/v1/managed-runs/prepare?include_blocked=true",
+        "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true",
     );
     expect(prepared).toMatchObject({
         id,
@@ -171,7 +175,9 @@ it("test_preview_copies_the_same_request_and_invalidates_on_change", async () =>
     expect(copied).toHaveLength(1);
     expect(
         writesOf(h.calls).every((c) =>
-            c.path.endsWith("/prepare?include_blocked=true"),
+            c.path.endsWith(
+                "/prepare?include_blocked=true&include_capacity_retry=true",
+            ),
         ),
     ).toBe(true);
 
@@ -189,6 +195,59 @@ it("test_preview_copies_the_same_request_and_invalidates_on_change", async () =>
         key: `managed-run:${id?.replaceAll("-", "")}`,
         view: "managed-run",
     });
+});
+
+it("copies and submits a one-time retry only after choosing its reviewed price", async () => {
+    const h = await host();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    h.route = async (url, options) => {
+        if (url.endsWith("&include_capacity_retry=true")) {
+            const request = JSON.parse(String(options.body));
+            return h.response(200, {
+                request,
+                profile_sha256: pin,
+                reserved: false,
+                ...retryReview(request.serving_requests, pin),
+            });
+        }
+        if (url === "/v1/managed-runs" && options.method === "POST")
+            return h.response(202, {
+                ...managedRun("queued"),
+                id: JSON.parse(String(options.body)).id.replaceAll("-", ""),
+            });
+        return h.normal(url);
+    };
+    openManagedRunForm(h.studio);
+    const name = form().getByRole("textbox", { name: "Run name" });
+    await name.fill("adapter");
+    await form()
+        .getByRole("combobox", { name: "Dataset" })
+        .selectOptions(datasetRecord.id);
+    const check = form().getByRole("button", {
+        name: "Check run & view API request",
+    });
+    const retry = form().getByRole("checkbox", { name: /Retry once/ });
+    await check.click();
+    await expect.element(retry).not.toBeChecked();
+    await retry.click();
+    await name.fill("new-adapter");
+    await expect.element(retry).not.toBeInTheDocument();
+    await check.click();
+    await expect.element(retry).not.toBeChecked();
+    await retry.click();
+    await form().getByRole("button", { name: "Copy JSON" }).click();
+    await expect.poll(() => writeText.mock.calls.length).toBe(1);
+    const sent = JSON.parse(writeText.mock.calls[0][0]);
+    expect(sent.capacity_retry_usd).toBe("1.250000");
+    await form().getByRole("button", { name: "Start run" }).click();
+    await expect.element(form()).not.toBeInTheDocument();
+    expect(bodies(h, "/v1/managed-runs")).toEqual([sent]);
+    expect(
+        new Headers(writesOf(h.calls).at(-1)?.options.headers).get(
+            "X-Faraday-Workflow-SHA256",
+        ),
+    ).toBe("e".repeat(64));
 });
 
 it("shows the reviewed draft and starts its run only once the draft is confirmed ready", async () => {
@@ -402,7 +461,10 @@ it.each([true, false])(
         };
         let price = "1.5";
         h.route = async (url, options) => {
-            if (url !== "/v1/managed-runs/prepare?include_blocked=true")
+            if (
+                url !==
+                "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true"
+            )
                 return h.normal(url);
             const request = JSON.parse(String(options.body));
             const { workflow } = budgetReview(
@@ -463,7 +525,10 @@ it("requires a reviewed time window for a priced Kubernetes run", async () => {
         },
     };
     h.route = async (url, options) => {
-        if (url !== "/v1/managed-runs/prepare?include_blocked=true")
+        if (
+            url !==
+            "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true"
+        )
             return h.normal(url);
         const request = JSON.parse(String(options.body));
         const { workflow } = budgetReview(
@@ -583,7 +648,8 @@ it("reduces only the holds a person explicitly chooses to lower", async () => {
 
 it("keeps a blocked or pending plan read-only until a fresh check succeeds", async () => {
     const h = await host();
-    const checkUrl = "/v1/managed-runs/prepare?include_blocked=true";
+    const checkUrl =
+        "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true";
     let available = false;
     h.route = async (url, opts) => {
         if (url === checkUrl)
@@ -648,7 +714,8 @@ it("refreshes a released hold in the same form without changing the reviewed req
         },
     });
     h.studio.managed.catalog = { ...catalog, ...balances(true) };
-    const url = "/v1/managed-runs/prepare?include_blocked=true";
+    const url =
+        "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true";
     let low = true;
     h.route = async (path, opts) => {
         if (path !== url) return h.normal(path);
@@ -765,7 +832,10 @@ it.each(["start", "wait", "reuse", "saved"])(
             artifact = "c".repeat(64);
         const path = "/v1/managed-runs/" + parent + "/serve";
         h.route = async (url, options) => {
-            if (url === "/v1/managed-runs/prepare?include_blocked=true") {
+            if (
+                url ===
+                "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true"
+            ) {
                 return h.response(200, {
                     request: JSON.parse(String(options.body)),
                     profile_sha256: pin,
@@ -869,7 +939,7 @@ it.each(["start", "wait", "reuse", "saved"])(
             );
         }
         expect(writesOf(h.calls).map((c) => c.path)).toEqual([
-            "/v1/managed-runs/prepare?include_blocked=true",
+            "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true",
         ]);
     },
 );
@@ -880,7 +950,8 @@ it.each([0, 1, 2])(
         await page.viewport(360, 800);
         const h = await host();
         h.studio.managed.catalog = { ...catalog, save_after_evaluation: true };
-        const path = "/v1/managed-runs/prepare?include_blocked=true";
+        const path =
+            "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true";
         const pending = deferred<Response>();
         const monthly = {
             reason: "workspace",

@@ -471,6 +471,7 @@ class SageMakerBackend:
             return {
                 "phase": "failed",
                 "provider_status": _endpoint_failure(current.get("FailureReason")),
+                "endpoint_failed": status == "Failed",
             }
         # Desired capacity alone does not mean SageMaker has allocated a worker.
         allocated = any(

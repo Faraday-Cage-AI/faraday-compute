@@ -22,7 +22,7 @@ def capacity_failure(aws_managed):
     return failed_endpoint(aws_managed)
 
 
-def failed_endpoint(aws_managed, *, requests=0):
+def failed_endpoint(aws_managed, *, requests=0, before_cleanup=None):
     runs, backend, cloud, request = aws_managed
     request = request.model_copy(update={"serving_requests": requests})
     run, _ = exported((runs, backend, cloud, request))
@@ -38,6 +38,8 @@ def failed_endpoint(aws_managed, *, requests=0):
     )
     for _ in range(2):
         runs.controller.tick(key)
+    if before_cleanup:
+        before_cleanup(runs, key)
     cloud.objects.pop(endpoint)
     for _ in range(5):
         runs.controller.tick(key)
@@ -758,6 +760,225 @@ def test_comparison_uses_only_the_approved_evaluation_ledger(approved, settings)
             with pytest.raises(ValueError):
                 BaseCheck.model_validate(damaged)
         assert not cloud.calls
+
+
+def test_automatic_retry_needs_separate_review_with_full_exposure(
+    aws_managed, settings, monkeypatch
+):
+    from test_workspace_mcp import operator
+
+    from faraday_compute import api
+
+    runs, _, cloud, req = aws_managed
+    monkeypatch.setattr(api, "ManagedRuns", lambda *args: runs)
+    monkeypatch.setattr(api, "ManagedController", lambda *args: runs.controller)
+    monkeypatch.setattr(runs.controller, "start", lambda: None)
+    monkeypatch.setattr(runs.controller, "close", lambda: None)
+    path = "/v1/managed-runs"
+    with operator(settings) as client:
+        compact = dict(name="automatic", method="sft", dataset=req.source.id, serving_requests=4)
+        prepare = path + "/prepare?include_blocked=true&include_capacity_retry=true"
+        assert "capacity_retry" not in client.post(path + "/prepare", json=compact).json()
+        for change in ({"method": "dpo"}, {"serving_requests": 0}):
+            preview = client.post(prepare, json=compact | change)
+            assert preview.status_code == 200 and "capacity_retry" not in preview.json()
+        quote = client.post(prepare, json=compact).json()
+        offer = quote["capacity_retry"]
+        base, plan = quote["workflow"], offer["workflow"]
+        amount = offer["max_serving_usd"]
+        assert Decimal(amount) == runs._amounts(0, 900, serving_from=True)["serving"] > 0
+        assert plan["limits_usd"]["capacity_retry"] == amount
+        assert Decimal(plan["limits_usd"]["combined"]) == (
+            Decimal(base["limits_usd"]["combined"]) + Decimal(amount)
+        )
+        assert base["version_sha256"] != plan["version_sha256"]
+        assert base["stages"]["evaluation"] == plan["stages"]["evaluation"]
+        selected = quote["request"] | {"capacity_retry_usd": amount}
+        assert client.post(prepare, json=selected).json()["workflow"] == plan
+        header = "X-Faraday-Workflow-SHA256"
+        for headers in ({}, {header: base["version_sha256"]}):
+            assert client.post(path, json=selected, headers=headers).status_code == 409
+        headers = {header: plan["version_sha256"]}
+        for changed in (quote["request"], selected | {"capacity_retry_usd": "0.001"}):
+            assert client.post(path, json=changed, headers=headers).status_code == 409
+        assert not runs.journal.list() and not cloud.calls
+        created = client.post(path, json=selected, headers=headers)
+        assert created.status_code == 202
+        initial = sum(Decimal(h["held_usd"]) for h in created.json()["compute"])
+        assert initial == Decimal(quote["compute_hold_usd"])
+        assert not cloud.calls
+
+
+def test_automatic_retry_requires_room_for_both_sessions(aws_managed):
+    runs, _, _, request = aws_managed
+    offer = runs.prepare(request, include_capacity_retry=True)["capacity_retry"]
+    runs.profile.max_reserved_usd = Decimal(4)
+    assert "capacity_retry" not in runs.prepare(request, include_capacity_retry=True)
+    retry = request.model_copy(update={"capacity_retry_usd": Decimal(offer["max_serving_usd"])})
+    blocked = runs.prepare(retry, include_blocked=True)
+    assert [b["reason"] for b in blocked["launch_blockers"]] == ["compute"]
+    with pytest.raises(Conflict, match="insufficient"):
+        runs.submit(retry, "operator", reviewed_workflow=blocked["workflow"]["version_sha256"])
+    assert not runs.journal.list()
+
+
+@pytest.mark.parametrize("block", ["budget", "expired", "stopped", "review", "rollback"])
+def test_automatic_retry_closes_cleanly_if_blocked(aws_managed, monkeypatch, block):
+    fixture = automatic_run(aws_managed)
+
+    def change(runs, key):
+        if block == "stopped":
+            runs.stop(key, "operator")
+        elif block == "expired":
+            runs.controller.save(key, result={"lease_expires_at": 1})
+        elif block == "budget":
+            capacity = runs.journal.capacity
+            monkeypatch.setattr(
+                runs.journal, "capacity", lambda *args: capacity(*args) | {"limit_usd": "4"}
+            )
+        elif block == "review":
+            monkeypatch.setattr(
+                "faraday_compute.managed_serving.harness", lambda *_: ("text", "f" * 64)
+            )
+        else:
+            # A failure even after the child hold is inserted must undo the complete attempt.
+            admit = SavedServing.admit
+
+            def fail(*args):
+                admit(*args)
+                raise Conflict("After insert")
+
+            monkeypatch.setattr(SavedServing, "admit", fail)
+
+    runs, cloud, parent = failed_endpoint(fixture, requests=4, before_cleanup=change)
+    failed = runs.get(parent)
+    assert failed["next_action"] == "inspect_failure"
+    expected = "review" if block == "rollback" else block
+    assert failed["progress"]["capacity_retry"] == {"blocked": expected}
+    runs.controller.tick(parent)
+    assert len(runs.journal.list()) == 1
+    with runs.store.connection() as db:
+        assert not db.execute(
+            "SELECT 1 FROM managed_compute_holds WHERE run_id<>?", (parent,)
+        ).fetchone()
+    assert not cloud.calls
+
+
+def test_automatic_retry_follows_stop_and_is_readable_through_mcp(
+    aws_managed, settings, monkeypatch
+):
+    import asyncio
+
+    from test_workspace_mcp import operator, stdio, tool
+
+    from faraday_compute import api
+
+    runs, cloud, parent = failed_endpoint(automatic_run(aws_managed), requests=4)
+    child = runs.get(parent)["progress"]["capacity_retry"]["run_id"]
+    monkeypatch.setattr(api, "ManagedRuns", lambda *args: runs)
+    monkeypatch.setattr(api, "ManagedController", lambda *args: runs.controller)
+    monkeypatch.setattr(runs.controller, "start", lambda: None)
+    monkeypatch.setattr(runs.controller, "close", lambda: None)
+    with operator(settings) as http:
+
+        async def read():
+            async with stdio(http, settings) as client:
+                current = await tool(client, "training_status", run_id=parent)
+                assert current["capacity_retry"] == {"run_id": child}
+                assert current["workflow"]["limits_usd"]["capacity_retry"]
+                linked = await tool(client, "training_status", run_id=child)
+                assert linked["serving_from"] == parent
+
+        asyncio.run(read())
+        assert http.post(f"/v1/managed-runs/{parent}/stop").status_code == 200
+        assert runs.get(child)["stop_requested"]
+        runs.controller.tick(child)
+        assert runs.get(child)["phase"] == "stopped"
+        assert not cloud.calls
+
+
+def test_stopping_original_does_not_cancel_manually_approved_retry(aws_managed):
+    from test_managed_sagemaker import review_session
+
+    runs, cloud, parent = failed_endpoint(aws_managed, requests=4)
+    body = review_session(runs, parent, requests=4)
+    child = SavedServing(runs).submit(parent, body, "operator")
+    runs.stop(parent, "operator")
+    assert not runs.get(child["id"])["stop_requested"]
+    assert not cloud.calls
+
+
+def test_automatic_retry_expires_before_dispatch(aws_managed, monkeypatch):
+    runs, cloud, parent = failed_endpoint(automatic_run(aws_managed), requests=4)
+    child = runs.get(parent)["progress"]["capacity_retry"]["run_id"]
+    deadline = runs.journal.get(child)["serving_from"]["start_before"]
+    assert deadline == runs.get(parent)["progress"]["lease_expires_at"]
+    monkeypatch.setattr("time.time", lambda: deadline + 1)
+    for _ in range(6):
+        runs.controller.tick(child)
+    assert runs.get(child)["phase"] == "failed"
+    assert not any(name.startswith("create_") for name, _ in cloud.calls)
+
+
+def test_automatic_retry_has_no_second_retry(aws_managed):
+    runs, cloud, parent = failed_endpoint(automatic_run(aws_managed), requests=4)
+    child = runs.get(parent)["progress"]["capacity_retry"]["run_id"]
+    for _ in range(3):
+        runs.controller.tick(child)
+    endpoint = next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "endpoint")
+    cloud.objects[endpoint].update(
+        EndpointStatus="Failed", FailureReason="InsufficientInstanceCapacity"
+    )
+    runs.controller.tick(child)
+    cloud.objects.pop(endpoint)
+    for _ in range(8):
+        runs.controller.tick(child)
+    assert runs.get(child)["phase"] == "failed"
+    assert len(runs.journal.list()) == 2
+    assert sum(name == "create_endpoint" for name, _ in cloud.calls) == 1
+
+
+def automatic_run(aws_managed):
+    runs, backend, cloud, req = aws_managed
+    request = req.model_copy(update={"serving_requests": 4})
+    preview = runs.prepare(request, include_capacity_retry=True)
+    offer = preview["capacity_retry"]
+    approved = request.model_copy(update={"capacity_retry_usd": Decimal(offer["max_serving_usd"])})
+    runs.submit(approved, "operator", reviewed_workflow=offer["workflow"]["version_sha256"])
+    return runs, backend, cloud, approved
+
+
+@pytest.mark.parametrize("passes", [True, False])
+def test_automatic_retry_requires_fresh_grade(aws_managed, monkeypatch, passes):
+    fixture = automatic_run(aws_managed)
+
+    def stopping(runs, key):
+        assert runs.get(key)["phase"] == "stopping"
+        assert len(runs.journal.list()) == 1
+
+    runs, cloud, parent = failed_endpoint(fixture, requests=4, before_cleanup=stopping)
+    failed = runs.get(parent)
+    assert failed["next_action"] == "open_capacity_retry", failed["progress"].get("capacity_retry")
+    identifier = failed["progress"]["capacity_retry"]["run_id"]
+    child = runs.get(identifier)
+    assert child["phase"] == "queued" and child["serving_from"] == parent
+    assert child["request"]["max_training_usd"] == "0"
+    assert "capacity_retry_usd" not in child["request"]
+    assert child["workflow"]["stages"]["evaluation"] == failed["workflow"]["stages"]["evaluation"]
+    assert child["workflow"]["serving_requests"] == 4
+    assert [item["stage"] for item in child["compute"]] == ["serving"]
+    assert child["compute"][0]["held_usd"] == failed["workflow"]["limits_usd"]["capacity_retry"]
+    assert all(Decimal(item["held_usd"]) > 0 for item in failed["compute"])
+    runs.controller.tick(parent)
+    assert len(runs.journal.list()) == 2
+    assert "capacity_retry" not in ModelInventory(runs).get(parent)
+    assert not cloud.calls
+    evaluating(aws_managed, monkeypatch, pass_gate=passes, prepared=(child, None))
+    runs.controller.tick(identifier)
+    graded = runs.get(identifier)
+    assert ("endpoint" in graded["progress"]) == passes
+    assert not any(name == "create_training_job" for name, _ in cloud.calls)
+    assert sum(name == "create_endpoint" for name, _ in cloud.calls) == 1
 
 
 @pytest.mark.parametrize("passes", [True, False])

@@ -103,6 +103,11 @@
     import TrainingVariants from "./training-variants.svelte";
     import DatasetComparison from "./dataset-comparison.svelte";
     import RunPlan from "#lib/features/training/run-plan.svelte";
+    import CapacityRetryChoice from "#lib/features/training/capacity-retry.svelte";
+    import {
+        checkedRetry,
+        type CapacityRetry,
+    } from "#lib/features/training/capacity-retry.ts";
     import type {
         ManagedSubmission,
         ManagedComputeRate,
@@ -141,6 +146,7 @@
     } from "./eval-check.ts";
 
     interface Quote extends GuidedReview {
+        capacity_retry?: CapacityRetry;
         saved_model?: SavedModelMatch;
         next_action?: string;
         profile_sha256?: string;
@@ -279,6 +285,16 @@
     let dataset = $state<DataArtifact | null>(null);
     let fromSaved = $state(false);
     let quote = $state<Quote | null>(null);
+    let retrySelected = $state(false);
+    const retryOffer = $derived(
+        quote &&
+            !quote.launch_blocked &&
+            !quote.customer_compute &&
+            quote.data_origin === "synthetic" &&
+            quote.request.recipe.method === "sft"
+            ? checkedRetry(quote.workflow, quote.capacity_retry)
+            : undefined,
+    );
     let interrupted = $state.raw<Quote | null>(null);
     const fit = $derived(guidedFit(quote, catalog?.save_after_evaluation));
     const timing = $derived(guidedTime(quote, catalog));
@@ -1456,6 +1472,7 @@
         busy = true;
         problem = "";
         quote = null;
+        retrySelected = false;
         const id = crypto.randomUUID();
         const useQuick = compact;
         const fullTest = !!wording && method !== "reward";
@@ -1463,7 +1480,7 @@
         const target = scope;
         try {
             const result = await studio.post<Quote>(
-                "/v1/managed-runs/prepare?include_blocked=true",
+                "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true",
                 {
                     id,
                     name: runLabel(dataset.name ?? ""),
@@ -1502,6 +1519,8 @@
                 result?.reserved !== false ||
                 result.data_origin !== origin ||
                 req?.id !== id ||
+                req.capacity_retry_usd !== undefined ||
+                result.workflow?.limits_usd?.capacity_retry !== undefined ||
                 (reducedFrom &&
                     !matchesReduction(reducedFrom, result, timeLimit)) ||
                 req.source.id !== dataset.id ||
@@ -1574,7 +1593,17 @@
             return;
         busy = true;
         problem = "";
-        const approved = quote;
+        const approved =
+            retrySelected && retryOffer
+                ? {
+                      ...quote,
+                      request: {
+                          ...quote.request,
+                          capacity_retry_usd: retryOffer.max_serving_usd,
+                      },
+                      workflow: retryOffer.workflow,
+                  }
+                : quote;
         try {
             trainingProfile(catalog, approved);
             if (!quotePricesMatch(catalog, approved))
@@ -3284,6 +3313,16 @@
                         credits.
                     </p>
                 {/if}
+                {#if retryOffer}
+                    <div class="mt-3">
+                        <CapacityRetryChoice
+                            offer={retryOffer}
+                            checked={retrySelected}
+                            disabled={busy}
+                            onchange={(enabled) => (retrySelected = enabled)}
+                        />
+                    </div>
+                {/if}
                 {#if quote.workflow}
                     <div class="mt-3">
                         <RunPlan
@@ -3291,7 +3330,9 @@
                             rates={quote.gpu_rates}
                             pricing={quote.training_pricing}
                             instance={quote.request.instance_type}
-                            plan={quote.workflow}
+                            plan={retrySelected && retryOffer
+                                ? retryOffer.workflow
+                                : quote.workflow}
                             match={quote.saved_model}
                             onleave={close}
                             action={quote.next_action}

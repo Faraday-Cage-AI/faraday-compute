@@ -11,6 +11,7 @@ import {
     savedExamples,
     gpuRates,
     budgetReview,
+    retryReview,
     sagemakerCatalog,
     managedRun,
     servableRun,
@@ -226,7 +227,10 @@ function show(
                 name: dataset.name,
                 files: { "dev.tasks.jsonl": "e".repeat(64) },
             });
-        if (url === "/v1/managed-runs/prepare?include_blocked=true") {
+        if (
+            url ===
+            "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true"
+        ) {
             const {
                 id,
                 model,
@@ -546,7 +550,7 @@ it("rechecks the original split and quotes without uploading or submitting a sav
     const calls = writesOf(h.calls);
     expect(calls.map((c) => c.path)).toEqual([
         "/v1/data/datasets/" + row.id + "/eval-check",
-        "/v1/managed-runs/prepare?include_blocked=true",
+        "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true",
     ]);
     expect(JSON.parse(String(calls[1].options.body)).dataset).toBe(row.id);
 });
@@ -1004,7 +1008,7 @@ it.each([
         expect(posts.map((c) => c.path)).toEqual([
             "/v1/data/reviewed-uploads",
             "/v1/data/datasets/" + "d".repeat(64) + "/eval-check",
-            "/v1/managed-runs/prepare?include_blocked=true",
+            "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true",
         ]);
         const pin = "X-Faraday-Profile-SHA256";
         expect(new Headers(posts[0].options.headers).get(pin)).toBe(
@@ -1058,7 +1062,7 @@ it.each([
         expect(writesOf(h.calls).map((c) => c.path)).toEqual([
             "/v1/data/reviewed-uploads",
             "/v1/data/datasets/" + "d".repeat(64) + "/eval-check",
-            "/v1/managed-runs/prepare?include_blocked=true",
+            "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true",
         ]);
     },
 );
@@ -1450,7 +1454,7 @@ it("projects only approved examples and asks separately before paying for AWS", 
     expect(posts.map((p) => p.path)).toEqual([
         "/v1/data/reviewed-uploads",
         "/v1/data/datasets/" + "d".repeat(64) + "/eval-check",
-        "/v1/managed-runs/prepare?include_blocked=true",
+        "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true",
     ]);
     const data = String(posts[0].options.body);
     expect(data).not.toMatch(/private-account|buyer@|Order 1 has|omit/);
@@ -1516,6 +1520,53 @@ it("resets the quote when the GPU changes and submits only the reviewed placemen
             .instance_type,
     ).toBe("ml.g5.xlarge");
 });
+it.each(["accept", "decline", "changed"])(
+    "offers only the reviewed retry after upload (%s)",
+    async (mode) => {
+        const { h, detail } = show(true);
+        const route = h.route;
+        const offer = retryReview(32, "c".repeat(64));
+        if (mode === "changed") offer.capacity_retry.workflow.minimum = 0.1;
+        h.route = async (url, options) => {
+            const reply = await route(url, options);
+            if (url.endsWith("&include_capacity_retry=true"))
+                return h.response(200, { ...(await reply.json()), ...offer });
+            return reply;
+        };
+        await button("Try a messy sample").click();
+        await page.getByRole("checkbox").click();
+        await button("Save and check evals").click();
+        const start = button("Start training on AWS");
+        await expect.element(start).toBeEnabled();
+        const retry = page.getByRole("checkbox", { name: /Retry once/ });
+        if (mode === "changed") {
+            await expect.element(retry).not.toBeInTheDocument();
+        } else {
+            await expect.element(retry).not.toBeChecked();
+            await expect
+                .element(page.getByText(/\$3.94 total limit with retry/))
+                .toBeVisible();
+            await retry.click();
+            if (mode === "decline") await retry.click();
+        }
+        expect(
+            writesOf(h.calls).filter((c) => c.path === "/v1/managed-runs"),
+        ).toHaveLength(0);
+        await start.click();
+        await vi.waitFor(() => expect(detail).toHaveBeenCalledOnce());
+        const post = writesOf(h.calls).at(-1)!;
+        expect(post.path).toBe("/v1/managed-runs");
+        expect(JSON.parse(String(post.options.body)).capacity_retry_usd).toBe(
+            mode === "accept" ? "1.250000" : undefined,
+        );
+        const plan =
+            mode === "accept" ? offer.capacity_retry.workflow : offer.workflow;
+        expect(
+            new Headers(post.options.headers).get("X-Faraday-Workflow-SHA256"),
+        ).toBe(plan.version_sha256);
+    },
+);
+
 it("shows the missing shipment threshold before reserving a GPU", async () => {
     const { h } = show(true, false, false, false, null);
     await button("Try a messy sample").click();
@@ -1524,7 +1575,7 @@ it("shows the missing shipment threshold before reserving a GPU", async () => {
     await expect.element(page.getByText(/Training is blocked/)).toBeVisible();
     await expect.element(button("Start training on AWS")).toBeDisabled();
     expect(writesOf(h.calls).at(-1)?.path).toBe(
-        "/v1/managed-runs/prepare?include_blocked=true",
+        "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true",
     );
 });
 
@@ -1710,7 +1761,10 @@ it("refreshes changed GPU prices without saving the uploaded data twice", async 
             });
         }
         const reply = await route(path, options);
-        if (path !== "/v1/managed-runs/prepare?include_blocked=true")
+        if (
+            path !==
+            "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true"
+        )
             return reply;
         const quote = await reply.json();
         const n = quote.request.serving_requests;
@@ -1759,7 +1813,10 @@ it.each([false, true])(
         const reviews: Record<string, unknown>[] = [];
         h.route = async (path, options) => {
             const reply = await route(path, options);
-            if (path !== "/v1/managed-runs/prepare?include_blocked=true")
+            if (
+                path !==
+                "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true"
+            )
                 return reply;
             reviews.push(JSON.parse(String(options.body)));
             const quote = await reply.json();
@@ -2012,11 +2069,11 @@ it("reviews generated inputs and replaces the original quote before launch", asy
     expect(posts.map((p) => p.path)).toEqual([
         "/v1/data/reviewed-uploads",
         "/v1/data/datasets/" + "d".repeat(64) + "/eval-check",
-        "/v1/managed-runs/prepare?include_blocked=true",
+        "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true",
         "/v1/data/datasets/" + "d".repeat(64) + "/training-variants/preview",
         "/v1/data/datasets/" + "d".repeat(64) + "/training-variants",
         "/v1/data/datasets/" + "f".repeat(64) + "/eval-check",
-        "/v1/managed-runs/prepare?include_blocked=true",
+        "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true",
     ]);
     expect(JSON.parse(String(posts[3].options.body)).recipe).toBe("auto");
     expect(JSON.parse(String(posts[4].options.body))).toEqual({
@@ -2064,7 +2121,7 @@ it("blocks stale checks and retries the exact dataset without resaving or spendi
         "/v1/data/reviewed-uploads",
         path,
         path,
-        "/v1/managed-runs/prepare?include_blocked=true",
+        "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true",
     ]);
 });
 
@@ -2528,7 +2585,10 @@ it.each([
         const gap = scenario === "minimum";
         h.route = async (path, options) => {
             const response = await route(path, options);
-            if (path !== "/v1/managed-runs/prepare?include_blocked=true")
+            if (
+                path !==
+                "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true"
+            )
                 return response;
             const req = JSON.parse(String(options.body));
             reviews.push(req);
@@ -2682,7 +2742,11 @@ it.each(["found", "check", "retry"] as const)(
                     : h.response(404, { detail: "not yet" });
             }
             const reply = await route(url, options);
-            if (url === path + "/prepare?include_blocked=true")
+            if (
+                url ===
+                path +
+                    "/prepare?include_blocked=true&include_capacity_retry=true"
+            )
                 return h.response(200, { ...(await reply.json()), workflow });
             return reply;
         };
@@ -2732,7 +2796,10 @@ it.each(["found", "check", "retry"] as const)(
         ).toHaveLength(1);
         expect(
             posts.filter(
-                (x) => x.path === path + "/prepare?include_blocked=true",
+                (x) =>
+                    x.path ===
+                    path +
+                        "/prepare?include_blocked=true&include_capacity_retry=true",
             ),
         ).toHaveLength(1);
         const starts = posts.filter((x) => x.path === path);
@@ -2807,7 +2874,7 @@ it("pins the reviewed AWS upload and quotes both replies for DPO without startin
     expect(posts.map((p) => p.path)).toEqual([
         "/v1/data/reviewed-uploads",
         "/v1/data/datasets/" + "d".repeat(64) + "/eval-check",
-        "/v1/managed-runs/prepare?include_blocked=true",
+        "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true",
     ]);
     expect(
         new Headers(posts[0].options.headers).get("X-Faraday-Profile-SHA256"),
@@ -3726,7 +3793,7 @@ it("adds one reviewed custom follow-up to training and checks a new quote withou
         "/v1/data/datasets/" + "d".repeat(64) + "/follow-ups/preview",
         "/v1/data/datasets/" + "d".repeat(64) + "/follow-ups",
         "/v1/data/datasets/" + "f".repeat(64) + "/eval-check",
-        "/v1/managed-runs/prepare?include_blocked=true",
+        "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true",
     ]);
     const spec = {
         situation: "custom",

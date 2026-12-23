@@ -194,7 +194,27 @@ class ManagedController:
             db.execute("BEGIN IMMEDIATE")
             return self.journal.save(db, self.journal.get(identifier, db), **changes)
 
-    def stopping(self, identifier, reason, final="failed", *, if_idle=False):
+    def finish_cleanup(self, identifier):
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = self.journal.get(identifier, db)
+            if current["phase"] != "stopping":
+                return
+            result = current["result"]
+            if (
+                current["request"].get("capacity_retry_usd")
+                and "serving_from" not in current
+                and result["final_phase"] == "failed"
+                and result.get("provider_status") == "capacity_unavailable"
+                and result.get("endpoint_failed") is True
+            ):
+                SavedServing(self.runs).finish_capacity_failure(db, current)
+            else:
+                self.journal.save(
+                    db, current, phase=result["final_phase"], result={"cleanup_complete": True}
+                )
+
+    def stopping(self, identifier, reason, final="failed", *, if_idle=False, endpoint_failed=False):
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             run = self.journal.get(identifier, db)
@@ -209,7 +229,14 @@ class ManagedController:
             if endpoint:
                 db.execute("UPDATE inference_endpoints SET enabled=0 WHERE name=?", (endpoint,))
             self.journal.save(
-                db, run, phase="stopping", result={"reason": reason, "final_phase": final}
+                db,
+                run,
+                phase="stopping",
+                result={
+                    "reason": reason,
+                    "final_phase": final,
+                    **({"endpoint_failed": True} if endpoint_failed else {}),
+                },
             )
 
         self._serving_checks.pop(identifier, None)
@@ -278,11 +305,7 @@ class ManagedController:
             if run["phase"] == "stopping":
                 if self.cleanup(run):
                     self.capture_metrics(run)
-                    self.save(
-                        identifier,
-                        phase=run["result"]["final_phase"],
-                        result={"cleanup_complete": True},
-                    )
+                    self.finish_cleanup(identifier)
                 return
             link = run.get("serving_from", {})
             if "prewarm_at" in link and run["phase"] in {"queued", "staging", "candidate"}:
@@ -417,6 +440,8 @@ class ManagedController:
                             CANDIDATE_FAILURES.get(
                                 state.get("provider_status"), "Candidate worker is unavailable"
                             ),
+                            endpoint_failed=state.get("endpoint_failed") is True
+                            and state.get("provider_status") == "capacity_unavailable",
                         )
                     elif self.candidate_ready(run):
                         observed = {}
@@ -567,6 +592,11 @@ class ManagedController:
                 if previous and previous.get("retry_at", 0) > time.time():
                     raise ProviderWait()
                 allow_create = previous is None or previous["state"] == "rejected"
+                start_before = current.get("serving_from", {}).get("start_before")
+                if allow_create and start_before and time.time() >= start_before:
+                    raise ScheduledStartBlocked(
+                        "Capacity retry window closed. Review a new session."
+                    )
                 operation = self.journal.intent(db, current, name, contract)
             self.check(run["id"])
             try:

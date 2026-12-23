@@ -239,6 +239,11 @@ class ManagedRunCreate(ManagedPlacement):
     evaluation: ManagedEvaluation = Field(default_factory=ManagedEvaluation)
     max_training_usd: USD
     max_serving_usd: USD
+    capacity_retry_usd: USD | None = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description="Maximum for one reviewed AWS capacity retry from saved weights.",
+    )
     training_timeout_seconds: int = Field(default=7200, strict=True, ge=1, le=86400)
     serving_seconds: int = Field(default=3600, strict=True, ge=1, le=86400)
     serving_requests: int = Field(
@@ -288,7 +293,16 @@ ManagedDraftRunCreate = create_model(
     **{
         name: (field.annotation, deepcopy(field))
         for name, field in ManagedRunCreate.model_fields.items()
-        if name not in {"name", "source", "model", "recipe", "instance_type", "weights_from"}
+        if name
+        not in {
+            "name",
+            "source",
+            "model",
+            "recipe",
+            "instance_type",
+            "weights_from",
+            "capacity_retry_usd",
+        }
     },
 )
 

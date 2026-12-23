@@ -114,6 +114,7 @@ class Limits(Contract):
     evaluation_and_serving: Amount
     requests: Amount
     combined: Amount
+    capacity_retry: Amount | None = None
     archive: Amount | None = None
 
 
@@ -509,6 +510,7 @@ async def prepare(op, options):
     if (
         not selected
         or preview["reserved"] is not False
+        or run.capacity_retry_usd is not None
         or str(run.id) != options["id"]
         or run.source.id != options["dataset"]
         or run.name != options["name"]
@@ -821,12 +823,27 @@ def evaluation_fields(report, *, timings=False):
     return result
 
 
+class RetrySession(Contract):
+    run_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class RetryBlocked(Contract):
+    blocked: Literal["expired", "budget", "stopped", "review"]
+
+
+retry_status = TypeAdapter(RetrySession | RetryBlocked)
+
+
 def status(run, compare_to=None):
     progress = run["progress"]
+    retry = progress.get("capacity_retry")
+    if retry is not None:
+        retry = retry_status.validate_python(retry).model_dump()
     traffic = run.get("inference_cost", {}).get("traffic")
     return {
         **summary(run),
         **workflow_fields(run, compare_to),
+        **({"capacity_retry": retry} if retry else {}),
         **fields(run, "compute compute_estimates idle_seconds"),
         **(
             {
@@ -874,6 +891,7 @@ async def start_training(op, args):
 
 async def training_status(op, args):
     """Read progress, costs and release checks. Use include_steps to list private SFT saves.
+    For a preapproved AWS capacity retry, check capacity_retry.run_id for the separate session.
     After cleanup, inference_cost.traffic reports the full session per million delivered
     input + output tokens when priced. Unpriced sessions report usage only. Request-only
     estimates count overlapping time once.
@@ -953,6 +971,7 @@ async def training_status(op, args):
 
 async def stop_training(op, args):
     """Request a managed job stop. This can interrupt training or disable a serving endpoint.
+    Stopping the original also stops its automatic capacity retry, if present.
     Require explicit approval of this run ID and workspace. Poll training_status for cleanup.
     """
     args.check(op)
