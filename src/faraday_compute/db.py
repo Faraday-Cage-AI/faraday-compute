@@ -511,6 +511,50 @@ def latest_control_version():
     return _migrations(CONTROL)[-1][0]
 
 
+REVIEW_CLEANUP_ERROR = "Reply review cleanup check failed. Check tables, triggers and grants."
+
+
+def review_cleanup_ready(conn) -> bool:
+    """Check the installed hooks once per operator pool, independent of the version ledger."""
+    # The two trigger functions run as the writer. A restored function bound to
+    # a different search path could erase a different workspace's decisions.
+    return conn.execute("""
+        WITH live(schema_name) AS (
+            SELECT 'home' UNION SELECT replace(id, '-', '_') FROM control.workspaces
+        ), required(hook, handler, reviews) AS (
+            VALUES
+              ('remove_ineligible_reply_reviews', 'remove_reply_reviews',
+               'environment_reply_reviews'),
+              ('remove_ineligible_prompt_reviews', 'remove_prompt_reviews',
+               'prompt_reply_reviews')
+        )
+        SELECT NOT EXISTS (
+            SELECT FROM live l CROSS JOIN required r
+            WHERE NOT EXISTS (
+                SELECT FROM pg_namespace n
+                JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = 'traces'
+                JOIN pg_trigger t ON t.tgrelid = c.oid
+                JOIN pg_proc f ON f.oid = t.tgfoid AND f.pronamespace = n.oid
+                JOIN pg_class v ON v.relnamespace = n.oid AND v.relname = r.reviews
+                WHERE n.nspname = l.schema_name AND t.tgname = r.hook AND f.proname = r.handler
+                  AND t.tgenabled IN ('O', 'A') AND t.tgtype = 17  -- AFTER UPDATE FOR EACH ROW
+                  AND ('search_path=' || n.nspname || ', pg_catalog') = ANY(f.proconfig)
+                  AND has_table_privilege(v.oid, 'SELECT') AND has_table_privilege(v.oid, 'DELETE')
+                  AND EXISTS (
+                      SELECT FROM pg_attribute a WHERE a.attrelid = v.oid
+                        AND a.attname = 'criteria' AND a.atttypid = 'jsonb'::regtype
+                        AND NOT a.attisdropped
+                  )
+                  AND (cardinality(t.tgattr) = 0 OR 2 = (
+                      SELECT count(*) FROM pg_attribute a
+                      WHERE a.attrelid = c.oid AND a.attnum = ANY(t.tgattr)
+                        AND a.attname IN ('status', 'redactions')
+                  ))
+            )
+        )
+    """).fetchone()[0]
+
+
 def check_schema(db: Database):
     with db.pool.connection() as raw:
         found = raw.execute(
@@ -541,6 +585,8 @@ def check_schema(db: Database):
                 (required,),
             ).fetchone()
             if pending is None:
+                if not review_cleanup_ready(raw):
+                    raise RuntimeError(REVIEW_CLEANUP_ERROR)
                 return
     raise RuntimeError("The database schema is not up to date. Run `faraday db migrate` first.")
 
@@ -573,6 +619,12 @@ def migrate(url, *, runtime_login=None):
     _check_url(url)
     applied = []
     with psycopg.connect(url, autocommit=True, prepare_threshold=None) as conn:
+        # The first workspace migration relies on this built-in. Check before
+        # committing any control changes or creating roles on an older server.
+        if not conn.execute(
+            "SELECT to_regprocedure('pg_catalog.pg_input_is_valid(text,text)') IS NOT NULL"
+        ).fetchone()[0]:
+            raise ValueError("Studio requires pg_input_is_valid. Use PostgreSQL 17 or newer.")
         conn.execute("SELECT pg_advisory_lock(%s)", (_MIGRATION_LOCK,))
         try:
             conn.execute("CREATE SCHEMA IF NOT EXISTS control")

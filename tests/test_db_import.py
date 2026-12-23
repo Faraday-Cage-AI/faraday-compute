@@ -316,6 +316,84 @@ def restricted_url(database_url):
             owner.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
 
 
+def test_check_runtime_is_read_only_and_requires_the_restricted_login(
+    installation, database_url, restricted_url, monkeypatch
+):
+    from typer.testing import CliRunner
+
+    from faraday_compute import db, host_recovery
+    from faraday_compute.db_cli import db_app
+
+    import_sqlite(database_url, installation)
+    runner = CliRunner()
+    refused = runner.invoke(db_app, ["check-runtime"])
+    assert refused.exit_code == 1 and "restricted Studio runtime login" in refused.output
+    before = host_recovery.snapshot(restricted_url)[1]
+    monkeypatch.setenv("FARADAY_DATABASE_URL", restricted_url)
+    result = runner.invoke(db_app, ["check-runtime"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {
+        "workspaces": 2,
+        "control_migrations": len(db._migrations(db.CONTROL)),
+        "workspace_migrations": len(db._migrations("workspace")),
+    }
+    assert host_recovery.snapshot(restricted_url)[1] == before
+
+
+def test_check_runtime_suppresses_connection_details(monkeypatch):
+    from typer.testing import CliRunner
+
+    from faraday_compute.db_cli import db_app
+
+    def unavailable(*args, **kwargs):
+        raise psycopg.OperationalError("connection to private-lab failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(psycopg, "connect", unavailable)
+        patch.setenv("FARADAY_DATABASE_URL", "postgresql://private-lab/db")
+        result = CliRunner().invoke(db_app, ["check-runtime"])
+    assert result.exit_code == 1 and "Could not check the database" in result.output
+    assert "private-lab" not in result.output
+
+
+@pytest.mark.parametrize(
+    ("trigger", "table", "change"),
+    [
+        ("remove_ineligible_prompt_reviews", "prompt_reply_reviews", "status='revoked'"),
+        ("remove_ineligible_reply_reviews", "environment_reply_reviews", "redactions=1"),
+    ],
+)
+def test_check_runtime_finds_stale_reviews_after_trigger_repair(
+    database_url, restricted_url, trigger, table, change
+):
+    from faraday_compute.db_verify import check_runtime
+
+    with psycopg.connect(database_url) as owner:
+        owner.execute("SET LOCAL search_path TO home, pg_catalog")
+        owner.execute("""
+            INSERT INTO traces
+                (id,project,trace_id,digest,status,created_at,expires_at,body,redactions)
+            SELECT id,'test',id,'digest','pending','2026-01-01','2030-01-01','{}',0
+            FROM (VALUES ('a'),('b')) AS pair(id)
+        """)
+        owner.execute("INSERT INTO environment_benchmarks (id,body) VALUES ('run','{}')")
+        owner.execute(
+            "INSERT INTO prompt_comparisons (id,body,created_at) VALUES ('run','{}','2026-01-01')"
+        )
+        owner.execute(
+            f"INSERT INTO {table} (id,run_id,pair_digest,reviewer,first_trace,second_trace,swapped,"
+            "decision,revision,reviewed_at) VALUES ('r','run','pair','reviewer','a','b',0,"
+            "'neither','Edited','2026-01-02')"
+        )
+    assert check_runtime(restricted_url)["workspaces"] == 1
+    with psycopg.connect(database_url) as owner:
+        owner.execute(f"ALTER TABLE home.traces DISABLE TRIGGER {trigger}")
+        owner.execute(f"UPDATE home.traces SET {change} WHERE id='b'")
+        owner.execute(f"ALTER TABLE home.traces ENABLE TRIGGER {trigger}")
+    with pytest.raises(ValueError, match="ineligible traces"):
+        check_runtime(restricted_url)
+
+
 def test_verify_import_uses_runtime_login_before_first_write(
     installation, database_url, restricted_url, monkeypatch
 ):
@@ -347,6 +425,15 @@ def test_verify_import_uses_runtime_login_before_first_write(
         ("UPDATE control.workspace_members SET role='operator'", "checksum"),
         ("UPDATE home.inference_budget_days SET held_fraction=held_fraction+1", "totals"),
         ("ALTER TABLE home.inference_requests DISABLE TRIGGER daily_requests_apply", "triggers"),
+        (
+            "ALTER TABLE ws_0123456789abcdef.traces "
+            "DISABLE TRIGGER remove_ineligible_prompt_reviews",
+            "Reply review cleanup",
+        ),
+        (
+            "REVOKE DELETE ON home.environment_reply_reviews FROM faraday_runtime",
+            "Reply review cleanup",
+        ),
         ("REVOKE UPDATE ON home.managed_compute_holds FROM faraday_runtime", "write privileges"),
         ("REVOKE USAGE ON SEQUENCE home.plans_rowid_seq FROM faraday_runtime", "sequence grants"),
         ("GRANT CREATE ON SCHEMA home TO faraday_runtime", "schema privileges"),

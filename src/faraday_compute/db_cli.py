@@ -18,7 +18,7 @@ def _url(url: str | None) -> str:
 
     value = (url or "").strip() or database_url_from_env()
     if not value:
-        raise ValueError("Set FARADAY_DATABASE_URL or pass --database-url")
+        raise ValueError("Set FARADAY_DATABASE_URL or FARADAY_DATABASE_URL_FILE")
     return value
 
 
@@ -35,6 +35,16 @@ def migrate_command(
 
     applied = migrate(_url(database_url), runtime_login=runtime_role)
     typer.echo("\n".join(applied) if applied else "Database schema is up to date.")
+
+
+@db_app.command("check-runtime")
+@handled
+def check_runtime_command():
+    """Check the existing Postgres installation with the restricted Studio login."""
+    from .cli_support import output
+    from .db_verify import check_runtime
+
+    output(check_runtime(_url(None)))
 
 
 @db_app.command("check-sqlite")

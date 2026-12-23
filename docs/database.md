@@ -5,7 +5,9 @@ metadata, plans, budgets, inference requests, traces, credentials and audit
 events. Artifact files (uploaded data, exported datasets, reports, model
 outputs) stay in `FARADAY_DATA_DIR`. A complete backup needs both.
 
-Postgres is required in every mode, including local development and tests.
+Use PostgreSQL 17 as in CI, including for local development and tests.
+Before making changes the installer checks for the built-in
+`pg_input_is_valid(text,text)` used by the first workspace migration.
 Only the client-side trace SDK outbox (`outbox.sqlite3`) still uses SQLite,
 because it runs inside customer services.
 
@@ -85,6 +87,24 @@ call `control.reset_scratch` and `control.drop_scratch`, which empty or drop onl
 `tmp_` schemas. It cannot create
 tables, alter schemas or drop workspaces. Create the login role itself (with a
 generated password) in the Neon console or with `CREATE ROLE ... LOGIN`.
+
+## Check an existing installation
+
+After migrating, use the candidate release with the restricted runtime login
+in `FARADAY_DATABASE_URL_FILE`. Run `faraday db check-runtime` before
+opening traffic. The check runs a read-only transaction on the primary. It
+checks migrations and runtime permissions, compares daily totals with inference
+receipts, and checks for reviews linked to withdrawn or redacted traces. It
+prints only counts of workspaces and migrations. Allow time to scan reviews and
+receipts. A timeout or any failure means verification is incomplete.
+
+Studio also checks review triggers, workspace bindings and deletion privileges
+when it opens its database pool. If a check fails, keep the candidate stopped.
+Check the release revision, grants and backup. Re-enabling a trigger cannot
+erase votes and suggested replies left over from earlier withdrawals. Verify
+the affected records in the restricted environment and repeat the check after
+repair. A pass still requires the separate source comparison for SQLite imports
+and a paired restore test for backups.
 
 ## Back up and recover
 

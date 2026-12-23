@@ -384,7 +384,10 @@ def test_missing_provenance_disables_both_training_and_review(settings, wire):
         service.close()
 
 
-def test_review_uses_reconciled_charges_and_expires_with_either_source(settings, wire):
+@pytest.mark.parametrize("disable_cleanup", [False, True])
+def test_review_uses_reconciled_charges_and_expires_with_either_source(
+    settings, wire, disable_cleanup
+):
     spec = setup(settings, wire)
     service = InferenceService(settings)
     with client(settings) as api:
@@ -422,6 +425,9 @@ def test_review_uses_reconciled_charges_and_expires_with_either_source(settings,
             trace_id = db.execute(
                 "SELECT first_trace FROM prompt_reply_reviews WHERE id=?", (pair["id"],)
             ).fetchone()[0]
+            if disable_cleanup:
+                # Simulate a restore error after the operator opened its pool.
+                db.execute("ALTER TABLE traces DISABLE TRIGGER remove_ineligible_prompt_reviews")
         traces = TraceService(settings)
         trace = traces.get(trace_id)
         assert trace["comparison"]["training_allowed"] is False
