@@ -451,3 +451,10 @@ the adjustment, one entry per attempt in order. Each entry needs the matching
 actual charge on the final provider. If any skipped attempt incurred charges
 or its cost is uncertain, retain the hold for manual review. The status page,
 scheduler and provider probes cannot post these adjustments.
+
+Use **View GPU failover** in Cloud jobs or call `preview_job` with workload
+`qwen3-4b-lora-routed-v1` to see the benchmark order and remaining options
+if any provider declines immediately or after two minutes. This forecast uses
+the automatic routing deadline and the same launch-window checks as dispatch.
+An expired approval cannot produce a quote or start a worker. The forecast
+does not check current capacity, change the ledger or send any model traffic.

@@ -97,6 +97,36 @@ def rank(cfg, today=None):
     return list(ordered.values())
 
 
+def required_seconds(route):
+    return route["runtime_s"] + (0 if route["provider"] == "aws" else 45)
+
+
+def forecast(routes, deadline):
+    """Normal automatic routing if one provider declines before allocation.
+
+    This read-only calculation uses benchmark eligibility, never inventory or
+    deployment permission. The second window includes one scheduler interval.
+    """
+
+    def eligible(delay, unavailable=None):
+        return [
+            r["provider"]
+            for r in routes
+            if r["provider"] != unavailable and required_seconds(r) <= deadline - delay
+        ]
+
+    return dict(
+        benchmark_only=True,
+        deadline_s=deadline,
+        order=eligible(0),
+        routes=routes,
+        unavailable=[
+            dict(provider=p, immediate=eligible(0, p), after_120s=eligible(120, p))
+            for p in sorted(FLOORS)
+        ],
+    )
+
+
 def preview(cfg, jobs, left, now, fingerprint):
     report = dict(
         workload=WORK,
@@ -108,14 +138,17 @@ def preview(cfg, jobs, left, now, fingerprint):
         excluded=[],
         available_cents=max(0, left),
     )
-    if not cfg or cfg["expires"] <= now:
+    if not cfg:
+        return dict(report, reason="No current job approval"), None
+    routes = rank(cfg)
+    report["capacity_forecast"] = forecast(routes, min(3600, cfg["study"]["deadline_s"]))
+    if cfg["expires"] <= now:
         return dict(report, reason="No current job approval"), None
     job_id = fingerprint([WORK, cfg["serial"]])[:32]
     if job_id in jobs:
         return dict(report, reason="Already submitted"), None
     if any(j["state"] not in FINISHED for j in jobs.values()) or len(jobs) >= ledger.MAX_JOBS:
         return dict(report, reason="Reconcile earlier jobs first"), None
-    routes = rank(cfg)
     admitted = {r["profile"] for r in routes}
     report["excluded"] = [
         dict(profile=opt["id"], reason="Outside the active route or benchmark limits")
@@ -285,7 +318,7 @@ def advance(job, stop=False):
             )
         # CodeBuild needs the runtime plus its pre-launch safety window.
         # A shorter approved worker may still fit after an earlier refusal.
-        needed = route["runtime_s"] + (0 if p == "aws" else 45)
+        needed = required_seconds(route)
         if job["stop_at"] - now < needed:
             attempts.append(
                 dict(

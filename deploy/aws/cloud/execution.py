@@ -473,6 +473,7 @@ def run(action, args):
             held_cents=held,
             available_cents=remaining,
             previewable=approved,
+            fleet_review=fleet.WORK if config.get("fleet") else None,
             synthetic_only=True,
             jobs=[public(j) for j in sorted(jobs.values(), key=lambda j: -j["created"])],
         )

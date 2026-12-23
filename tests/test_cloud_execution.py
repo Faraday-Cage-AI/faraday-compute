@@ -1468,3 +1468,28 @@ def test_capacity_alternatives_need_review_for_every_attempt(routed, monkeypatch
     after = ledger.reconcile(jobs, change)
     assert ledger.committed(after) == 9 and ledger.committed(jobs) == 330
     assert ledger.reconcile(after, change) == after
+
+
+def test_expired_approval_displays_read_only_failover_scenarios(routed):
+    from deploy.aws.cloud import views
+
+    r = routed
+    r.cfg["expires"] = 0
+    q = r.preview()
+    assert q["launch_enabled"] is False and "quote" not in q and "job_id" not in q
+    plan = q["capacity_forecast"]
+    assert plan["benchmark_only"] and plan["order"] == ["shadeform", "modal", "aws"]
+    cases = {x["provider"]: x for x in plan["unavailable"]}
+    assert cases["aws"]["immediate"] == ["shadeform", "modal"]
+    assert cases["aws"]["after_120s"] == ["shadeform"]
+    assert cases["shadeform"]["after_120s"] == ["aws"]
+    book = r.call("list_jobs")
+    assert "View GPU failover" in views.job_panel(book) and book["previewable"] == []
+    html = views.job(q)
+    assert "GPU failover" in html and "submit_job" not in html
+    assert r.call("submit_job", workload=r.fleet.WORK, quote="a" * 64).get("error")
+    for item in r.cfg["study"]["options"]:
+        item["measured_on"] = "2000-01-01"
+    q = r.preview()
+    assert not q["capacity_forecast"]["order"] and "Refresh" in views.job(q)
+    assert not r.calls and r.store.revision == 1

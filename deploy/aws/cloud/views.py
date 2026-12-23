@@ -296,6 +296,36 @@ def job(result):
             {action("submit_job", f"Reserve {amount} and start", workload=result["workload"], quote=result["quote"])}</article>"""
         else:
             text += f'<p class="notice">{escape(result["reason"])}</p>'
+            if plan := result.get("capacity_forecast"):
+                text += "<h3>GPU failover</h3>"
+                text += "<p>Based on recent synthetic benchmarks. Live capacity is checked at launch.</p>"
+                if not plan["order"]:
+                    text += (
+                        "<p>No eligible route. Refresh the benchmark before requesting a run.</p>"
+                    )
+                else:
+                    text += "<ol>"
+                    for r in plan["routes"]:
+                        if r["provider"] in plan["order"]:
+                            label = (
+                                f"{r['provider']} · {r['sku']} · {r['measured_on']} · "
+                                f"${r['estimate_usd']:.4f} estimate · {r['correct']}/96 correct"
+                            )
+                            if not r["network_isolated"]:
+                                label += " · Public synthetic inputs only"
+                            text += "<li>" + escape(label) + "</li>"
+                    text += "</ol><h3>If a provider declines</h3><ul>"
+                    for case in plan["unavailable"]:
+                        first = " → ".join(case["immediate"]) or "Stop"
+                        later = " → ".join(case["after_120s"]) or "Stop"
+                        text += (
+                            "<li>"
+                            + escape(
+                                f"{case['provider']} unavailable · {first} · After 2 min · {later}"
+                            )
+                            + "</li>"
+                        )
+                    text += "</ul>"
             choice = result.get("estimate")
             if choice:
                 score = choice.get("correct", choice.get("best_correct"))
@@ -333,6 +363,8 @@ def job_panel(book):
         for k in book["previewable"]
         if k in ("qwen3-4b-lora-balance-v1", "qwen3-4b-lora-routed-v1")
     )
+    if book.get("fleet_review") and book["fleet_review"] not in book["previewable"]:
+        ready += action("preview_job", "View GPU failover", workload=book["fleet_review"])
     return f'<div class="notice"><strong>{title}</strong><br>{detail}{ready}</div>' + (
         f"<h2>Cloud jobs</h2><ul>{rows}</ul>" if rows else ""
     )
