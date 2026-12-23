@@ -49,13 +49,20 @@ class Guide(Contract):
 
 def sample():
     return (
-        "Preview 60 synthetic stock decisions",
-        "Ship when available stock covers the request. Review the labels before saving.",
+        "Preview 60 synthetic examples",
+        "Label each score at or above the minimum as pass. Review lower scores.",
         "data",
         [
             (
                 "preview_synthetic",
-                {"task": "compare", "left": "Available", "right": "Requested", "count": 60},
+                {
+                    "task": "compare",
+                    "left": "Score",
+                    "right": "Minimum",
+                    "yes": "pass",
+                    "no": "review",
+                    "count": 60,
+                },
             )
         ],
     )
@@ -118,7 +125,9 @@ async def predict(op):
                 {
                     "model": model,
                     "max_tokens": 16,
-                    "prompts": ["Available 12, requested 15. Reply ship if enough, else hold."],
+                    "prompts": [
+                        "Score 12, minimum 15. Reply pass if the score qualifies, else review."
+                    ],
                 },
             ),
         ],

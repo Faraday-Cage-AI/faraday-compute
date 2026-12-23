@@ -18,7 +18,7 @@ test("an empty training page opens an example and keeps drafts and job plans rea
     ).toBeVisible();
     await expect(search).toBeHidden();
     await expect(panel.getByRole("group", { name: "Run status" })).toBeHidden();
-    const example = panel.getByRole("button", { name: "Try Orders.csv" });
+    const example = panel.getByRole("button", { name: "Try a sample CSV" });
     const writes: string[] = [];
     page.on("request", (r) => {
         if (r.method() === "POST") writes.push(new URL(r.url()).pathname);

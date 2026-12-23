@@ -29,7 +29,9 @@
     const choice = $derived(
         selected === "custom" || (selected && options.includes(selected))
             ? selected
-            : (options[0] ?? "custom"),
+            : sample
+              ? "custom"
+              : (options[0] ?? "custom"),
     );
     const count = $derived(
         choice === "order_release" ? orderPracticeCount : 60,
@@ -78,7 +80,7 @@
 >
     <div class="mr-auto min-w-0 grow basis-52">
         <h3 class="font-medium">
-            {sample ? "Try a training run" : "Practice similar tasks"}
+            {sample ? "Generate synthetic data" : "Practice similar tasks"}
         </h3>
         <p class="text-xs text-muted-foreground">
             {choice === "custom"
@@ -101,13 +103,18 @@
                 error = false;
             }}
         >
-            {#each options as key (key)}
-                <option value={key}>
-                    {practiceTasks[key]}{#if !sample}
-                        · {tasks[key]}
-                        {tasks[key] === 1 ? "error" : "errors"}{/if}
-                </option>
-            {/each}
+            {#if sample}<option value="custom">Custom rule</option>{/if}
+            <optgroup
+                label={sample ? "Example templates" : "From reviewed mistakes"}
+            >
+                {#each options as key (key)}
+                    <option value={key}>
+                        {practiceTasks[key]}{#if !sample}
+                            · {tasks[key]}
+                            {tasks[key] === 1 ? "error" : "errors"}{/if}
+                    </option>
+                {/each}
+            </optgroup>
             {#if !sample}<option value="custom">Other numeric task</option>{/if}
         </select>
     {/if}

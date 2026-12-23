@@ -10,11 +10,13 @@ TASKS = {
     "auto": ("Continue my work", "Show what is ready and the next useful step."),
     "sample": (
         "Try synthetic data",
-        "Preview 60 stock decisions. Show three examples and the label counts.",
+        "Preview 60 synthetic examples. Use pass when Score is at least Minimum and review "
+        "otherwise. Show three rows and the label counts.",
     ),
     "train": (
         "Preview training",
-        "Preview LoRA on my dataset. Show the model, GPU, evaluation and cost limit.",
+        "List my connected compute targets. Preview LoRA on my dataset and show the target, "
+        "model, GPU, evaluation and cost limit.",
     ),
     "runs": (
         "Check a run",

@@ -147,9 +147,9 @@ test("preview fresh order groups from Monitor without saving or including a trac
 }) => {
     await openConnected(page, "/inference");
     await page.getByRole("tab", { name: "Monitor" }).click();
-    await page
-        .getByRole("combobox", { name: "Practice task" })
-        .selectOption("order_release");
+    const practice = page.getByRole("combobox", { name: "Practice task" });
+    await expect(practice).toHaveValue("custom");
+    await practice.selectOption({ label: "Order fulfillment" });
     const writes: string[] = [];
     page.on("request", (r) => {
         if (r.method() === "POST") writes.push(new URL(r.url()).pathname);

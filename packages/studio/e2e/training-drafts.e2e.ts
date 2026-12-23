@@ -79,7 +79,7 @@ test("opens a draft for the exact uploaded data without submitting a run", async
     await expect(button("Workspaces · " + name)).toBeVisible({
         timeout: 15000,
     });
-    await button("Stock decisions · 60 examples").click();
+    await button("Classify by score · 60 examples").click();
     await page.getByRole("checkbox", { name: /I reviewed/ }).check();
     const saved = page.waitForResponse((r) => r.url().endsWith("/eval-suites"));
     await button("Save and build evals").click();

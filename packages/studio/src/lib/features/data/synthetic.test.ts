@@ -1,6 +1,10 @@
 import { expect, it, vi } from "vitest";
 import type { Studio } from "#lib/state/studio.svelte.ts";
-import { matchedOrders, requestExamples, stockRecipe } from "./synthetic.ts";
+import {
+    matchedOrders,
+    requestExamples,
+    thresholdRecipe,
+} from "./synthetic.ts";
 
 const recipe = {
     task: "order_release",
@@ -32,7 +36,11 @@ function notes() {
 
 it("keeps paired worksheets separate from matched order groups", async () => {
     expect(
-        matchedOrders({ ...stockRecipe, task: "order_release", pairs: true }),
+        matchedOrders({
+            ...thresholdRecipe,
+            task: "order_release",
+            pairs: true,
+        }),
     ).toBe(false);
     expect(matchedOrders(recipe)).toBe(true);
     const data = notes();
@@ -47,7 +55,7 @@ it("keeps paired worksheets separate from matched order groups", async () => {
             seed: 42,
             pairs: true,
         }),
-    ).rejects.toThrow("stock and QA");
+    ).rejects.toThrow("Order fulfillment");
     expect(post).toHaveBeenCalledTimes(1);
 });
 

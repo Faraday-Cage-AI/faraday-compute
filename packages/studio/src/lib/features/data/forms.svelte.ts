@@ -50,7 +50,7 @@ const evidenceOptions = [
 
 export const importFields: readonly FieldSpec[] = [
     { ...slugField("name", "Source name"), placeholder: "inventory-export" },
-    { ...slugField("project", "Project"), placeholder: "inventory-review" },
+    { ...slugField("project", "Project"), placeholder: "ticket-routing" },
     {
         name: "kind",
         label: "Format",
@@ -106,7 +106,7 @@ export const importFields: readonly FieldSpec[] = [
         name: "principals",
         label: "Permitted users or groups",
         required: true,
-        placeholder: "inventory-reviewers, data-owner",
+        placeholder: "project-reviewers, data-owner",
         hint: "Comma-separated. Permission metadata is not authentication or proof of legal rights.",
     },
     {

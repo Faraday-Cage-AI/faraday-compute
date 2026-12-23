@@ -20,7 +20,7 @@ import {
 import type { ManagedWorkflow } from "#lib/features/training/types.ts";
 import UploadTrainer from "./upload-trainer.svelte";
 import { practiceOrders } from "./upload.ts";
-import { stockRecipe, type PracticeSet } from "./synthetic.ts";
+import { thresholdRecipe, type PracticeSet } from "./synthetic.ts";
 import { endpoint } from "../environments/comparisons/testing/fixtures.ts";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -643,7 +643,7 @@ it.each([false, true])(
         await pick();
         const confirm = page.getByRole("checkbox", { name: /I reviewed/ });
         await expect.element(confirm).toBeDisabled();
-        await button("Use synthetic orders").click();
+        await button("Try generated examples").click();
         await expect.element(confirm).toBeEnabled();
         await expect.element(confirm).not.toBeChecked();
         const preview = writesOf(h.calls);
@@ -719,7 +719,7 @@ it("requires undoing every manual change before a sample can be used as syntheti
 
 it("keeps edited generated rows off a synthetic operator until fully undone", async () => {
     const { h } = stagingOrders();
-    await button("Use synthetic orders").click();
+    await button("Try generated examples").click();
     const approval = page.getByRole("checkbox", { name: /I reviewed/ });
     await approval.click();
     await button("Edit row 1").click();
@@ -764,8 +764,8 @@ it("discards the setup preview when the operator changes during generation", asy
             h.studio.managed.catalog!.compute!.profile_sha256 = "3".repeat(64);
         return response;
     };
-    await button("Use synthetic orders").click();
-    await expect.element(button("Use synthetic orders")).toBeEnabled();
+    await button("Try generated examples").click();
+    await expect.element(button("Try generated examples")).toBeEnabled();
     await expect
         .element(page.getByLabelText("Dataset name"))
         .not.toBeInTheDocument();
@@ -1881,7 +1881,7 @@ it("requires a full test quote before starting DPO with new wording", async () =
     const reserved = "f".repeat(64);
     const { h } = show(true, false, false, false, undefined, undefined, {
         recipe: {
-            ...stockRecipe,
+            ...thresholdRecipe,
             pairs: true,
             wording_test: { style: "fields", count: 120 },
         },
@@ -1903,8 +1903,8 @@ it("requires a full test quote before starting DPO with new wording", async () =
             rows: Array.from({ length: 180 }, (_, i) => ({
                 row: i + 1,
                 prompt: "Request " + i,
-                answer: i % 2 ? "ship" : "hold",
-                rejected: i % 2 ? "hold" : "ship",
+                answer: i % 2 ? "pass" : "review",
+                rejected: i % 2 ? "review" : "pass",
                 group: i < 60 ? i.toString(16).padStart(64, "0") : reserved,
             })),
         },

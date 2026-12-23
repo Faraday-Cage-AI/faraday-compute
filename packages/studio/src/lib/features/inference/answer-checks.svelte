@@ -123,8 +123,7 @@
                         {scopeHelp[report.scope]} Choose an endpoint with approved
                         output capture for evaluation.
                     {:else}
-                        Check JSON, labels, calculations or order decisions on
-                        refresh.
+                        Check JSON, labels or calculations on refresh.
                     {/if}
                 </p>
             </div>
@@ -265,7 +264,7 @@
             {/if}
         {:else if example}
             <div class="grid gap-3 border-t pt-3">
-                <h4 class="font-medium">Synthetic example · stock decisions</h4>
+                <h4 class="font-medium">Example · checking a JSON reply</h4>
                 <p class="text-xs text-muted-foreground">
                     Six replies to the same task. The expected answer is <code>
                         {'{"decision":"ship","units":3}'}

@@ -213,7 +213,7 @@ it("offers only data that has the method's file and clears data a workflow metho
     openNewLearningDraft(h.studio, { datasetId: "da7a5e70001" });
     const data = select("Reviewed data");
     await expect
-        .element(form().getByPlaceholder("stock-decisions"))
+        .element(form().getByPlaceholder("my-classifier"))
         .toHaveAttribute(
             "title",
             "Start with a lowercase letter. Use up to 20 lowercase letters, numbers and single hyphens between words.",

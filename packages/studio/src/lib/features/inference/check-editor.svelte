@@ -209,7 +209,9 @@
             <option value="json">JSON object</option>
             <option value="labels">One of these labels</option>
             <option value="numeric">Check two fields</option>
-            <option value="order_release">Order release · stock and QA</option>
+            <optgroup label="Example templates">
+                <option value="order_release">Order fulfillment</option>
+            </optgroup>
             {#if saved.mode !== "off"}<option value="off">
                     Turn off this check
                 </option>{/if}

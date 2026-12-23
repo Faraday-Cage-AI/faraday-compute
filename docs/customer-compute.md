@@ -327,7 +327,7 @@ preview includes `saved_model`, review that checkpoint separately.
 
 ## Try the default synthetic profile
 
-Open **Training → Upload and train → Use synthetic orders**. You can do this
+Open **Training → Upload and train → Try generated examples**. You can do this
 before connecting compute, during setup or on a synthetic-only customer
 connection. Studio requests 60 decisions using a fixed recipe. The request
 contains no uploaded rows and uses no model calls. Each of 15 orders has four

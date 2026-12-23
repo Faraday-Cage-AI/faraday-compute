@@ -73,7 +73,7 @@ export function learningDraftFields(
         {
             name: "name",
             label: "Draft name",
-            placeholder: "stock-decisions",
+            placeholder: "my-classifier",
             hint: "Up to 20 lowercase letters, digits and hyphens.",
             patternHint: draftNameHint,
             value: spec.name ?? "",

@@ -525,7 +525,7 @@ suggestions only use read-only tools. A quote can still identify blockers.
 | Goal | Where to start |
 | --- | --- |
 | `auto` (default) | Follow an active run, inspect existing data, or try the sample |
-| `sample` | Preview 60 synthetic stock decisions without a GPU |
+| `sample` | Preview 60 score comparisons without a GPU |
 | `train` | Check the development split and preview a LoRA run when available |
 | `runs` | Inspect a running job or browse recent runs |
 | `compare` | Check the evaluation environment and choose endpoints for matched tasks |

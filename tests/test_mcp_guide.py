@@ -64,6 +64,11 @@ def test_studio_links_follow_the_operator_through_the_workflow(settings):
             ):
                 plan = await tool(client, "next_step", goal=goal, expected_workspace=workspace)
                 assert plan["studio_path"] == f"/studio/{page}?workspace={workspace}"
+                if goal == "sample":
+                    args = plan["calls"][0]["arguments"]
+                    assert (args["left"], args["right"]) == ("Score", "Minimum")
+                    assert (args["yes"], args["no"]) == ("pass", "review")
+                    assert args["count"] == 60
                 assert plan["reserved"] is False and plan["model_requests"] == 0
 
     with operator(settings) as api:

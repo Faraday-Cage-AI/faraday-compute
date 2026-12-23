@@ -82,6 +82,23 @@
                   active: Boolean(studio.filter || view.origin),
               },
     );
+    let importingExample = $state(false);
+    async function importExample() {
+        if (importingExample || !studio.requireConnection()) return;
+        importingExample = true;
+        const epoch = studio.epoch;
+        try {
+            await openSampleOrders(studio);
+        } catch (error) {
+            if (studio.epoch === epoch)
+                studio.notify(
+                    error instanceof Error ? error.message : String(error),
+                    true,
+                );
+        } finally {
+            importingExample = false;
+        }
+    }
     const truncated = $derived(Boolean(environments.truncated));
 </script>
 
@@ -133,6 +150,14 @@
                 >
                     Get example JSONL
                 </DropdownMenu.Item>
+                {#if studio.connected && studio.managed.catalog?.available && studio.managed.catalog.project && studio.managed.catalog.training_options?.some((option) => option.method === "sft_env" && option.models.length)}
+                    <DropdownMenu.Item
+                        onSelect={importExample}
+                        disabled={importingExample}
+                    >
+                        Import example · 160 synthetic orders
+                    </DropdownMenu.Item>
+                {/if}
             </DropdownMenu.Content>
         </DropdownMenu.Root>
         <ActionButton action={() => planTraceEnvironment(studio)}>
@@ -164,26 +189,6 @@
 
     {#if !comparisons && studio.connected}
         <CompanyExample />
-    {/if}
-
-    {#if !comparisons && studio.connected && studio.managed.catalog?.available && studio.managed.catalog.project && studio.managed.catalog.training_options?.some((option) => option.method === "sft_env" && option.models.length)}
-        <section
-            aria-label="Order status example"
-            class="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-5 py-4"
-        >
-            <div class="text-sm">
-                <h2 class="font-medium">Train an order lookup model</h2>
-                <p class="mt-1 text-muted-foreground">
-                    160 synthetic orders. Review the cost before starting a GPU.
-                </p>
-            </div>
-            <ActionButton
-                variant="outline"
-                action={() => openSampleOrders(studio)}
-            >
-                Use sample orders
-            </ActionButton>
-        </section>
     {/if}
 
     {#if environments.errors.length}

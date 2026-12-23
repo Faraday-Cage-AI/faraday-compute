@@ -1,7 +1,7 @@
 import { connect, token, url } from "./helpers.ts";
 import { expect, test } from "./fixtures.ts";
 
-test("stock examples enter the real review without saving or starting compute", async ({
+test("threshold examples enter the real review without saving or starting compute", async ({
     page,
 }) => {
     await page.goto(url("/"));
@@ -10,8 +10,12 @@ test("stock examples enter the real review without saving or starting compute", 
     page.on("request", (r) => {
         if (r.method() === "POST") writes.push(new URL(r.url()).pathname);
     });
+    await expect(
+        page.getByRole("button", { name: "Examples", exact: true }),
+    ).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByText(/stock decisions/i)).toHaveCount(0);
     await page
-        .getByRole("button", { name: "Stock decisions · 60 examples" })
+        .getByRole("button", { name: "Classify by score · 60 examples" })
         .click();
     const flow = page.getByRole("region", { name: "Upload and train" });
     await expect(
@@ -19,6 +23,8 @@ test("stock examples enter the real review without saving or starting compute", 
     ).toBeVisible();
     await expect(flow.getByText("60 ready")).toBeVisible();
     await expect(flow.getByText("60 groups")).toBeVisible();
+    await expect(flow.getByRole("table").first()).toContainText("Score");
+    await expect(flow.getByRole("table").first()).toContainText("Minimum");
     await expect(flow.getByRole("checkbox").first()).not.toBeChecked();
     await expect(flow.getByRole("button", { name: /^Save/ })).toBeDisabled();
     await flow.getByRole("button", { name: "Next", exact: true }).click();
@@ -26,7 +32,7 @@ test("stock examples enter the real review without saving or starting compute", 
     await flow.getByRole("button", { name: "Close", exact: true }).click();
     await expect(flow).toBeHidden();
     await expect(
-        page.getByRole("button", { name: "Stock decisions · 60 examples" }),
+        page.getByRole("button", { name: "Classify by score · 60 examples" }),
     ).toBeFocused();
     expect(writes).toEqual(["/v1/data/synthetic-examples"]);
 });
@@ -186,12 +192,12 @@ test("workspace layout survives navigation and sample previews stay local", asyn
     await button("Grid view").click();
     await expect(button("Grid view")).toHaveAttribute("aria-pressed", "true");
     const review = page.getByRole("region", { name: "Upload and train" });
-    await button("Review messy orders").click();
+    await button("Clean a CSV").click();
     await expect(review.getByText("60 ready")).toBeVisible();
     await expect(review.getByText("5 excluded")).toBeVisible();
     await expect(review.getByRole("checkbox").first()).not.toBeChecked();
     await review.getByRole("button", { name: "Close", exact: true }).click();
-    await expect(button("Review messy orders")).toBeFocused();
+    await expect(button("Clean a CSV")).toBeFocused();
     await button("Generate synthetic data").click();
     await expect(
         review
@@ -241,7 +247,7 @@ test("inspect synthetic rows and open the same local review from Overview", asyn
     await examples.click();
     await expect(sheet).toBeHidden();
     await examples.click();
-    const review = page.getByRole("button", { name: /^Review messy orders/ });
+    const review = page.getByRole("button", { name: /^Clean a CSV/ });
     await review.click();
     const editor = page.getByRole("region", { name: "Upload and train" });
     await expect(editor.getByText("60 ready", { exact: true })).toBeVisible();

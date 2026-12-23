@@ -20,8 +20,8 @@ export const practiceTasks = {
     repair: "Repairs remaining",
     shipment: "Unshipped units",
     inspection: "Inspection limits",
-    parts: "Stock shortages",
-    order_release: "Stock and QA decisions",
+    parts: "Inventory shortfall",
+    order_release: "Order fulfillment",
 } as const;
 export const orderPracticeCount = 480;
 export type PracticeTask = keyof typeof practiceTasks;
@@ -39,12 +39,12 @@ function isPractice(recipe: Recipe | PracticeRecipe): recipe is PracticeRecipe {
 export function matchedOrders(recipe: Recipe | PracticeRecipe | undefined) {
     return recipe?.task === "order_release" && isPractice(recipe);
 }
-export const stockRecipe: Recipe = {
+export const thresholdRecipe: Recipe = {
     task: "compare",
-    left: "Available",
-    right: "Requested",
-    yes: "ship",
-    no: "hold",
+    left: "Score",
+    right: "Minimum",
+    yes: "pass",
+    no: "review",
     count: 60,
     seed: 42,
     edge_percent: 25,
@@ -157,7 +157,7 @@ export async function requestExamples(
     const edge_percent = practice ? 50 : recipe.edge_percent;
     const pairs = recipe.pairs === true;
     if (practice && pairs && !matched)
-        throw new Error("Choose stock and QA decisions for paired practice.");
+        throw new Error("Choose Order fulfillment for paired practice.");
     const extra = !practice ? (recipe.wording_test?.count ?? 0) : 0;
     const data = await studio.post<
         Generated & {
