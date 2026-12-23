@@ -143,6 +143,18 @@
         <span class="mx-2 text-muted-foreground">/</span>
         Neither works · {summary.neither}
     </p>
+    {#if summary.exact_match_conflicts}
+        <p class="text-sm">
+            You accepted both replies in {summary.exact_match_conflicts}
+            {summary.exact_match_conflicts === 1 ? "pair" : "pairs"} with different
+            text. Using either reply as the exact-match reference would reject the
+            other.
+        </p>
+    {:else if summary.exact_match_conflicts === 0 && summary.ties > 0}
+        <p class="text-xs text-muted-foreground">
+            The replies matched exactly each time you chose “Both work”.
+        </p>
+    {/if}
     {#if summary.models.some((row) => row.criteria)}
         <p class="text-xs text-muted-foreground">
             Checklist scores count only the pairs you rated for each

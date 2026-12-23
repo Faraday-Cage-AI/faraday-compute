@@ -11,6 +11,7 @@ from pydantic import Field, model_validator
 
 from .environment_regrade import verified_development_replies
 from .environment_runtime import canonical
+from .evaluator import score_answer
 from .learning_models import Contract, Digest, Name
 from .reviewed_uploads import CONTACT, CONTROL, same_answer
 from .source_data import encode, sha
@@ -240,6 +241,12 @@ def _summary(charges, models, pairs, mine, others):
             for index, name in enumerate(models)
         ],
         "ties": counts["tie"],
+        # Compare the two accepted texts to each other. Never open the test key.
+        "exact_match_conflicts": sum(
+            not score_answer(pair.replies[0].answer, pair.replies[1].answer, "exact_match")
+            for key, pair in pairs.items()
+            if mine[key]["decision"] == "tie"
+        ),
         "neither": counts["neither"],
         "agreement": {
             "matches": sum(mine[k]["decision"] == decision for k, decision in others),

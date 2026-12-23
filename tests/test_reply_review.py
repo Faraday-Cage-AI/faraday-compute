@@ -98,6 +98,7 @@ def test_blind_review_resumes_and_keeps_the_original_report(settings, wire):
         assert review(api, path).json() == done
         summary = done["summary"]
         assert summary["ties"] == summary["neither"] == 1
+        assert summary["exact_match_conflicts"] == 1
         assert summary["agreement"] == {"matches": 0, "comparisons": 0}
         assert summary["revisions"][0]["revision"] == revision
         winner, other = summary["models"]
@@ -236,6 +237,7 @@ def test_identical_replies_cannot_win_and_revisions_are_optional(settings, wire)
         assert blocked.status_code == 422 and secret not in blocked.text
         tied = review(api, path, decide(pair, "tie")).raise_for_status().json()["summary"]
         assert tied["ties"] == 1 and all(row["accepted"] == 1 for row in tied["models"])
+        assert tied["exact_match_conflicts"] == 0
         assert all(row["wins"] == 0 and row["recorded_usd"] is None for row in tied["models"])
 
 

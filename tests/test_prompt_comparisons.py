@@ -115,9 +115,36 @@ def test_blind_comparison_without_expected_answers(settings, wire):
         done = vote(api, spec, {"id": second["pair"]["id"], "choice": "tie"}).json()
         assert done == vote(api, spec).json()
         models = done["summary"]["models"]
+        assert done["summary"]["exact_match_conflicts"] == 1
         assert [m["accepted"] for m in models] == [2, 1]
         assert all(m["p50_ms"] >= 0 and m["usd_per_accepted"] is None for m in models)
         assert len(wire["requests"]) == 4
+
+
+def test_exact_match_conflicts_follow_retained_votes(settings, wire):
+    spec = setup(settings, wire)
+    with client(settings) as api:
+        digest = approve(api, spec)
+        for i in range(4):
+            send(api, spec, digest, i).raise_for_status()
+        one = vote(api, spec).json()["pair"]
+        two = vote(api, spec, {"id": one["id"], "choice": "tie"}).json()["pair"]
+        result = vote(api, spec, {"id": two["id"], "choice": "neither"}).json()
+        assert result["summary"]["exact_match_conflicts"] == 1
+        service = InferenceService(settings)
+        try:
+            with service.store.connection() as db:
+                db.execute(
+                    "UPDATE traces SET expires_at='2000-01-01' WHERE id IN "
+                    "(SELECT first_trace FROM prompt_reply_reviews WHERE id=?)",
+                    (one["id"],),
+                )
+        finally:
+            service.close()
+        saved = vote(api, spec).raise_for_status().json()
+        assert saved["excluded"] == 1 and saved["summary"]["neither"] == 1
+        assert saved["summary"]["ties"] == saved["summary"]["exact_match_conflicts"] == 0
+        assert saved["model_requests_made"] == 0 and len(wire["requests"]) == 4
 
 
 def test_ratings_follow_the_answer_skip_unrated_pairs_and_do_not_change_acceptance(
@@ -153,6 +180,8 @@ def test_ratings_follow_the_answer_skip_unrated_pairs_and_do_not_change_acceptan
         assert done == vote(api, spec, models=MODELS[::-1]).json()
         assert done["model_requests_made"] == 0 and len(wire["requests"]) == 4
         left, right = done["summary"]["models"]
+        # A tie on one checklist criterion does not imply acceptance of both replies.
+        assert done["summary"]["exact_match_conflicts"] == 0
         assert [left["accepted"], right["accepted"]] == [0, 1]
         for model, met in [(left, 2), (right, 0)]:
             assert model["criteria"] == {

@@ -413,6 +413,19 @@ it("opens a scoped MCP prompt for a saved cluster dataset and closes it on profi
     await expect.element(button("Use MCP")).not.toBeInTheDocument();
 });
 
+it("explains the limit of exact grading before supervised training", async () => {
+    const { h, pick, check } = savedCluster();
+    await pick();
+    await check.click();
+    await expect
+        .element(page.getByText("Exact match can fail a good paraphrase."))
+        .toBeVisible();
+    await expect.element(page.getByText("Reviews → Replies")).toBeVisible();
+    expect(
+        JSON.parse(String(writesOf(h.calls).at(-1)?.options.body)),
+    ).toMatchObject({ method: "sft" });
+});
+
 it("keeps reviewed preferences as pairs for the DPO quote", async () => {
     const { h, pick, check } = savedCluster(true);
     await pick();
