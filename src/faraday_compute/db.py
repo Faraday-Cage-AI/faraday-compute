@@ -514,15 +514,35 @@ def latest_control_version():
 def check_schema(db: Database):
     with db.pool.connection() as raw:
         found = raw.execute(
-            "SELECT to_regclass('control.schema_migrations') IS NOT NULL"
+            "SELECT to_regclass('control.schema_migrations') IS NOT NULL "
+            "AND to_regclass('control.workspaces') IS NOT NULL "
+            "AND to_regclass('control.workspace_schema_versions') IS NOT NULL"
         ).fetchone()[0]
         current = (
             raw.execute("SELECT max(version) FROM control.schema_migrations").fetchone()[0]
             if found
             else None
         )
-    if current != latest_control_version():
-        raise RuntimeError("The database schema is not up to date. Run `faraday db migrate` first.")
+        if current == latest_control_version():
+            # A release can add workspace SQL without changing the control version.
+            # Include home even before the first login, and ignore disposable scratch schemas.
+            required = [version for version, _ in _migrations("workspace")]
+            pending = raw.execute(
+                """
+                WITH live(schema_name) AS (
+                    SELECT 'home' UNION SELECT replace(id, '-', '_') FROM control.workspaces
+                )
+                SELECT 1 FROM live
+                LEFT JOIN control.workspace_schema_versions USING (schema_name)
+                GROUP BY schema_name
+                HAVING NOT (array_agg(version) @> %s::text[])
+                LIMIT 1
+                """,
+                (required,),
+            ).fetchone()
+            if pending is None:
+                return
+    raise RuntimeError("The database schema is not up to date. Run `faraday db migrate` first.")
 
 
 def _ensure_runtime_role(conn):
