@@ -762,6 +762,48 @@ it("leaves the completed work available without retrying on a model failure", as
         .not.toBeInTheDocument();
     expect(h.studio.detail).toBeFalsy();
 });
+it("refreshes resume eligibility when returning to Replies and keeps completed pairs available", async () => {
+    const h = show();
+    const current = h.route!;
+    let expired = false;
+    h.route = async (url, options) => {
+        if (url !== "/v1/data/prompt-comparisons") return current(url, options);
+        return h.response(200, {
+            items: [expired ? "missing_reply" : null, "operator"].map(
+                (resume_blocked, i) => ({
+                    id: "stopped-" + i,
+                    models: ["writer", "helper"],
+                    prompts: 3,
+                    claimed: 3,
+                    completed: 3,
+                    can_resume: resume_blocked === null,
+                    resume_blocked,
+                    created_at: "2026-07-30T10:00:00Z",
+                    prompt_set: "e".repeat(64),
+                    evidence_kind: "synthetic",
+                }),
+            ),
+        });
+    };
+    await tab("Replies").click();
+    await expect
+        .element(panel().getByRole("button", { name: "Resume" }))
+        .toBeVisible();
+    await tab("Corrections").click();
+    expired = true;
+    await tab("Replies").click();
+    await vi.waitFor(() => {
+        const text = document.body.innerText;
+        expect(text).toContain("unfinished pair is unavailable");
+        expect(text).toContain("Only the operator who started");
+    });
+    await expect
+        .element(panel().getByRole("button", { name: "Resume" }))
+        .not.toBeInTheDocument();
+    await expect
+        .element(panel().getByRole("button", { name: "Review pairs" }).first())
+        .toBeEnabled();
+});
 it("stops after an in-flight request", async () => {
     const { sent } = await promptsFlow("stop");
     await expect

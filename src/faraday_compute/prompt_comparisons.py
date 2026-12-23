@@ -163,9 +163,21 @@ def _actor(service, identifier, actor):
     return content_digest([service.tenant, identifier, actor])
 
 
-def _describe(service, record, actor):
+def _describe(service, db, record, actor):
     data = json.loads(record["body"])
     plan = data["plan"]
+    paused = record["claimed"] == record["completed"] < len(data["requests"])
+    blocked = None
+    if paused:
+        if data["operator"] != _actor(service, record["id"], actor):
+            blocked = "operator"
+        elif record["completed"] % 2:
+            # Only an unfinished pair needs a retained first reply. Don't
+            # send a reviewer back to the file picker for an unusable run.
+            try:
+                _check_first_reply(service, db, data, record["completed"])
+            except (KeyError, Conflict):
+                blocked = "missing_reply"
     return {
         "id": record["id"],
         "created_at": record["created_at"],
@@ -173,8 +185,8 @@ def _describe(service, record, actor):
         "evidence_kind": plan["evidence_kind"],
         "prompt_set": content_digest(plan["prompts"]),
         "prompts": len(plan["prompts"]),
-        "can_resume": data["operator"] == _actor(service, record["id"], actor)
-        and record["claimed"] == record["completed"] < len(data["requests"]),
+        "can_resume": paused and blocked is None,
+        "resume_blocked": blocked,
         "claimed": record["claimed"],
         "completed": record["completed"],
     }
@@ -184,7 +196,7 @@ def history(service, actor):
     with service.store.connection() as db:
         return {
             "items": [
-                _describe(service, r, actor)
+                _describe(service, db, r, actor)
                 for r in db.execute(
                     "SELECT * FROM prompt_comparisons ORDER BY rowid DESC LIMIT 100"
                 )

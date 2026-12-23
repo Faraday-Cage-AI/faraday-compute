@@ -387,7 +387,8 @@ def test_resume_requires_original_approval_and_access(settings, wire, monkeypatc
             assert digest not in result.text and QUESTIONS[0] not in result.text
         with monkeypatch.context() as context:
             context.setattr(source_api, "review_actor", lambda request: "other-operator")
-            assert not api.get(PATH).json()["items"][0]["can_resume"]
+            run = api.get(PATH).json()["items"][0]
+            assert not run["can_resume"] and run["resume_blocked"] == "operator"
             assert api.post(path, json=spec).status_code == 409
             assert send(api, spec, digest, 1).status_code == 409
         with monkeypatch.context() as context:
@@ -409,7 +410,8 @@ def test_resume_requires_original_approval_and_access(settings, wire, monkeypatc
         assert len(wire["requests"]) == 1
 
 
-def test_resume_checks_consent_again_before_sending_second_half(settings, wire):
+@pytest.mark.parametrize("loss", ["revoked", "expired", "missing-source"])
+def test_resume_checks_consent_again_before_sending_second_half(settings, wire, loss):
     spec = setup(settings, wire)
     with client(settings) as api:
         digest = approve(api, spec)
@@ -418,8 +420,25 @@ def test_resume_checks_consent_again_before_sending_second_half(settings, wire):
         traces = TraceService(settings)
         with traces.store.connection() as db:
             trace_id = db.execute("SELECT id FROM traces").fetchone()[0]
-        trace = traces.get(trace_id)
-        traces.revoke(trace_id, TraceRevocation(digest=trace["digest"], reason="consent_withdrawn"))
+        assert api.get(PATH).json()["items"][0]["can_resume"]
+        if loss == "revoked":
+            trace = traces.get(trace_id)
+            traces.revoke(
+                trace_id, TraceRevocation(digest=trace["digest"], reason="consent_withdrawn")
+            )
+        else:
+            with traces.store.connection() as db:
+                if loss == "expired":
+                    db.execute(
+                        "UPDATE traces SET expires_at=? WHERE id=?",
+                        ("2000-01-01T00:00:00Z", trace_id),
+                    )
+                else:
+                    db.execute("DELETE FROM comparison_trace_sources")
+        history = api.get(PATH)
+        current = history.json()["items"][0]
+        assert not current["can_resume"] and current["resume_blocked"] == "missing_reply"
+        assert QUESTIONS[0] not in history.text and "What day works?" not in history.text
         assert api.post(PATH + "/resume-preview", json=spec).status_code == 409
         assert send(api, spec, digest, 1).status_code == 409
         assert api.get(PATH).json()["items"][0]["claimed"] == 1

@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onMount, onDestroy } from "svelte";
+    import { untrack, onDestroy } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { useStudio } from "#lib/state/context.ts";
     import { modelLabels } from "../inference/model-labels.ts";
@@ -60,8 +60,10 @@
         void refresh();
         if (spec) openComparison(studio, spec.run_id, spec.models);
     }
-    onMount(() => {
-        void refresh();
+    $effect(() => {
+        if (studio.connected && studio.reviewTab === "replies") {
+            untrack(() => void refresh());
+        }
     });
     onDestroy(() => (live = false));
 </script>
@@ -122,11 +124,18 @@
                                     {#if run.claimed !== run.completed}
                                         A request is unconfirmed. Refresh and
                                         check usage before sending more.
+                                    {:else if run.resume_blocked === "missing_reply"}
+                                        The first reply in the unfinished pair
+                                        is unavailable. This comparison cannot
+                                        resume.
+                                    {:else if run.resume_blocked === "operator"}
+                                        Only the operator who started this
+                                        comparison can resume it.
                                     {/if}
                                 </p>
                             {/if}
                         </div>
-                        {#if run.can_resume && run.claimed === run.completed && run.completed < run.prompts * 2}
+                        {#if run.can_resume && !run.resume_blocked && run.claimed === run.completed && run.completed < run.prompts * 2}
                             <Button
                                 size="sm"
                                 onclick={() => {

@@ -62,6 +62,7 @@ export type Evaluation = {
     completed: number;
     claimed: number;
     can_resume?: boolean;
+    resume_blocked?: "missing_reply" | "operator" | null;
 };
 export type Spec = {
     run_id: string;
@@ -112,6 +113,7 @@ export function pendingQuote(
         !Number.isFinite(Number(hold)) ||
         (resume &&
             (!resume.can_resume ||
+                resume.resume_blocked ||
                 resume.id !== spec.run_id ||
                 resume.claimed !== start ||
                 !Number.isInteger(start) ||
