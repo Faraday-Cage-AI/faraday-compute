@@ -7,7 +7,11 @@ export interface CapacityRetry {
 }
 
 /** Only the budget may change between the two choices presented for one approval. */
-export function checkedRetry(base?: ManagedWorkflow, offer?: CapacityRetry) {
+export function checkedRetry(
+    base: ManagedWorkflow | undefined,
+    offer: CapacityRetry | undefined,
+    requests: unknown,
+) {
     const plan = offer?.workflow;
     if (
         !base ||
@@ -17,7 +21,9 @@ export function checkedRetry(base?: ManagedWorkflow, offer?: CapacityRetry) {
         !plan.limits_usd ||
         base.raw_order_check ||
         base.engine !== "text" ||
-        !base.serving_requests ||
+        !Number.isSafeInteger(base.serving_requests) ||
+        base.serving_requests < 0 ||
+        base.serving_requests !== requests ||
         !/^[0-9a-f]{64}$/.test(plan.version_sha256) ||
         plan.version_sha256 === base.version_sha256 ||
         plan.stages.budget === base.stages.budget ||

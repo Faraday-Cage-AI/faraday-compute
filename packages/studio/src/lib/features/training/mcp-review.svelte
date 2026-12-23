@@ -38,6 +38,7 @@
         };
         reserved: boolean;
         saved_model?: unknown;
+        data_origin?: string;
         profile_sha256: string;
         workflow: ManagedWorkflow;
         raw_order_review?: { min_score: number | null };
@@ -117,6 +118,21 @@
                     result.raw_order_review.min_score !==
                         result.workflow.minimum) ||
                 result.request.instance_type != null ||
+                (result.request.capacity_retry_usd !== undefined) !==
+                    plan.withRetry ||
+                result.request.capacity_retry_usd !==
+                    result.workflow.limits_usd.capacity_retry ||
+                (plan.expectedRequests !== undefined &&
+                    result.request.serving_requests !==
+                        plan.expectedRequests) ||
+                (plan.withRetry &&
+                    (result.request.recipe.method !== "sft" ||
+                        result.data_origin !== "synthetic" ||
+                        result.workflow.raw_order_check ||
+                        !!result.customer_compute ||
+                        !/^\d+\.\d{6}$/.test(
+                            result.workflow.limits_usd.capacity_retry ?? "",
+                        ))) ||
                 trainingProfile(studio.managed.catalog, result) !==
                     plan.profile ||
                 !quotePricesMatch(studio.managed.catalog, result) ||
@@ -199,6 +215,16 @@
                 {#if quote.request.recipe.order_balance}
                     · Stock balance included{/if}
             </p>
+            {#if quote.workflow.limits_usd.capacity_retry}
+                <p>
+                    Includes up to {managedMoney(
+                        quote.workflow.limits_usd.capacity_retry,
+                    )} for one AWS capacity retry from saved weights.
+                    {#if !quote.request.serving_requests}
+                        Inference stays off.
+                    {/if}
+                </p>
+            {/if}
             <RunPlan
                 plan={quote.workflow}
                 action={quote.next_action}

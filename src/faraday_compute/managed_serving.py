@@ -290,20 +290,27 @@ class SavedServing:
                 or Decimal(limits["capacity_retry"]) != Decimal(request["capacity_retry_usd"])
             ):
                 raise Conflict("The approved evaluation or budget changed")
+            count = request["serving_requests"]
+            target = None if count else "checkpoint"
+            idle = parent["idle_seconds"] if count else 0
             _, _, quote = self._review(
                 db,
                 identifier,
                 request["serving_seconds"],
-                request["serving_requests"],
-                parent["idle_seconds"],
+                count,
+                idle,
+                target=target,
             )
-            body = ServeSavedModel(
+            terms = dict(
                 id=child,
                 quote_sha256=quote["quote_sha256"],
                 serving_seconds=request["serving_seconds"],
-                serving_requests=request["serving_requests"],
-                idle_seconds=parent["idle_seconds"],
                 max_serving_usd=limits["capacity_retry"],
+            )
+            body = (
+                ServeSavedModel(**terms, serving_requests=count, idle_seconds=idle)
+                if count
+                else EvaluateSavedModel(**terms, target="checkpoint")
             )
             self.admit(db, identifier, body, "managed-controller")
         except (KeyError, OSError, ValueError) as exc:
@@ -778,8 +785,8 @@ class SavedServing:
             if share is not None:
                 raise Conflict("Retry the saved session only in its original workspace")
             link["capacity_retry"] = True
-            if parent["result"].get("capacity_retry", {}).get("run_id") == body.id.hex:
-                link["start_before"] = parent["result"]["lease_expires_at"]
+        if parent["result"].get("capacity_retry", {}).get("run_id") == body.id.hex:
+            link["start_before"] = parent["result"]["lease_expires_at"]
         if share is not None:
             link["checkpoint_share"] = share
         if target:
@@ -793,6 +800,8 @@ class SavedServing:
             if "output_etag" in archive:
                 link["output_etag"] = archive["output_etag"]
         run = runs._admit(db, request, actor, serving_from=link)
+        if "start_before" in link and "evaluation_funding" in run:
+            raise Conflict("Automatic retries must use the original compute allowance")
         if run["source"] != parent["source"]:
             raise Conflict("The saved model's source changed")
         return runs.public(run)

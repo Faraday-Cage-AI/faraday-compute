@@ -8,6 +8,7 @@ import { resolveReview } from "./mcp-review.ts";
 import Review from "./mcp-review.svelte";
 import {
     budgetReview,
+    retryReview,
     managedRun,
     sagemakerCatalog,
 } from "./testing/fixtures.ts";
@@ -24,7 +25,10 @@ const encoded = (data: object) =>
         .replaceAll("/", "_")
         .replace(/=+$/, "");
 
-async function review(changes: Record<string, unknown> = {}) {
+async function review(
+    changes: Record<string, unknown> = {},
+    privateRetry = false,
+) {
     const h = connectHarness(createHarness(), {
         workspace_role: "admin",
         artifacts: [{ ...source, name: "Release checks" }] as never,
@@ -43,18 +47,20 @@ async function review(changes: Record<string, unknown> = {}) {
     const link = {
         id,
         model: p.model_sha256,
-        version: p.version_sha256,
+        version: privateRetry ? "e".repeat(64) : p.version_sha256,
         source: await sha256(
             new Blob([
                 JSON.stringify(["synthetic", "home", profile, source.id]),
             ]),
         ),
-        options: {
-            method: "sft",
-            serving_requests: 4,
-            order_balance: true,
-            full_test_split: true,
-        },
+        options: privateRetry
+            ? { method: "sft", serving_requests: 0, retry_on_capacity: true }
+            : {
+                  method: "sft",
+                  serving_requests: 4,
+                  order_balance: true,
+                  full_test_split: true,
+              },
     };
     const request = {
         id,
@@ -76,6 +82,20 @@ async function review(changes: Record<string, unknown> = {}) {
         workflow: { ...p, raw_order_check: true, minimum: 1 },
         next_action: "approve_training_and_serving",
         raw_order_review: { min_score: 1 },
+        ...(privateRetry
+            ? {
+                  workflow: retryReview(0, profile).capacity_retry.workflow,
+                  raw_order_review: undefined,
+                  data_origin: "synthetic",
+                  request: {
+                      ...request,
+                      recipe: { ...request.recipe, order_balance: undefined },
+                      serving_requests: 0,
+                      capacity_retry_usd: "1.250000",
+                  },
+                  next_action: "approve_training",
+              }
+            : {}),
         reserved: false,
         ...changes,
     };
@@ -97,6 +117,48 @@ async function review(changes: Record<string, unknown> = {}) {
 }
 const check = () => page.getByRole("button", { name: "Review run" });
 const start = () => page.getByRole("button", { name: /Start run/ });
+
+it("displays and preserves the private retry ceiling in an MCP handoff", async () => {
+    const { h } = await review({}, true);
+    await check().click();
+    await expect.element(page.getByText(/Inference stays off/)).toBeVisible();
+    await expect.element(start()).toHaveTextContent(/\$3\.62 maximum/);
+    expect(h.calls).toHaveLength(1);
+    expect(JSON.parse(String(h.calls[0].options.body))).toMatchObject({
+        retry_on_capacity: true,
+        serving_requests: 0,
+    });
+    await start().click();
+    const post = h.calls.find(
+        (c) => c.path === "/v1/managed-runs" && c.options.method === "POST",
+    )!;
+    expect(JSON.parse(String(post.options.body))).toMatchObject({
+        capacity_retry_usd: "1.250000",
+        serving_requests: 0,
+    });
+    expect(
+        new Headers(post.options.headers).get("X-Faraday-Workflow-SHA256"),
+    ).toBe("e".repeat(64));
+});
+
+it("rejects a retry price missing from the returned request", async () => {
+    const { h } = await review(
+        {
+            request: {
+                id,
+                model: "tiny",
+                source,
+                recipe: { method: "sft" },
+                serving_requests: 0,
+            },
+        },
+        true,
+    );
+    await check().click();
+    await expect.element(page.getByRole("alert")).toBeVisible();
+    await expect.element(start()).not.toBeInTheDocument();
+    expect(h.calls).toHaveLength(1);
+});
 
 it("checks the signed-in workspace first and submits only the reviewed expanded run on a separate click", async () => {
     const { h, request } = await review();

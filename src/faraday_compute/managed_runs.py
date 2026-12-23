@@ -713,6 +713,9 @@ class ManagedRuns:
                 "serving_seconds": serving,
                 "serving_requests": requests,
                 "max_training_usd": costs["training"],
+                "capacity_retry_usd": self._amounts(0, serving, serving_from=True)["serving"]
+                if options.retry_on_capacity
+                else None,
                 "max_serving_usd": 0 if options.method == "reward" else costs["serving"],
             }
         )
@@ -764,7 +767,7 @@ class ManagedRuns:
         return resolved, {"method": method, "reason": reason, "adapter": "lora"}
 
     def _capacity_retry(self, request, source, check, draft):
-        # Only the same cases covered by managed_serving.retry_limits, before any training.
+        # Match the saved model's private evaluation and inference contracts before training.
         if (
             not self.profile.compute.aws
             or self.profile.customer_cloud
@@ -774,8 +777,7 @@ class ManagedRuns:
             or source["evidence_kind"] != "synthetic"
             or source["kind"] != "datasets"
             or check is not None
-            or not request.serving_requests
-            or not self.profile.session_idle(request.serving_seconds)
+            or (request.serving_requests and not self.profile.session_idle(request.serving_seconds))
         ):
             return None
         return self._amounts(0, request.serving_seconds, serving_from=True)["serving"]

@@ -311,7 +311,11 @@
                 !context.catalog.customer_compute &&
                 sent.recipe.method === "sft"
             )
-                offer = checkedRetry(base, result.capacity_retry);
+                offer = checkedRetry(
+                    base,
+                    result.capacity_retry,
+                    sent.serving_requests,
+                );
             choose(false);
             status =
                 `${result.training_file} · ${managedMoney(result.compute_hold_usd)} compute · ` +

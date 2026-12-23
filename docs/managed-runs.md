@@ -139,8 +139,10 @@ new size. Existing profiles keep their current choices.
 In **Upload and train** or **New run**, review the run and select
 **Retry once if AWS has no serving GPU** to authorize one extra session.
 Studio shows the additional ceiling and total limit. This option starts
-off and appears only for eligible, fully funded synthetic text SFT runs
-with inference requests. It excludes raw-order checks, drafts, training
+off and appears only for eligible, fully funded synthetic text SFT runs.
+With zero requests, select **Retry once if AWS has no evaluation GPU**.
+The retry grades the same saved checkpoint privately and stops, even on
+a passing score. Both options exclude raw-order checks, drafts, training
 from saved weights, and customer compute.
 
 If AWS confirms a capacity failure before grading, Studio waits for cleanup,
@@ -151,7 +153,11 @@ start within the original serving window. It keeps the same request count
 and idle timeout. A stop on the original also stops its automatic retry.
 Use **Open retry session** to see the evaluation and the new session’s charges.
 
-For the API, add `?include_capacity_retry=true` to
+For a compact API or MCP quote, set `retry_on_capacity` to `true` for
+synthetic SFT. The expanded request includes `capacity_retry_usd` and
+the workflow limit covers both attempts.
+
+To compare both choices side by side, add `?include_capacity_retry=true` to
 `POST /v1/managed-runs/prepare`. The ordinary request stays unchanged.
 When an offer is returned, review `capacity_retry.workflow.limits_usd.combined`.
 To approve it, add `capacity_retry_usd` with the exact string from
