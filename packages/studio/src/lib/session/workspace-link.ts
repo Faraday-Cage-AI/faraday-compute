@@ -16,8 +16,13 @@ export function rememberLinkedWorkspace(id: string) {
         return;
     const ids = target.searchParams.getAll("workspace");
     if (ids.length > 1) return;
+    const review = target.hash.startsWith("#review=");
+    // A review is only valid with its original workspace. Retain both on
+    // reload, and drop the fragment instead of rebinding it on a switch.
+    if (review && ids[0] !== id) target.hash = "";
     if (rememberWorkspace(id)) {
-        if (!ids.length) return;
+        if (review && ids[0] === id) return;
+        if (!ids.length && !review) return;
         target.searchParams.delete("workspace");
     } else {
         // With storage disabled, keep the active project across page changes

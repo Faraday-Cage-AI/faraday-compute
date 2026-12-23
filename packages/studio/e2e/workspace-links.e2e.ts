@@ -149,6 +149,7 @@ for (const blocked of [false, true]) {
     }) => {
         const prefix = "/w/" + space.id;
         const reads: string[] = [];
+        const trainingWrites: string[] = [];
         const origin = new URL(baseURL ?? "").origin;
         if (blocked) await blockTabStorage(page);
 
@@ -157,6 +158,13 @@ for (const blocked of [false, true]) {
             const request = route.request();
             const path = new URL(request.url()).pathname;
             if (!path.startsWith("/v1/workspaces")) reads.push(path);
+            if (
+                path.includes("/v1/managed-runs") &&
+                request.method() === "POST"
+            ) {
+                trainingWrites.push(path);
+                return route.abort();
+            }
             if (path === prefix + "/v1/session")
                 return route.fulfill({
                     json: {
@@ -201,6 +209,17 @@ for (const blocked of [false, true]) {
             prefix + "/v1/session",
             prefix + "/v1/session",
         ]);
+        // Keep the workspace on a review link through reload. A fragment
+        // alone may never trigger a training preview or a launch.
+        const review = url("/training?" + scope + "#review=e30");
+        const panel = page.getByRole("region", { name: "Training review" });
+        await page.goto(review);
+        await expect(panel).toBeVisible();
+        await expect(page).toHaveURL(origin + review);
+        await page.reload();
+        await expect(panel).toBeVisible();
+        await expect(page).toHaveURL(origin + review);
+        expect(trainingWrites).toEqual([]);
         expect(reads.filter((path) => !path.startsWith(prefix + "/"))).toEqual(
             [],
         );
