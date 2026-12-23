@@ -41,7 +41,9 @@
             ? projectLabels(source.rows, history, false)
             : null,
     );
-    const needsText = $derived(!!row && (!row.replies || writing));
+    const needsText = $derived(
+        !!row && ((!row.replies && !requirePairs) || writing),
+    );
     const ready = $derived(
         !!row &&
             needsText &&
@@ -157,6 +159,15 @@
                 </p>
             {/if}
         {/if}
+        {#if !row.replies && requirePairs}
+            <p>
+                This training draft needs two replies. Save single answers in a
+                supervised dataset.
+            </p>
+            <Button variant="outline" onclick={() => save("skip")}>
+                Skip request
+            </Button>
+        {/if}
         {#if needsText}
             <label class="block font-medium" for="local-reply">
                 Your answer
@@ -229,7 +240,10 @@
                         if (pairs) finish(pairs.parsed, true);
                     }}
                 >
-                    Review {pairs.review.rows.length} preference pairs
+                    Review {pairs.review.rows.length} preference {pairs.review
+                        .rows.length === 1
+                        ? "pair"
+                        : "pairs"}
                 </Button>
             {/if}
             {#if answers}
@@ -240,7 +254,8 @@
                         if (answers) finish(answers.parsed, false);
                     }}
                 >
-                    Review {answers.review.rows.length} answers
+                    Review {answers.review.rows.length}
+                    {answers.review.rows.length === 1 ? "answer" : "answers"}
                 </Button>
             {/if}
         </div>

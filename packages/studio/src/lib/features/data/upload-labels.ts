@@ -25,38 +25,15 @@ export function startLabels(source: ParsedUpload): Labels | null {
     const { prompt, group, answer, rejected } = suggest(source.columns);
     if (!prompt || !group || answer || rejected) return null;
     const other = source.columns.filter((c) => c !== prompt && c !== group);
-    if (other.length) {
-        const names = other.map((c) => c.toLowerCase().replace(/[ _.-]/g, ""));
-        const prefix = ["reply", "response", "answer", "candidate"].find(
-            (p) => names.includes(p + "a") && names.includes(p + "b"),
-        );
-        if (!prefix || other.length !== 2) return null;
-        const pairs = cleanUpload(
-            source,
-            { prompt, group, answer: other[0], rejected: other[1] },
-            new Set(),
-        );
-        if (!pairs) return null;
-        const flips = crypto.getRandomValues(new Uint8Array(pairs.rows.length));
-        return {
-            paired: true,
-            omitted: pairs.skipped.map((r) => r.row),
-            rows: pairs.rows.map(
-                ({ row, group, prompt, answer, rejected }, i) => ({
-                    row,
-                    group,
-                    prompt,
-                    replies:
-                        flips[i] % 2
-                            ? [answer, rejected!]
-                            : [rejected!, answer],
-                }),
-            ),
-        };
-    }
+    const original = other.length
+        ? source.inputs.filter(
+              ({ data }) =>
+                  data && other.every((column) => !Object.hasOwn(data, column)),
+          )
+        : source.inputs;
     const rows: LabelRow[] = [],
         omitted: number[] = [];
-    for (const record of source.inputs) {
+    for (const record of original) {
         const request = editableCell(record, prompt),
             id = editableCell(record, group);
         if (
@@ -71,7 +48,51 @@ export function startLabels(source: ParsedUpload): Labels | null {
         }
         rows.push({ row: record.row, group: id, prompt: request });
     }
-    return { paired: false, rows, omitted };
+    if (!other.length) return { paired: false, rows, omitted };
+    const names = other.map((c) => c.toLowerCase().replace(/[ _.-]/g, ""));
+    if (
+        other.length !== 2 ||
+        !["reply", "response", "answer", "candidate"].some(
+            (p) => names.includes(p + "a") && names.includes(p + "b"),
+        )
+    )
+        return null;
+    // A JSON export can include requests with no answers alongside complete
+    // pairs. A partial schema is ambiguous. Keep it in the column mapper.
+    const pairedRows = source.inputs.filter(
+        ({ data }) =>
+            !data || other.some((column) => Object.hasOwn(data, column)),
+    );
+    if (
+        pairedRows.some(
+            ({ data }) =>
+                data && other.some((column) => !Object.hasOwn(data, column)),
+        )
+    )
+        return null;
+    const pairs = cleanUpload(
+        { columns: source.columns, inputs: pairedRows },
+        { prompt, group, answer: other[0], rejected: other[1] },
+        new Set(),
+    );
+    if (!pairs) return null;
+    const flips = crypto.getRandomValues(new Uint8Array(pairs.rows.length));
+    omitted.push(...pairs.skipped.map((r) => r.row));
+    for (const [i, pair] of pairs.rows.entries()) {
+        const { row, group, prompt, answer, rejected } = pair;
+        if (!rejected) return null;
+        rows.push({
+            row,
+            group,
+            prompt,
+            replies: flips[i] % 2 ? [answer, rejected] : [rejected, answer],
+        });
+    }
+    return {
+        paired: true,
+        rows: rows.sort((a, b) => a.row - b.row),
+        omitted: omitted.sort((a, b) => a - b),
+    };
 }
 
 function selected(row: LabelRow, decision: Decision, pairs: boolean) {

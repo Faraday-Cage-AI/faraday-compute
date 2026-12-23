@@ -183,8 +183,10 @@ paste the rows. Use one of these two layouts.
 | `prompt,group` | Write a reply you would accept, or skip the request. |
 | `prompt,group,reply_a,reply_b` | Pick the better reply, mark both or neither, or write your own. |
 
-Keep related requests in the same group. With other columns the standard
-mapping workflow opens. Try the [six fictional support requests](../examples/datasets/replies-to-rank.csv)
+Keep related requests in the same group. JSON and JSONL can mix the two
+layouts. A request missing both reply keys accepts a written answer. A
+draft that requires preference pairs offers to skip that request. A record
+with only one of the two reply keys opens the standard column mapper. Try the [six fictional support requests](../examples/datasets/replies-to-rank.csv)
 and close the review before saving if you only want to explore it. Studio
 treats uploaded files as company data. A synthetic-only workspace can
 preview these rows locally.

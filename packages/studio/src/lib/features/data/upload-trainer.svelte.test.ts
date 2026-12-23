@@ -2804,3 +2804,29 @@ it("lets an SFT-only workspace stop early and sends no rejected or unreviewed te
         /rejected|Check [3-6]|reply 2|alternative 2/,
     );
 });
+
+it("handles unranked replies next to requests that need a written answer", async () => {
+    const { h } = show();
+    const source = [
+        { prompt: "Check the status", group: "order-1" },
+        {
+            prompt: "Reschedule",
+            group: "order-2",
+            reply_a: "Which day?",
+            reply_b: "No.",
+        },
+        { prompt: "Wrong invoice", group: "order-3" },
+    ];
+    await page
+        .getByLabelText(/CSV, TSV/)
+        .upload(new File([JSON.stringify(source)], "mixed.json"));
+    await page.getByLabelText("Your answer").fill("I will check now.");
+    await button("Use answer").click();
+    await button("Choose B").click();
+    await page.getByLabelText("Your answer").fill("Please wait while I check.");
+    await button("Use answer").click();
+    await expect.element(button("Review 1 preference pair")).toBeDisabled();
+    await button("Review 3 answers").click();
+    await expect.element(page.getByText("3 ready")).toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
