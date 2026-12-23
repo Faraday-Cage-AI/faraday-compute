@@ -491,11 +491,15 @@ def create_server(op):
                 else "Start with next_step. "
             )
             + "For approved sanitized exports, use inspect_data then preview_paste with "
-            "clean=true. Show excluded records and the suggested method. "
+            "clean=true and use_workspace_policy=true on configured customer uploads. "
+            "Check automatic_fields, quality, split warnings and exclusions. "
+            "Offer context_content for a second export keyed by group. Show the suggested method. "
             + (
                 ""
                 if op.private_studio
-                else "For eligible SFT datasets, offer preview_training_variants or "
+                else "With approval use save_data(prepare_training=true). Review gap_preview, "
+                "then use next_step on the chosen version. To return customer variants, first "
+                "confirm an approved client. Offer preview_training_variants(recipe=gaps) or "
                 "preview_follow_ups for open-ended replies. "
             )
             + "Keep compute_target fixed throughout a workflow. "

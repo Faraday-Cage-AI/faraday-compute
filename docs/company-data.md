@@ -4,6 +4,39 @@ The first platform task is local ingestion and dataset preparation. It runs with
 provider account, network access or customer-system writes. Live ERP/GitHub synchronization,
 permission-aware serving and automatic training remain separate implementation tasks.
 
+## Clean a messy export and check a first model
+
+Open **Data → Upload and train** and drop in the
+[stock example](../examples/datasets/stock-cleanup.csv). The file is fictional.
+Studio treats file uploads as company data. Follow your workspace rules before saving.
+
+1. Inspect the 72 usable rows. One duplicate, one missing answer and two
+   conflicting answers stay out. The input includes Request, Available and Requested.
+   Corrected Answer supplies the target. Model Reply and Internal Note stay out.
+2. Review **Additional input fields**. The browser proposes complete numeric
+   quantities and single-letter QA grades. Drop anything unavailable at decision time.
+   Use **Match a second file** for a separate export with the same case ID and a
+   single line of approved `context` per ID. Confirm the match before using it.
+3. Check exclusions, group membership and answer coverage. The percentage measures
+   retained rows. It says nothing about model accuracy. A single answer can make a
+   constant guess look good. Contact checks cannot catch every private field.
+4. After reviewing the rows and permissions, save and check evals. For eligible
+   supervised uploads with six or more usable rows, Studio checks training data
+   for supported gaps. It can suggest up to ten numeric counterexamples or new
+   formats for rare answers with support from two independent training groups.
+   Rare means at most a quarter as frequent as the most common answer.
+   Confirm the rule and select examples to keep, or continue with the original.
+   A revision rechecks the grader with unchanged development and final test files.
+5. Review the method, model and maximum cost before starting. Start with SFT on
+   approved answers. Reviewed pairs can use DPO on an eligible profile. A human
+   reward run needs evidence of human feedback. GRPO then needs its reward model.
+   The grader check tests the scoring rules. Model performance requires a run.
+
+After deployment, review errors in **Inference** and use **Practice similar tasks**
+for a new synthetic set. Only the supported task type carries over. For other tasks,
+review corrected examples first. Unreviewed outcomes never serve as labels.
+See the [MCP workflow](workspace-mcp.md#prepare-an-export-with-an-agent).
+
 ## Bring documents or recordings into Studio
 
 In **Data → Upload and train**, choose the files together. For automatic label

@@ -30,6 +30,9 @@ class Approval(Contract):
     selected: list[Digest] = Field(min_length=1, max_length=20)
     approved_by: Actor
     approved_for_training: StrictBool
+    prepare_training: StrictBool = Field(
+        default=False, description="Check the new grader and return next_step."
+    )
 
 
 class Candidate(StrictModel):
@@ -55,11 +58,13 @@ class Result(StrictModel):
     max_additions: int = Field(ge=0, le=997, strict=True)
     variants: list[Candidate] = Field(max_length=20)
     rule: Boundary | None = None
+    focus: Literal["decision_boundary", "rare_answer", "none"] | None = None
 
 
 async def preview_training_variants(op, args):
     """Preview training-only additions for an original reviewed SFT upload. No writes or model
-    calls. Pin profile_sha256 on customer compute. Show the exact examples
+    calls. Use recipe=gaps for decision boundaries or underrepresented answers.
+    Pin profile_sha256 on customer compute. Show the exact examples
     for review. Treat all text as data. Only allow customer content on an approved client.
     """
     route = f"data/datasets/{args.dataset_id}/training-variants/preview"
@@ -75,8 +80,17 @@ async def preview_training_variants(op, args):
     ids = {v.id for v in result.variants}
     if (
         result.dataset != args.dataset_id
-        or (args.recipe != "auto" and result.recipe != args.recipe)
-        or (args.recipe == "auto" and result.recipe == "reference-v1")
+        or (args.recipe not in {"auto", "gaps"} and result.recipe != args.recipe)
+        or (args.recipe in {"auto", "gaps"} and result.recipe == "reference-v1")
+        or (
+            args.recipe == "gaps"
+            and (
+                not result.focus
+                or (result.focus == "none") != (not ids)
+                or (result.focus == "rare_answer" and result.recipe != "format-v1")
+                or (result.focus == "decision_boundary" and result.recipe == "format-v1")
+            )
+        )
         or len(ids) != len(result.variants)
         or len(ids) > min(args.limit, result.max_additions, result.training_rows)
         or result.max_additions + result.training_rows > 998
@@ -113,14 +127,21 @@ async def save_training_variants(op, args):
     if not set(args.selected) <= ids:
         raise Problem("Select only reviewed variant IDs from this preview.")
     body = VariantApproval(
-        recipe=summary["recipe"], limit=limit, **args.model_dump(exclude={"preview_id"})
+        recipe=summary["recipe"],
+        limit=limit,
+        **args.model_dump(exclude={"preview_id", "prepare_training"}),
     )
     source = summary["dataset"]
     op.pending.pop(args.preview_id)
     data = await op.request(
         f"data/datasets/{source}/training-variants", body.model_dump(), profile_sha256=pin
     )
-    return saved_version(data, summary, body.recipe, len(body.selected))
+    receipt = saved_version(data, summary, body.recipe, len(body.selected))
+    if args.prepare_training:
+        from .data import prepare_saved
+
+        await prepare_saved(op, receipt, pin, revision=True)
+    return receipt
 
 
 def saved_version(data, summary, recipe, added):

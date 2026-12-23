@@ -2,6 +2,7 @@
 
 from uuid import UUID
 
+import httpx
 from pydantic import Field, StrictBool, TypeAdapter
 
 from .. import cpu_trial
@@ -21,6 +22,7 @@ from ..synthetic_examples import SyntheticExamples, synthetic_examples
 from ..synthetic_wording import add_wording_test
 from .intake import Paste, project
 from .operator import Page, PreviewStore, Problem, fields
+from .preparation import quality
 from .preview_checks import preview_digest, preview_split
 from .training import compute_owner
 
@@ -35,6 +37,13 @@ class WorkspacePage(Page):
 
 
 class BoundPaste(Paste):
+    use_workspace_policy: StrictBool = Field(
+        default=False,
+        description=(
+            "Fetch the training catalog to resolve implicit pairs on SFT-only company profiles. "
+            "For customer-owned compute also supply the verified profile_sha256."
+        ),
+    )
     profile_sha256: Digest | None = Field(
         default=None,
         description="For company uploads, confirm compute.profile_sha256 from training_catalog.",
@@ -66,6 +75,15 @@ class Save(Contract):
     rights_ref: str = Field(min_length=1, max_length=300)
     approved_for_training_and_evaluation: StrictBool
     approve_retained_copy: StrictBool
+    prepare_training: StrictBool = Field(
+        default=False,
+        description="After saving, verify the development grader and preview training gaps. "
+        "No training, model calls or automatic changes to approved rows.",
+    )
+    include_customer_examples: StrictBool = Field(
+        default=False,
+        description="Allow this client to see proposed customer variants.",
+    )
 
 
 class Dataset(Contract):
@@ -106,7 +124,7 @@ def page(op, args):
         **fields(
             preview,
             "recipe version evidence_kind edge_cases labels metric model_requests save_destination "
-            "excluded_records mapping wording_test preview_sha256 split_preview",
+            "excluded_records mapping wording_test preview_sha256 split_preview quality",
         ),
         "preview_id": str(args.preview_id),
         "count": len(rows),
@@ -139,33 +157,36 @@ def checked_destination(op, catalog, pin):
 
 async def preview_paste(op, args):
     """Preview sanitized rows locally. With clean=true infer columns, chat targets and method.
-    Supply extra_columns for structured inputs. Never paste secrets. Only use approved text.
+    Check automatic_fields, excluded_records and quality. Pass extra_columns=[] to opt out.
+    Optional context_content matches facts by exact group ID. Use only approved, sanitized data.
     On customer compute, pass profile_sha256 from training_catalog before review. Only
     the catalog is fetched. The rows stay local until you approve save_data.
     """
-    rows, excluded, mapping = project(args)
-    preview = {
-        "rows": rows,
-        "evidence_kind": args.evidence_kind,
-        "mapping": mapping,
-        "metric": "json_match" if all(structured(r.answer) for r in rows) else "exact_match",
-        "model_requests": 0,
-    }
-    if args.clean:
-        preview["excluded_records"] = excluded
-    if pin := getattr(args, "profile_sha256", None):
+    preview = {"evidence_kind": args.evidence_kind, "model_requests": 0}
+    pin = getattr(args, "profile_sha256", None)
+    supervised = False
+    if pin or getattr(args, "use_workspace_policy", False):
         catalog = await op.request("managed-runs/catalog")
-        preview["save_destination"] = checked_destination(op, catalog, pin)
+        if pin:
+            preview["save_destination"] = checked_destination(op, catalog, pin)
+        elif compute_owner(op, catalog):
+            raise Problem("Confirm profile_sha256 from training_catalog first.")
         if args.evidence_kind == "customer":
             if (
                 catalog.get("customer_uploads") is not True
                 or catalog.get("synthetic_only") is not False
             ):
                 raise Problem("Check customer upload permissions on this compute target.")
-            if (catalog.get("customer_sft_only") or catalog.get("reviewed_sft_only")) and any(
-                row.rejected is not None for row in rows
-            ):
-                raise Problem("Use prompts and approved answers only for supervised training.")
+            supervised = catalog.get("customer_sft_only") or catalog.get("reviewed_sft_only")
+    rows, excluded, mapping = project(args, supervised=supervised)
+    preview.update(
+        rows=rows,
+        mapping=mapping,
+        metric="json_match" if all(structured(r.answer) for r in rows) else "exact_match",
+    )
+    if args.clean:
+        preview["excluded_records"] = excluded
+        preview["quality"] = quality(rows, len(rows) + sum(map(len, excluded.values())))
     return stage(op, preview)
 
 
@@ -240,6 +261,8 @@ async def save_data(op, args):
     Set expected_preview_sha256 to the digest from the original review when replaying.
     Use save_destination.project for a pinned preview. If the profile changes, preview again.
     Without a managed profile use project workspace and approve_retained_copy=true.
+    Use prepare_training=true to check evals and get suggested examples and next_step.
+    Inspect suggestions before any save. A successful save is final even if checks fail.
     """
     preview = op.review("data", args.preview_id)
     if args.expected_preview_sha256 is not None and args.expected_preview_sha256 != preview_digest(
@@ -250,7 +273,13 @@ async def save_data(op, args):
         raise Problem("Explicit training and evaluation approval required.")
     body = ReviewedUpload(
         **args.model_dump(
-            exclude={"preview_id", "approve_retained_copy", "expected_preview_sha256"}
+            exclude={
+                "preview_id",
+                "approve_retained_copy",
+                "expected_preview_sha256",
+                "prepare_training",
+                "include_customer_examples",
+            }
         ),
         rows=preview["rows"],
         evidence_kind=preview["evidence_kind"],
@@ -281,6 +310,10 @@ async def save_data(op, args):
         # Do this before sending the first example, including for a retained eval copy.
         catalog = await op.request("managed-runs/catalog")
         owner = compute_owner(op, catalog)
+        if (catalog.get("customer_sft_only") or catalog.get("reviewed_sft_only")) and body.rows[
+            0
+        ].rejected is not None:
+            raise Problem("Repeat the preview with rejected_column=null for supervised training.")
         if destination:
             if destination != checked_destination(op, catalog, pin):
                 raise Problem("Compute changed. Review the rows and destination again.")
@@ -310,14 +343,77 @@ async def save_data(op, args):
     result = {k: fields(saved[k], SUMMARY) for k in ("snapshot", "dataset")}
     if "evaluation" in saved:
         result["evaluation"] = assessment(saved["evaluation"])
+    if args.prepare_training:
+        await prepare_saved(
+            op,
+            result,
+            pin,
+            pairs=body.rows[0].rejected is not None,
+            include_examples=args.include_customer_examples,
+            expected_kind=body.evidence_kind,
+        )
     return result
+
+
+async def prepare_saved(
+    op, result, pin, *, pairs=False, include_examples=False, revision=False, expected_kind=None
+):
+    """A read failure after a confirmed write must not turn the receipt into a retry."""
+    from .variants import Preview, preview_training_variants
+
+    saved = result["dataset"]
+    try:
+        source = Dataset(dataset_id=saved["id"])
+        if expected_kind is not None and saved["evidence_kind"] != expected_kind:
+            raise Problem("Check the saved upload type.")
+        report = result.get("evaluation") or await check_dataset(op, source)
+        if (
+            report.get("dataset_id") != source.dataset_id
+            or report.get("split") != "dev"
+            or report.get("model_requests") != 0
+            or report.get("evidence_kind") != saved["evidence_kind"]
+        ):
+            raise Problem("Recheck saved dataset.")
+        dev = TypeAdapter(Digest).validate_python(report["dev_sha256"])
+    except (KeyError, ValueError, TypeError, Problem, httpx.HTTPError):
+        result["preparation"] = "saved_recheck_grader"
+        return
+    result["evaluation"] = report
+    result["next_step"] = {
+        "goal": "train",
+        "dataset_id": source.dataset_id,
+        "compute_target": op.target,
+    }
+    if not op.private_studio:
+        result["next_step"]["expected_dev_sha256"] = dev
+        if pin:
+            result["next_step"]["expected_profile_sha256"] = pin
+    result["preparation"] = "grader_checked"
+    if pairs or revision or op.private_studio:
+        return
+    if saved["evidence_kind"] != "synthetic" and not include_examples:
+        result["preparation"] = "grader_checked_review_gaps_in_studio"
+        return
+    try:
+        result["gap_preview"] = await preview_training_variants(
+            op,
+            Preview(
+                dataset_id=source.dataset_id,
+                profile_sha256=pin,
+                recipe="gaps",
+                include_customer_examples=include_examples and saved["evidence_kind"] == "customer",
+            ),
+        )
+    except (ValueError, TypeError, Problem, httpx.HTTPError):
+        result["preparation"] = "grader_checked_gap_preview_unavailable"
 
 
 def assessment(report):
     result = fields(
         report,
         "dataset_id project environment_id evidence_kind metric counts group_counts dev_sha256 "
-        "split controls model_requests engine harbor practice cpu_trial previous_dataset",
+        "split controls training_gaps model_requests engine harbor practice cpu_trial "
+        "previous_dataset",
     )
 
     if cloud_only():

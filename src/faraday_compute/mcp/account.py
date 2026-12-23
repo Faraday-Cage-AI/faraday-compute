@@ -407,6 +407,11 @@ class Account(StudioScope):
             if name == "list_compute_targets":
                 await op.check_session()
             answer = await server.call(op, name, inputs)
+            if not answer.is_error and name in {"save_data", "save_training_variants"}:
+                data = answer.structured_content
+                if isinstance(data.get("next_step"), dict):
+                    data["next_step"]["workspace_id"] = space.id
+                    return self.result(data)
             if not answer.is_error and name in {"preview_synthetic", "review_data"}:
                 data = answer.structured_content
                 suggestion = data.get("split_preview", {}).get("suggestion")

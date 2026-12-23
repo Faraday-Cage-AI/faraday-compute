@@ -303,7 +303,7 @@ export const field = (v: unknown) =>
             (typeof v === "number" && Number.isFinite(v))
           ? String(v)
           : "";
-const missing = (s: string) => /^(?:null|n\/a|undefined|nan)?$/i.test(s);
+export const missing = (s: string) => /^(?:null|n\/a|undefined|nan)?$/i.test(s);
 export const normalizedValue = (s: string) =>
     caseFold(s.trim().replace(/\s+/g, " "));
 

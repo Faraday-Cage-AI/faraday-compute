@@ -10,6 +10,7 @@
     type Recipe =
         "format-v1" | "reference-v1" | "boundary-v1" | "reservation-v1";
     type Preview = {
+        focus?: "rare_answer" | "decision_boundary" | "none";
         dataset: string;
         recipe: Recipe;
         max_additions: number;
@@ -33,6 +34,7 @@
     let {
         source,
         reviewer,
+        autoPreview = false,
         disabled,
         reviewing = $bindable(),
         allowDrafts = false,
@@ -40,6 +42,7 @@
     }: {
         source: DataArtifact;
         reviewer: string;
+        autoPreview?: boolean;
         disabled: boolean;
         reviewing: boolean;
         allowDrafts?: boolean;
@@ -108,12 +111,28 @@
         if (selected.has(id)) selected.delete(id);
         else if (selected.size < capacity) selected.add(id);
     }
-    async function review(next: Recipe | "auto") {
+    let checkedGaps = $state(false);
+    let noGaps = $state(false);
+    $effect(() => {
+        if (
+            autoPreview &&
+            !disabled &&
+            !checkedGaps &&
+            !reviewing &&
+            !pending
+        ) {
+            checkedGaps = true;
+            limit = 10;
+            untrack(() => void review("gaps"));
+        }
+    });
+    async function review(next: Recipe | "auto" | "gaps") {
         if (disabled || pending || !studio.requireConnection()) return;
         const epoch = studio.epoch,
             dataset = source.id;
         pending = reviewing = true;
-        if (next !== "auto") recipe = next;
+        if (next !== "auto" && next !== "gaps") recipe = next;
+        noGaps = false;
         preview = null;
         selected.clear();
         offset = 0;
@@ -134,7 +153,14 @@
             if (
                 previewProfile !== profile ||
                 result.dataset !== dataset ||
-                (next !== "auto" && result.recipe !== next) ||
+                (next !== "auto" &&
+                    next !== "gaps" &&
+                    result.recipe !== next) ||
+                (next === "gaps" &&
+                    (!result.focus ||
+                        (result.focus === "none") !==
+                            (result.variants?.length === 0) ||
+                        result.recipe === "reference-v1")) ||
                 ![
                     "reservation-v1",
                     "boundary-v1",
@@ -148,10 +174,17 @@
                 result.variants.length > result.training_rows
             )
                 throw new Error("Check the source dataset and preview again.");
+            if (next === "gaps" && result.focus === "none") {
+                reviewing = false;
+                noGaps = true;
+                limit = undefined;
+                return;
+            }
             showInput = false;
             recipe = result.recipe;
             preview = result;
         } catch (e) {
+            if (next === "gaps" && alive) reviewing = false;
             if (alive && epoch === studio.epoch)
                 error =
                     e instanceof Error
@@ -251,8 +284,14 @@
                     </span>
                 </h3>{/if}
             <p class="mt-0.5 text-xs text-muted-foreground">
-                Suggest cases from training rows. Development and test sets stay
-                fixed.
+                {noGaps
+                    ? "No supported gaps found in training. "
+                    : preview?.focus === "rare_answer"
+                      ? "New formats for rare answers. "
+                      : preview?.focus === "decision_boundary"
+                        ? "New cases on the other side of a decision. "
+                        : "Suggest cases from training rows. "}Development and
+                test sets stay fixed.
             </p>
         </div>
         {#if !reviewing}
@@ -310,6 +349,11 @@
             </Button>
         {/if}
     </div>
+    {#if !reviewing && error}
+        <p class="mt-2 text-destructive" role="alert">
+            Couldn’t check for gaps. The saved dataset is unchanged.
+        </p>
+    {/if}
     {#if reviewing && !followUps}
         <div class="mt-3 flex flex-wrap items-center gap-2">
             <label class="flex flex-wrap items-center gap-2">
