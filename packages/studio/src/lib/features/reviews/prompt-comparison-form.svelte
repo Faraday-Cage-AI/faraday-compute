@@ -5,6 +5,8 @@
     import { Progress } from "#lib/components/ui/progress/index.js";
     import { useStudio } from "#lib/state/context.ts";
     import { ApiError } from "#lib/api/errors.ts";
+    import ReplyTrial from "./reply-trial.svelte";
+    import { trialCandidate } from "./reply-trials.ts";
     import UploadTrainer from "../data/upload-trainer.svelte";
     import MatchContext from "../data/match-context.svelte";
     import { usd } from "../chat/format.ts";
@@ -66,6 +68,10 @@
     }
     let file = $state<HTMLInputElement>();
     let replyInput = $state<HTMLInputElement>();
+    let inTab = $state(false);
+    const canTry = $derived(
+        studio.endpoints.filter(trialCandidate).length >= 2,
+    );
     let replyFile = $state.raw<File>();
     let busy = $state<"read" | "preview" | "run" | null>(null);
     let left = $state(initial?.models[0] ?? "");
@@ -308,6 +314,13 @@
 <section aria-label="Compare prompts" class="min-w-0 space-y-4 text-sm">
     {#if restricted}
         <p>Use a workspace that allows prompt uploads.</p>
+    {:else if inTab}
+        <ReplyTrial
+            prompts={lines}
+            {kind}
+            back={() => (inTab = false)}
+            {context}
+        />
     {:else if replyFile}
         <UploadTrainer
             initialFile={replyFile}
@@ -605,6 +618,27 @@
                     {problem}
                 </p>{/if}
         </div>
+        {#if !resume && canTry}
+            <div
+                class="flex flex-wrap items-center gap-3 rounded-lg border p-3"
+            >
+                <Button
+                    variant={models.length >= 2 ? "outline" : "default"}
+                    disabled={!!busy || !!problem || !lines.length}
+                    onclick={() => {
+                        notice = "";
+                        inTab = true;
+                    }}
+                >
+                    Compare in this tab
+                </Button>
+                <p class="min-w-44 flex-1 text-xs text-muted-foreground">
+                    Judge replies side by side. Studio keeps usage records and
+                    discards replies and votes when you leave.
+                </p>
+            </div>
+            <h3 class="font-medium">Saved review</h3>
+        {/if}
         {#if resume && !selected}
             <p role="alert">
                 Check access and funding for {label(left)} and {label(right)} before
@@ -730,7 +764,7 @@
         {/if}
     {/if}
     {#if notice}<p role="alert">{notice}</p>{/if}
-    {#if busy !== "run" && !matching && !replyFile}
+    {#if busy !== "run" && !matching && !replyFile && !inTab}
         <Button
             size="sm"
             disabled={!!busy}

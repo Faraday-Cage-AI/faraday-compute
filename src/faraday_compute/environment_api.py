@@ -34,6 +34,17 @@ from .inference_api import RUN_KEY_HEADERS, read_personal_key
 from .learning_models import Digest, Name
 from .workflow_comparisons import WorkflowComparisons
 
+PERSONAL_KEY_PARAMETERS = [
+    {
+        "name": name,
+        "in": "header",
+        "required": False,
+        "schema": {"type": "string", "format": "password", "writeOnly": True},
+        "description": f"Required for personal {provider} runs only.",
+    }
+    for provider, name in RUN_KEY_HEADERS.items()
+]
+
 
 def comparison_keys(request, providers=()):
     headers = request.headers
@@ -244,18 +255,7 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
         "/{identifier}/runs",
         status_code=202,
         summary="Submit an approved background comparison",
-        openapi_extra={
-            "parameters": [
-                {
-                    "name": name,
-                    "in": "header",
-                    "required": False,
-                    "schema": {"type": "string", "format": "password", "writeOnly": True},
-                    "description": f"Required for personal {provider} runs only.",
-                }
-                for provider, name in RUN_KEY_HEADERS.items()
-            ]
-        },
+        openapi_extra={"parameters": PERSONAL_KEY_PARAMETERS},
         description="Requires the preview's approval_digest and a unique Idempotency-Key UUID. "
         "One active worker, up to four active or queued runs. Reloading the page keeps the run "
         "going. A process restart interrupts saved runs without replaying them. "

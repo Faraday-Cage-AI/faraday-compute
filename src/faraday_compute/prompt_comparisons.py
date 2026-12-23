@@ -113,7 +113,7 @@ def _contract(profile):
     }
 
 
-def _chat(model, prompt, tokens):
+def prompt_request(model, prompt, tokens):
     return ChatRequest.model_validate(
         {
             "model": model,
@@ -128,7 +128,7 @@ def _pending(prompts, completed, side):
     return prompts[(completed + 1 - side) // 2 :]
 
 
-def _check_funds(service, prompts, profiles, contracts, tokens, completed=0):
+def check_funds(service, prompts, profiles, contracts, tokens, completed=0):
     holds, required = Counter(), Counter()
     for side, (profile, contract) in enumerate(zip(profiles, contracts, strict=True)):
         pending = _pending(prompts, completed, side)
@@ -145,7 +145,7 @@ def _check_funds(service, prompts, profiles, contracts, tokens, completed=0):
             raise Conflict("The shared request budget cannot cover all remaining requests.")
         # Check the longest remaining input before approval. There's no model call.
         longest = max(pending, key=len)
-        service.inference.preview(_chat(contract["name"], longest, tokens), usage=False)
+        service.inference.preview(prompt_request(contract["name"], longest, tokens), usage=False)
     with service.store.connection() as db:
         db.execute("BEGIN")
         workspace_budget.require_funds(db, required)
@@ -166,7 +166,7 @@ def preview(service, spec: PromptSet, pin):
         "endpoints": contracts,
         "prompts": [content_digest(text) for text in spec.prompts],
         "max_tokens": tokens,
-        "hold_usd": _check_funds(service, spec.prompts, profiles, contracts, tokens),
+        "hold_usd": check_funds(service, spec.prompts, profiles, contracts, tokens),
     }
     return {**plan, "approval_digest": content_digest(plan)}
 
@@ -334,7 +334,7 @@ def resume_preview(service, spec: PromptSet, actor, pin):
         **plan,
         "completed": completed,
         "remaining_requests": total - completed,
-        "remaining_hold_usd": _check_funds(
+        "remaining_hold_usd": check_funds(
             service, spec.prompts, profiles, plan["endpoints"], plan["max_tokens"], completed
         ),
     }
@@ -365,7 +365,9 @@ def send(service, identifier, body: SendPrompt, actor, pin):
     if _contract(endpoint) != target:
         raise Conflict("The model or budget changed. Check the comparison.")
     request_id = data["requests"][position]
-    service.inference.complete(_chat(target["name"], body.prompt, plan["max_tokens"]), request_id)
+    service.inference.complete(
+        prompt_request(target["name"], body.prompt, plan["max_tokens"]), request_id
+    )
     service.inference.traces.client.flush(5)
     with service.store.connection() as db:
         db.execute("BEGIN IMMEDIATE")
