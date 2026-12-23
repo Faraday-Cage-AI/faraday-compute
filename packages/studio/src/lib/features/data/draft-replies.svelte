@@ -151,7 +151,8 @@
                 </legend>
                 <p class="text-xs text-muted-foreground">
                     Each checked prompt goes separately to this model for two
-                    drafts. Group IDs and other columns stay in your browser.
+                    drafts. This includes any context you added. Group IDs stay
+                    in your browser.
                 </p>
                 {#if limit > 1}
                     <Button

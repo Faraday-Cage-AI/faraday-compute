@@ -145,3 +145,119 @@ it.each(["records.json", "records.jsonl"])(
         ).toBeNull();
     },
 );
+
+it("keeps row facts separate until chosen and pairs them by source record after exclusions", () => {
+    const source = parse([
+        "group,question,Context",
+        "first,Status?,Ready tomorrow.",
+        "bad,private@example.org,Other order.",
+        "second,Status?,Pickup only.",
+    ])!;
+    expect(source.omitted).toEqual([3]);
+    expect(source.rows.map((r) => r.prompt)).toEqual(["Status?", "Status?"]);
+    expect(source.context).toEqual({
+        rows: [
+            { row: 2, prompt: "Status? Ready tomorrow.", group: "first" },
+            { row: 4, prompt: "Status? Pickup only.", group: "second" },
+        ],
+    });
+    expect(JSON.stringify(source)).not.toMatch(/Other order|private@/);
+    expect(parse(["prompt,group,other", "Tell me,id,Only"])).toBeNull();
+});
+
+it.each([
+    "",
+    "N/A",
+    "name@example.org",
+    "secret=hidden",
+    '"line\nbreak"',
+    "x".repeat(4000),
+])(
+    "withholds all row facts if one usable request has invalid context",
+    (invalid) => {
+        const source = parse([
+            "prompt,group,context",
+            "First,a,Do not include",
+            "Second,b," + invalid,
+        ])!;
+        expect(source.rows.map((r) => r.prompt)).toEqual(["First", "Second"]);
+        expect(source.context).toEqual({ blocked: 3 });
+        expect(JSON.stringify(source)).not.toMatch(
+            /Do not include|hidden|example.org/,
+        );
+    },
+);
+it("checks the assembled text for private details spanning two columns", () => {
+    const source = parse(["prompt,group,context", "Bearer,first,only-part"]);
+    expect(source?.context).toEqual({ blocked: 2 });
+});
+
+it("keeps missing and non-text fields out of JSON requests", () => {
+    for (const context of [undefined, { a: "one" }, ["two"], false, 3]) {
+        const file = JSON.stringify([
+            { prompt: "What is the status?", group: "first", context },
+            { prompt: "Two", group: "second", context: "safe" },
+        ]);
+        expect(startLabels(parseUpload(file, "facts.json"))?.context).toEqual({
+            blocked: 1,
+        });
+    }
+});
+
+it.each([
+    ["orders.csv", ","],
+    ["orders.csv", ";"],
+    ["orders.tsv", "\t"],
+])(
+    "keeps grouped requests but withholds facts when the last context cell is absent in %s",
+    (name, separator) => {
+        const text = [
+            "prompt|group|context",
+            "One|first|First record",
+            "Two|second",
+        ]
+            .join("\n")
+            .replaceAll("|", separator);
+        const source = startLabels(parseUpload(text, name))!;
+        expect(source.context).toEqual({ blocked: 3 });
+        expect(source.rows.map((r) => r.prompt)).toEqual(["One", "Two"]);
+        expect(JSON.stringify(source)).not.toContain("First record");
+    },
+);
+it("never pads an answer, group or unknown column", () => {
+    for (const header of [
+        "prompt\tanswer\tcontext",
+        "prompt\tcontext\tgroup",
+        "group\tprompt\trecord",
+        "group\tprompt\tanswer\tcontext",
+    ]) {
+        const values = header.split("\t").slice(0, -1).join("\t");
+        expect(
+            parseUpload(header + "\n" + values, "upload.tsv").inputs[0].data,
+        ).toBeNull();
+    }
+});
+
+it.each([".json", ".jsonl"])(
+    "distinguishes a numeric fact from text in %s without rounding the group",
+    (ext) => {
+        const read = (value: string) => {
+            const record =
+                '{"prompt":"How many?","group":9007199254740993,"Context":' +
+                value +
+                "}";
+            return startLabels(
+                parseUpload(
+                    ext === ".json" ? "[" + record + "]" : record,
+                    "draft" + ext,
+                ),
+            );
+        };
+        expect(read("3")?.context).toEqual({ blocked: 1 });
+        expect(read('"3"')?.context).toEqual({
+            rows: [
+                { row: 1, prompt: "How many? 3", group: "9007199254740993" },
+            ],
+        });
+    },
+);

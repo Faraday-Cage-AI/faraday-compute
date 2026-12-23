@@ -1,7 +1,13 @@
 import type { InferenceEndpoint } from "../inference/types.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
-import { editableCell, parseUpload, suggest } from "../data/upload.ts";
+import {
+    editableCell,
+    parseUpload,
+    promptWithContext,
+    suggest,
+} from "../data/upload.ts";
 import { capacity } from "../data/reply-drafts.ts";
+import { isTextCell } from "../data/upload-json.ts";
 
 const sampleRows = [
     {
@@ -130,11 +136,7 @@ export function promptsFromFile(text: string, name: string): PromptFile {
     if (!column) throw new Error("Include a prompt, question or input column.");
     const lines = data.inputs.map((row) => {
         const value = editableCell(row, column).trim();
-        if (
-            !value ||
-            /[\r\n]/.test(value) ||
-            typeof row.data?.[column] !== "string"
-        )
+        if (!value || /[\r\n]/.test(value) || !isTextCell(row.data, column))
             throw new Error(
                 "Check row " +
                     row.row +
@@ -152,22 +154,18 @@ export function promptsFromFile(text: string, name: string): PromptFile {
         // or attach a partial set of records to an edited list of prompts.
         const combined: string[] = [];
         for (const [i, row] of data.inputs.entries()) {
-            const facts = editableCell(row, context);
-            if (
-                !facts ||
-                typeof row.data?.[context] !== "string" ||
-                /[\r\n]/.test(facts)
-            ) {
+            const message = promptWithContext(row, lines[i], context);
+            if (!message) {
                 if (problem) throw new Error(problem);
                 return {
                     plain,
                     warning:
                         "Context omitted. Check row " +
                         row.row +
-                        " for missing text, private details or line breaks.",
+                        " for missing text, private details, line breaks or length.",
                 };
             }
-            combined.push(lines[i] + " " + facts);
+            combined.push(message);
         }
         const invalid = checkPrompts(combined);
         if (!invalid) return { plain, withContext: combined.join("\n") };

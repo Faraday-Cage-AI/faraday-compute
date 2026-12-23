@@ -1,6 +1,7 @@
 import {
     cleanUpload,
     editableCell,
+    promptWithContext,
     suggest,
     type ParsedUpload,
 } from "./upload.ts";
@@ -15,6 +16,7 @@ export type Labels = {
     paired: boolean;
     rows: LabelRow[];
     omitted: number[];
+    context?: { rows: LabelRow[] } | { blocked: number };
 };
 
 export type Decision = "a" | "b" | "tie" | "skip" | { written: string };
@@ -25,14 +27,24 @@ export function startLabels(source: ParsedUpload): Labels | null {
     const { prompt, group, answer, rejected } = suggest(source.columns);
     if (!prompt || !group || answer || rejected) return null;
     const other = source.columns.filter((c) => c !== prompt && c !== group);
-    const original = other.length
-        ? source.inputs.filter(
-              ({ data }) =>
-                  data && other.every((column) => !Object.hasOwn(data, column)),
-          )
-        : source.inputs;
+    // A single, explicit context column can accompany unanswered requests.
+    // Do not guess which facts a supplied pair of replies was based on.
+    const context =
+        other.length === 1 && other[0].trim().toLowerCase() === "context"
+            ? other[0]
+            : undefined;
+    const original =
+        other.length && !context
+            ? source.inputs.filter(
+                  ({ data }) =>
+                      data &&
+                      other.every((column) => !Object.hasOwn(data, column)),
+              )
+            : source.inputs;
     const rows: LabelRow[] = [],
         omitted: number[] = [];
+    const enriched: LabelRow[] = [];
+    let blocked: number | undefined;
     for (const record of original) {
         const request = editableCell(record, prompt),
             id = editableCell(record, group);
@@ -47,7 +59,20 @@ export function startLabels(source: ParsedUpload): Labels | null {
             continue;
         }
         rows.push({ row: record.row, group: id, prompt: request });
+        if (context && blocked === undefined) {
+            const combined = promptWithContext(record, request, context);
+            if (combined)
+                enriched.push({ row: record.row, group: id, prompt: combined });
+            else blocked = record.row;
+        }
     }
+    if (context)
+        return {
+            rows,
+            omitted,
+            paired: false,
+            context: blocked === undefined ? { rows: enriched } : { blocked },
+        };
     if (!other.length) return { paired: false, rows, omitted };
     const names = other.map((c) => c.toLowerCase().replace(/[ _.-]/g, ""));
     if (

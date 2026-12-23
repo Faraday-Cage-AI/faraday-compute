@@ -176,15 +176,17 @@ artifact, re-evaluate, and qualify the customer-VPC path. See [platform prioriti
 ## Start without a reference answer
 
 In **Data → Upload and train**, drop a CSV, TSV, JSON or JSONL file, or
-paste the rows. Use one of these two layouts.
+paste the rows. Use one of these layouts.
 
 | Columns | What to do |
 | --- | --- |
 | `prompt,group` | Write a reply, review model drafts or skip the request. |
+| `prompt,group,context` | Preview the facts for each request before choosing whether to include them. |
 | `prompt,group,reply_a,reply_b` | Pick the better reply, mark both or neither, or write your own. |
 
-Keep related requests in the same group. JSON and JSONL can mix the two
-layouts. A request missing both reply keys accepts a written answer. A
+Keep related requests in the same group. Without a context column, JSON
+and JSONL can mix requests with and without reply pairs. A request
+missing both reply keys accepts a written answer. A
 draft that requires preference pairs offers to skip that request. A record
 with only one of the two reply keys opens the standard column mapper. Try the [six fictional support requests](../examples/datasets/replies-to-rank.csv)
 and close the review before saving if you only want to explore it. Studio
@@ -208,6 +210,28 @@ Exact match can reject an equally good paraphrase, so use human review to
 judge open-ended quality. A successful grader check only confirms that the
 saved examples run through the grader.
 
+### Include the facts that a reply depends on
+
+Try [six fictional requests with facts](../examples/datasets/requests-to-enrich.csv).
+Use **Previous** and **Next** to inspect the combined messages in your browser.
+For example, the refund request includes when the refund was issued and how
+long the bank may take. Leave out identifying details and reference answers.
+
+- **Add row context** appends one space and the matching facts to each
+  prompt. The same message appears during review, goes to the drafting model
+  if you approve it, and becomes the input of any retained training or
+  evaluation example. Group identifiers stay out of model requests.
+- **Use prompts only** excludes the entire column. If any usable row has
+  missing, multiline, non-text or flagged context, or the combined prompt
+  exceeds 4,000 characters, Studio identifies the row and withholds all
+  context. Fix the file or continue with prompts alone.
+- **Map columns** opens the regular importer. Supplied reply pairs with
+  extra columns and already labeled rows still use that path.
+
+Selecting a layout makes no network request. Use **Change file** to start
+over before saving. To measure quality after training, use different groups
+of tasks in [Reviews](paired-workflow-comparisons.md#add-facts-to-each-request).
+
 ### Draft replies for review
 
 Try [six fictional requests](../examples/datasets/requests-to-draft.csv) in
@@ -218,7 +242,8 @@ requests at a time. Check the destination, data policy, selected row numbers
 and total budget hold before choosing **Approve and send**.
 
 Each selected prompt goes to the chosen model in a separate request for two
-alternatives. The file, group IDs and other rows stay in the browser. The
+alternatives. This includes the facts if you selected **Add row context**.
+The file, group IDs and other rows stay in the browser. The
 provider can charge for an unusable response. The hold is an allowance
 reservation and actual charges may differ. **Stop after this request** leaves
 earlier drafts available. A failed request stops the batch. Check request
