@@ -272,13 +272,16 @@ at least one reply is ready. The server checks the original source, the
 preview digest and the selected cases before it saves.
 
 ```python
-response = client.post(base, json={
-    **options,
-    "preview_digest": preview["preview_digest"],
-    "approved_by": reviewer,
-    "approved_for_training": True,
-    "replies": reviewed_replies,
-})
+response = client.post(
+    base,
+    json={
+        **options,
+        "preview_digest": preview["preview_digest"],
+        "approved_by": reviewer,
+        "approved_for_training": True,
+        "replies": reviewed_replies,
+    },
+)
 response.raise_for_status()
 new_dataset_id = response.json()["dataset"]["id"]
 ```
