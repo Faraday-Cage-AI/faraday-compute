@@ -56,6 +56,30 @@ async function show(
     return view;
 }
 
+it("opens the funded retry from a failed parent without resubmitting", async () => {
+    const h = connectHarness(createHarness());
+    const parent = managedRun("failed");
+    parent.progress = {
+        reason: "No GPUs available. Try again.",
+        capacity_retry: { run_id: sessionId },
+    };
+    const view = await show(h, runId, {
+        [runId]: parent,
+        [sessionId]: {
+            ...managedRun("queued"),
+            id: sessionId,
+            serving_from: runId,
+        },
+    });
+    await expect
+        .element(view.getByText(/No GPUs available. Try again/))
+        .not.toBeInTheDocument();
+    await expect.element(view.getByText("GPU unavailable")).toBeVisible();
+    await view.getByRole("button", { name: "Open retry session" }).click();
+    expect(h.studio.detail?.key).toBe("managed-run:" + sessionId);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
 it("rechecks the budget without starting a stopped model", async () => {
     const h = connectHarness(createHarness());
     const saved = servableRun();

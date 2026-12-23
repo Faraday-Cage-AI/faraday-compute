@@ -134,9 +134,16 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
         request: Request,
         compare_to: UUID | None = None,
         include_blocked: bool = False,
+        include_capacity_retry: bool = False,
     ):
         """Check a compact LoRA recipe or a complete run. No reservation or GPU allocation."""
-        return review(request, body, compare_to, include_blocked)
+        return review(
+            request,
+            body,
+            compare_to,
+            include_blocked,
+            include_capacity_retry=include_capacity_retry,
+        )
 
     def review(request, body, compare_to, include_blocked, **options):
         runs.check_profile(profile_header(request))

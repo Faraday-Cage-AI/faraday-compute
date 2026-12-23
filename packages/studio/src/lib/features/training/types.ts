@@ -230,6 +230,9 @@ export interface ManagedProgress {
     /** Unix seconds. */
     lease_expires_at?: number;
     provider_status?: string;
+    capacity_retry?:
+        | { run_id: string }
+        | { blocked: "expired" | "budget" | "stopped" | "review" };
     /** The latest reported optimizer observations. `digest` changes with them. */
     training_metrics?: {
         steps?: number;
@@ -326,6 +329,7 @@ export interface ManagedWorkflow {
         requests: string;
         combined: string;
         archive?: string;
+        capacity_retry?: string;
     };
 }
 

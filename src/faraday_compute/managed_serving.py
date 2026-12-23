@@ -5,6 +5,7 @@ import os
 import time
 from datetime import datetime
 from decimal import Decimal
+from uuid import uuid4
 
 from . import evaluation_funding
 from .managed_compute_budget import MIN_STAGE_SECONDS, evaluation_budget, session_pricing
@@ -13,9 +14,9 @@ from .managed_models import EvaluateSavedModel, ManagedRunCreate, ServeSavedMode
 from .managed_request_fit import serving_fit
 from .managed_sagemaker_models import L4_TYPES
 from .managed_sagemaker_storage import training_output_key
-from .managed_store import TERMINAL
+from .managed_store import TERMINAL, CapacityBlocked
 from .managed_weights import approved_export, registered_model
-from .managed_workflow import harness, review_split
+from .managed_workflow import budget_version, harness, review_split
 from .model_snapshot import plain_path
 from .source_data import encode, sha
 from .store import Conflict
@@ -247,6 +248,69 @@ def _capacity_check(runs, parent, db, *, funded=None, child=None):
 class SavedServing:
     def __init__(self, runs):
         self.runs = runs
+
+    def finish_capacity_failure(self, db, current):
+        """Commit the failed original, its immutable link, and a funded child together."""
+        runs = self.runs
+        identifier = current["id"]
+        child = uuid4()
+
+        def finish(summary):
+            return runs.journal.save(
+                db,
+                current,
+                phase="failed",
+                result={"cleanup_complete": True, "capacity_retry": summary},
+            )
+
+        if current["stop_requested"]:
+            return finish({"blocked": "stopped"})
+        if time.time() >= current["result"]["lease_expires_at"]:
+            return finish({"blocked": "expired"})
+
+        # The ordinary saved-session checks must see a terminal, cleaned parent.
+        # Roll back even its forward link if any admission gate fails.
+        db.execute("SAVEPOINT capacity_retry")
+        parent = finish({"run_id": child.hex})
+        try:
+            runs.profile_matches(parent, db)
+            plan, request = parent["workflow"], parent["request"]
+            budget = runs.require_inference_budget(db)
+            limits = plan["limits_usd"]
+            if (
+                budget_version(
+                    budget,
+                    limits,
+                    request["training_timeout_seconds"],
+                    request["serving_seconds"],
+                    gpu_rates=runs.rates,
+                )
+                != plan["stages"]["budget"]
+                or harness(runs.settings, "sft", False) != ("text", plan["harness_sha256"])
+                or Decimal(limits["capacity_retry"]) != Decimal(request["capacity_retry_usd"])
+            ):
+                raise Conflict("The approved evaluation or budget changed")
+            _, _, quote = self._review(
+                db,
+                identifier,
+                request["serving_seconds"],
+                request["serving_requests"],
+                parent["idle_seconds"],
+            )
+            body = ServeSavedModel(
+                id=child,
+                quote_sha256=quote["quote_sha256"],
+                serving_seconds=request["serving_seconds"],
+                serving_requests=request["serving_requests"],
+                idle_seconds=parent["idle_seconds"],
+                max_serving_usd=limits["capacity_retry"],
+            )
+            self.admit(db, identifier, body, "managed-controller")
+        except (KeyError, OSError, ValueError) as exc:
+            db.execute("ROLLBACK TO SAVEPOINT capacity_retry")
+            parent = finish({"blocked": "budget" if isinstance(exc, CapacityBlocked) else "review"})
+        db.execute("RELEASE SAVEPOINT capacity_retry")
+        return parent
 
     def _review(
         self,
@@ -698,6 +762,7 @@ class SavedServing:
                 **parent["request"],
                 "id": body.id,
                 "max_training_usd": 0,
+                "capacity_retry_usd": None,
                 "serving_seconds": body.serving_seconds,
                 "serving_requests": requests,
                 "max_serving_usd": body.max_serving_usd,
@@ -713,6 +778,8 @@ class SavedServing:
             if share is not None:
                 raise Conflict("Retry the saved session only in its original workspace")
             link["capacity_retry"] = True
+            if parent["result"].get("capacity_retry", {}).get("run_id") == body.id.hex:
+                link["start_before"] = parent["result"]["lease_expires_at"]
         if share is not None:
             link["checkpoint_share"] = share
         if target:

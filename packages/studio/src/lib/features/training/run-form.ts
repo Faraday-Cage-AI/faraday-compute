@@ -42,7 +42,7 @@ export interface ManagedRunFormOptions {
 
 /** What the run form's summary and request preview need besides the live values. */
 export interface RunFormContext {
-    setReview: (blocked: boolean, version?: string) => void;
+    setReview: (blocked: boolean, version?: string, retryUsd?: string) => void;
     /** The run ID the client chose. Every check and submission of this opening uses it. */
     id: string;
     epoch: number;
@@ -753,7 +753,13 @@ export function openManagedRunForm(
             (runFormMethod(values, draft) === "sft" &&
                 Number(values["recipe.sample_every_steps"]) > 0));
     let reviewedVersion: string | undefined;
-    const setReview = (blocked: boolean, version?: string) => {
+    let capacityRetry: string | undefined;
+    const setReview = (
+        blocked: boolean,
+        version?: string,
+        retryUsd?: string,
+    ) => {
+        capacityRetry = retryUsd;
         review.values.blocked = blocked;
         review.values.reviewed = Boolean(version);
         reviewedVersion = version;
@@ -820,7 +826,12 @@ export function openManagedRunForm(
                 throw new Error("Check the run again before starting.");
             const run = await submitManagedRun(
                 studio,
-                managedRunRequest(submitted, id, draft),
+                {
+                    ...managedRunRequest(submitted, id, draft),
+                    ...(capacityRetry
+                        ? { capacity_retry_usd: capacityRetry }
+                        : {}),
+                },
                 runPath(draft),
                 profile,
                 reviewedVersion,

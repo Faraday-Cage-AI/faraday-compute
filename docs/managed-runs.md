@@ -134,8 +134,35 @@ different capacity pool. Check both regional quotas, the workload policy,
 training and serving prices, and the reservation ceiling before enabling a
 new size. Existing profiles keep their current choices.
 
-If AWS ran out of capacity after synthetic SFT exported weights and before
-grading began, open the saved model and choose **Retry with saved weights**.
+### Retry an AWS capacity failure
+
+In **Upload and train** or **New run**, review the run and select
+**Retry once if AWS has no serving GPU** to authorize one extra session.
+Studio shows the additional ceiling and total limit. This option starts
+off and appears only for eligible, fully funded synthetic text SFT runs
+with inference requests. It excludes raw-order checks, drafts, training
+from saved weights, and customer compute.
+
+If AWS confirms a capacity failure before grading, Studio waits for cleanup,
+then rechecks the original weights, permissions, GPU selection, worker, test
+set and budget. The original holds remain. The extra compute hold applies
+only when the new session is admitted. It has its own time limit and must
+start within the original serving window. It keeps the same request count
+and idle timeout. A stop on the original also stops its automatic retry.
+Use **Open retry session** to see the evaluation and the new session’s charges.
+
+For the API, add `?include_capacity_retry=true` to
+`POST /v1/managed-runs/prepare`. The ordinary request stays unchanged.
+When an offer is returned, review `capacity_retry.workflow.limits_usd.combined`.
+To approve it, add `capacity_retry_usd` with the exact string from
+`capacity_retry.max_serving_usd` to the expanded `request` and send
+`capacity_retry.workflow.version_sha256` in `X-Faraday-Workflow-SHA256` at
+submission. Keep the reviewed profile header. Follow
+`progress.capacity_retry.run_id` on the original, or `capacity_retry.run_id`
+in MCP `training_status`. A `blocked` reason means no automatic session was created.
+
+If no automatic session was created after a capacity failure, open the saved
+model and choose **Retry with saved weights** when available.
 Review the new serving quote. Studio records one linked session against the
 current budget and keeps the original job and its holds intact. The session
 must pass the original held-out test before it can accept requests. The

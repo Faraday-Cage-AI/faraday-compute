@@ -102,6 +102,8 @@
             "Review the failed check before trying another run. This model was not published.",
         inspect_operation:
             "Check the provider operation and outstanding holds before retrying.",
+        open_capacity_retry:
+            "Open the retry session to check the evaluation and charges.",
         inspect_failure:
             "Check the failure and outstanding holds before retrying.",
         wait_for_cleanup: "Wait for shutdown before starting another session.",
@@ -232,6 +234,12 @@
                     <dt>Up to {plan.serving_requests} inference requests</dt>
                     <dd class="text-right">{managedMoney(limits.requests)}</dd>
                 {/if}
+            {/if}
+            {#if limits.capacity_retry}
+                <dt>One GPU retry if needed</dt>
+                <dd class="text-right">
+                    {managedMoney(limits.capacity_retry)}
+                </dd>
             {/if}
             {#if limits.archive}
                 <dt>Monthly archive reserve</dt>

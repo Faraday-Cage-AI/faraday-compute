@@ -123,6 +123,31 @@ export function gpuRates(hourly = "1.1") {
     };
 }
 
+export function retryReview(count: number, profile: string) {
+    const workflow = {
+        ...budgetReview(count, count).workflow,
+        profile_sha256: profile,
+    };
+    return {
+        workflow,
+        capacity_retry: {
+            max_serving_usd: "1.250000",
+            workflow: {
+                ...workflow,
+                version_sha256: "e".repeat(64),
+                stages: { ...workflow.stages, budget: "f".repeat(64) },
+                limits_usd: {
+                    ...workflow.limits_usd,
+                    capacity_retry: "1.250000",
+                    combined: (
+                        Number(workflow.limits_usd.combined) + 1.25
+                    ).toFixed(6),
+                },
+            },
+        },
+    };
+}
+
 export function budgetReview(
     count: number,
     limit: number,

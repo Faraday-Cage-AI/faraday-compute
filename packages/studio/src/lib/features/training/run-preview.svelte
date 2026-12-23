@@ -8,6 +8,8 @@
 <script lang="ts">
     import type { TrainingPricing } from "./training-pricing.ts";
     import RunPlan from "#lib/features/training/run-plan.svelte";
+    import CapacityRetryChoice from "./capacity-retry.svelte";
+    import { checkedRetry, type CapacityRetry } from "./capacity-retry.ts";
     import type {
         CapacityBlock,
         ManagedWorkflow,
@@ -59,6 +61,11 @@
     let preview = $state("");
     let commands = $state("");
     let plan = $state<ManagedWorkflow>();
+    let offer = $state.raw<CapacityRetry>();
+    let selectedCost = $state<string>();
+    let base: ManagedWorkflow | undefined;
+    let reviewedBody: ManagedRunBody;
+    let reviewedPin: string | undefined;
     let match = $state<SavedModelMatch>();
     let action = $state<string>();
     let status = $state("");
@@ -72,6 +79,8 @@
     function clear() {
         revision++;
         plan = undefined;
+        offer = undefined;
+        selectedCost = undefined;
         match = undefined;
         action = undefined;
         context.setReview(false);
@@ -106,6 +115,30 @@
             context.id,
             context.draft,
         );
+    }
+
+    function withChoice(sent: ManagedRunBody) {
+        return selectedCost
+            ? { ...sent, capacity_retry_usd: selectedCost }
+            : sent;
+    }
+
+    function choose(enabled: boolean) {
+        selectedCost = enabled ? offer?.max_serving_usd : undefined;
+        plan = selectedCost ? offer?.workflow : base;
+        const sent = withChoice(reviewedBody);
+        commands =
+            reviewedPin && plan?.version_sha256
+                ? runCommands(
+                      workspace,
+                      context.draft,
+                      sent,
+                      reviewedPin,
+                      plan.version_sha256,
+                  )
+                : "";
+        context.setReview(false, plan?.version_sha256, selectedCost);
+        preview = JSON.stringify(sent, null, 2);
     }
 
     async function reduceRequests() {
@@ -165,6 +198,7 @@
                 raw_order_review?: { min_score: number | null };
                 profile_sha256?: string;
                 workflow?: ManagedWorkflow;
+                capacity_retry?: CapacityRetry;
                 training_pricing?: TrainingPricing;
                 gpu_rates?: ManagedComputeRate["gpu_rates"];
                 saved_model?: SavedModelMatch;
@@ -186,15 +220,22 @@
                 training_file?: string;
                 compute_hold_usd?: string;
                 inference_hold_usd?: string;
-            } | null>(path + "/prepare?include_blocked=true", {
-                method: "POST",
-                body: JSON.stringify(sent),
-                headers: pin ? { "X-Faraday-Profile-SHA256": pin } : {},
-            });
+            } | null>(
+                path +
+                    "/prepare?include_blocked=true" +
+                    (context.draft ? "" : "&include_capacity_retry=true"),
+                {
+                    method: "POST",
+                    body: JSON.stringify(sent),
+                    headers: pin ? { "X-Faraday-Profile-SHA256": pin } : {},
+                },
+            );
             if (!active()) return;
             if (
                 result?.reserved !== false ||
                 result.request?.id !== context.id ||
+                result.request.capacity_retry_usd !== undefined ||
+                result.workflow?.limits_usd?.capacity_retry !== undefined ||
                 result.request.instance_type !== sent.instance_type ||
                 result.request.recipe?.sample_every_steps !==
                     sent.recipe.sample_every_steps ||
@@ -262,17 +303,16 @@
                     "Training is blocked until the workspace operator sets a minimum score for raw orders. Nothing reserved.";
                 return;
             }
-            if (pin && plan?.version_sha256) {
-                commands = runCommands(
-                    workspace,
-                    context.draft,
-                    sent,
-                    pin,
-                    plan.version_sha256,
-                );
-            }
-            context.setReview(false, plan?.version_sha256);
-            preview = JSON.stringify(sent, null, 2);
+            reviewedBody = sent;
+            reviewedPin = pin;
+            base = result.workflow;
+            if (
+                !context.draft &&
+                !context.catalog.customer_compute &&
+                sent.recipe.method === "sft"
+            )
+                offer = checkedRetry(base, result.capacity_retry);
+            choose(false);
             status =
                 `${result.training_file} · ${managedMoney(result.compute_hold_usd)} compute · ` +
                 `up to ${managedMoney(result.inference_hold_usd)} in requests` +
@@ -306,7 +346,7 @@
             !form ||
             studio.epoch !== context.epoch ||
             !studio.connected ||
-            preview !== JSON.stringify(body(form), null, 2)
+            preview !== JSON.stringify(withChoice(body(form)), null, 2)
         ) {
             clear();
             return;
@@ -367,6 +407,13 @@
                 decides whether the model passes.
             </p>
         </section>
+    {/if}
+    {#if offer && preview}
+        <CapacityRetryChoice
+            {offer}
+            checked={!!selectedCost}
+            onchange={choose}
+        />
     {/if}
     {#if plan}<RunPlan
             customer={context.catalog?.customer_compute}

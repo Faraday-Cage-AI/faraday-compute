@@ -110,6 +110,8 @@ export function managedStatusLabel(run: Partial<ManagedRun>): string {
             : "Requests blocked";
     }
     const phase = run.phase ?? "";
+    if (phase === "failed" && run.progress?.capacity_retry)
+        return "GPU unavailable";
     if (
         (phase === "training" || phase === "candidate") &&
         run.progress?.provider_status === "quota_wait"
@@ -130,7 +132,11 @@ export function managedStatusLabel(run: Partial<ManagedRun>): string {
 }
 
 export function managedStatusTone(run: Partial<ManagedRun>): StatusTone {
-    if (blockedRequests(run)) return "warn";
+    if (
+        blockedRequests(run) ||
+        (run.phase === "failed" && run.progress?.capacity_retry)
+    )
+        return "warn";
     if (run.phase === "serving" || run.phase === "artifact_ready")
         return "good";
     return ["failed", "evaluation_failed", "attention"].includes(
@@ -504,6 +510,18 @@ function failureRows(result: ManagedEvaluationResult): [string, string][] {
 /** The sentence under the run's status, explaining what happens now. */
 export function managedRunMessage(run: Partial<ManagedRun>): string {
     const phase = run.phase ?? "";
+    const retry = run.progress?.capacity_retry;
+    if (phase === "failed" && retry) {
+        if ("run_id" in retry)
+            return "Training finished. Open the retry to check evaluation and serving with the saved weights.";
+        return {
+            budget: "The remaining budget could not cover the retry. The weights are saved.",
+            expired:
+                "The retry window closed before AWS cleanup finished. The weights are saved.",
+            stopped: "Retry canceled. The weights are saved.",
+            review: "The retry could not be approved. Review the saved model and current limits.",
+        }[retry.blocked];
+    }
     if (run.evaluation_only && phase === "stopped" && run.progress?.evaluation)
         return "Evaluation saved. The GPU has stopped.";
     if (

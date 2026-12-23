@@ -263,7 +263,18 @@
                     {/each}
                 </dl>
             {/if}
-            {#if progress.reason && !(run.phase === "evaluation_failed" && progress.reason === "Held-out evaluation did not pass")}
+            {#if run.phase === "failed" && progress.capacity_retry && "run_id" in progress.capacity_retry}
+                {@const session = progress.capacity_retry.run_id}
+                <div>
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        onclick={() => openManagedRun(studio, { id: session })}
+                    >
+                        Open retry session
+                    </Button>
+                </div>
+            {:else if progress.reason && !progress.capacity_retry && !(run.phase === "evaluation_failed" && progress.reason === "Held-out evaluation did not pass")}
                 <Alert.Root
                     variant={run.phase === "stopped" &&
                     progress.reason === "Stopped by request"

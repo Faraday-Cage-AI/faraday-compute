@@ -144,6 +144,9 @@ def workflow(
             limits["combined"] = format(
                 training + candidate + inference + Decimal(limits["archive"]), ".6f"
             )
+    if request.capacity_retry_usd is not None:
+        limits["capacity_retry"] = format(request.capacity_retry_usd, ".6f")
+        limits["combined"] = format(Decimal(limits["combined"]) + request.capacity_retry_usd, ".6f")
     stages["budget"] = budget_version(
         budget,
         limits,
@@ -198,6 +201,8 @@ def next_action(run):
     if phase == "evaluation_failed":
         return "review_failed_check"
     if phase == "failed":
+        if run["result"].get("capacity_retry", {}).get("run_id"):
+            return "open_capacity_retry"
         return "inspect_failure"
     if phase == "artifact_ready":
         return "review_reward_model"
