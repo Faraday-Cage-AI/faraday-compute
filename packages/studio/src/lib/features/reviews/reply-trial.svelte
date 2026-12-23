@@ -156,6 +156,8 @@
                 if (!current() || changed || stop) break;
                 const item = await studio.api<Receipt>(path + "/requests", {
                     method: "POST",
+                    // As for saved comparisons, allow 120 s of generation plus connection checks.
+                    timeoutMs: 150000,
                     headers: { ...headers, ...keyHeaders(i) },
                     body: JSON.stringify(trialBody(plan, spec, i)),
                 });

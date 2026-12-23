@@ -1179,7 +1179,10 @@ async function trialFlow(trouble?: "blocked" | "stop" | "lost" | "leave") {
             id: sent.run_id,
             position: sent.position,
             request_id: "request-" + sent.position,
-            reply: sent.position < 2 ? "Same reply" : "Text " + sent.position,
+            // Formatting is part of the answer for a case-sensitive identifier.
+            reply: ["Same reply", "Same reply", "sku_ab", "SKU_AB"][
+                sent.position
+            ],
             elapsed_ms: 12 + sent.position,
             estimated_token_cost_usd: 0.001,
         });
@@ -1214,8 +1217,16 @@ async function trialFlow(trouble?: "blocked" | "stop" | "lost" | "leave") {
 }
 
 it("only sends a personal key to the matching provider and discards tab votes", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
     const { button, posts, draft } = await trialFlow();
-    await expect.element(button("Use A")).toBeDisabled();
+    try {
+        await expect.element(button("Use A")).toBeDisabled();
+        expect(timeout.mock.calls.filter(([ms]) => ms === 150000)).toHaveLength(
+            4,
+        );
+    } finally {
+        timeout.mockRestore();
+    }
     expect(posts.length).toBe(5);
     for (const [i, post] of posts.entries()) {
         expect(post.raw).not.toContain("fixture-");

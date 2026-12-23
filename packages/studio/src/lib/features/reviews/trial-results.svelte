@@ -14,11 +14,7 @@
     const pairs = untrack(() => blindPairs(receipts));
     let votes = $state<Vote[]>([]);
     const pair = $derived(pairs[votes.length]);
-    const same = $derived(
-        pair &&
-            pair.a.toLowerCase().replace(/\s+/g, " ") ===
-                pair.b.toLowerCase().replace(/\s+/g, " "),
-    );
+    const same = $derived(pair && pair.a === pair.b);
     const cost = (value: number | null) =>
         value === null ? "Unknown" : usd(value);
     const ms = (value: number | null) =>
