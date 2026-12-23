@@ -1,0 +1,348 @@
+"""Matched, evaluation-only prompts. Keep all user text in consented inference traces."""
+
+import json
+from collections import Counter
+from decimal import Decimal
+from typing import Annotated, Literal
+from uuid import UUID, uuid4
+
+from pydantic import Field, StrictBool, field_validator, model_validator
+
+from . import comparison_traces, workspace_budget
+from .environment_reply_review import Pair, Reply, ReplyReview, review_pairs
+from .inference_budget import dollars, micro
+from .inference_models import ChatRequest
+from .learning_models import Contract, Digest, Name
+from .portable_runtime import content_digest
+from .reply_drafts import checked
+from .store import Conflict, now
+from .traces import TraceService
+
+Prompt = Annotated[str, Field(min_length=1, max_length=4000)]
+
+
+class PromptSet(Contract):
+    run_id: UUID
+    models: tuple[Name, Name]
+    prompts: list[Prompt] = Field(min_length=1, max_length=25)
+    evidence_kind: Literal["customer", "synthetic"]
+
+    @model_validator(mode="after")
+    def distinct(self):
+        if len(set(self.models)) != 2:
+            raise ValueError("Choose two endpoints")
+        seen = set()
+        for text in self.prompts:
+            key = " ".join(checked(text).casefold().split())
+            if key in seen:
+                raise ValueError("Remove duplicate prompts")
+            seen.add(key)
+        return self
+
+
+class StartComparison(PromptSet):
+    approval_digest: Digest
+    approve_evaluation_capture: StrictBool = Field(json_schema_extra={"const": True})
+
+
+class SendPrompt(Contract):
+    prompt: Prompt
+    position: int = Field(ge=0, lt=50, strict=True)
+    approval_digest: Digest
+    approve_one_request: StrictBool = Field(json_schema_extra={"const": True})
+
+    @field_validator("prompt")
+    @classmethod
+    def private_fields(cls, text):
+        return checked(text)
+
+
+def _available(inference, name, kind):
+    profile = inference.endpoint(name)
+    config = profile["config"]
+    trace = config.get("trace") or {}
+    consent = trace.get("consent") or {}
+    if (
+        trace.get("evidence_kind") != kind
+        or not {"input", "output"} <= set(consent.get("fields", []))
+        or "evaluation" not in consent["policy"]["allowed_uses"]
+    ):
+        raise Conflict("Select endpoints with approved prompt and reply capture for evaluation.")
+    budget = profile.get("budget")
+    if (
+        not profile["enabled"]
+        or not budget
+        or not budget["can_dispatch"]
+        or profile.get("credential_configured") is False
+        or profile.get("funding_limit") == "unavailable"
+    ):
+        raise Conflict("Check access and funding for both endpoints.")
+    return profile
+
+
+def _contract(profile):
+    config = profile["config"]
+    budget = profile["budget"]
+    trace = config["trace"]
+    return {
+        "name": config["name"],
+        "model": config["model"],
+        "revision": config["model_revision"],
+        "destination": config["base_url"],
+        "data_policy": config["data_policy_ref"],
+        "digest": profile["digest"],
+        "budget": budget["config"]["name"],
+        "budget_digest": budget["digest"],
+        "hold_usd": budget["config"]["reserve_per_request_usd"],
+        "retention_days": trace["consent"]["retention_days"],
+        "project": trace["project"],
+        "workflow": trace["workflow"],
+        "policy_digest": content_digest(trace["consent"]["policy"]),
+    }
+
+
+def _chat(model, prompt, tokens):
+    return ChatRequest.model_validate(
+        {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": tokens,
+        }
+    )
+
+
+def preview(service, spec: PromptSet, pin):
+    profiles = [_available(service.inference, model, spec.evidence_kind) for model in spec.models]
+    contracts = [_contract(p) for p in profiles]
+    if contracts[0]["policy_digest"] != contracts[1]["policy_digest"]:
+        raise Conflict("Use two endpoints with the same data permissions for evaluation.")
+    count = len(spec.prompts)
+    tokens = min(768, *(p["config"]["limits"]["max_output_tokens"] for p in profiles))
+    holds, required = Counter(), Counter()
+    for profile, contract in zip(profiles, contracts, strict=True):
+        budget = profile["budget"]
+        amount = count * micro(Decimal(contract["hold_usd"]))
+        holds[contract["budget"]] += amount
+        required[budget["config"]["project"]] += amount
+        if count > profile["funded_requests"] or holds[contract["budget"]] > micro(
+            Decimal(budget["available_usd"])
+        ):
+            raise Conflict("Select fewer prompts or increase the shared request budget.")
+        # Check the longest input before the first approval. There's no model call.
+        longest = max(spec.prompts, key=len)
+        service.inference.preview(_chat(contract["name"], longest, tokens), usage=False)
+    with service.store.connection() as db:
+        db.execute("BEGIN")
+        workspace_budget.require_funds(db, required)
+    plan = {
+        "id": str(spec.run_id),
+        "workspace": service.tenant,
+        "profile": pin,
+        "evidence_kind": spec.evidence_kind,
+        "endpoints": contracts,
+        "prompts": [content_digest(text) for text in spec.prompts],
+        "max_tokens": tokens,
+        "hold_usd": dollars(sum(holds.values())),
+    }
+    return {**plan, "approval_digest": content_digest(plan)}
+
+
+def _actor(service, identifier, actor):
+    return content_digest([service.tenant, identifier, actor])
+
+
+def _describe(record):
+    data = json.loads(record["body"])
+    plan = data["plan"]
+    return {
+        "id": record["id"],
+        "created_at": record["created_at"],
+        "models": [p["name"] for p in plan["endpoints"]],
+        "evidence_kind": plan["evidence_kind"],
+        "prompt_set": content_digest(plan["prompts"]),
+        "prompts": len(plan["prompts"]),
+        "claimed": record["claimed"],
+        "completed": record["completed"],
+    }
+
+
+def history(service):
+    with service.store.connection() as db:
+        return {
+            "items": [
+                _describe(r)
+                for r in db.execute(
+                    "SELECT * FROM prompt_comparisons ORDER BY rowid DESC LIMIT 100"
+                )
+            ]
+        }
+
+
+def start(service, spec: StartComparison, actor, pin):
+    if not spec.approve_evaluation_capture:
+        raise Conflict("Approve capture for both models.")
+    plan = preview(service, spec, pin)
+    if plan["approval_digest"] != spec.approval_digest:
+        raise Conflict("Compare the current endpoints and budget again.")
+    identifier = plan["id"]
+    ids = [str(uuid4()) for _ in range(2 * len(plan["prompts"]))]
+    content = {
+        "plan": plan,
+        "requests": ids,
+        "operator": _actor(service, identifier, actor),
+    }
+    with service.store.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM prompt_comparisons WHERE id=?", (identifier,)).fetchone():
+            raise Conflict("This comparison already exists. Open the saved review.")
+        db.execute(
+            "INSERT INTO prompt_comparisons(id,body,created_at) VALUES (?,?,?)",
+            (identifier, json.dumps(content), now()),
+        )
+        source = comparison_traces.PromptSource(
+            run_id=spec.run_id, prompt_set=content_digest(plan["prompts"])
+        )
+        comparison_traces.register_requests(db, source.model_dump(mode="json"), ids)
+    return {"id": identifier, "model_requests_made": 0, "approved_requests": len(ids)}
+
+
+def _load(db, identifier):
+    row = db.execute("SELECT * FROM prompt_comparisons WHERE id=?", (identifier,)).fetchone()
+    if not row:
+        raise KeyError(identifier)
+    data = json.loads(row["body"])
+    plan = data["plan"]
+    if (
+        plan["id"] != identifier
+        or content_digest({k: v for k, v in plan.items() if k != "approval_digest"})
+        != plan["approval_digest"]
+    ):
+        raise Conflict("The comparison record is inconsistent.")
+    return row, data, plan
+
+
+def send(service, identifier, body: SendPrompt, actor, pin):
+    # Commit the claim before inference. A timeout, crash or repeated POST can
+    # never spend the same approval twice. Earlier complete pairs remain usable.
+    position = body.position
+    with service.store.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row, data, plan = _load(db, identifier)
+        if (
+            not body.approve_one_request
+            or data["operator"] != _actor(service, identifier, actor)
+            or plan["profile"] != pin
+            or plan["approval_digest"] != body.approval_digest
+            or row["claimed"] != position
+            or row["completed"] != position
+            or position >= len(data["requests"])
+            or content_digest(body.prompt) != plan["prompts"][position // 2]
+        ):
+            raise Conflict("This request is no longer available. Check the comparison.")
+        db.execute("UPDATE prompt_comparisons SET claimed=claimed+1 WHERE id=?", (identifier,))
+    target = plan["endpoints"][position % 2]
+    endpoint = _available(service.inference, target["name"], plan["evidence_kind"])
+    if _contract(endpoint) != target:
+        raise Conflict("The model or budget changed. Check the comparison.")
+    request_id = data["requests"][position]
+    service.inference.complete(_chat(target["name"], body.prompt, plan["max_tokens"]), request_id)
+    service.inference.traces.client.flush(5)
+    with service.store.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if not _retained(service, db, plan, position, request_id):
+            raise Conflict("No reviewable reply was captured. Check usage before trying again.")
+        db.execute("UPDATE prompt_comparisons SET completed=completed+1 WHERE id=?", (identifier,))
+    return {"id": identifier, "completed": position + 1, "model_requests_made": 1}
+
+
+def _retained(service, db, plan, position, request_id):
+    """Recover both sides only from operator-recorded, still-consented traces."""
+    target = plan["endpoints"][position % 2]
+    link = comparison_traces.captured_trace(db, request_id)
+    if not link or link["status"] != "pending":
+        return None
+    row = db.execute(
+        "SELECT * FROM traces WHERE id=? AND status='pending' AND expires_at>? AND redactions=0",
+        (link["id"], now()),
+    ).fetchone()
+    if not row:
+        return None
+    record = TraceService._record(row, db=db)
+    trace = record["body"]
+    origin = record.get("comparison") or {}
+    consent = trace.get("consent") or {}
+    content = trace.get("content") or {}
+    prompt, answer = content.get("input"), content.get("output")
+    request = service.inference.request(request_id, db)
+    if (
+        origin.get("run_id") != plan["id"]
+        or origin.get("prompt_set") != content_digest(plan["prompts"])
+        or origin.get("split") != "dev"
+        or trace.get("request_id") != request_id
+        or trace.get("source_kind") != "inference"
+        or trace.get("outcome") != "completed"
+        or trace.get("release") != target["name"]
+        or trace.get("model") != target["revision"]
+        or trace.get("project") != target["project"]
+        or trace.get("workflow") != target["workflow"]
+        or trace.get("evidence_kind") != plan["evidence_kind"]
+        or not {"input", "output"} <= set(consent.get("fields", []))
+        or content_digest(consent.get("policy")) != target["policy_digest"]
+        or content_digest(prompt) != plan["prompts"][position // 2]
+        or not answer
+        or request["endpoint"] != target["name"]
+        or request["endpoint_digest"] != target["digest"]
+        or request["status"] != "completed"
+        or request.get("finish_reason") != "stop"
+    ):
+        return None
+    try:
+        checked(answer)
+    except ValueError:
+        return None
+    budget = request.get("budget") or {}
+    amount = budget.get("recorded_charge_usd")
+    charge = float(amount) if amount is not None and Decimal(budget["held_usd"]) == 0 else None
+    case = {
+        "task_id": str(position // 2 + 1),
+        "repetition": 1,
+        "batch_id": request_id,
+        "elapsed_ms": request.get("elapsed_ms"),
+    }
+    return prompt, Reply(case, link["id"], row["digest"], answer), charge
+
+
+def review(service, identifier, actor, body: ReplyReview):
+    with service.store.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row, data, plan = _load(db, identifier)
+        models = [e["name"] for e in plan["endpoints"]]
+        if sorted(body.models) != sorted(models):
+            raise Conflict("Choose the original model pair.")
+        pairs, charges = {}, {}
+        for index in range(row["completed"] // 2):
+            entries = [
+                _retained(service, db, plan, pos, data["requests"][pos])
+                for pos in (2 * index, 2 * index + 1)
+            ]
+            if not all(entries):
+                continue
+            (prompt, left, _), (other, right, _) = entries
+            if prompt != other:
+                raise Conflict("The prompts differ.")
+            key = content_digest([identifier, index, left.digest, right.digest])
+            task = {"input": prompt, "id": str(index + 1)}
+            pairs[key] = Pair(task, (left, right), [])
+            for name, (_, reply, charge) in zip(models, entries, strict=True):
+                charges[name, reply.case["batch_id"], task["id"]] = charge
+        return review_pairs(
+            db,
+            identifier,
+            _actor(service, identifier, actor),
+            models,
+            pairs,
+            body.vote,
+            expected=len(plan["prompts"]),
+            charges=charges,
+            prompts=True,
+        )

@@ -123,7 +123,7 @@ def _decision(vote, review, replies):
     return "first" if (vote.choice == "a") != review["swapped"] else "second"
 
 
-def _record(db, mine, pairs, vote):
+def _record(db, table, mine, pairs, vote):
     key = next((k for k, row in mine.items() if row["id"] == vote.id), None)
     if key is None:
         raise Conflict("This pair is no longer available. Reopen the review.")
@@ -134,19 +134,18 @@ def _record(db, mine, pairs, vote):
             raise Conflict("This decision is already saved. Reopen the review.")
         return
     db.execute(
-        "UPDATE environment_reply_reviews SET decision=?,revision=?,reviewed_at=? "
-        "WHERE id=? AND decision IS NULL",
+        f"UPDATE {table} SET decision=?,revision=?,reviewed_at=? WHERE id=? AND decision IS NULL",
         (decision, vote.revision, now(), vote.id),
     )
     mine[key] = {**review, "decision": decision, "revision": vote.revision}
 
 
-def _next(db, run_id, reviewer, key, pair, review):
+def _next(db, table, run_id, reviewer, key, pair, review):
     a, b = pair.replies
     if not review:
         review = {"id": uuid4().hex, "swapped": bool(secrets.randbelow(2))}
         db.execute(
-            "INSERT INTO environment_reply_reviews "
+            f"INSERT INTO {table} "
             "(id,run_id,pair_digest,reviewer,first_trace,second_trace,swapped) "
             "VALUES (?,?,?,?,?,?,?)",
             (review["id"], run_id, key, reviewer, a.trace, b.trace, review["swapped"]),
@@ -193,9 +192,8 @@ def _model_result(model, index, pairs, counts, charges):
     }
 
 
-def _summary(report, models, pairs, mine, others):
+def _summary(charges, models, pairs, mine, others):
     counts = Counter(r["decision"] for r in mine.values())
-    charges = trial_charges(report)
     return {
         "models": [
             _model_result(name, index, pairs, counts, charges) for index, name in enumerate(models)
@@ -227,33 +225,48 @@ def review_replies(service, run_id, actor, body):
         db.execute("BEGIN IMMEDIATE")
         report, _, verified, _, _ = verified_development_replies(service, db, run_id)
         pairs = _pairs(report, models, verified)
-        mine, others = {}, []
-        for row in db.execute(
-            "SELECT id,pair_digest,reviewer,swapped,decision, "
-            "CASE WHEN reviewer=? THEN revision END AS revision "
-            "FROM environment_reply_reviews WHERE run_id=? ORDER BY rowid",
-            (reviewer, run_id),
-        ):
-            key = row["pair_digest"]
-            if key in pairs:
-                if row["reviewer"] == reviewer:
-                    mine[key] = dict(row)
-                elif row["decision"]:
-                    others.append((key, row["decision"]))
-        if body.vote:
-            _record(db, mine, pairs, body.vote)
+        return review_pairs(
+            db,
+            run_id,
+            reviewer,
+            models,
+            pairs,
+            body.vote,
+            expected=report["plan"]["measured_cases_per_model"],
+            charges=trial_charges(report),
+        )
 
-        pending = [key for key in pairs if key not in mine or not mine[key]["decision"]]
-        result = {
-            "run_id": run_id,
-            "total": len(pairs),
-            "excluded": report["plan"]["measured_cases_per_model"] - len(pairs),
-            "reviewed": len(pairs) - len(pending),
-            "model_requests_made": 0,
-        }
-        if pending:
-            key = pending[0]
-            result["pair"] = _next(db, run_id, reviewer, key, pairs[key], mine.get(key))
-        elif pairs:
-            result["summary"] = _summary(report, models, pairs, mine, others)
-        return result
+
+def review_pairs(db, run_id, reviewer, models, pairs, vote, *, expected, charges, prompts=False):
+    """Share blind assignment and decisions across both kinds of evaluation."""
+    table = "prompt_reply_reviews" if prompts else "environment_reply_reviews"
+    mine, others = {}, []
+    for row in db.execute(
+        "SELECT id,pair_digest,reviewer,swapped,decision, "
+        "CASE WHEN reviewer=? THEN revision END AS revision "
+        f"FROM {table} WHERE run_id=? ORDER BY rowid",
+        (reviewer, run_id),
+    ):
+        key = row["pair_digest"]
+        if key in pairs:
+            if row["reviewer"] == reviewer:
+                mine[key] = dict(row)
+            elif row["decision"]:
+                others.append((key, row["decision"]))
+    if vote:
+        _record(db, table, mine, pairs, vote)
+
+    pending = [key for key in pairs if key not in mine or not mine[key]["decision"]]
+    result = {
+        "run_id": run_id,
+        "total": len(pairs),
+        "excluded": expected - len(pairs),
+        "reviewed": len(pairs) - len(pending),
+        "model_requests_made": 0,
+    }
+    if pending:
+        key = pending[0]
+        result["pair"] = _next(db, table, run_id, reviewer, key, pairs[key], mine.get(key))
+    elif pairs:
+        result["summary"] = _summary(charges, models, pairs, mine, others)
+    return result

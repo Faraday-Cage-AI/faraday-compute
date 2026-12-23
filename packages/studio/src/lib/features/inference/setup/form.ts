@@ -232,7 +232,13 @@ export function setupFields(
             name: "capture_metadata",
             label: "Capture request metadata in the trace inbox",
             type: "checkbox",
-            hint: "Save IDs, timing, token counts and outcomes for seven days. Prompts, replies and tool results stay off.",
+            hint: "By default, save IDs, timing, token counts and outcomes for seven days.",
+        },
+        {
+            name: "capture_evaluation",
+            label: "Also keep prompts and replies for evaluation",
+            type: "checkbox",
+            hint: "Applies to every request on this endpoint. Use a dedicated endpoint for blind review. This gives no training permission.",
         },
         slugField("trace.project", "Trace project", "workflow-review"),
         slugField("trace.workflow", "Trace workflow", "shipment-review"),
@@ -246,6 +252,31 @@ export function setupFields(
                 { value: "synthetic", label: "Synthetic test data" },
                 { value: "customer", label: "Approved customer data" },
             ],
+        },
+        {
+            name: "evaluation.rights_ref",
+            label: "Evaluation permission reference",
+            maxLength: 1000,
+            hint: "Use the same approval, approver and project for both endpoints.",
+        },
+        {
+            name: "evaluation.approved_by",
+            label: "Permission approved by",
+            maxLength: 160,
+        },
+        {
+            name: "evaluation.redaction_ref",
+            label: "Content redaction check",
+            maxLength: 1000,
+            placeholder: "How private fields are removed",
+        },
+        {
+            name: "evaluation.retention_days",
+            label: "Keep prompts and replies for (days)",
+            type: "number",
+            min: 1,
+            max: 30,
+            value: 1,
         },
         {
             name: "limits.max_requests",
@@ -435,6 +466,19 @@ export function setupFieldUpdate(
         hidden: !["openai", "gemini", "river", "custom"].includes(provider),
     };
     const capture = Boolean(values.capture_metadata);
+    patches.capture_evaluation = { hidden: !capture, disabled: !capture };
+    const evaluate = capture && values.capture_evaluation === true;
+    for (const name of [
+        "rights_ref",
+        "approved_by",
+        "redaction_ref",
+        "retention_days",
+    ])
+        patches["evaluation." + name] = {
+            hidden: !evaluate,
+            disabled: !evaluate,
+            required: evaluate,
+        };
     for (const name of [
         "trace.project",
         "trace.workflow",
@@ -521,6 +565,7 @@ const ignored = new Set([
     "network_mode",
     "aws_routing",
     "capture_metadata",
+    "capture_evaluation",
 ]);
 
 type Nested = Record<string, unknown>;
@@ -529,7 +574,7 @@ const child = (parent: Nested, key: string): Nested =>
     (parent[key] ??= {}) as Nested;
 
 /** The `POST /v1/inference/configuration` body for the parsed form values. */
-export function setupRequest(values: FieldValues): Nested {
+export function setupRequest(values: FieldValues, tenant = ""): Nested {
     const setup: Nested = {
         limits: {},
         temperature: values.sampling === "zero" ? 0 : null,
@@ -553,12 +598,39 @@ export function setupRequest(values: FieldValues): Nested {
             child(setup, "pricing")[key.slice(8)] = value;
         else if (key.startsWith("trace."))
             child(setup, "trace")[key.slice(6)] = value;
-        else if (!ignored.has(key)) setup[key] = value;
+        else if (!ignored.has(key) && !key.startsWith("evaluation."))
+            setup[key] = value;
     }
     if (values.capture_metadata) {
         const trace = child(setup, "trace");
         trace.source_kind = "inference";
         trace.source_ref = `inference:${String(values.name)}`;
+        if (values.capture_evaluation === true) {
+            const approvedBy = values["evaluation.approved_by"];
+            if (
+                !tenant ||
+                !approvedBy ||
+                !values["evaluation.rights_ref"] ||
+                !values["evaluation.redaction_ref"] ||
+                !values["evaluation.retention_days"]
+            )
+                throw new Error(
+                    "Check workspace access, approval, redaction and retention for evaluation.",
+                );
+            trace.consent = {
+                fields: ["input", "output"],
+                retention_days: values["evaluation.retention_days"],
+                redaction_ref: values["evaluation.redaction_ref"],
+                policy: {
+                    tenant,
+                    project: trace.project,
+                    principals: [approvedBy],
+                    approved_by: approvedBy,
+                    rights_ref: values["evaluation.rights_ref"],
+                    allowed_uses: ["evaluation"],
+                },
+            };
+        }
     }
     if (values.provider === "bedrock" && values.auth_mode === "iam")
         child(setup, "aws").region = values.region;

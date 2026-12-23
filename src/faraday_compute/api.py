@@ -59,6 +59,7 @@ from .models import Approval, EvaluationSpec, ModelSpec, TrainingSpec
 from .open_models import Results as OpenModelResults
 from .open_models import Search as OpenModelSearch
 from .open_models import search as search_open_models
+from .prompt_comparisons import PromptSet, SendPrompt, StartComparison
 from .provider_config import provider_catalog
 from .providers import ProviderComparison
 from .reply_drafts import ReplyDraft
@@ -636,6 +637,9 @@ def create_app(
             EnvironmentImport,
             UploadSource,
             ReplyDraft,
+            PromptSet,
+            SendPrompt,
+            StartComparison,
             ReviewedUpload,
             EvalSuiteUpload,
             PreviewRevision,

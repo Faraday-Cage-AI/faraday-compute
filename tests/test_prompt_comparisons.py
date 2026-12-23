@@ -1,0 +1,298 @@
+"""Reference-free review against two real loopback model handlers."""
+
+import json
+from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
+
+import pytest
+from test_inference import capture_policy, config
+from test_inference import wire as wire
+from test_synthetic_suites import client
+
+from faraday_compute.inference import InferenceService
+from faraday_compute.inference_budget import InferenceBudget, ReconcileCharge
+from faraday_compute.trace_models import TraceRevocation
+from faraday_compute.traces import TraceService
+
+PATH = "/v1/data/prompt-comparisons"
+MODELS = ["writer", "helper"]
+QUESTIONS = ["How do I move my delivery?", "Can I return a gift?"]
+
+
+def setup(settings, wire, policies=None, budget="fixture-budget"):
+    service = InferenceService(settings)
+    evaluation = capture_policy(True)
+    evaluation["consent"]["fields"] = ["input", "output"]
+    evaluation["consent"]["policy"]["allowed_uses"] = ["evaluation"]
+    for i, model in enumerate(MODELS):
+        service.register(
+            config(
+                wire,
+                name=model,
+                budget=budget,
+                model=f"variant-{i}",
+                trace=policies[i] if policies else evaluation,
+                limits={"max_requests": 50, "max_output_tokens": 64 + i},
+            )
+        )
+    service.close()
+
+    def responder(body):
+        text = "What day works?" if body["model"] == "variant-0" else "Which date is best?"
+        return {
+            "choices": [{"message": {"content": text}, "finish_reason": "stop"}],
+            "usage": wire["usage"],
+        }
+
+    wire["responder"] = responder
+    return {
+        "run_id": str(uuid4()),
+        "models": MODELS,
+        "prompts": QUESTIONS,
+        "evidence_kind": "synthetic",
+    }
+
+
+def approve(api, spec):
+    response = api.post(PATH + "/preview", json=spec)
+    assert response.status_code == 200, response.text
+    plan = response.json()
+    assert plan["hold_usd"] == "0.040000"
+    assert plan["max_tokens"] == 64
+    digest = plan["approval_digest"]
+    response = api.post(
+        PATH, json={**spec, "approval_digest": digest, "approve_evaluation_capture": True}
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["model_requests_made"] == 0
+    return digest
+
+
+def send(api, spec, digest, i, **extra):
+    return api.post(
+        f"{PATH}/{spec['run_id']}/requests",
+        json={
+            "position": i,
+            "prompt": spec["prompts"][i // 2],
+            "approval_digest": digest,
+            "approve_one_request": True,
+            **extra,
+        },
+    )
+
+
+def vote(api, spec, choice=None, **changes):
+    return api.post(
+        f"{PATH}/{spec['run_id']}/reply-review", json={"models": MODELS, "vote": choice, **changes}
+    )
+
+
+def test_blind_comparison_without_expected_answers(settings, wire):
+    spec = setup(settings, wire)
+    with client(settings) as api:
+        digest = approve(api, spec)
+        assert not wire["requests"]
+        for i in range(4):
+            response = send(api, spec, digest, i)
+            assert response.status_code == 200, response.text
+            assert response.json()["completed"] == i + 1
+        assert len(wire["requests"]) == 4
+        for i, (_, body, _) in enumerate(wire["requests"]):
+            assert body["messages"] == [{"role": "user", "content": QUESTIONS[i // 2]}]
+            assert body["model"] == f"variant-{i % 2}"
+            assert body["max_tokens"] == 64
+        history = api.get(PATH).json()
+        assert history["items"][0]["completed"] == 4
+        assert QUESTIONS[0] not in json.dumps(history)
+        card = vote(api, spec).json()
+        assert card["total"] == 2 and card["reviewed"] == 0
+        pair = card["pair"]
+        assert pair["prompt"] == QUESTIONS[0]
+        assert vote(api, spec, models=MODELS[::-1]).json() == card
+        choice = "a" if pair["a"] == "What day works?" else "b"
+        second = vote(api, spec, {"id": pair["id"], "choice": choice}).json()
+        done = vote(api, spec, {"id": second["pair"]["id"], "choice": "tie"}).json()
+        assert done == vote(api, spec).json()
+        models = done["summary"]["models"]
+        assert [m["accepted"] for m in models] == [2, 1]
+        assert all(m["p50_ms"] >= 0 and m["usd_per_accepted"] is None for m in models)
+        assert len(wire["requests"]) == 4
+
+
+def test_unmatched_or_changed_approval_makes_no_calls(settings, wire):
+    spec = setup(settings, wire)
+    with client(settings) as api:
+        for change in [
+            {"models": ["writer", "writer"]},
+            {"prompts": ["One", " ONE "]},
+            {"prompts": ["Do not repeat someone@example.org"]},
+            {"prompts": ["x"] * 26},
+            {"expected": "never accept a reference"},
+            {"evidence_kind": "customer"},
+        ]:
+            response = api.post(PATH + "/preview", json=spec | change)
+            assert response.status_code in {409, 422}
+            assert "someone@example.org" not in response.text
+        plan = api.post(PATH + "/preview", json=spec).json()
+        body = {
+            **spec,
+            "approval_digest": plan["approval_digest"],
+            "approve_evaluation_capture": True,
+        }
+        assert api.post(PATH, json=body | {"prompts": QUESTIONS[::-1]}).status_code == 409
+        assert api.post(PATH, json=body | {"approve_evaluation_capture": False}).status_code == 409
+        assert api.get(PATH).json() == {"items": []}
+        digest = approve(api, spec)
+        assert api.post(PATH, json=body).status_code == 409
+        for patch in [
+            {"prompt": "changed"},
+            {"approval_digest": "b" * 64},
+            {"approve_one_request": False},
+            {"position": 1},
+        ]:
+            assert send(api, spec, digest, 0, **patch).status_code == 409
+        assert api.get(PATH).json()["items"][0]["claimed"] == 0
+        api.app.state.synthetic_only = True
+        assert send(api, spec, digest, 0).status_code == 403
+        assert not wire["requests"]
+
+
+@pytest.mark.parametrize(
+    "problem", ["off", "metadata", "missing-input", "different", "no-evaluation", "shared-limit"]
+)
+def test_preflight_requires_matching_permission_and_total_funds(settings, wire, problem):
+    policy = capture_policy(True)
+    if problem == "off":
+        policy = None
+    elif problem == "metadata":
+        policy = capture_policy()
+    elif problem == "missing-input":
+        policy["consent"]["fields"] = ["output"]
+    elif problem == "different":
+        policy["consent"]["policy"]["rights_ref"] = "Another approval"
+    elif problem == "no-evaluation":
+        policy["consent"]["policy"]["allowed_uses"] = ["training"]
+    elif problem == "shared-limit":
+        service = InferenceService(settings)
+        service.budgets.create(
+            InferenceBudget(
+                name="shared",
+                project="fixture",
+                max_usd="0.03",
+                reserve_per_request_usd="0.01",
+                max_concurrency=2,
+                approval_ref="Synthetic comparison",
+            )
+        )
+        service.close()
+    spec = setup(
+        settings,
+        wire,
+        [capture_policy(True), policy],
+        budget="shared" if problem == "shared-limit" else "fixture-budget",
+    )
+    with client(settings) as api:
+        assert api.post(PATH + "/preview", json=spec).status_code == 409
+        assert api.get(PATH).json() == {"items": []}
+        assert not wire["requests"]
+
+
+def test_repeated_approval_and_interrupted_run_cannot_respend(settings, wire):
+    spec = setup(settings, wire)
+    with client(settings) as api:
+        digest = approve(api, spec)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda i: send(api, spec, digest, i).status_code, [0, 0]))
+        assert sorted(results) == [200, 409]
+        assert send(api, spec, digest, 1).status_code == 200
+        wire["responder"] = lambda body: {
+            "choices": [{"message": {"content": "Partial"}, "finish_reason": "length"}],
+            "usage": wire["usage"],
+        }
+        assert send(api, spec, digest, 2).status_code == 409
+        assert send(api, spec, digest, 2).status_code == 409
+        assert send(api, spec, digest, 3).status_code == 409
+        assert len(wire["requests"]) == 3
+        result = vote(api, spec).json()
+        assert result["total"] == 1 and result["excluded"] == 1
+        assert result["pair"]["prompt"] == QUESTIONS[0]
+        assert "Partial" not in json.dumps(result)
+
+
+def test_missing_provenance_disables_both_training_and_review(settings, wire):
+    # Even if a general-purpose profile allows training, these requests never do.
+    spec = setup(settings, wire, [capture_policy(True), capture_policy(True)])
+    service = InferenceService(settings)
+    try:
+        with client(settings) as api:
+            digest = approve(api, spec)
+            for i in range(4):
+                send(api, spec, digest, i).raise_for_status()
+            assert vote(api, spec).json()["total"] == 2
+            with service.store.connection() as db:
+                row = db.execute("SELECT id,trace_id FROM traces ORDER BY rowid LIMIT 1").fetchone()
+                db.execute(
+                    "DELETE FROM comparison_trace_sources WHERE request_id=?", (row["trace_id"],)
+                )
+            guard = TraceService(settings).get(row["id"])["comparison"]
+            assert guard["state"] == "unavailable" and guard["training_allowed"] is False
+            assert vote(api, spec).json()["total"] == 1
+    finally:
+        service.close()
+
+
+def test_review_uses_reconciled_charges_and_expires_with_either_source(settings, wire):
+    spec = setup(settings, wire)
+    service = InferenceService(settings)
+    with client(settings) as api:
+        digest = approve(api, spec)
+        for i in range(4):
+            assert send(api, spec, digest, i).status_code == 200
+        pair = vote(api, spec).json()["pair"]
+        decision = {
+            "id": pair["id"],
+            "choice": "neither",
+            "revision": "Can you share two possible dates?",
+        }
+        last = vote(api, spec, decision).json()["pair"]
+        vote(api, spec, {"id": last["id"], "choice": "tie"}).raise_for_status()
+        for request in service.requests():
+            service.budgets.reconcile(
+                request["id"],
+                ReconcileCharge(
+                    charge_usd="0.005",
+                    evidence_ref="Synthetic billing fixture",
+                    expected_revision=request["budget"]["revision"],
+                ),
+            )
+        summary = vote(api, spec).json()["summary"]
+        assert summary["revisions"][0]["revision"] == decision["revision"]
+        for model in summary["models"]:
+            assert model["recorded_usd"] == model["usd_per_accepted"] == 0.01
+        with service.store.connection() as db:
+            record = db.execute("SELECT body FROM prompt_comparisons").fetchone()[0]
+            assert QUESTIONS[0] not in record and "What day works?" not in record
+            trace_id = db.execute(
+                "SELECT first_trace FROM prompt_reply_reviews WHERE id=?", (pair["id"],)
+            ).fetchone()[0]
+        traces = TraceService(settings)
+        trace = traces.get(trace_id)
+        assert trace["comparison"]["training_allowed"] is False
+        assert trace["comparison"]["run_id"] == spec["run_id"]
+        traces.revoke(trace_id, TraceRevocation(digest=trace["digest"], reason="consent_withdrawn"))
+        assert vote(api, spec, decision).status_code == 409
+        result = vote(api, spec).json()
+        assert (
+            result["total"] == 1
+            and result["excluded"] == 1
+            and result["summary"]["revisions"] == []
+        )
+        with service.store.connection() as db:
+            assert (
+                db.execute(
+                    "SELECT count(*) FROM prompt_reply_reviews WHERE revision IS NOT NULL"
+                ).fetchone()[0]
+                == 0
+            )
+        assert len(wire["requests"]) == 4
+    service.close()

@@ -4,6 +4,8 @@ import json
 from typing import Literal
 from uuid import UUID
 
+from pydantic import TypeAdapter
+
 from .db import DatabaseError
 from .learning_models import Contract, Digest
 from .portable_runtime import content_digest
@@ -19,6 +21,15 @@ class ComparisonSource(Contract):
     run_id: UUID
     environment_id: Digest
     split: Literal["dev", "test"]
+
+
+class PromptSource(Contract):
+    run_id: UUID
+    prompt_set: Digest
+    split: Literal["dev"] = "dev"
+
+
+SOURCE = TypeAdapter(ComparisonSource | PromptSource)
 
 
 def _exists(db, table):
@@ -48,6 +59,10 @@ def register(db, report):
             raise ValueError()
     except (KeyError, ValueError, TypeError, AttributeError):
         raise Conflict("Comparison trace provenance cannot be established") from None
+    register_requests(db, source, identifiers)
+
+
+def register_requests(db, source, identifiers):
     for identifier in identifiers:
         digest = content_digest({"request_id": identifier, **source})
         previous = db.execute(
@@ -55,13 +70,15 @@ def register(db, report):
         ).fetchone()
         if previous:
             try:
-                original = ComparisonSource.model_validate_json(previous["body"]).model_dump(
-                    mode="json"
-                )
+                original = SOURCE.validate_json(previous["body"]).model_dump(mode="json")
                 valid = content_digest({"request_id": identifier, **original}) == previous["digest"]
             except ValueError:
                 valid = False
-            if not valid or (original["run_id"] == source["run_id"] and original != source):
+            if (
+                "prompt_set" in source
+                or not valid
+                or (original["run_id"] == source["run_id"] and original != source)
+            ):
                 raise Conflict("Comparison trace provenance changed; inspect the saved report")
             # Another report can record a rejected attempt to reuse the same ID.
             # Preserve the first comparison claim; never relabel the original capture.
@@ -104,6 +121,15 @@ def inspect(db, body):
             if row is None:
                 # Read legacy journals too, including reports created by an older
                 # CLI after startup. Missing index rows must not permit training.
+                if (
+                    _exists(db, "prompt_comparisons")
+                    and db.execute(
+                        "SELECT 1 FROM prompt_comparisons "
+                        "WHERE (body::jsonb -> 'requests') @> ?::jsonb LIMIT 1",
+                        (json.dumps([identifier]),),
+                    ).fetchone()
+                ):
+                    raise ValueError()
                 if _exists(db, "environment_benchmarks"):
                     for legacy in db.execute(
                         "SELECT body FROM environment_benchmarks "
@@ -121,7 +147,7 @@ def inspect(db, body):
                             )
                             break
                 continue
-            source = ComparisonSource.model_validate_json(row["body"]).model_dump(mode="json")
+            source = SOURCE.validate_json(row["body"]).model_dump(mode="json")
             if content_digest({"request_id": identifier, **source}) != row["digest"]:
                 raise ValueError()
             sources.append(source)

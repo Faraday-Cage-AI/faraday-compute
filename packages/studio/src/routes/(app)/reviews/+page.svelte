@@ -1,4 +1,5 @@
 <script lang="ts">
+    import PromptComparisons from "#lib/features/reviews/prompt-comparison-list.svelte";
     import { startModelComparison } from "#lib/features/environments/comparisons/actions.ts";
     import PlusIcon from "@lucide/svelte/icons/plus";
     import EmptyState from "#lib/components/studio/empty-state.svelte";
@@ -60,8 +61,11 @@
 
 {#snippet actions()}
     {#if readingReplies}
-        {#if !viewer}<Button onclick={() => startModelComparison(studio)}>
-                <PlusIcon data-icon="inline-start" />Compare models
+        {#if !viewer}<Button
+                variant="outline"
+                onclick={() => startModelComparison(studio)}
+            >
+                <PlusIcon data-icon="inline-start" />Benchmark dataset
             </Button>{/if}
     {:else}
         <Button variant="outline" onclick={() => buildCapability(studio)}>
@@ -104,20 +108,26 @@
             <div class="w-full sm:w-72">
                 <FilterInput
                     placeholder={readingReplies
-                        ? "Filter by model or run ID"
+                        ? "Filter by model, set or run ID"
                         : "Filter by name, workflow or ID"}
                 />
             </div>
         </div>
-        <Tabs.Content value="replies">
+        <Tabs.Content value="replies" class="space-y-4">
             {#if viewer}
                 <EmptyState
                     title="Operator access required"
                     description="Ask a workspace administrator for review access."
                 />
             {:else}
+                {#key studio.workspaceId + ":" + studio.epoch}
+                    <PromptComparisons />
+                {/key}
                 <Card.Root size="sm">
                     <Card.Content>
+                        <h3 class="text-sm font-medium">
+                            Development benchmarks
+                        </h3>
                         {#if reports.length}
                             <ul class="divide-y">
                                 {#each reports as report (report.id)}
@@ -157,14 +167,11 @@
                                 {/each}
                             </ul>
                         {:else}
-                            <EmptyState
-                                title={studio.filter
-                                    ? "No matching comparisons"
-                                    : "No reply pairs yet"}
-                                description={studio.filter
-                                    ? "Try a different model or run ID."
-                                    : "Compare two models on the development split with a fixed prompt. Enable output capture with evaluation permission on both endpoints before running."}
-                            />
+                            <p class="mt-1 text-xs text-muted-foreground">
+                                {studio.filter
+                                    ? "No matching development benchmarks."
+                                    : "Benchmark a dataset with output capture enabled to review saved replies here."}
+                            </p>
                         {/if}
                     </Card.Content>
                 </Card.Root>

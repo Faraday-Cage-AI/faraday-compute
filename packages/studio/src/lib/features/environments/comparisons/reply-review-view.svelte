@@ -15,6 +15,7 @@
     let { detail }: DetailViewProps = $props();
     const studio = useStudio();
     const run = untrack(() => detail.params?.id ?? "");
+    const prompts = untrack(() => detail.params?.mode === "prompts");
     const names = untrack(() => detail.params?.models?.split(",") ?? []);
     const models = names.flatMap((first, i) =>
         names.slice(i + 1).map((second) => [first, second]),
@@ -42,7 +43,9 @@
         error = "";
         try {
             const card = await studio.post<ReviewResult>(
-                reportPath(run) + "/reply-review",
+                (prompts
+                    ? "/v1/data/prompt-comparisons/" + run
+                    : reportPath(run)) + "/reply-review",
                 {
                     models: selected,
                     ...(vote
@@ -266,24 +269,21 @@
                 >
                     Refresh results
                 </Button>
-                <Button
+                {#if !prompts}<Button
+                        variant="outline"
+                        onclick={() => openEnvironmentReport(studio, run)}
+                    >
+                        Open report
+                    </Button>{/if}
+            </div>
+        {:else}
+            <p>Check capture permissions and retention for both models.</p>
+            {#if !prompts}<Button
                     variant="outline"
                     onclick={() => openEnvironmentReport(studio, run)}
                 >
                     Open report
-                </Button>
-            </div>
-        {:else}
-            <p>
-                Check output capture and retention for both models. Final tests
-                stay separate.
-            </p>
-            <Button
-                variant="outline"
-                onclick={() => openEnvironmentReport(studio, run)}
-            >
-                Open report
-            </Button>
+                </Button>{/if}
         {/if}
     {:else if busy}
         <p role="status">Checking saved replies…</p>

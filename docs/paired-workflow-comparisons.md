@@ -22,6 +22,85 @@ unknown. Recorded charges include warm-ups when present and exclude shared
 infrastructure. Prompt searches show the original prompt only. Opening the
 history makes no model calls.
 
+## Compare prompts without reference answers
+
+Use **Reviews → Replies → Compare prompts** for tasks where a person should
+decide which response is useful. For example, a customer asking to change
+a delivery date might be happy with several different replies.
+
+1. Use a workspace that permits uploads. Choose **Use sample** for six
+   fictional requests, or paste up to 25 distinct prompts, one per line.
+   You can also import [the sample CSV](../examples/datasets/requests-to-draft.csv)
+   or your own CSV, TSV, JSON, JSONL or text file. One column named `prompt`,
+   `question` or `input` is enough. Use one prompt per line in plain text.
+   Studio extracts the prompts locally. A failed import keeps your draft.
+   Check the text and remove private details.
+2. Choose the data origin and two funded endpoints with the same evaluation
+   permissions. **Check budget** sends the prompts to the workspace for
+   validation and checks their combined hold, including shared budgets.
+   Neither provider receives a request at this step.
+3. Check the model revisions, destinations, retention periods and allowance.
+   Each model receives the same single user message and output token limit.
+   Both keep their own sampling and provider settings. Only approve if you
+   have permission to send and retain the prompts and responses.
+4. Keep the tab open while requests run. **Stop after this request** finishes
+   the current request. Changing views or losing the connection can leave
+   a partial run. Check the request history for charges before starting again.
+   The service never retries a claimed position.
+5. Choose **Review pairs** to reopen a run. Reviewers can prefer either
+   reply, accept both or reject both. Only completed pairs with two eligible
+   captures enter the acceptance and latency figures. Cost per accepted
+   reply includes the other reviewed attempts for that model. It stays blank
+   if charges are missing or there are no acceptances. Unpaired requests can
+   still cost money. The results describe human judgments on these prompts.
+   They do not enter automatic scores, release decisions or training.
+
+When setting up a dedicated endpoint, turn on **Capture request metadata**
+and **Also keep prompts and replies for evaluation**. This applies to every
+request on the endpoint. Set the same project, approver and evaluation
+permission reference on both endpoints. Specify the redaction check and
+retention for each. The existing endpoint setup still requires host approval.
+The workspace stores prompt fingerprints and request IDs in the journal.
+The original text stays in the consented traces. Withdrawing or redacting
+either source removes the linked decisions. Expired pairs are unavailable.
+
+### Prompt comparison API
+
+The operator can list the last 100 runs with `GET /v1/data/prompt-comparisons`.
+Use a fresh UUID for each run. Include the current `X-Faraday-Profile-SHA256`
+header on preview, start and dispatch for a connected customer compute account.
+Apply workspace migration `0005_prompt_comparisons` with `faraday db migrate`
+before upgrading existing installations.
+
+Send the following body to `POST /v1/data/prompt-comparisons/preview` with
+your endpoint names.
+
+```json
+{
+  "run_id": "dbeedd47-f25f-4642-95fb-280a10bf32cd",
+  "models": ["baseline", "candidate"],
+  "evidence_kind": "synthetic",
+  "prompts": ["How can I change my delivery date?"]
+}
+```
+
+After approval, send the same body plus the returned `approval_digest`
+and `approve_evaluation_capture: true` to `POST /v1/data/prompt-comparisons`.
+This creates a journal without calling either model.
+
+For each zero-based position in order, call
+`POST /v1/data/prompt-comparisons/{run_id}/requests` with the same
+`approval_digest`, `position`, the exact `prompt` and `approve_one_request: true`.
+Positions 0 and 1 use the first prompt, positions 2 and 3 use the second,
+and so on. Even positions go to the first endpoint. Require the returned
+`completed` count to equal the position plus one. Stop on any error
+or uncertain result. Use the same operator identity throughout dispatch.
+
+Use `POST /v1/data/prompt-comparisons/{run_id}/reply-review` with the
+two original model names in `models` and the optional `vote` described
+below. Opening a pair, resuming, voting and refreshing results make
+no model calls.
+
 ## Review replies without a single right answer
 
 For a support response, two different phrasings might both solve the problem.
@@ -33,8 +112,8 @@ If neither works, you can suggest a replacement of up to 1,000 characters.
 Leave out private details. Saving a decision is final. Return to the same
 comparison and model pair to continue.
 
-Start with a completed development comparison on fixed prompts using
-`direct_answer` or `json_actions`. Existing tasks still require references.
+For the saved benchmark path, start with a development comparison on fixed prompts using
+`direct_answer` or `json_actions`. These benchmark tasks still require references.
 Both models need approved output capture for evaluation. Only matched
 measured trials with two pending, unredacted, unexpired final replies
 qualify. For recorded workflows you see the tool results in the order both

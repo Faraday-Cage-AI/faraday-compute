@@ -50,6 +50,16 @@ def comparison_keys(request, providers=()):
     }
 
 
+def review_actor(request: Request):
+    principal = request.state.principal
+    if getattr(request.state, "workspace_role", "admin") != "viewer":
+        if principal["method"] == "operator_token":
+            return "operator-token"
+        if principal["method"] == "cloudflare_access" and principal.get("email"):
+            return principal["email"]
+    raise HTTPException(403, "Sign in as a workspace operator to review replies.")
+
+
 def environment_router(service: EnvironmentService, comparisons: ComparisonRuns, activity):
     router = APIRouter(prefix="/v1/environments", tags=["Workflow environments"])
 
@@ -106,14 +116,7 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
     @router.post("/reports/{run_id}/reply-review")
     def reply_review(run_id: UUID, body: ReplyReview, request: Request):
         """Open or resume a blind comparison. Save at most one decision per pair and reviewer."""
-        principal = request.state.principal
-        if principal["method"] == "operator_token":
-            reviewer = "operator-token"
-        elif principal["method"] == "cloudflare_access" and principal.get("email"):
-            reviewer = principal["email"]
-        else:
-            raise HTTPException(403, "Sign in as a workspace operator to review replies.")
-        return review_replies(service, str(run_id), reviewer, body)
+        return review_replies(service, str(run_id), review_actor(request), body)
 
     @router.get("/reports/{run_id}/paired-comparison")
     def paired_comparison(run_id: UUID, baseline: Name | None = None):

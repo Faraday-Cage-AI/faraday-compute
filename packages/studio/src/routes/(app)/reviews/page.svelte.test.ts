@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
+import { endpoint } from "#lib/features/environments/comparisons/testing/fixtures.ts";
 import FormHost from "#lib/components/studio/form-host.svelte";
 import {
     capability,
@@ -425,4 +426,185 @@ it("lists only completed development comparisons with two captured replies", asy
         .not.toHaveTextContent(/holdout|excluded|pending/);
     await panel().getByRole("button", { name: "Review replies" }).click();
     expect(h.studio.detail?.key).toBe("reply-review:eligible");
+});
+
+it("keeps typed prompts on a failed import and replaces them only after a valid read", async () => {
+    show();
+    await tab("Replies").click();
+    await panel().getByRole("button", { name: "Compare prompts" }).click();
+    const draft = page.getByLabelText(/Prompts ·/);
+    await draft.fill("Keep this question");
+    const file = page.getByLabelText("Prompt file");
+    for (const [content, name, reason] of [
+        ["group,answer\n1,sample", "wrong.csv", /prompt, question or input/],
+        [" ".repeat(1048577), "large.txt", /1 MiB/],
+        ["test\nTest", "repeat.txt", /duplicate/],
+    ] as const) {
+        await file.upload(new File([content], name));
+        await expect.element(panel().getByText(reason)).toBeVisible();
+        await expect.element(draft).toHaveValue("Keep this question");
+    }
+    await file.upload(new File(["question\nFirst\nSecond"], "prompts.csv"));
+    await expect.element(draft).toHaveValue("First\nSecond");
+    await expect
+        .element(panel().getByText(/duplicate/))
+        .not.toBeInTheDocument();
+});
+
+async function promptsFlow(problem?: "stop" | "failed" | "permission") {
+    const h = show();
+    const sent: string[] = [];
+    const models = ["first-writer", "second-writer"];
+    h.studio.endpoints = models.map((name) =>
+        endpoint(
+            name,
+            {
+                trace: {
+                    evidence_kind: "synthetic",
+                    consent: {
+                        fields: ["input", "output"],
+                        retention_days: 2,
+                        policy: {
+                            allowed_uses: ["evaluation"],
+                            approved_by: "ops",
+                            rights_ref: "test",
+                        },
+                    },
+                },
+            },
+            {
+                enabled: true,
+                digest: name,
+                budget: {
+                    digest: "e",
+                    can_dispatch: true,
+                    available_usd: "5",
+                    config: { reserve_per_request_usd: "0.01" },
+                },
+            },
+        ),
+    );
+    const current = h.route!;
+    const path = "/v1/data/prompt-comparisons";
+    let id = "";
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => (release = resolve));
+    h.route = async (url, options) => {
+        if (url === path && options.method !== "POST")
+            return h.response(200, { items: [] });
+        if (!url.startsWith(path)) return current(url, options);
+        const body = JSON.parse(String(options.body));
+        if (url === path + "/preview") {
+            id = body.run_id;
+            expect(body.models).toEqual(models);
+            expect(body.prompts).toHaveLength(6);
+            expect(Object.keys(body).sort()).toEqual([
+                "evidence_kind",
+                "models",
+                "prompts",
+                "run_id",
+            ]);
+            return h.response(200, {
+                approval_digest: "a",
+                id,
+                hold_usd: "0.12",
+                max_tokens: 64,
+                endpoints: models.map((name) => ({
+                    name,
+                    digest: name,
+                    budget_digest: "e",
+                    budget: "team",
+                    hold_usd: "0.01",
+                    retention_days: 2,
+                })),
+            });
+        }
+        if (url === path) {
+            expect(body.approve_evaluation_capture).toBe(true);
+            return h.response(201, {
+                id,
+                model_requests_made: 0,
+                approved_requests: 12,
+            });
+        }
+        expect(url).toBe(path + "/" + id + "/requests");
+        sent.push(body.prompt);
+        expect(body.position).toBe(sent.length - 1);
+        expect(body.approve_one_request).toBe(true);
+        if (problem === "failed" && sent.length === 3)
+            return h.response(409, { detail: "canary-private" });
+        if (problem === "stop" && sent.length === 1) await waiting;
+        return h.response(200, {
+            id,
+            completed: sent.length,
+            model_requests_made: 1,
+        });
+    };
+    await tab("Replies").click();
+    const click = (name: string) =>
+        panel().getByRole("button", { name, exact: true }).click();
+    await click("Compare prompts");
+    await click("Use sample");
+    await page
+        .getByLabelText("First model")
+        .selectOptions(
+            page.getByRole("option", { name: "first-writer" }).first(),
+        );
+    await page
+        .getByLabelText("Second model")
+        .selectOptions(
+            page.getByRole("option", { name: "second-writer" }).last(),
+        );
+    await click("Check budget");
+    const approve = panel().getByRole("button", {
+        name: "Approve and send 12 requests",
+    });
+    await expect.element(approve).toBeDisabled();
+    await expect.element(panel().getByText(/\$0.12 total hold/)).toBeVisible();
+    await panel()
+        .getByRole("checkbox", { name: /I can send/ })
+        .click();
+    expect(sent).toHaveLength(0);
+    if (problem === "permission") {
+        h.studio.endpoints = [];
+        await expect.element(approve).toBeDisabled();
+        return { h, sent, id };
+    }
+    await approve.click();
+    if (problem === "stop") {
+        await click("Stop after this request");
+        release();
+    }
+    return { h, sent, id };
+}
+
+it("checks the combined hold before sending matched prompts, then opens blind review", async () => {
+    const { h, sent, id } = await promptsFlow();
+    await vi.waitFor(() =>
+        expect(h.studio.detail?.key).toBe("prompt-review:" + id),
+    );
+    expect(sent).toHaveLength(12);
+    expect(sent.filter((_, i) => i % 2 === 0)).toEqual(
+        sent.filter((_, i) => i % 2 === 1),
+    );
+    expect(h.studio.detail?.params?.mode).toBe("prompts");
+});
+it("leaves the completed work available without retrying on a model failure", async () => {
+    const { h, sent } = await promptsFlow("failed");
+    await expect
+        .element(panel().getByText(/Comparison interrupted/))
+        .toBeVisible();
+    expect(sent).toHaveLength(3);
+    expect(h.studio.detail).toBeFalsy();
+});
+it("stops after an in-flight request", async () => {
+    const { sent } = await promptsFlow("stop");
+    await expect
+        .element(panel().getByText(/Stopped. You can review/))
+        .toBeVisible();
+    expect(sent).toHaveLength(1);
+});
+it("requires a fresh preview after the selected endpoints disappear", async () => {
+    const { sent } = await promptsFlow("permission");
+    expect(sent).toHaveLength(0);
 });

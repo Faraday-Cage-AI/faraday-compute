@@ -112,7 +112,12 @@ export function suggest(columns: string[]): Mapping {
     };
 }
 
-export function parseUpload(raw: string, name: string): ParsedUpload {
+export function parseUpload(
+    raw: string,
+    name: string,
+    purpose: "training" | "prompts" = "training",
+): ParsedUpload {
+    const promptsOnly = purpose === "prompts";
     if (new TextEncoder().encode(raw).length > 1048576)
         throw new Error("Use a file up to 1 MiB.");
     const text = raw.replace(/^\uFEFF/, "").replace(/[\r\n]+$/, "");
@@ -159,8 +164,12 @@ export function parseUpload(raw: string, name: string): ParsedUpload {
             ...new Set(inputs.flatMap(({ data }) => Object.keys(data ?? {}))),
         ];
     } else if (/\.(?:csv|tsv)$/.test(file)) {
+        // A one-column CSV has no separator to detect. Keep strict quote
+        // and row-width checks rather than ignoring parser errors.
+        const singleHeader =
+            promptsOnly && !/[,\t;|]/.test(text.split(/[\r\n]/, 1)[0]);
         const rows = Papa.parse<string[]>(text, {
-            delimiter: file.endsWith(".tsv") ? "\t" : "",
+            delimiter: file.endsWith(".tsv") ? "\t" : singleHeader ? "," : "",
             delimitersToGuess: [",", "\t", ";", "|"],
             skipEmptyLines: "greedy",
         });
@@ -186,7 +195,7 @@ export function parseUpload(raw: string, name: string): ParsedUpload {
             "Use 1 to 1,000 records, with a header for CSV or TSV.",
         );
     if (
-        columns.length < 2 ||
+        columns.length < (promptsOnly ? 1 : 2) ||
         columns.length > 100 ||
         columns.some(
             (c) =>
@@ -201,8 +210,11 @@ export function parseUpload(raw: string, name: string): ParsedUpload {
             columns.length
     )
         throw new Error(
-            "Use 2 to 100 distinct column names, including a question and an approved answer.",
+            promptsOnly
+                ? "Use 1 to 100 distinct column names, including a prompt, question or input column."
+                : "Use 2 to 100 distinct column names, including a question and an approved answer.",
         );
+    if (promptsOnly) return { columns, inputs };
     const target = suggest(columns).answer;
     if (target) {
         const other = columns.filter(

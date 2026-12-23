@@ -1,0 +1,463 @@
+<script lang="ts">
+    import { onDestroy } from "svelte";
+    import { Button } from "#lib/components/ui/button/index.js";
+    import { Textarea } from "#lib/components/ui/textarea/index.js";
+    import { Progress } from "#lib/components/ui/progress/index.js";
+    import { useStudio } from "#lib/state/context.ts";
+    import { ApiError } from "#lib/api/errors.ts";
+    import { usd } from "../chat/format.ts";
+    import { startInferenceSetup } from "../inference/setup/setup.ts";
+    import { modelLabels } from "../inference/model-labels.ts";
+    import {
+        candidate,
+        samplePrompts,
+        checkPrompts,
+        promptLines,
+        promptsFromFile,
+        promptPath,
+        type Spec,
+        type Kind,
+        type Preview,
+    } from "./prompt-comparisons.ts";
+
+    let { finish }: { finish: (spec?: Spec, notice?: string) => void } =
+        $props();
+    const studio = useStudio();
+    const profile = $derived(studio.managed.catalog?.compute?.profile_sha256);
+    const restricted = $derived(
+        studio.workspace?.synthetic_only ||
+            studio.managed.catalog?.synthetic_only,
+    );
+    const label = $derived(modelLabels(studio));
+    let kind = $state<Kind>("customer");
+    let raw = $state("");
+    let file = $state<HTMLInputElement>();
+    let busy = $state<"read" | "preview" | "run" | null>(null);
+    let left = $state("");
+    let right = $state("");
+    let notice = $state("");
+    let stop = $state(false);
+    let progress = $state(0);
+    let quote = $state.raw<{
+        spec: Spec;
+        plan: Preview;
+        pin: string | undefined;
+    } | null>(null);
+    let consent = $state(false);
+    let live = true;
+    onDestroy(() => {
+        live = false;
+    });
+    const models = $derived(studio.endpoints.filter((e) => candidate(e, kind)));
+    const lines = $derived(promptLines(raw));
+    const problem = $derived(checkPrompts(lines));
+    const selected = $derived(
+        [left, right].every((n) => models.some((e) => e.config.name === n)) &&
+            left !== right,
+    );
+    const changed = $derived(
+        !!quote &&
+            (profile !== quote.pin ||
+                !selected ||
+                quote.plan.endpoints.some(
+                    (p, i) =>
+                        !models.some(
+                            (m) =>
+                                p.name === quote?.spec.models[i] &&
+                                p.name === m.config.name &&
+                                p.digest === m.digest &&
+                                p.budget_digest === m.budget?.digest,
+                        ),
+                )),
+    );
+    const total = $derived(lines.length * 2);
+    const destination = $derived(
+        profile ? { "X-Faraday-Profile-SHA256": profile } : undefined,
+    );
+    function context() {
+        const epoch = studio.epoch,
+            generation = studio.viewGeneration,
+            workspace = studio.workspaceId,
+            pin = profile;
+        return () =>
+            live &&
+            studio.connected &&
+            studio.reviewTab === "replies" &&
+            studio.workspaceId === workspace &&
+            studio.epoch === epoch &&
+            studio.viewGeneration === generation &&
+            profile === pin &&
+            !restricted;
+    }
+    async function read() {
+        const input = file?.files?.[0];
+        if (!input || busy) return;
+        const current = context();
+        busy = "read";
+        notice = "";
+        try {
+            if (input.size > 1048576)
+                throw new Error("Choose a file up to 1 MiB.");
+            const text = promptsFromFile(await input.text(), input.name);
+            if (current()) raw = text;
+        } catch (error) {
+            if (current())
+                notice =
+                    error instanceof Error ? error.message : "Check the file.";
+        } finally {
+            if (file) file.value = "";
+            busy = null;
+        }
+    }
+    async function preview() {
+        if (
+            busy ||
+            !selected ||
+            !lines.length ||
+            problem ||
+            !studio.requireConnection()
+        )
+            return;
+        const current = context();
+        if (!current()) return;
+        const spec: Spec = {
+            run_id: crypto.randomUUID(),
+            models: [left, right],
+            prompts: [...lines],
+            evidence_kind: kind,
+        };
+        busy = "preview";
+        notice = "";
+        consent = false;
+        try {
+            const plan = await studio.api<Preview>(promptPath + "/preview", {
+                method: "POST",
+                headers: destination,
+                body: JSON.stringify(spec),
+            });
+            if (!current()) return;
+            if (
+                plan.id !== spec.run_id ||
+                plan.endpoints.length !== 2 ||
+                !plan.approval_digest
+            )
+                throw new Error();
+            quote = { spec, plan, pin: profile };
+        } catch (error) {
+            if (current())
+                notice =
+                    error instanceof ApiError
+                        ? error.message
+                        : "Couldn’t check the budget. Refresh and try again.";
+        } finally {
+            busy = null;
+        }
+    }
+    async function run() {
+        if (
+            !quote ||
+            busy ||
+            !consent ||
+            changed ||
+            !studio.requireConnection()
+        )
+            return;
+        const current = context();
+        if (!current()) return;
+        const { spec, plan } = quote;
+        const headers = destination;
+        const approval_digest = plan.approval_digest;
+        busy = "run";
+        notice = "";
+        stop = false;
+        progress = 0;
+        try {
+            const receipt = await studio.api<{
+                id: string;
+                approved_requests: number;
+                model_requests_made: number;
+            }>(promptPath, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                    ...spec,
+                    approval_digest,
+                    approve_evaluation_capture: true,
+                }),
+            });
+            if (
+                receipt.id !== spec.run_id ||
+                receipt.approved_requests !== total ||
+                receipt.model_requests_made !== 0
+            )
+                throw new Error();
+            for (let position = 0; position < total; position++) {
+                if (!current() || stop) break;
+                const result = await studio.api<{
+                    id: string;
+                    completed: number;
+                    model_requests_made: number;
+                }>(promptPath + "/" + spec.run_id + "/requests", {
+                    method: "POST",
+                    headers,
+                    timeoutMs: 150000,
+                    body: JSON.stringify({
+                        prompt: spec.prompts[Math.floor(position / 2)],
+                        position,
+                        approval_digest,
+                        approve_one_request: true,
+                    }),
+                });
+                if (
+                    result.id !== spec.run_id ||
+                    result.completed !== position + 1 ||
+                    result.model_requests_made !== 1
+                )
+                    throw new Error();
+                progress = position + 1;
+            }
+            if (current())
+                finish(
+                    progress === total ? spec : undefined,
+                    progress === total
+                        ? ""
+                        : "Stopped. You can review any completed pairs below.",
+                );
+        } catch {
+            if (current())
+                finish(
+                    undefined,
+                    "Comparison interrupted. Check saved pairs and request history before starting again. No automatic retries.",
+                );
+        } finally {
+            busy = null;
+            if (live && !current()) {
+                quote = null;
+                consent = false;
+                notice = "The workspace or view changed. Check saved requests.";
+            }
+        }
+    }
+</script>
+
+<section aria-label="Compare prompts" class="min-w-0 space-y-4 text-sm">
+    {#if restricted}
+        <p>Use a workspace that allows prompt uploads.</p>
+    {:else if busy === "run"}
+        <p role="status">
+            Comparing replies · {progress} of {total} requests complete
+        </p>
+        <Progress aria-label="Model requests" value={progress} max={total} />
+        <Button variant="outline" disabled={stop} onclick={() => (stop = true)}>
+            {stop ? "Stopping…" : "Stop after this request"}
+        </Button>
+    {:else if quote}
+        {@const plan = quote.plan}
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="font-medium">
+                {lines.length}
+                {kind === "customer" ? "company" : "synthetic"}
+                {lines.length === 1 ? "prompt" : "prompts"} · {total} requests
+            </h3>
+            <button
+                class="text-primary hover:underline"
+                onclick={() => {
+                    quote = null;
+                    consent = false;
+                }}
+            >
+                Edit
+            </button>
+        </div>
+        <div class="grid gap-3 sm:grid-cols-2">
+            {#each plan.endpoints as p (p.name)}
+                <article
+                    class="min-w-0 rounded-lg border p-3 [overflow-wrap:anywhere]"
+                >
+                    <strong class="font-medium">{label(p.name)}</strong>
+                    <p class="text-xs text-muted-foreground">
+                        {p.model} · {p.revision}<br />{p.destination}
+                    </p>
+                    <p class="mt-2 text-xs">
+                        Project {p.project} · {p.data_policy}
+                    </p>
+                    <p class="text-xs">
+                        Capture for {p.retention_days}
+                        {p.retention_days === 1 ? "day" : "days"} · {usd(
+                            p.hold_usd,
+                        )} per request from {p.budget}
+                    </p>
+                </article>
+            {/each}
+        </div>
+        <ol
+            class="list-inside list-decimal divide-y rounded-md border px-3"
+            aria-label="Prompts to send"
+        >
+            {#each quote.spec.prompts as line (line)}<li
+                    dir="auto"
+                    class="py-2 [overflow-wrap:anywhere] whitespace-pre-wrap"
+                >
+                    {line}
+                </li>{/each}
+        </ol>
+        <p>
+            <strong>{usd(plan.hold_usd)} total hold</strong> · Up to {plan.max_tokens}
+            output tokens per reply. Actual charges may differ.
+        </p>
+        {#if changed}<p role="alert">
+                Funding or access changed. Edit and check the budget again.
+            </p>{/if}
+        <label class="flex items-start gap-2">
+            <input type="checkbox" class="mt-1" bind:checked={consent} />I can
+            send these prompts to both models and retain the prompts and replies
+            for evaluation only.
+        </label>
+        <Button disabled={changed || !consent} onclick={run}>
+            Approve and send {total} requests
+        </Button>
+    {:else}
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="font-medium">Compare two models on the same prompts</h3>
+            <label class="flex items-center gap-2 text-xs">
+                Data
+                <select
+                    class="rounded-md border bg-background px-2 py-1"
+                    bind:value={kind}
+                    disabled={!!busy}
+                    onchange={() => {
+                        left = "";
+                        right = "";
+                        notice = "";
+                    }}
+                >
+                    <option value="customer">Company</option>
+                    <option value="synthetic">Synthetic</option>
+                </select>
+            </label>
+        </div>
+        <div class="space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <label for="requests-input" class="mr-auto">
+                    Prompts · {lines.length} of 25
+                </label>
+                {#if !raw.trim()}
+                    <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={!!busy}
+                        onclick={() => {
+                            kind = "synthetic";
+                            raw = samplePrompts;
+                            left = "";
+                            right = "";
+                            notice = "";
+                        }}
+                    >
+                        Use sample
+                    </Button>
+                {/if}
+                <input
+                    type="file"
+                    hidden
+                    aria-label="Prompt file"
+                    bind:this={file}
+                    accept=".txt,.csv,.tsv,.json,.jsonl,.ndjson"
+                    onchange={read}
+                />
+                <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!!busy}
+                    onclick={() => file?.click()}
+                >
+                    Import file
+                </Button>
+            </div>
+            <Textarea
+                id="requests-input"
+                class="min-h-32"
+                placeholder="Paste one prompt per line, or import a CSV, TSV or JSON file with a prompt column."
+                disabled={!!busy}
+                bind:value={raw}
+                oninput={() => (notice = "")}
+            />
+            {#if problem}<p class="text-destructive" role="alert">
+                    {problem}
+                </p>{/if}
+        </div>
+        {#if models.length >= 2}
+            <div class="grid gap-3 sm:grid-cols-2">
+                {#each ["First model", "Second model"] as name, i (name)}
+                    <label class="min-w-0 font-medium">
+                        {name}
+                        <select
+                            class="mt-1 block w-full min-w-0 rounded-md border bg-background p-2"
+                            disabled={!!busy}
+                            value={i ? right : left}
+                            onchange={(e) => {
+                                if (i) right = e.currentTarget.value;
+                                else left = e.currentTarget.value;
+                                notice = "";
+                            }}
+                        >
+                            <option value="">Choose a model</option>
+                            {#each models as endpoint (endpoint.config.name)}
+                                {@const value = endpoint.config.name}
+                                <option
+                                    {value}
+                                    disabled={value === (i ? left : right)}
+                                >
+                                    {label(value) === value
+                                        ? value
+                                        : label(value) + " · " + value}
+                                </option>
+                            {/each}
+                        </select>
+                    </label>
+                {/each}
+            </div>
+            <div class="flex flex-wrap items-center gap-3">
+                <Button
+                    disabled={!!busy || !selected || !!problem || !lines.length}
+                    onclick={preview}
+                >
+                    {busy === "preview" ? "Checking…" : "Check budget"}
+                </Button>
+                <p class="text-xs text-muted-foreground">
+                    Checks prompts in this workspace. No model calls.
+                </p>
+            </div>
+        {:else}
+            <p class="text-muted-foreground">
+                Use two funded endpoints with matching permissions. In endpoint
+                setup, turn on trace metadata and select “Also keep prompts and
+                replies for evaluation”. {models.length} available for {kind ===
+                "customer"
+                    ? "company"
+                    : "synthetic"} data.
+            </p>
+            <Button
+                size="sm"
+                variant="outline"
+                onclick={() =>
+                    startInferenceSetup(studio, {
+                        "trace.evidence_kind": kind,
+                    })}
+            >
+                Set up an endpoint
+            </Button>
+        {/if}
+    {/if}
+    {#if notice}<p role="alert">{notice}</p>{/if}
+    {#if busy !== "run"}
+        <Button
+            size="sm"
+            disabled={!!busy}
+            variant="ghost"
+            onclick={() => finish()}
+        >
+            Cancel
+        </Button>
+    {/if}
+</section>

@@ -1,0 +1,152 @@
+<script lang="ts">
+    import { onMount, onDestroy } from "svelte";
+    import { Button } from "#lib/components/ui/button/index.js";
+    import { useStudio } from "#lib/state/context.ts";
+    import { modelLabels } from "../inference/model-labels.ts";
+    import { filtered, short, timestamp } from "#lib/format/index.ts";
+    import {
+        openComparison,
+        promptPath,
+        type Evaluation,
+        type Spec,
+    } from "./prompt-comparisons.ts";
+    import Form from "./prompt-comparison-form.svelte";
+
+    const studio = useStudio();
+    const labels = $derived(modelLabels(studio));
+    let runs = $state.raw<Evaluation[]>([]);
+    let notice = $state("");
+    let failed = $state(false);
+    let adding = $state(false);
+    let loading = $state(false);
+    let live = true;
+    let sequence = 0;
+    const visible = $derived(
+        filtered(
+            runs,
+            (r) =>
+                [
+                    r.id,
+                    r.prompt_set,
+                    ...r.models.map((name) => labels(name)),
+                ].join(" "),
+            studio.filter,
+        ),
+    );
+    async function refresh() {
+        if (!studio.connected) return;
+        const token = ++sequence;
+        const current = () => live && token === sequence;
+        loading = true;
+        try {
+            const result = await studio.api<{ items: Evaluation[] }>(
+                promptPath,
+            );
+            if (current()) {
+                runs = result.items ?? [];
+                failed = false;
+            }
+        } catch {
+            if (current()) failed = true;
+        } finally {
+            if (current()) loading = false;
+        }
+    }
+    function finish(spec?: Spec, message = "") {
+        adding = false;
+        notice = message;
+        void refresh();
+        if (spec) openComparison(studio, spec.run_id, spec.models);
+    }
+    onMount(() => {
+        void refresh();
+    });
+    onDestroy(() => (live = false));
+</script>
+
+<div class="space-y-3 rounded-xl border bg-card p-4 text-sm">
+    {#if adding}
+        <Form {finish} />
+    {:else}
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+                <h3 class="font-medium">Prompts without answers</h3>
+                <p class="text-xs text-muted-foreground">
+                    Start with a file or paste up to 25 prompts.
+                </p>
+            </div>
+            <Button
+                onclick={() => {
+                    adding = true;
+                    notice = "";
+                }}
+            >
+                Compare prompts
+            </Button>
+        </div>
+        {#if notice}<p role="status">{notice}</p>{/if}
+        {#if failed}<p role="alert">
+                Couldn’t refresh prompt comparisons.
+            </p>{/if}
+        {#if visible.length}
+            <ul class="divide-y border-t">
+                {#each visible as run (run.id)}
+                    <li
+                        class="flex flex-wrap items-center justify-between gap-3 pt-3 pb-2"
+                    >
+                        <div
+                            class="min-w-0 flex-1 basis-52 space-y-1 [overflow-wrap:anywhere]"
+                        >
+                            <p class="font-medium">
+                                {run.models
+                                    .map((name) => labels(name))
+                                    .join(" · ")}
+                            </p>
+                            <p class="text-xs text-muted-foreground">
+                                {timestamp(run.created_at)} · {run.evidence_kind}
+                                · Set {short(run.prompt_set)} · Run {short(
+                                    run.id,
+                                )}
+                            </p>
+                            {#if run.completed === run.prompts * 2}
+                                <p class="text-xs text-muted-foreground">
+                                    {run.prompts}
+                                    {run.prompts === 1 ? "prompt" : "prompts"}
+                                </p>
+                            {:else}
+                                <p class="text-xs">
+                                    {run.completed} of {run.prompts * 2} requests
+                                    confirmed. Check usage before sending more.
+                                </p>
+                            {/if}
+                        </div>
+                        <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={run.completed < 2}
+                            onclick={() =>
+                                openComparison(studio, run.id, run.models)}
+                        >
+                            Review pairs
+                        </Button>
+                    </li>
+                {/each}
+            </ul>
+        {/if}
+        {#if studio.filter && !visible.length && !loading && !failed}<p
+                class="text-xs text-muted-foreground"
+            >
+                No matching prompt comparisons.
+            </p>{/if}
+        {#if runs.length || failed}
+            <Button
+                size="sm"
+                variant="ghost"
+                disabled={loading}
+                onclick={refresh}
+            >
+                Refresh comparisons
+            </Button>
+        {/if}
+    {/if}
+</div>
