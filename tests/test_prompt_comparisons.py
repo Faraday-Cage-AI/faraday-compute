@@ -9,6 +9,7 @@ from test_inference import capture_policy, config
 from test_inference import wire as wire
 from test_synthetic_suites import client
 
+from faraday_compute import source_api
 from faraday_compute.inference import InferenceService
 from faraday_compute.inference_budget import InferenceBudget, ReconcileCharge
 from faraday_compute.trace_models import TraceRevocation
@@ -212,6 +213,8 @@ def test_repeated_approval_and_interrupted_run_cannot_respend(settings, wire):
         assert send(api, spec, digest, 2).status_code == 409
         assert send(api, spec, digest, 2).status_code == 409
         assert send(api, spec, digest, 3).status_code == 409
+        assert not api.get(PATH).json()["items"][0]["can_resume"]
+        assert api.post(PATH + "/resume-preview", json=spec).status_code == 409
         assert len(wire["requests"]) == 3
         result = vote(api, spec).json()
         assert result["total"] == 1 and result["excluded"] == 1
@@ -296,3 +299,128 @@ def test_review_uses_reconciled_charges_and_expires_with_either_source(settings,
             )
         assert len(wire["requests"]) == 4
     service.close()
+
+
+@pytest.fixture
+def exact_budget(settings):
+    service = InferenceService(settings)
+    service.budgets.create(
+        InferenceBudget(
+            name="exact",
+            project="fixture",
+            max_usd="0.04",
+            reserve_per_request_usd="0.01",
+            max_concurrency=2,
+            approval_ref="Four synthetic replies",
+        )
+    )
+    service.close()
+    return "exact"
+
+
+def test_resume_rechecks_shared_budget_spent_by_another_run(settings, wire, exact_budget):
+    spec = setup(settings, wire, budget=exact_budget)
+    other = spec | {"run_id": str(uuid4())}
+    with client(settings) as api:
+        digest = approve(api, spec)
+        other_digest = approve(api, other)
+        send(api, spec, digest, 0).raise_for_status()
+        api.post(PATH + "/resume-preview", json=spec).raise_for_status()
+        send(api, other, other_digest, 0).raise_for_status()
+        assert api.post(PATH + "/resume-preview", json=spec).status_code == 409
+        assert len(wire["requests"]) == 2
+
+
+@pytest.mark.parametrize("completed", range(4))
+def test_resume_only_quotes_unsent_requests_and_keeps_votes(
+    settings, wire, completed, exact_budget
+):
+    spec = setup(settings, wire, budget=exact_budget)
+    with client(settings) as api:
+        digest = approve(api, spec)
+        for i in range(completed):
+            send(api, spec, digest, i).raise_for_status()
+        if completed >= 2:
+            pair = vote(api, spec).json()["pair"]
+            vote(api, spec, {"id": pair["id"], "choice": "tie"}).raise_for_status()
+
+    with client(settings) as api:
+        before = api.get(PATH).json()
+        assert before["items"][0]["can_resume"]
+        response = api.post(PATH + "/resume-preview", json=spec)
+        assert response.status_code == 200, response.text
+        quote = response.json()
+        assert quote["approval_digest"] == digest
+        assert quote["completed"] == completed
+        assert quote["remaining_requests"] == 4 - completed
+        assert quote["remaining_hold_usd"] == f"0.0{4 - completed}0000"
+        assert quote["hold_usd"] == "0.040000"
+        assert QUESTIONS[0] not in response.text
+        assert before == api.get(PATH).json()
+        assert len(wire["requests"]) == completed
+        for i in range(completed, 4):
+            send(api, spec, digest, i).raise_for_status()
+        assert send(api, spec, digest, completed).status_code == 409
+        assert api.post(PATH + "/resume-preview", json=spec).status_code == 409
+        history = api.get(PATH).json()["items"]
+        assert len(history) == 1 and not history[0]["can_resume"]
+        card = vote(api, spec).json()
+        assert card["total"] == 2 and card["reviewed"] == int(completed >= 2)
+        assert [req["model"] for _, req, _ in wire["requests"]] == ["variant-0", "variant-1"] * 2
+
+
+def test_resume_requires_original_approval_and_access(settings, wire, monkeypatch):
+    spec = setup(settings, wire)
+    path = PATH + "/resume-preview"
+    with client(settings) as api:
+        digest = approve(api, spec)
+        send(api, spec, digest, 0).raise_for_status()
+        for patch in (
+            {"prompts": QUESTIONS[::-1]},
+            {"prompts": [QUESTIONS[0], "Changed context"]},
+            {"prompts": QUESTIONS[:1]},
+            {"models": MODELS[::-1]},
+            {"evidence_kind": "customer"},
+        ):
+            result = api.post(path, json=spec | patch)
+            assert result.status_code == 409
+            assert digest not in result.text and QUESTIONS[0] not in result.text
+        with monkeypatch.context() as context:
+            context.setattr(source_api, "review_actor", lambda request: "other-operator")
+            assert not api.get(PATH).json()["items"][0]["can_resume"]
+            assert api.post(path, json=spec).status_code == 409
+            assert send(api, spec, digest, 1).status_code == 409
+        with monkeypatch.context() as context:
+            context.setattr(source_api, "profile_header", lambda *args, **kw: "b" * 64)
+            assert api.post(path, json=spec).status_code == 409
+        real_endpoint = InferenceService.endpoint
+
+        def changed(self, name, **kwargs):
+            profile = real_endpoint(self, name, **kwargs)
+            if name == MODELS[0]:
+                profile["config"]["base_url"] = "https://changed.example"
+            return profile
+
+        with monkeypatch.context() as context:
+            context.setattr(InferenceService, "endpoint", changed)
+            assert api.post(path, json=spec).status_code == 409
+        api.app.state.synthetic_only = True
+        assert api.post(path, json=spec).status_code == 403
+        assert len(wire["requests"]) == 1
+
+
+def test_resume_checks_consent_again_before_sending_second_half(settings, wire):
+    spec = setup(settings, wire)
+    with client(settings) as api:
+        digest = approve(api, spec)
+        send(api, spec, digest, 0).raise_for_status()
+        api.post(PATH + "/resume-preview", json=spec).raise_for_status()
+        traces = TraceService(settings)
+        with traces.store.connection() as db:
+            trace_id = db.execute("SELECT id FROM traces").fetchone()[0]
+        trace = traces.get(trace_id)
+        traces.revoke(trace_id, TraceRevocation(digest=trace["digest"], reason="consent_withdrawn"))
+        assert api.post(PATH + "/resume-preview", json=spec).status_code == 409
+        assert send(api, spec, digest, 1).status_code == 409
+        assert api.get(PATH).json()["items"][0]["claimed"] == 1
+        assert len(wire["requests"]) == 1

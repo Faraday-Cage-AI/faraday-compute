@@ -57,7 +57,7 @@ class SendPrompt(Contract):
         return checked(text)
 
 
-def _available(inference, name, kind):
+def _available(inference, name, kind, *, needs_funds=True):
     profile = inference.endpoint(name)
     config = profile["config"]
     trace = config.get("trace") or {}
@@ -72,7 +72,7 @@ def _available(inference, name, kind):
     if (
         not profile["enabled"]
         or not budget
-        or not budget["can_dispatch"]
+        or (needs_funds and not budget["can_dispatch"])
         or profile.get("credential_configured") is False
         or profile.get("funding_limit") == "unavailable"
     ):
@@ -111,15 +111,18 @@ def _chat(model, prompt, tokens):
     )
 
 
-def preview(service, spec: PromptSet, pin):
-    profiles = [_available(service.inference, model, spec.evidence_kind) for model in spec.models]
-    contracts = [_contract(p) for p in profiles]
-    if contracts[0]["policy_digest"] != contracts[1]["policy_digest"]:
-        raise Conflict("Use two endpoints with the same data permissions for evaluation.")
-    count = len(spec.prompts)
-    tokens = min(768, *(p["config"]["limits"]["max_output_tokens"] for p in profiles))
+def _pending(prompts, completed, side):
+    # Requests alternate A, B. A pause between them leaves one fewer call to A.
+    return prompts[(completed + 1 - side) // 2 :]
+
+
+def _check_funds(service, prompts, profiles, contracts, tokens, completed=0):
     holds, required = Counter(), Counter()
-    for profile, contract in zip(profiles, contracts, strict=True):
+    for side, (profile, contract) in enumerate(zip(profiles, contracts, strict=True)):
+        pending = _pending(prompts, completed, side)
+        count = len(pending)
+        if not count:
+            continue
         budget = profile["budget"]
         amount = count * micro(Decimal(contract["hold_usd"]))
         holds[contract["budget"]] += amount
@@ -127,13 +130,22 @@ def preview(service, spec: PromptSet, pin):
         if count > profile["funded_requests"] or holds[contract["budget"]] > micro(
             Decimal(budget["available_usd"])
         ):
-            raise Conflict("Select fewer prompts or increase the shared request budget.")
-        # Check the longest input before the first approval. There's no model call.
-        longest = max(spec.prompts, key=len)
+            raise Conflict("The shared request budget cannot cover all remaining requests.")
+        # Check the longest remaining input before approval. There's no model call.
+        longest = max(pending, key=len)
         service.inference.preview(_chat(contract["name"], longest, tokens), usage=False)
     with service.store.connection() as db:
         db.execute("BEGIN")
         workspace_budget.require_funds(db, required)
+    return dollars(sum(holds.values()))
+
+
+def preview(service, spec: PromptSet, pin):
+    profiles = [_available(service.inference, model, spec.evidence_kind) for model in spec.models]
+    contracts = [_contract(p) for p in profiles]
+    if contracts[0]["policy_digest"] != contracts[1]["policy_digest"]:
+        raise Conflict("Use two endpoints with the same data permissions for evaluation.")
+    tokens = min(768, *(p["config"]["limits"]["max_output_tokens"] for p in profiles))
     plan = {
         "id": str(spec.run_id),
         "workspace": service.tenant,
@@ -142,7 +154,7 @@ def preview(service, spec: PromptSet, pin):
         "endpoints": contracts,
         "prompts": [content_digest(text) for text in spec.prompts],
         "max_tokens": tokens,
-        "hold_usd": dollars(sum(holds.values())),
+        "hold_usd": _check_funds(service, spec.prompts, profiles, contracts, tokens),
     }
     return {**plan, "approval_digest": content_digest(plan)}
 
@@ -151,7 +163,7 @@ def _actor(service, identifier, actor):
     return content_digest([service.tenant, identifier, actor])
 
 
-def _describe(record):
+def _describe(service, record, actor):
     data = json.loads(record["body"])
     plan = data["plan"]
     return {
@@ -161,16 +173,18 @@ def _describe(record):
         "evidence_kind": plan["evidence_kind"],
         "prompt_set": content_digest(plan["prompts"]),
         "prompts": len(plan["prompts"]),
+        "can_resume": data["operator"] == _actor(service, record["id"], actor)
+        and record["claimed"] == record["completed"] < len(data["requests"]),
         "claimed": record["claimed"],
         "completed": record["completed"],
     }
 
 
-def history(service):
+def history(service, actor):
     with service.store.connection() as db:
         return {
             "items": [
-                _describe(r)
+                _describe(service, r, actor)
                 for r in db.execute(
                     "SELECT * FROM prompt_comparisons ORDER BY rowid DESC LIMIT 100"
                 )
@@ -221,6 +235,59 @@ def _load(db, identifier):
     return row, data, plan
 
 
+def _check_first_reply(service, db, data, position):
+    if position % 2 and not _retained(
+        service, db, data["plan"], position - 1, data["requests"][position - 1]
+    ):
+        raise Conflict("The first reply is no longer available for review.")
+
+
+def resume_preview(service, spec: PromptSet, actor, pin):
+    """Check the original approval and quote only unclaimed calls. Never reset a claim."""
+    identifier = str(spec.run_id)
+    total = 2 * len(spec.prompts)
+    with service.store.connection() as db:
+        db.execute("BEGIN")
+        row, data, plan = _load(db, identifier)
+        completed = row["completed"]
+        if (
+            data["operator"] != _actor(service, identifier, actor)
+            or plan["workspace"] != service.tenant
+            or plan["profile"] != pin
+            or row["claimed"] != completed
+            or not 0 <= completed < len(data["requests"])
+        ):
+            raise Conflict("Cannot resume this comparison. Refresh the run and check usage.")
+        if (
+            spec.evidence_kind != plan["evidence_kind"]
+            or list(spec.models) != [endpoint["name"] for endpoint in plan["endpoints"]]
+            or [content_digest(text) for text in spec.prompts] != plan["prompts"]
+            or total != len(data["requests"])
+        ):
+            raise Conflict("Use the original prompts, order, context and reply instructions.")
+        _check_first_reply(service, db, data, completed)
+
+    profiles = [
+        _available(
+            service.inference,
+            name,
+            spec.evidence_kind,
+            needs_funds=bool(_pending(spec.prompts, completed, side)),
+        )
+        for side, name in enumerate(spec.models)
+    ]
+    if [_contract(profile) for profile in profiles] != plan["endpoints"]:
+        raise Conflict("A model, permission or budget changed. Start a new comparison.")
+    return {
+        **plan,
+        "completed": completed,
+        "remaining_requests": total - completed,
+        "remaining_hold_usd": _check_funds(
+            service, spec.prompts, profiles, plan["endpoints"], plan["max_tokens"], completed
+        ),
+    }
+
+
 def send(service, identifier, body: SendPrompt, actor, pin):
     # Commit the claim before inference. A timeout, crash or repeated POST can
     # never spend the same approval twice. Earlier complete pairs remain usable.
@@ -239,6 +306,7 @@ def send(service, identifier, body: SendPrompt, actor, pin):
             or content_digest(body.prompt) != plan["prompts"][position // 2]
         ):
             raise Conflict("This request is no longer available. Check the comparison.")
+        _check_first_reply(service, db, data, position)
         db.execute("UPDATE prompt_comparisons SET claimed=claimed+1 WHERE id=?", (identifier,))
     target = plan["endpoints"][position % 2]
     endpoint = _available(service.inference, target["name"], plan["evidence_kind"])

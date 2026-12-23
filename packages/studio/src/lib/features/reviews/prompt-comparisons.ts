@@ -61,6 +61,7 @@ export type Evaluation = {
     created_at: string;
     completed: number;
     claimed: number;
+    can_resume?: boolean;
 };
 export type Spec = {
     run_id: string;
@@ -86,9 +87,51 @@ export type Preview = {
     }[];
     max_tokens: number;
     hold_usd: string;
+    completed?: number;
+    remaining_requests?: number;
+    remaining_hold_usd?: string;
 };
 
-export function candidate(endpoint: InferenceEndpoint, kind: Kind) {
+// An old server or a second tab may have a different cursor. Never turn
+// an incomplete resume quote into permission to start a new comparison.
+export function pendingQuote(
+    plan: Preview,
+    spec: Spec,
+    resume: Evaluation | null,
+) {
+    const start = resume?.completed ?? 0;
+    const count = spec.prompts.length * 2 - start;
+    const hold = resume ? plan.remaining_hold_usd : plan.hold_usd;
+    if (
+        plan.id !== spec.run_id ||
+        !plan.approval_digest ||
+        plan.endpoints.length !== 2 ||
+        plan.endpoints.some((e, i) => e.name !== spec.models[i]) ||
+        !hold ||
+        !/^\d+(?:\.\d+)?$/.test(hold) ||
+        !Number.isFinite(Number(hold)) ||
+        (resume &&
+            (!resume.can_resume ||
+                resume.id !== spec.run_id ||
+                resume.claimed !== start ||
+                !Number.isInteger(start) ||
+                start < 0 ||
+                count < 1 ||
+                resume.prompts !== spec.prompts.length ||
+                plan.completed !== start ||
+                plan.remaining_requests !== count))
+    )
+        throw new Error(
+            "Refresh the comparison and check the remaining requests.",
+        );
+    return { start, count, hold };
+}
+
+export function candidate(
+    endpoint: InferenceEndpoint,
+    kind: Kind,
+    needsFunds = true,
+) {
     const trace = endpoint.config.trace;
     const consent = trace?.consent;
     const uses = consent?.policy.allowed_uses;
@@ -96,10 +139,10 @@ export function candidate(endpoint: InferenceEndpoint, kind: Kind) {
         endpoint.enabled &&
         !endpoint.alias &&
         endpoint.digest &&
-        endpoint.budget?.can_dispatch &&
-        endpoint.budget.digest &&
+        endpoint.budget?.digest &&
+        (!needsFunds ||
+            (endpoint.budget.can_dispatch && capacity(endpoint) > 0)) &&
         endpoint.credential_configured !== false &&
-        capacity(endpoint) > 0 &&
         trace?.evidence_kind === kind &&
         consent?.fields?.includes("input") &&
         consent.fields.includes("output") &&

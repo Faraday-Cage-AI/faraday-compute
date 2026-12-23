@@ -18,6 +18,7 @@
     let notice = $state("");
     let failed = $state(false);
     let adding = $state(false);
+    let resume = $state.raw<Evaluation | null>(null);
     let loading = $state(false);
     let live = true;
     let sequence = 0;
@@ -54,6 +55,7 @@
     }
     function finish(spec?: Spec, message = "") {
         adding = false;
+        resume = null;
         notice = message;
         void refresh();
         if (spec) openComparison(studio, spec.run_id, spec.models);
@@ -66,7 +68,7 @@
 
 <div class="space-y-3 rounded-xl border bg-card p-4 text-sm">
     {#if adding}
-        <Form {finish} />
+        <Form {finish} {resume} />
     {:else}
         <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -116,10 +118,26 @@
                             {:else}
                                 <p class="text-xs">
                                     {run.completed} of {run.prompts * 2} requests
-                                    confirmed. Check usage before sending more.
+                                    confirmed.
+                                    {#if run.claimed !== run.completed}
+                                        A request is unconfirmed. Refresh and
+                                        check usage before sending more.
+                                    {/if}
                                 </p>
                             {/if}
                         </div>
+                        {#if run.can_resume && run.claimed === run.completed && run.completed < run.prompts * 2}
+                            <Button
+                                size="sm"
+                                onclick={() => {
+                                    resume = run;
+                                    notice = "";
+                                    adding = true;
+                                }}
+                            >
+                                Resume
+                            </Button>
+                        {/if}
                         <Button
                             size="sm"
                             variant="outline"

@@ -233,8 +233,7 @@ def data_router(
     @router.get("/prompt-comparisons")
     def prompt_history(request: Request):
         """Recent two-model prompt comparisons. No prompts or replies."""
-        review_actor(request)
-        return prompt_comparisons.history(environments)
+        return prompt_comparisons.history(environments, review_actor(request))
 
     @router.post(
         "/prompt-comparisons/preview",
@@ -246,6 +245,17 @@ def data_router(
     async def preview_prompts(request: Request):
         body, _, pin = await comparison_input(request, PromptSet)
         return await run_in_threadpool(prompt_comparisons.preview, environments, body, pin)
+
+    @router.post(
+        "/prompt-comparisons/resume-preview",
+        openapi_extra=upload_request(
+            PromptSet,
+            description="Verify the original comparison and quote only the remaining requests.",
+        ),
+    )
+    async def preview_remaining_prompts(request: Request):
+        args = await comparison_input(request, PromptSet)
+        return await run_in_threadpool(prompt_comparisons.resume_preview, environments, *args)
 
     @router.post(
         "/prompt-comparisons",
