@@ -290,7 +290,9 @@ export function differentSettings(a: Observation, b: Observation) {
         : [];
 }
 
-function validSettings(side: Observation) {
+export function validSettings(
+    side: Pick<Observation, "metric" | "settings" | "raw_order_minimum">,
+) {
     const s = side.settings;
     if (s == null) return side.raw_order_minimum == null;
     const bounded = (n: number, limit: number) =>
@@ -427,7 +429,7 @@ export async function readComparison(
     return checkedComparison(result, a, b, latest, studio.workspaceId);
 }
 
-function checkedComparison(
+export function checkedComparison(
     result: Comparison,
     a: TrainedModel,
     b: TrainedModel,

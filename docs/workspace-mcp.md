@@ -922,6 +922,16 @@ can also prevent a match. Only a returned `difference` supports a ranking.
 REST clients can request the same fields with `include_settings=true` on
 the pair, multi-model and base comparison routes.
 
+For two eligible text checkpoints, call `compare_models` with the two training
+IDs and `matched=true` to inspect a [shared test](model-inventory.md#use-the-same-test-settings-for-two-checkpoints).
+For each side marked `ready` or `retry`, call `quote_recheck` with that
+`run_id`, `target="checkpoint"` and the other training ID in `match_with`.
+Show the settings, full case count, individual `total_hold_usd` and combined
+`remaining_hold_usd` at that duration. Check `pair_fits_budget` before starting.
+Each `start_recheck` needs separate approval of the current quote. Reopen
+`compare_models` with `matched=true` after cleanup. `comparison` is empty until
+both scores are verified. Use `comparison.difference` only when present.
+
 For a saved model, call `compare_base` with its training `run_id`. Use
 `latest=true` to include a newer checkpoint score. If evidence is missing,
 `quote_recheck` takes that training ID, `target` (`base` or `checkpoint`) and

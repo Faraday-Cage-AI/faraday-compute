@@ -344,10 +344,13 @@ class ManagedStore:
             parent = self.get(serving_from["run_id"], db)
             if parent["digest"] != serving_from["parent_digest"]:
                 raise Conflict("Source training run changed")
-            capacity = self.capacity(db, profile)
-            funded = evaluation_funding.matching(
-                db, profile, parent, capacity, request.serving_seconds, amount
-            )
+            # Matched comparisons have their own holds. Never consume an
+            # approval for an original private check or authorize a rotation.
+            if "match_with" not in serving_from:
+                capacity = self.capacity(db, profile)
+                funded = evaluation_funding.matching(
+                    db, profile, parent, capacity, request.serving_seconds, amount
+                )
             if parent["profile_digest"] != profile_digest:
                 evaluation_funding.check_rotation(
                     self, db, parent, profile, (funded or {}).get("source_profile_sha256")

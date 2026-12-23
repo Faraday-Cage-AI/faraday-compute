@@ -8,7 +8,13 @@ from uuid import UUID, uuid4
 
 from pydantic import Field, StrictBool, TypeAdapter
 
-from ..checkpoint_comparison import MAX_CANDIDATES, BaseCheck, Comparison, ComparisonTable
+from ..checkpoint_comparison import (
+    MAX_CANDIDATES,
+    BaseCheck,
+    Comparison,
+    ComparisonTable,
+    MatchedReview,
+)
 from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..customer_compute import CustomerCompute
 from ..development_samples import MAX_PROMPTS, MAX_ROUNDS, MAX_TOKENS, Plan
@@ -21,6 +27,7 @@ from ..managed_compute_budget import (
 )
 from ..managed_models import EvaluateSavedModel, ServeSavedModel
 from ..managed_request_fit import serving_fit
+from ..matched_evaluation import MatchPlan
 from ..model_inventory import CheckpointMetadata, ModelFilters, matches_dataset
 from ..source_data import encode, sha
 from ..store import Conflict
@@ -54,6 +61,9 @@ class Inventory(ModelFilters):
 class Compare(Contract):
     baseline: UUID
     candidate: UUID
+    matched: StrictBool = Field(
+        False, description="Check private tests with shared limits for exactly two checkpoints."
+    )
     additional_candidates: list[UUID] | None = Field(
         None, min_length=1, max_length=MAX_CANDIDATES - 1
     )
@@ -66,6 +76,11 @@ class Base(Run):
 
 class Recheck(Run):
     target: Literal["base", "checkpoint"]
+    match_with: UUID | None = Field(
+        None,
+        description="For a matched test, the other checkpoint ID. Only this side is quoted.",
+        exclude_if=lambda value: value is None,
+    )
     expected_profile_sha256: Digest | None = Field(
         None, description="Check the reviewed compute profile from Studio."
     )
@@ -191,10 +206,27 @@ async def compare_models(op, args):
     Add 1–8 additional_candidates for a table. Each row compares to the same baseline.
     Only report changes when difference is present. Timed costs are estimates.
     For different_settings, compare each side's settings before proposing paid reruns.
-    A recheck keeps the original test limits. Worker and batching settings also affect matching.
+    For two text checkpoints, use matched=true alone to get the shared test and progress.
+    Call quote_recheck with match_with set to the other ID for each missing side.
+    Each check needs its own approval. Use matched=true again to compare the graded pair.
+    Worker and batching settings also affect matching.
     Recorded cost per correct requires a reconciled evaluation without serving traffic.
     The with_startup estimate adds measured startup once. Missing costs are unknown.
     """
+    if args.matched:
+        if args.latest or args.additional_candidates or args.baseline == args.candidate:
+            raise Problem("Choose exactly two different models and omit latest for a matched test.")
+        review = MatchedReview.model_validate(
+            await op.request(f"trained-models/{args.baseline}/compare/{args.candidate}/matched")
+        )
+        if (
+            review.baseline.run_id != args.baseline.hex
+            or review.candidate.run_id != args.candidate.hex
+        ):
+            raise Problem("The matched test does not belong to this pair.")
+        if c := review.comparison:
+            _check_accounts(op, c.baseline, c.candidate)
+        return review.model_dump(mode="json")
     if args.additional_candidates:
         candidates = [args.candidate, *args.additional_candidates]
         if len({args.baseline, *candidates}) != len(candidates) + 1:
@@ -335,6 +367,8 @@ async def _session_terms(op, quote, catalog=None):
 
 
 async def _recheck_plan(op, args):
+    if args.match_with and (args.target != "checkpoint" or args.match_with == args.run_id):
+        raise Problem("Choose a different checkpoint to match.")
     params = urlencode(args.model_dump(exclude={"run_id", "expected_profile_sha256"}))
     pin = args.expected_profile_sha256
     quote = await op.request(
@@ -402,6 +436,30 @@ async def _recheck_plan(op, args):
         ),
         "total_hold_usd": dollars(hold),
     }
+    if args.match_with:
+        spec = MatchPlan.model_validate(quote.get("matched_test"))
+        count = quote.get("remaining_checks")
+        if (
+            set(spec.models) != {args.run_id.hex, args.match_with.hex}
+            or spec.models[args.run_id.hex] != plan["checkpoint_sha256"]
+            or spec.test_sha256 != plan["test_sha256"]
+            or spec.settings.metric != quote["metric"]
+            or spec.settings.max_samples != quote["max_samples"]
+            or type(count) is not int
+            or count not in (1, 2)
+            or type(quote.get("pair_fits_budget")) is not bool
+            or quote.get("remaining_hold_usd") != dollars(count * hold)
+            or quote.get("first_evaluation")
+        ):
+            raise Problem("The quote does not match the reviewed pair.")
+        plan.update(
+            matched_test=spec.model_dump(mode="json"),
+            remaining_checks=count,
+            remaining_hold_usd=quote["remaining_hold_usd"],
+            pair_fits_budget=quote["pair_fits_budget"],
+        )
+    elif "matched_test" in quote:
+        raise Problem("Unexpected matched test in the estimate.")
     if not restricted:
         plan["quote_sha256"] = digest.validate_python(quote["quote_sha256"])
         return plan
@@ -463,6 +521,8 @@ async def quote_recheck(op, args):
     Inspect-only plans cannot start. If evaluation_budget offers serving_seconds, show the
     shorter deadline and timeout risk. Call quote_recheck again before seeking approval.
     For review_in_studio, open studio_path on this operator to review the first evaluation.
+    For matched tests show the common settings and remaining_hold_usd for outstanding
+    checks at this duration. Only this checkpoint is quoted. Never approve both at once.
     """
     plan = await _recheck_plan(op, args)
     return plan if plan.get("inspect_only") else _preview(op, "recheck", args, plan)
@@ -484,6 +544,7 @@ async def start_recheck(op, args):
     body = EvaluateSavedModel(
         id=args.run_id,
         target=options.target,
+        match_with=options.match_with,
         quote_sha256=current["quote_sha256"],
         serving_seconds=options.serving_seconds,
         max_serving_usd=Decimal(current["total_hold_usd"]),
@@ -495,6 +556,10 @@ async def start_recheck(op, args):
         UUID(result["id"]) != args.run_id
         or UUID(result["serving_from"]) != options.run_id
         or result.get("evaluation_only") != options.target
+        or (
+            options.match_with
+            and result["request"].get("evaluation") != current["matched_test"]["settings"]
+        )
         or result["request"]["serving_requests"]
     ):
         raise Problem("Evaluation response mismatch. Inspect the run before starting another.")

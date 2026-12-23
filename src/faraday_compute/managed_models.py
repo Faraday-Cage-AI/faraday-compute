@@ -223,6 +223,7 @@ class EvaluateSavedModel(StrictModel):
 
     id: UUID
     target: Literal["base", "checkpoint"]
+    match_with: UUID | None = Field(default=None, exclude_if=lambda v: v is None)
     quote_sha256: Digest
     serving_seconds: int = Field(strict=True, ge=1, le=86400)
     max_serving_usd: USD

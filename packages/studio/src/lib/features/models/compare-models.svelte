@@ -14,6 +14,8 @@
     import { openSavedServing } from "#lib/features/training/serving.ts";
     import Recheck from "./recheck.svelte";
     import EvaluationDifferences from "./evaluation-differences.svelte";
+    import MatchedEvaluation from "./matched-evaluation.svelte";
+    import { canMatch } from "./matched-test.ts";
     import CheckpointTable from "./checkpoint-table.svelte";
     import { canServeTrainedModel } from "./status.ts";
     import {
@@ -69,6 +71,7 @@
     let skipped = $state(0);
     let error = $state("");
     let result = $state<Comparison | null>(null);
+    let matched = $state<"review" | "scores" | null>(null);
     let request = 0;
     let checking = $state<TrainedModel | null>(null);
     let alive = true;
@@ -175,6 +178,7 @@
 
     async function compare(left: string, right: string, useLatest = false) {
         const sequence = ++request;
+        matched = null;
         many = false;
         checking = null;
         baseline = left;
@@ -432,6 +436,21 @@
                 Retry comparison
             </Button>
         </div>
+    {:else if result && matched === "review" && find(baseline) && find(candidate)}
+        <MatchedEvaluation
+            a={find(baseline)!}
+            b={find(candidate)!}
+            original={result}
+            {qualifiers}
+            {current}
+            close={() => {
+                matched = null;
+            }}
+            complete={(pair) => {
+                result = pair;
+                matched = "scores";
+            }}
+        />
     {:else if result}
         {@const a = result.baseline}
         {@const b = result.candidate}
@@ -442,15 +461,25 @@
         {@const rechecked = a.has_recheck || b.has_recheck}
         <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
             <strong>
-                {againstBase
-                    ? latest
-                        ? "Latest base and checkpoint scores"
-                        : "Latest base and original checkpoint score"
-                    : latest
-                      ? "Latest evaluations"
-                      : "Original evaluations"}
+                {matched === "scores"
+                    ? "Matched evaluation results"
+                    : againstBase
+                      ? latest
+                          ? "Latest base and checkpoint scores"
+                          : "Latest base and original checkpoint score"
+                      : latest
+                        ? "Latest evaluations"
+                        : "Original evaluations"}
             </strong>
-            {#if rechecked}
+            {#if matched === "scores"}
+                <Button
+                    size="sm"
+                    variant="outline"
+                    onclick={() => compare(baseline, candidate, latest)}
+                >
+                    Back to saved results
+                </Button>
+            {:else if rechecked}
                 <Button
                     size="sm"
                     variant="outline"
@@ -481,6 +510,18 @@
                         candidate={b}
                         {labels}
                     />
+                {/if}
+                {#if !againstBase && !matched && canMatch(find(baseline), find(candidate), result)}
+                    <Button
+                        size="sm"
+                        class="mt-3"
+                        onclick={() => {
+                            checking = null;
+                            matched = "review";
+                        }}
+                    >
+                        Match test settings
+                    </Button>
                 {/if}
             </div>
         {:else}
@@ -667,7 +708,7 @@
                 These runs store totals. Individual answers aren’t available.
             </p>
         </details>
-        {#if !againstBase && !diff && result.reasons.every( (r) => ["missing_grader", "different_graders", "unverified_receipt"].includes(r) ) && (!rechecked || latest)}
+        {#if !matched && !againstBase && !diff && result.reasons.every( (r) => ["missing_grader", "different_graders", "unverified_receipt"].includes(r) ) && (!rechecked || latest)}
             {@const checks =
                 studio.managed.catalog?.evaluation_only?.checkpoint}
             {@const eligible = [a, b].filter((s) => {

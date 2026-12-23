@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, StrictBool, StrictInt, TypeAdapter, model_validator
 
+from . import matched_evaluation
 from .checkpoint_charges import ServingCharge, serving_charge
 from .customer_compute import CustomerCompute
 from .inference_economics import inference_economics
@@ -504,6 +505,97 @@ def _snapshot(result, include_compute, include_charges, include_settings):
         if isinstance(result, BaseCheck):
             exclude = {"comparison": exclude}
     return result.model_dump(mode="json", exclude=exclude)
+
+
+class TestProgress(Contract):
+    run_id: RunID
+    state: Literal["ready", "active", "retry", "graded"]
+    evaluation_run_id: RunID | None
+
+
+class MatchedReview(Contract):
+    matched_test: matched_evaluation.MatchPlan
+    baseline: TestProgress
+    candidate: TestProgress
+    comparison: Comparison | None
+
+    @model_validator(mode="after")
+    def consistent(self):
+        sides = self.baseline, self.candidate
+        if {s.run_id for s in sides} != set(self.matched_test.models) or any(
+            (s.state == "ready") != (s.evaluation_run_id is None) for s in sides
+        ):
+            raise ValueError("Unexpected checkpoint selection")
+        if all(s.state == "graded" for s in sides) != (self.comparison is not None):
+            raise ValueError("Expected both evaluations before comparing")
+        if self.comparison:
+            if not self.comparison.latest:
+                raise ValueError("Expected the latest matched evaluations")
+            for item, result in zip(
+                sides, (self.comparison.baseline, self.comparison.candidate), strict=True
+            ):
+                if (
+                    item.run_id != result.run_id
+                    or item.evaluation_run_id != result.evaluation_run_id
+                    or self.matched_test.models[item.run_id] != result.model_sha256
+                    or self.matched_test.settings != result.settings
+                    or self.matched_test.test_sha256 != result.test_sha256
+                    or not result.scores
+                    or result.scores.total != self.matched_test.settings.max_samples
+                    or not result.receipt_verified
+                ):
+                    raise ValueError("Mismatched private test receipt")
+        return self
+
+
+def matched_side(runs, db, parent, peer, spec):
+    """Reuse a verified current score. A poor result still counts, including a failed gate."""
+    from .managed_store import TERMINAL
+    from .managed_workflow import harness
+
+    key = parent["id"]
+    attempt = matched_evaluation.latest(runs, db, parent, peer, spec)
+
+    def progress(state, identifier=None):
+        return TestProgress(run_id=key, state=state, evaluation_run_id=identifier)
+
+    if attempt:
+        if attempt["phase"] not in TERMINAL or not attempt["result"].get("cleanup_complete"):
+            return progress("active", attempt["id"]), None
+        if not attempt["result"].get("evaluation"):
+            return progress("retry", attempt["id"]), None
+        profile = runs.artifact_access(attempt, db=db)
+        observation = _observation(runs, db, attempt, profile, key, True, True)
+    else:
+        observation = _observe(runs, db, key, True, True)
+        if observation.grader_sha256 != harness(runs.settings, "sft", False)[1]:
+            return progress("ready"), None
+    if (
+        observation.settings != spec.settings
+        or observation.test_sha256 != spec.test_sha256
+        or not observation.receipt_verified
+        or not observation.scores
+        or observation.scores.total != spec.settings.max_samples
+    ):
+        if attempt:
+            raise Conflict("Check the recorded private evaluation before comparing")
+        return progress("ready"), None
+    return progress("graded", observation.evaluation_run_id), observation
+
+
+def compare_matched(runs, baseline, candidate):
+    with runs.store.connection() as db:
+        db.execute("BEGIN")
+        a, b = (runs.journal.get(k, db) for k in (baseline, candidate))
+        spec = matched_evaluation.plan(runs, db, a, b)
+        left, x = matched_side(runs, db, a, b, spec)
+        right, y = matched_side(runs, db, b, a, spec)
+        return MatchedReview(
+            matched_test=spec,
+            baseline=left,
+            candidate=right,
+            comparison=_compare(x, y, True) if x and y else None,
+        )
 
 
 def compare_models(

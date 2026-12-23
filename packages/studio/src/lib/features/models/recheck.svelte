@@ -29,8 +29,14 @@
         type EvaluationReview,
     } from "./evaluation-budget.ts";
 
+    import {
+        validMatchQuote,
+        type MatchedQuote,
+        type MatchedTest,
+    } from "./matched-test.ts";
     type Target = "base" | "checkpoint";
     type Quote = SessionCosts &
+        MatchedQuote &
         EvaluationReview & {
             customer_compute?: CustomerCompute;
             profile_sha256?: string;
@@ -59,6 +65,12 @@
         pair?: {
             qualifier?: string;
             side: "Baseline" | "Candidate";
+            match?: {
+                peer: string;
+                test: MatchedTest;
+                remaining: number;
+                started: (id: string) => void;
+            };
             close: () => void;
         };
     } = $props();
@@ -83,6 +95,7 @@
             (role === undefined && !model.first_evaluation && !studio.session),
     );
     const session = $derived(model.serving_session ?? model.serving.session_id);
+    const match = $derived(pair?.match);
     const first = $derived(
         canCheckPrivateExport(model, catalog)
             ? model.first_evaluation
@@ -134,7 +147,7 @@
         error = "";
         try {
             const q = await studio.api<Quote>(
-                `${path}?target=${target}&serving_seconds=${seconds}&include_blocked=true`,
+                `${path}?target=${target}&serving_seconds=${seconds}&include_blocked=true${match ? "&match_with=" + match.peer : ""}`,
                 pin ? { headers: { "X-Faraday-Profile-SHA256": pin } } : {},
             );
             if (!current()) return;
@@ -157,8 +170,16 @@
                 q.artifact_sha256 !== model.artifact_sha256 ||
                 !valid(q.test_sha256) ||
                 q.test_sha256 !==
-                    (first?.test_sha256 ?? model.evaluation?.dataset_sha256) ||
-                (first &&
+                    (match?.test.test_sha256 ??
+                        first?.test_sha256 ??
+                        model.evaluation?.dataset_sha256) ||
+                (match
+                    ? target !== "checkpoint" ||
+                      !!q.first_evaluation ||
+                      !validMatchQuote(q, match.test, match.remaining)
+                    : !!q.matched_test) ||
+                (!match &&
+                    first &&
                     (target !== "checkpoint" ||
                         (q.action !== "blocked" &&
                             q.first_evaluation !== true) ||
@@ -246,6 +267,7 @@
                 {
                     id: crypto.randomUUID(),
                     target: q.target,
+                    ...(match ? { match_with: match.peer } : {}),
                     serving_seconds: q.serving_seconds,
                     max_serving_usd: q.max_serving_usd,
                     quote_sha256: q.quote_sha256,
@@ -267,6 +289,10 @@
                 return;
             }
             if (current()) {
+                if (match) {
+                    match.started(run.id);
+                    return;
+                }
                 handoff?.close();
                 openManagedRun(studio, run);
             }
@@ -329,7 +355,7 @@
         <p>Ask a workspace operator or admin to run this evaluation.</p>
     {:else if studio.managed.pending && !busy}
         <p role="status">Check the previous submission in Training first.</p>
-    {:else if !first && (!canServeTrainedModel(model, catalog) || !model.evaluation?.dataset_sha256)}
+    {:else if !match && !first && (!canServeTrainedModel(model, catalog) || !model.evaluation?.dataset_sha256)}
         <p>
             A new check needs a stopped, passing checkpoint with a recorded test
             file and connected compute.
@@ -348,12 +374,25 @@
             <p class="font-medium">{displayAccount(q.customer_compute)}</p>
         {/if}
         {#if q.action !== "blocked" && sameAccount && !expired && sessionPrices(catalog, q) !== false}
-            {@const title = first
-                ? "Private evaluation"
-                : `Check the ${name(q.target)}`}
+            {@const title = match
+                ? "This evaluation"
+                : first
+                  ? "Private evaluation"
+                  : `Check the ${name(q.target)}`}
             <strong>{title} · ${q.max_serving_usd} maximum hold</strong>
+            {#if match && q.remaining_checks === 2}
+                <p>
+                    Both checks · ${q.remaining_hold_usd} maximum at this duration.
+                    Approve each separately.
+                </p>
+                {#if !q.pair_fits_budget}<p role="alert">
+                        The current budget covers only one check. Review limits
+                        before starting.
+                    </p>{/if}
+            {/if}
             <p class="text-muted-foreground">
-                {#if first}
+                {#if match}Same {q.max_samples} held-out cases.
+                {:else if first}
                     {@const count = Math.min(first.held_out, q.max_samples)}
                     {`${count} of ${first.held_out} test ${first.held_out === 1 ? "case" : "cases"}`}
                     · {first.metric.replaceAll("_", " ")} · {first.min_score.toLocaleString(

@@ -365,6 +365,34 @@ support show **Review cost** for a full inference session instead. If a session
 already exists, **View session** takes you there. A comparison
 cannot override a failed gate or restore withdrawn source access.
 
+### Use the same test settings for two checkpoints
+
+In **Models → Compare**, choose **Match test settings** when the saved
+evaluations cannot be ranked. Check both model names and the number of cases.
+Studio keeps the entire held-out file, the higher pass threshold, the shorter
+timeout and the smaller output limit. Both checkpoints must have different
+weights, the same dataset version and grading rule, and permission to use the
+full file. Harbor tasks and raw-order checks keep their own evaluation paths.
+
+A compatible verified score counts even if the model missed the threshold.
+For a missing score choose **Review baseline cost** or **Review candidate cost**.
+The estimate shows one maximum hold and, when both scores are missing, a total
+at that duration. **Start evaluation** reserves only the selected check. Wait
+for cleanup and review the second cost separately. A quoted hold can exceed the
+eventual charge. Reopen the same pair to resume or read the scores.
+
+This uses saved weights. No training or customer traffic starts. A passing
+result here cannot release the model. The original scores, release checks and
+single-use evaluation approvals are unchanged. Only rank the models when the
+worker, grader and execution details also match.
+
+`GET /v1/trained-models/{baseline}/compare/{candidate}/matched` returns the
+test, progress and available comparison. For each missing side, call
+`GET /v1/managed-runs/{id}/recheck?target=checkpoint&match_with={peer}&serving_seconds=900`.
+Include the same `match_with` ID in the approved recheck POST together with a
+new request ID, target, duration, quote digest and maximum hold. Read the
+matched comparison again to get the results.
+
 ## Compare several checkpoints
 
 In **Models → Compare**, select **Several checkpoints**. Choose a baseline
