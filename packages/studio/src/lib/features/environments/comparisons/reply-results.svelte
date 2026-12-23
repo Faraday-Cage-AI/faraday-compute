@@ -150,6 +150,10 @@
             text. Using either reply as the exact-match reference would reject the
             other.
         </p>
+    {:else if summary.exact_match_conflicts === 0 && summary.ties > 0}
+        <p class="text-xs text-muted-foreground">
+            The replies matched exactly each time you chose “Both work”.
+        </p>
     {/if}
     {#if summary.models.some((row) => row.criteria)}
         <p class="text-xs text-muted-foreground">

@@ -1186,6 +1186,7 @@ it("rates criteria independently, clears them between pairs and reveals counts a
         criteria: { grounding: { met, rated: 1 } },
     });
     let reviewedCount = 0;
+    let conflicts: number | undefined = 2;
     h.route = async (path, options) => {
         if (path === reportPath(runId)) return h.response(200, reviewed());
         if (path !== url) return h.normal(path);
@@ -1204,7 +1205,7 @@ it("rates criteria independently, clears them between pairs and reveals counts a
             summary: {
                 models: [score("baseline", 1), score("candidate", 0)],
                 ties: 2,
-                exact_match_conflicts: 2,
+                exact_match_conflicts: conflicts,
                 neither: 0,
                 revisions: [],
                 agreement: { matches: 0, comparisons: 0 },
@@ -1251,6 +1252,17 @@ it("rates criteria independently, clears them between pairs and reveals counts a
         { id: firstPair.pair.id, choice: "tie", criteria: { grounding: "a" } },
         { id: "2".repeat(32), choice: "tie" },
     ]);
+    // An older operator can omit the count. Only a measured zero confirms a match.
+    conflicts = 0;
+    await reviewButton("Refresh results").click();
+    const matched = dialog().getByText(/The replies matched exactly/);
+    await expect.element(matched).toBeVisible();
+    conflicts = undefined;
+    await reviewButton("Refresh results").click();
+    await expect.element(matched).not.toBeInTheDocument();
+    await expect
+        .element(dialog())
+        .not.toHaveTextContent(/exact-match reference/);
 });
 
 it("opens an exact missed reply, pages without voting and forgets it on withdrawal", async () => {
