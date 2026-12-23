@@ -137,8 +137,7 @@
     {@render pasteRows()}
 {:else}
     <p class="mt-1 text-sm text-muted-foreground">
-        Choose examples with approved answers. Review in your browser before
-        saving.
+        Start with requests or reviewed answers. Check the rows before saving.
     </p>
     <label
         class="group relative mt-6 flex min-h-52 flex-col items-center justify-center rounded-2xl border border-dashed border-foreground/20 bg-muted/45 p-6 text-center transition-colors focus-within:ring-2 focus-within:ring-ring hover:border-primary/60 hover:bg-primary/5"

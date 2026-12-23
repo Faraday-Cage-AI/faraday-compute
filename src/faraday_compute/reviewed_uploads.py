@@ -23,6 +23,8 @@ CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x85\u2028\u2029]")
 class Example(Contract):
     row: Annotated[int, Field(strict=True, ge=1, le=10000)]
     group: Digest
+    # Reviewer declaration only. This stays in the source, outside the model inputs.
+    model_assisted: StrictBool = Field(default=False, exclude_if=lambda value: not value)
     prompt: Annotated[str, Field(min_length=1, max_length=4000)]
     answer: Annotated[str, Field(min_length=1, max_length=1000)]
     rejected: Annotated[str, Field(min_length=1, max_length=1000)] | None = None
@@ -156,6 +158,7 @@ def build_reviewed(body: ReviewedUpload, settings, store):
     """Build in an authorized workspace or temporary practice directory."""
     check_examples(body)
     spec = partition(body)
+    assisted = any(item.model_assisted for item in body.rows)
     paired = body.rows[0].rejected is not None
     policy = SourcePolicy(
         tenant=settings.tenant,
@@ -176,6 +179,7 @@ def build_reviewed(body: ReviewedUpload, settings, store):
                         "prompt": r.prompt,
                         "answer": r.answer,
                         **({"rejected": r.rejected} if paired else {}),
+                        **({"model_assisted": r.model_assisted} if assisted else {}),
                     }
                     for r in body.rows
                 ]
@@ -188,7 +192,9 @@ def build_reviewed(body: ReviewedUpload, settings, store):
                 path=str(path),
                 policy=policy,
                 evidence_kind=body.evidence_kind,
-                include_fields=["group", "prompt", "answer"] + (["rejected"] if paired else []),
+                include_fields=["group", "prompt", "answer"]
+                + (["rejected"] if paired else [])
+                + (["model_assisted"] if assisted else []),
                 max_file_bytes=MAX_UPLOAD,
             )
         )

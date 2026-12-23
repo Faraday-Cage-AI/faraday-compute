@@ -195,6 +195,7 @@
     };
     let parsed = $state.raw<ParsedUpload | null>(null);
     let labeling = $state.raw<Labels | null>(null);
+    let assisted = $state.raw(new Set<number>());
     let mapping = $state<Mapping>({ prompt: "", answer: "", group: "" });
     let excluded = $state.raw<Set<number>>(new Set());
     let extras = $state.raw<string[]>([]);
@@ -521,6 +522,21 @@
                 ((cluster || !!account) && catalog?.customer_uploads !== true)),
     );
     const viewer = $derived(studio.workspace?.workspace_role === "viewer");
+    const allowDrafts = $derived(
+        !draftTarget &&
+            !viewer &&
+            !syntheticOnly &&
+            !uploadsDisabled &&
+            !local &&
+            studio.connected &&
+            !studio.managed.error &&
+            !invalidDestination &&
+            (standalone || !!catalog?.project) &&
+            (!account || !!profile),
+    );
+    const assistedCount = $derived(
+        review?.rows.filter((r) => assisted.has(r.row)).length ?? 0,
+    );
     $effect(() => {
         if (cluster) {
             gpu = "";
@@ -801,6 +817,7 @@
         recipe?: Recipe | PracticeRecipe,
     ) {
         parsed = null;
+        assisted = new Set();
         labeling = null;
         erp = undefined;
         originalSample = undefined;
@@ -1046,7 +1063,13 @@
                 rights_ref: rights.trim(),
                 approved_for_training_and_evaluation: approved,
                 ...(testGroup ? { test_only_group: testGroup } : {}),
-                rows,
+                rows: assisted.size
+                    ? rows.map((row) =>
+                          assisted.has(row.row)
+                              ? { ...row, model_assisted: true }
+                              : row,
+                      )
+                    : rows,
             };
             if (practice) {
                 const result = await checkDataset(studio, {
@@ -1768,9 +1791,17 @@
             source={labeling}
             allowPairs={acceptsPairs && draftTarget?.method !== "sft"}
             requirePairs={needsPairs}
-            finish={(data, pairs) => {
-                if (!busy && epoch === studio.epoch && (!pairs || acceptsPairs))
+            {allowDrafts}
+            {profile}
+            finish={(data, pairs, drafted) => {
+                if (
+                    !busy &&
+                    epoch === studio.epoch &&
+                    (!pairs || acceptsPairs)
+                ) {
                     load(data, fileName);
+                    assisted = drafted;
+                }
             }}
             cancel={() => {
                 labeling = null;
@@ -2338,6 +2369,13 @@
                             Add at least three independent groups to separate
                             training, development and test examples.
                         </p>{/if}
+                    {#if assistedCount}
+                        <p class="mt-3 text-sm" role="status">
+                            A model helped draft {assistedCount} of {review.rows
+                                .length} replies. Check accuracy and usage rights
+                            before saving. Use independent examples to measure quality.
+                        </p>
+                    {/if}
                     {#if !practice}
                         <fieldset
                             class="mt-4 grid min-w-0 gap-3 sm:grid-cols-3"

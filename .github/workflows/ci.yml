@@ -196,6 +196,7 @@ jobs:
             tests/test_improvement.py::test_trained_order_receipt_replays_the_same_inputs \
             tests/test_mcp_posttraining.py \
             tests/test_data_training.py::test_real_trl_training_on_tiny_local_model \
+            tests/test_reply_drafts.py::test_train_reviewed_replies \
             tests/test_environments.py::test_real_trl_environment_training_on_local_tiny_model \
             tests/test_native_tools.py::test_tool_schema_matches_installed_training_adapter \
             tests/test_trained_serving.py::test_real_training_export_evaluation_and_inference \

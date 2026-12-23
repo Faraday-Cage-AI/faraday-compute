@@ -274,6 +274,10 @@ See [inference setup and data boundaries](inference.md) for Bedrock and private 
 
 ## Data workflow
 
+For requests without answers, open **Data → Upload and train**. Write
+replies or [request two drafts for review](company-data.md#draft-replies-for-review)
+before choosing supervised training or preference pairs.
+
 1. Open **Data → Load sample**, or **Import source** for an approved ERP export.
 2. Supply a record ID field, project, origin and data-use declaration. Optional included columns
    project records before they enter the snapshot. Permission metadata is not authentication or
@@ -297,6 +301,7 @@ All operational routes require bearer authentication and return `Cache-Control: 
 
 | Route | Purpose |
 | --- | --- |
+| `POST /v1/data/reply-drafts` | Request two unranked drafts for one approved prompt using a funded model |
 | `GET /v1/data/workspace` | Verified metadata, corruption notices, configuration flags |
 | `POST /v1/data/imports` | Approved JSONL/CSV content, without server paths |
 | `POST /v1/data/datasets` | Dataset mapping and split validation |
