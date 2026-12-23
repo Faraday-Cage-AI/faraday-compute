@@ -56,13 +56,17 @@ test("a new workspace can train, inspect errors, and try either side of the scor
     await expect(panel.getByLabel("New input")).not.toHaveValue("");
     await button("Enter quantities").click();
     const output = panel.getByRole("status");
-    await panel.getByLabel("Minimum").fill("25");
+    await panel
+        .getByRole("textbox", { name: "Minimum", exact: true })
+        .fill("25");
     await expect(button("Run prediction")).toBeDisabled();
     for (const [score, decision] of [
         ["24", "review"],
         ["25", "pass"],
     ]) {
-        await panel.getByLabel("Score").fill(score);
+        await panel
+            .getByRole("textbox", { name: "Score", exact: true })
+            .fill(score);
         await expect(output).toHaveCount(0);
         await button("Run prediction").click();
         await expect(output.locator("code").last()).toHaveText(decision);
