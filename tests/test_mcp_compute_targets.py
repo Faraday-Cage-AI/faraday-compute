@@ -333,6 +333,10 @@ def test_customer_preflight_separates_catalog_upload_capacity_and_permission():
     ):
         result = customer_preflight(dict(catalog, **changes), cap)
         assert result["blockers"] and not result["ready_for_training_quote"]
+        blocked = customer_preflight(dict(catalog, **changes), None)
+        assert blocked["host_blockers"] == ["starts_disabled"]
+        assert blocked["operator_blockers"] == result["blockers"]
+        assert not blocked["ready_for_studio_quote"]
     assert customer_preflight(catalog, None)["blockers"] == ["starts_disabled"]
 
 

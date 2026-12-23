@@ -170,9 +170,15 @@ def customer_preflight(catalog, cap):
     remaining = inference.get("remaining_requests")
     serving = inference.get("enabled") is True and type(remaining) is int and remaining > 0
     idle = catalog.get("idle_limit_seconds")
+    # A read-only client can still get a real quote from a funded operator.
+    # Keep the conservative combined field for older clients that use it before writes.
+    host = {"starts_disabled", "insufficient_text_host_limit"}
     return dict(
         **text_cost,
         blockers=blocked,
+        host_blockers=[b for b in blocked if b in host],
+        operator_blockers=[b for b in blocked if b not in host],
+        ready_for_studio_quote=not any(b not in host for b in blocked),
         ready_for_training_quote=not blocked,
         inference_allowance_available=serving and not budget_issue,
         idle_limit_seconds=idle if type(idle) is int and idle > 0 else None,
@@ -317,6 +323,8 @@ async def list_compute_targets(op, args):
     Check customer_preflight before a customer upload. A successful check still requires a quote.
     The text minimum covers training and evaluation for guided LoRA without inference.
     Monthly blocks also count checkpoint storage. Never add shortfalls across limits.
+    Check ready_for_studio_quote separately. host_blockers only limit this MCP client.
+    Use inspect_only with quote_training for the actual job. A quote grants no permission.
     Follow studio_path to review the workspace budgets.
     Choose one compute_target for each workflow. Discovery never copies data.
     Connection and catalog checks do not guarantee capacity.

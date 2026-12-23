@@ -361,14 +361,21 @@ def test_serving_order_guard_preserves_spend_without_exposing_bad_responses(
     assert traced == ["ship"] * 3
 
 
-def test_read_only_mcp_quotes_keep_both_allowances(settings, aws_managed, tmp_path, monkeypatch):
+@pytest.mark.parametrize("floor", [None, 1.0])
+def test_read_only_mcp_quotes_keep_both_allowances(
+    settings, aws_managed, tmp_path, monkeypatch, floor
+):
     """Exercise the stdio and authenticated API path with an inert provider and no launch limit."""
     import asyncio
+    import base64
+    import json
     from decimal import Decimal
 
     from test_workspace_mcp import managed_operator_settings, operator, stdio, tool
 
-    runs, backend, cloud, order = orders(settings, aws_managed)
+    from faraday_compute.source_data import encode, sha
+
+    runs, backend, cloud, order = orders(settings, aws_managed, floor)
     backend.aws.customer_sft_only = True
     backend.aws.enable_thinking = False
     settings = managed_operator_settings(runs.settings, aws_managed, tmp_path, monkeypatch)
@@ -379,6 +386,9 @@ def test_read_only_mcp_quotes_keep_both_allowances(settings, aws_managed, tmp_pa
             [target] = (await tool(client, "list_compute_targets"))["targets"]
             assert target["connected"] and not target["starts_enabled"]
             assert target["customer_preflight"]["blockers"] == ["starts_disabled"]
+            assert target["customer_preflight"]["ready_for_studio_quote"]
+            assert target["customer_preflight"]["operator_blockers"] == []
+            assert target["customer_preflight"]["host_blockers"] == ["starts_disabled"]
             dest = {"compute_target": "default"}
             catalog = await tool(client, "training_catalog", **dest)
             assert catalog["customer_sft_only"] and catalog["customer_uploads"]
@@ -405,7 +415,32 @@ def test_read_only_mcp_quotes_keep_both_allowances(settings, aws_managed, tmp_pa
                 assert quote["inspect_only"] and quote["reserved"] is False
                 assert "approval_digest" not in quote and "launch_blocked" not in quote
                 assert quote["host_limit"] == {"status": "starts_disabled", "max_hold_usd": None}
-                assert quote["next_action"] == "review_host_limit"
+                if floor is None:
+                    assert quote["next_action"] == "review_policy"
+                    assert "studio_path" not in quote
+                else:
+                    assert quote["next_action"] == "review_in_studio"
+                    path, fragment = quote["studio_path"].split("#review=")
+                    assert path == "/studio/training?workspace=home"
+                    raw = base64.urlsafe_b64decode(fragment + "=" * (-len(fragment) % 4))
+                    assert order.source.id.encode() not in raw and b"shipment-check" not in raw
+                    plan = quote["workflow"]
+                    assert json.loads(raw) == {
+                        "id": quote["run_id"],
+                        "source": sha(
+                            encode(
+                                [
+                                    runs.profile.tenant,
+                                    "home",
+                                    plan["profile_sha256"],
+                                    order.source.id,
+                                ]
+                            )
+                        ),
+                        "model": plan["model_sha256"],
+                        "version": plan["version_sha256"],
+                        "options": {"max_steps": 12, "method": "sft", "serving_requests": 5},
+                    }
                 assert quote["data_origin"] == "synthetic"
                 assert quote["request"]["source"]["id"] == order.source.id
                 assert quote["request"]["recipe"]["method"] == "sft"

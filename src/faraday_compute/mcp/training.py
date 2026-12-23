@@ -1,5 +1,6 @@
 """Prepare the compact Studio recipe. Admit only the exact expanded operator request."""
 
+import base64
 import re
 from decimal import Decimal
 from typing import Annotated, ClassVar, Literal
@@ -597,6 +598,55 @@ async def prepare(op, options):
     }
 
 
+def studio_training_review(op, args, quote):
+    """Return a review link, never a grant. Keep names, data and approvals out of the URL."""
+    plan = quote.get("workflow")
+    request = quote["request"]
+    if (
+        not plan
+        or plan["engine"] != "text"
+        or request["recipe"]["method"] not in {"sft", "dpo"}
+        or args.start_from
+        or request.get("instance_type")
+        or not op.tenant
+        or op.target != "default"
+        or quote.get("saved_model")
+        or quote.get("execution") not in {"aws-sagemaker", "kubernetes"}
+    ):
+        return None
+    # The Studio tab resolves only datasets visible in its own workspace. A fresh
+    # operator preview must match the entire workflow before the user can confirm.
+    source = sha(encode([op.tenant, op.workspace, plan["profile_sha256"], args.dataset]))
+    options = args.model_dump(
+        mode="json",
+        exclude_unset=True,
+        exclude_none=True,
+        include={
+            "method",
+            "metric",
+            "max_steps",
+            "lora_rank",
+            "batch_size",
+            "gradient_accumulation_steps",
+            "sample_every_steps",
+            "short_answers",
+            "serving_requests",
+            "order_balance",
+            "full_test_split",
+            "stage_limit_seconds",
+        },
+    )
+    link = {
+        "id": quote["run_id"],
+        "source": source,
+        "model": plan["model_sha256"],
+        "version": plan["version_sha256"],
+        "options": options,
+    }
+    fragment = base64.urlsafe_b64encode(encode(link)).decode().rstrip("=")
+    return op.studio_path("training") + "#review=" + fragment
+
+
 async def quote_training(op, args):
     """Preview a managed LoRA job and holds. Use dataset ID, or environment ID for *_env.
     training_pricing compares full compute windows before credits, including cleanup.
@@ -623,6 +673,9 @@ async def quote_training(op, args):
     Shortening time can interrupt training or evaluation. No data or tests are dropped.
     Open studio_path for funding blocks. This cannot approve or change the plan.
     Check host_limit before seeking approval. A blocked plan has no approval digest.
+    review_policy means the operator must set a raw order minimum before launch.
+    With review_in_studio, open studio_path on this operator for a fresh review.
+    A disabled MCP host alone does not require adding funds. Never auto-submit.
     """
     options = args.model_dump(mode="json", exclude_unset=True, exclude_none=True)
     if options.get("instance_type") == "auto":
@@ -637,12 +690,24 @@ async def quote_training(op, args):
     limit = host_limit(op.max_hold, quote["total_hold_usd"])
     blocked = limit["status"] != "within_limit"
     review = quote.get("raw_order_review")
+    workflow = quote.get("workflow")
+    if workflow and (
+        workflow["raw_order_check"] != (review is not None)
+        or (review is not None and review.get("min_score") != workflow["minimum"])
+    ):
+        raise Problem("The raw order policy changed. Review the workflow again.")
     needs_minimum = review is not None and review.get("min_score") is None
+    handoff = None
     if args.inspect_only or blocked:
         quote.pop("approval_digest")
         quote["inspect_only"] = True
-        if blocked and "launch_blocked" not in quote:
-            quote["next_action"] = "review_host_limit"
+        if needs_minimum:
+            # The client cap must never hide the operator's order policy.
+            quote["next_action"] = "review_policy"
+        elif blocked and "launch_blocked" not in quote:
+            if limit["status"] == "starts_disabled":
+                handoff = studio_training_review(op, args, quote)
+            quote["next_action"] = "review_in_studio" if handoff else "review_host_limit"
         elif quote.get("next_action", "").startswith("approve_"):
             quote["next_action"] = "request_quote"
     else:
@@ -696,6 +761,7 @@ async def quote_training(op, args):
         **({"request_fit": fit} if fit else {}),
         **({"stage_budget": timing} if timing else {}),
         **({"studio_path": op.budget_path} if funding else {}),
+        **({"studio_path": handoff} if handoff else {}),
         **fields(
             quote,
             "profile project execution compute_rate compute customer_compute "
