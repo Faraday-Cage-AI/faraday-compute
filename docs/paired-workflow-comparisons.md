@@ -61,6 +61,14 @@ a delivery date might be happy with several different replies.
    still cost money. The results describe human judgments on these prompts.
    They do not enter automatic scores, release decisions or training.
 
+If fewer than two endpoints are available, expand **Why endpoints are
+unavailable** to see the first check each endpoint failed. Fixing one issue
+can expose another. The budget preview checks both endpoints together.
+If you already have two replies per request, choose **Review replies from
+a file** to [review them locally](company-data.md#review-two-replies-from-a-file).
+Closing the file brings back your prompt draft. File choices are separate
+from model comparisons and have no measured costs or timings.
+
 When setting up a dedicated endpoint, turn on **Capture request metadata**
 and **Also keep prompts and replies for evaluation**. This applies to every
 request on the endpoint. Set the same project, approver and evaluation

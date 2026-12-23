@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import {
     candidate,
+    endpointIssue,
     checkPrompts,
     promptsFromFile,
     promptLines,
@@ -184,6 +185,28 @@ it("only offers direct endpoints with funded evaluation capture matching the sel
     expect(candidate(e, "synthetic")).toBe(false);
     expect(candidate({ ...e, enabled: false }, "customer")).toBe(false);
     expect(candidate({ ...e, funded_requests: 0 }, "customer")).toBe(false);
+    expect(endpointIssue(e, "synthetic")).toBe("Different data origin");
+    expect(endpointIssue({ ...e, requests_remaining: 0 }, "customer")).toBe(
+        "Request limit reached",
+    );
+    expect(endpointIssue({ ...e, digest: undefined }, "customer")).toMatch(
+        /Missing endpoint/,
+    );
+    expect(
+        endpointIssue(
+            { ...e, budget: { ...e.budget!, enabled: false } },
+            "customer",
+        ),
+    ).toBe("Budget paused");
+    const spent = { ...e, funded_requests: 0 };
+    expect(candidate(spent, "customer", false)).toBe(true);
+    expect(
+        candidate(
+            { ...spent, credential_configured: false },
+            "customer",
+            false,
+        ),
+    ).toBe(false);
     e.config.trace!.consent!.fields = ["output"];
     expect(candidate(e, "customer")).toBe(false);
 });

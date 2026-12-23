@@ -5,12 +5,14 @@
     import { Progress } from "#lib/components/ui/progress/index.js";
     import { useStudio } from "#lib/state/context.ts";
     import { ApiError } from "#lib/api/errors.ts";
+    import UploadTrainer from "../data/upload-trainer.svelte";
     import MatchContext from "../data/match-context.svelte";
     import { usd } from "../chat/format.ts";
     import { startInferenceSetup } from "../inference/setup/setup.ts";
     import { modelLabels } from "../inference/model-labels.ts";
     import {
         candidate,
+        endpointIssue,
         samplePrompts,
         sampleInstructions,
         type PromptFile,
@@ -63,6 +65,8 @@
         notice = "";
     }
     let file = $state<HTMLInputElement>();
+    let replyInput = $state<HTMLInputElement>();
+    let replyFile = $state.raw<File>();
     let busy = $state<"read" | "preview" | "run" | null>(null);
     let left = $state(initial?.models[0] ?? "");
     let right = $state(initial?.models[1] ?? "");
@@ -86,6 +90,16 @@
                 resume && resume.completed === resume.prompts * 2 - 1;
             return candidate(e, kind, !(lastReply && e.config.name === left));
         }),
+    );
+    const unavailable = $derived(
+        studio.endpoints
+            .map((e) => ({
+                name: e.config.name,
+                enabled: !!e.enabled,
+                issue: endpointIssue(e, kind),
+            }))
+            .filter((e) => e.issue)
+            .sort((a, b) => Number(b.enabled) - Number(a.enabled)),
     );
     const lines = $derived(promptLines(raw, instructions));
     const problem = $derived(
@@ -294,6 +308,11 @@
 <section aria-label="Compare prompts" class="min-w-0 space-y-4 text-sm">
     {#if restricted}
         <p>Use a workspace that allows prompt uploads.</p>
+    {:else if replyFile}
+        <UploadTrainer
+            initialFile={replyFile}
+            close={() => (replyFile = undefined)}
+        />
     {:else if matching && source?.lookup}
         <MatchContext
             lookup={source.lookup}
@@ -634,28 +653,84 @@
                 </p>
             </div>
         {:else}
-            <p class="text-muted-foreground">
-                Use two funded endpoints with matching permissions. In endpoint
-                setup, turn on trace metadata and select “Also keep prompts and
-                replies for evaluation”. {models.length} available for {kind ===
-                "customer"
+            <p>
+                {models.length} of 2 endpoints ready for {kind === "customer"
                     ? "company"
-                    : "synthetic"} data.
+                    : "synthetic"} data. Both must be funded and allowed to keep prompts
+                and replies for evaluation.
             </p>
-            <Button
-                size="sm"
-                variant="outline"
-                onclick={() =>
-                    startInferenceSetup(studio, {
-                        "trace.evidence_kind": kind,
-                    })}
-            >
-                Set up an endpoint
-            </Button>
+            {#if unavailable.length}
+                <details>
+                    <summary class="cursor-pointer font-medium">
+                        Why endpoints are unavailable
+                    </summary>
+                    <ul
+                        class="mt-2 max-h-48 space-y-1 overflow-auto text-xs"
+                        aria-label="Endpoint checks"
+                    >
+                        {#each unavailable as endpoint (endpoint.name)}
+                            <li
+                                class="flex flex-wrap justify-between gap-x-3 gap-y-1 border-b py-1"
+                            >
+                                <span class="min-w-0 wrap-anywhere">
+                                    {label(endpoint.name)}
+                                </span>
+                                <span class="text-muted-foreground">
+                                    {endpoint.issue}
+                                </span>
+                            </li>
+                        {/each}
+                    </ul>
+                    <p class="mt-2 text-xs text-muted-foreground">
+                        For capture, use an approved endpoint with trace
+                        metadata and “Also keep prompts and replies for
+                        evaluation”.
+                    </p>
+                </details>
+            {/if}
+            <div class="flex flex-wrap gap-2">
+                <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!!busy}
+                    onclick={() =>
+                        startInferenceSetup(studio, {
+                            "trace.evidence_kind": kind,
+                        })}
+                >
+                    Set up an endpoint
+                </Button>
+                <input
+                    type="file"
+                    hidden
+                    aria-label="File with two replies per request"
+                    bind:this={replyInput}
+                    accept=".csv,.tsv,.json,.jsonl,.ndjson"
+                    disabled={!!busy}
+                    onchange={() => {
+                        if (!busy && replyInput?.files?.[0]) {
+                            replyFile = replyInput.files[0];
+                            notice = "";
+                        }
+                    }}
+                />
+                <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!!busy}
+                    onclick={() => replyInput?.click()}
+                >
+                    Review replies from a file
+                </Button>
+            </div>
+            <p class="text-xs text-muted-foreground">
+                Already have two replies per request? Review them in your
+                browser without calling a model.
+            </p>
         {/if}
     {/if}
     {#if notice}<p role="alert">{notice}</p>{/if}
-    {#if busy !== "run" && !matching}
+    {#if busy !== "run" && !matching && !replyFile}
         <Button
             size="sm"
             disabled={!!busy}

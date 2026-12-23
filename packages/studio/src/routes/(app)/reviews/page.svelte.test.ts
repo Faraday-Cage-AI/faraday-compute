@@ -1045,3 +1045,72 @@ it("compares finished runs on the same requests and clears stale results", async
         .element(button("Compare saved runs for saved-1"))
         .toBeVisible();
 });
+
+it("explains missing endpoints and reviews existing replies without sending a draft", async () => {
+    await page.viewport(375, 812);
+    const h = show();
+    const funded = {
+        enabled: true,
+        digest: "pinned",
+        budget: {
+            digest: "budget",
+            can_dispatch: true,
+            available_usd: "1",
+            config: { reserve_per_request_usd: "0.10" },
+        },
+    };
+    h.studio.endpoints = [
+        endpoint("retired", {}, { enabled: false }),
+        endpoint("limited", {}, { ...funded, funded_requests: 0 }),
+        endpoint("writer", {}, { ...funded, credential_configured: false }),
+        endpoint(
+            "metadata-only",
+            { trace: { evidence_kind: "customer" } },
+            funded,
+        ),
+    ];
+    const action = (name: string) =>
+        panel().getByRole("button", { name, exact: true });
+    await tab("Replies").click();
+    await action("Compare prompts").click();
+    const draft = page.getByLabelText(/Prompts ·/);
+    await draft.fill("Keep this draft");
+    await panel().getByText("Why endpoints are unavailable").click();
+    const reasons = panel().getByRole("list", { name: "Endpoint checks" });
+    await expect
+        .element(reasons)
+        .toHaveTextContent(/limited.*No request funding available/);
+    await expect
+        .element(reasons)
+        .toHaveTextContent(/writer.*Missing credentials/);
+    await expect
+        .element(reasons)
+        .toHaveTextContent(/metadata-only.*capture unavailable/);
+    await expect.element(reasons).toHaveTextContent(/retired.*Paused/);
+    await expect.element(action("Check budget")).not.toBeInTheDocument();
+    await expect.element(action("Review replies from a file")).toBeVisible();
+    const file = new File(
+        [
+            [
+                "prompt,group,reply_a,reply_b",
+                "First issue,g1,Use this,Use that",
+                "Next issue,g2,Next one,Next two",
+                "Last issue,g3,Last one,Last two",
+            ].join("\n"),
+        ],
+        "answers.csv",
+    );
+    await page.getByLabelText("File with two replies per request").upload(file);
+    await expect
+        .element(panel().getByText("First issue", { exact: true }))
+        .toBeVisible();
+    await action("Both work").click();
+    await expect
+        .element(panel().getByText("Next issue", { exact: true }))
+        .toBeVisible();
+    await action("Close").click();
+    await expect.element(draft).toHaveValue("Keep this draft");
+    expect(
+        h.calls.filter((c) => c.options.method && c.options.method !== "GET"),
+    ).toHaveLength(0);
+});
