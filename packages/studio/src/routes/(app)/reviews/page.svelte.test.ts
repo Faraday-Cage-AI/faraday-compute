@@ -952,3 +952,96 @@ it.each(["upload", "edit", "instructions"])(
         expect((kind.element() as HTMLSelectElement).value).toBe("customer");
     },
 );
+
+it("compares finished runs on the same requests and clears stale results", async () => {
+    const h = show();
+    const current = h.route!;
+    const path = "/v1/data/prompt-comparisons";
+    const ids: string[][] = [];
+    const runs = Array.from({ length: 8 }, (_, i) => ({
+        id: "saved-" + i,
+        models: ["writer", "helper-" + i],
+        prompts: 2,
+        completed: i === 6 ? 3 : 4,
+        claimed: i === 6 ? 3 : 4,
+        created_at: "2026-07-30T10:00:00Z",
+        prompt_set: "e".repeat(64),
+        comparison_key: (i === 7 ? "c" : "b").repeat(64),
+        evidence_kind: "synthetic",
+    }));
+    let fail = false;
+    h.route = async (url, options) => {
+        if (url === path) return h.response(200, { items: runs });
+        if (url !== path + "/results") return current(url, options);
+        const body = JSON.parse(String(options.body));
+        ids.push(body.run_ids);
+        if (fail) return h.response(409, { detail: "Review changed" });
+        return h.response(200, {
+            prompts: 2,
+            max_tokens: 64,
+            prompt_set: runs[0].prompt_set,
+            items: body.run_ids.map((id: string) => {
+                if (id === "saved-0") return { id, status: "unavailable" };
+                if (id === "saved-2") return { id, status: "needs_review" };
+                return {
+                    id,
+                    status: "ready",
+                    models: runs
+                        .find((r) => r.id === id)!
+                        .models.map((name, i) => ({
+                            model: name,
+                            revision: "snapshot-" + id,
+                            endpoint_digest: "c".repeat(64),
+                            wins: i ? 0 : 1,
+                            accepted: i ? 0 : 2,
+                            recorded_usd: i ? null : 0.01,
+                            usd_per_accepted: i ? null : 0.005,
+                            p50_ms: 40,
+                            p95_ms: i ? null : 91,
+                        })),
+                };
+            }),
+        });
+    };
+    await tab("Replies").click();
+    const button = (name: string) =>
+        panel().getByRole("button", { name, exact: true });
+    await expect
+        .element(button("Compare saved runs for saved-6"))
+        .not.toBeInTheDocument();
+    await expect
+        .element(button("Compare saved runs for saved-7"))
+        .not.toBeInTheDocument();
+    await button("Compare saved runs for saved-1").click();
+    const first = panel().getByRole("table", {
+        name: "Results for run saved-1",
+    });
+    await expect.element(first).toHaveTextContent("snapshot-saved-1");
+    await expect.element(first).toHaveTextContent("$0.005");
+    await expect.element(first).toHaveTextContent("91 ms");
+    await expect.element(first).toHaveTextContent("1 / 2");
+    await expect.element(first).toHaveTextContent("—");
+    await expect.element(panel()).toHaveTextContent("Scores are hidden");
+    await expect.element(panel()).toHaveTextContent("Finish your review");
+    await button("Next runs").click();
+    await expect
+        .element(
+            panel().getByRole("table", { name: "Results for run saved-5" }),
+        )
+        .toBeVisible();
+    await expect.element(first).toBeVisible();
+    expect(ids).toEqual([
+        ["saved-1", "saved-0", "saved-2", "saved-3", "saved-4"],
+        ["saved-1", "saved-5"],
+    ]);
+    fail = true;
+    await button("Refresh results").click();
+    await expect
+        .element(panel().getByRole("alert"))
+        .toHaveTextContent("Couldn’t verify");
+    await expect.element(first).not.toBeInTheDocument();
+    await button("Back to runs").click();
+    await expect
+        .element(button("Compare saved runs for saved-1"))
+        .toBeVisible();
+});

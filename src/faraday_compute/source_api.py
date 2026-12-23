@@ -280,6 +280,11 @@ def data_router(
         args = await comparison_input(request, SendPrompt)
         return await run_in_threadpool(prompt_comparisons.send, environments, str(run_id), *args)
 
+    @router.post("/prompt-comparisons/results")
+    def saved_prompt_results(body: prompt_comparisons.SavedReviews, request: Request):
+        """Compare your completed reviews on the same requests. No model calls."""
+        return prompt_comparisons.results(environments, body, review_actor(request))
+
     @router.post("/prompt-comparisons/{run_id}/reply-review")
     def review_prompt_pair(run_id: UUID, body: ReplyReview, request: Request):
         """Review blind pairs or inspect a miss after voting. No additional model calls."""

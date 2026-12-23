@@ -110,3 +110,16 @@ export function openReplyReview(studio: Studio, report: ComparisonReport) {
         params: { id: report.id, models: models.join(",") },
     });
 }
+
+export const reviewUsd = (n: number | null) =>
+    n === null
+        ? "—"
+        : n === 0
+          ? "$0"
+          : n < 0.00000001
+            ? "<$0.00000001"
+            : "$" + n.toLocaleString("en-US", { maximumFractionDigits: 8 });
+export const reviewTime = (n: number | null) =>
+    n === null
+        ? "—"
+        : n.toLocaleString(undefined, { maximumFractionDigits: 1 }) + " ms";

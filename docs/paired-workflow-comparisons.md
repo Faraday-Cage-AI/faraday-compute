@@ -70,6 +70,34 @@ The workspace stores prompt fingerprints and request IDs in the journal.
 The original text stays in the consented traces. Withdrawing or redacting
 either source removes the linked decisions. Expired pairs are unavailable.
 
+### Compare saved runs on the same requests
+
+In **Reviews → Replies**, choose **Compare runs** beside a finished comparison.
+The button appears when at least two of the 100 most recent runs finished
+with the same ordered requests, included context, evidence type, compute
+profile, permission policy and output limit. The first run stays in view as
+you page through up to four others at a time.
+
+For example, compare a baseline against a 4B model, then use the same requests
+to compare the baseline against an 8B model. Finish your blind reviews.
+**Accepted** includes ties. **Preferred** counts only replies you chose over
+the alternative. Each run keeps its own baseline results. Preferences can
+depend on the other reply, so the table never pools votes or names an
+overall winner.
+
+**Refresh results** rechecks the underlying records and reads the latest
+charges without sending any prompts. If a reply expires, is withdrawn or
+becomes ineligible, the entire run loses its scores here. Open an individual
+review for the remaining pairs. A dash means a measurement is missing, or
+there are no accepted answers to divide the cost by.
+
+For the API, send `POST /v1/data/prompt-comparisons/results` with
+`{"run_ids": ["<first UUID>", "<second UUID>"]}`. Choose two to five distinct
+IDs with the same `comparison_key` from `GET /v1/data/prompt-comparisons`.
+Only `ready` rows contain scores. Other rows report `needs_review`,
+`incomplete` or `unavailable`. The response omits prompt text, replies and
+suggested edits. Reading results never opens a new assignment.
+
 ### Add facts to each request
 
 Try [six synthetic requests with records](../examples/datasets/requests-with-context.csv)
