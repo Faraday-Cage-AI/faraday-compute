@@ -184,7 +184,7 @@ def _split(scopes, data):
     return rows, by_resource
 
 
-def _stage_report(scope, groups, rows, start, today):
+def _stage_report(scope, groups, rows, start, today, *, amount_reader=_positive):
     stage = "Train" if scope.stage == "training" else "Host"
     # In the pilot region require the exact on-demand usage type. Other
     # regions still have to match the full account, region and resource ARN.
@@ -203,8 +203,8 @@ def _stage_report(scope, groups, rows, start, today):
         arn, usage = group["Keys"]
         if arn != scope.arn or not re.fullmatch(kind, usage):
             raise ValueError()
-        usd += _positive(group["Metrics"]["UnblendedCost"], "USD")
-        hours += _positive(group["Metrics"]["UsageQuantity"], "Hrs")
+        usd += amount_reader(group["Metrics"]["UnblendedCost"], "USD")
+        hours += amount_reader(group["Metrics"]["UsageQuantity"], "Hrs")
 
     # Billing rows are operator evidence, never authorization to release money.
     if not hours:

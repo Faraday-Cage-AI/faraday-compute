@@ -618,6 +618,34 @@ def settle_aws_command(
     )
 
 
+@managed.command("settle-aws-export")
+@handled
+def settle_export_command(
+    holds: Annotated[
+        list[str], typer.Argument(help="One to 50 RUN_ID:training or RUN_ID:serving entries.")
+    ],
+    manifest: Annotated[Path, typer.Option(help="Original AWS CUR 2.0 manifest JSON.")],
+    part: Annotated[list[Path], typer.Option(help="Repeat for every original CSV gzip part.")],
+    approve_final_charges: Annotated[
+        str | None, typer.Option(help="Reviewed approval_sha256 after verifying the final invoice.")
+    ] = None,
+):
+    """Review an invoiced AWS export offline. Write only with explicit approval."""
+    from .aws_settlement import settle_export
+
+    settings, profile = _operator_ledger()
+    output(
+        settle_export(
+            settings,
+            holds,
+            manifest,
+            part,
+            approve_final_charges=approve_final_charges,
+            connected_profile=profile,
+        )
+    )
+
+
 @managed.command("reconcile-charge")
 @handled
 def reconcile_charge(
