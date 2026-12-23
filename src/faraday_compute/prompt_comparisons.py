@@ -18,13 +18,14 @@ from .reply_drafts import checked
 from .store import Conflict, now
 from .traces import TraceService
 
+MAX_PROMPTS = 25
 Prompt = Annotated[str, Field(min_length=1, max_length=4000)]
 
 
 class PromptSet(Contract):
     run_id: UUID
     models: tuple[Name, Name]
-    prompts: list[Prompt] = Field(min_length=1, max_length=25)
+    prompts: list[Prompt] = Field(min_length=1, max_length=MAX_PROMPTS)
     evidence_kind: Literal["customer", "synthetic"]
 
     @model_validator(mode="after")
@@ -47,7 +48,7 @@ class StartComparison(PromptSet):
 
 class SendPrompt(Contract):
     prompt: Prompt
-    position: int = Field(ge=0, lt=50, strict=True)
+    position: int = Field(ge=0, lt=2 * MAX_PROMPTS, strict=True)
     approval_digest: Digest
     approve_one_request: StrictBool = Field(json_schema_extra={"const": True})
 
@@ -163,10 +164,23 @@ def _actor(service, identifier, actor):
     return content_digest([service.tenant, identifier, actor])
 
 
+def _valid_requests(data, claimed):
+    ids = data.get("requests")
+    return (
+        isinstance(ids, list)
+        and claimed <= len(ids) <= 2 * MAX_PROMPTS
+        and len(ids) == 2 * len(data["plan"]["prompts"])
+        and all(isinstance(key, str) for key in ids)
+        and len(set(ids)) == len(ids)
+    )
+
+
 def _describe(service, db, record, actor):
     data = json.loads(record["body"])
     plan = data["plan"]
-    paused = record["claimed"] == record["completed"] < len(data["requests"])
+    paused = _valid_requests(data, record["claimed"]) and record["claimed"] == record[
+        "completed"
+    ] < len(data["requests"])
     blocked = None
     if paused:
         if data["operator"] != _actor(service, record["id"], actor):
@@ -175,7 +189,7 @@ def _describe(service, db, record, actor):
             # Only an unfinished pair needs a retained first reply. Don't
             # send a reviewer back to the file picker for an unusable run.
             try:
-                _check_first_reply(service, db, data, record["completed"])
+                _check_first_reply(db, data, record["completed"])
             except (KeyError, Conflict):
                 blocked = "missing_reply"
     return {
@@ -240,6 +254,7 @@ def _load(db, identifier):
     plan = data["plan"]
     if (
         plan["id"] != identifier
+        or not _valid_requests(data, row["claimed"])
         or content_digest({k: v for k, v in plan.items() if k != "approval_digest"})
         != plan["approval_digest"]
     ):
@@ -247,10 +262,8 @@ def _load(db, identifier):
     return row, data, plan
 
 
-def _check_first_reply(service, db, data, position):
-    if position % 2 and not _retained(
-        service, db, data["plan"], position - 1, data["requests"][position - 1]
-    ):
+def _check_first_reply(db, data, position):
+    if position % 2 and not _retained(db, data, [position - 1]):
         raise Conflict("The first reply is no longer available for review.")
 
 
@@ -277,7 +290,7 @@ def resume_preview(service, spec: PromptSet, actor, pin):
             or total != len(data["requests"])
         ):
             raise Conflict("Use the original prompts, order, context and reply instructions.")
-        _check_first_reply(service, db, data, completed)
+        _check_first_reply(db, data, completed)
 
     profiles = [
         _available(
@@ -318,7 +331,7 @@ def send(service, identifier, body: SendPrompt, actor, pin):
             or content_digest(body.prompt) != plan["prompts"][position // 2]
         ):
             raise Conflict("This request is no longer available. Check the comparison.")
-        _check_first_reply(service, db, data, position)
+        _check_first_reply(db, data, position)
         db.execute("UPDATE prompt_comparisons SET claimed=claimed+1 WHERE id=?", (identifier,))
     target = plan["endpoints"][position % 2]
     endpoint = _available(service.inference, target["name"], plan["evidence_kind"])
@@ -329,36 +342,74 @@ def send(service, identifier, body: SendPrompt, actor, pin):
     service.inference.traces.client.flush(5)
     with service.store.connection() as db:
         db.execute("BEGIN IMMEDIATE")
-        if not _retained(service, db, plan, position, request_id):
+        if not _retained(db, data, [position]):
             raise Conflict("No reviewable reply was captured. Check usage before trying again.")
         db.execute("UPDATE prompt_comparisons SET completed=completed+1 WHERE id=?", (identifier,))
     return {"id": identifier, "completed": position + 1, "model_requests_made": 1}
 
 
-def _retained(service, db, plan, position, request_id):
-    """Recover both sides only from operator-recorded, still-consented traces."""
+def _retained(db, data, positions):
+    """Resolve up to 50 recorded answers from one snapshot inside the caller's transaction."""
+    plan = data["plan"]
+    slots = {data["requests"][pos]: pos for pos in positions}
+    if not slots:
+        return {}
+    # Count every host capture before applying eligibility. A second, withdrawn
+    # capture still makes the request ambiguous. Producer events never count.
+    rows = db.execute(
+        """
+        WITH captures AS (
+            SELECT t.trace_id, min(t.id) AS id
+            FROM traces t JOIN trace_events e ON e.trace_id=t.id
+            WHERE t.trace_id=ANY(?::text[]) AND e.action='captured' AND e.actor='host-inference'
+            GROUP BY t.trace_id HAVING count(*)=1
+        )
+        SELECT t.id, t.trace_id, t.status, t.digest, t.body, t.review,
+               s.body AS source_body, s.digest AS source_digest, r.body AS request_body,
+               b.charge_micro, b.held_micro
+        FROM captures c JOIN traces t ON t.id=c.id
+        JOIN comparison_trace_sources s ON s.request_id=c.trace_id
+        JOIN inference_requests r ON r.id=c.trace_id
+        LEFT JOIN inference_budget_reservations b ON b.request_id=c.trace_id
+        WHERE t.status='pending' AND t.expires_at>? AND t.redactions=0
+          AND r.status='completed'
+        """,
+        (list(slots), now()),
+    )
+    prompt_set = content_digest(plan["prompts"])
+    results = {}
+    for row in rows:
+        position = slots[row["trace_id"]]
+        reply = _reply(row, plan, position, prompt_set)
+        if reply is not None:
+            results[position] = reply
+    return results
+
+
+def _reply(row, plan, position, prompt_set):
+    request_id = row["trace_id"]
     target = plan["endpoints"][position % 2]
-    link = comparison_traces.captured_trace(db, request_id)
-    if not link or link["status"] != "pending":
+    trace = TraceService._verified_record(row)["body"]
+    # A prompt comparison always has an indexed source. Only the grade-free
+    # prompt journal is eligible. Never infer its origin from trace content.
+    try:
+        origin = comparison_traces.verified_source(
+            request_id, row["source_body"], row["source_digest"]
+        )
+        request = json.loads(row["request_body"])
+    except (ValueError, RecursionError):
         return None
-    row = db.execute(
-        "SELECT * FROM traces WHERE id=? AND status='pending' AND expires_at>? AND redactions=0",
-        (link["id"], now()),
-    ).fetchone()
-    if not row:
-        return None
-    record = TraceService._record(row, db=db)
-    trace = record["body"]
-    origin = record.get("comparison") or {}
     consent = trace.get("consent") or {}
     content = trace.get("content") or {}
     prompt, answer = content.get("input"), content.get("output")
-    request = service.inference.request(request_id, db)
     if (
-        origin.get("run_id") != plan["id"]
-        or origin.get("prompt_set") != content_digest(plan["prompts"])
+        not isinstance(request, dict)
+        or origin.get("run_id") != plan["id"]
+        or origin.get("prompt_set") != prompt_set
         or origin.get("split") != "dev"
         or trace.get("request_id") != request_id
+        or trace.get("trace_id") != request_id
+        or request.get("id") != request_id
         or trace.get("source_kind") != "inference"
         or trace.get("outcome") != "completed"
         or trace.get("release") != target["name"]
@@ -370,9 +421,9 @@ def _retained(service, db, plan, position, request_id):
         or content_digest(consent.get("policy")) != target["policy_digest"]
         or content_digest(prompt) != plan["prompts"][position // 2]
         or not answer
-        or request["endpoint"] != target["name"]
-        or request["endpoint_digest"] != target["digest"]
-        or request["status"] != "completed"
+        or request.get("endpoint") != target["name"]
+        or request.get("endpoint_digest") != target["digest"]
+        or request.get("status") != "completed"
         or request.get("finish_reason") != "stop"
     ):
         return None
@@ -380,16 +431,16 @@ def _retained(service, db, plan, position, request_id):
         checked(answer)
     except ValueError:
         return None
-    budget = request.get("budget") or {}
-    amount = budget.get("recorded_charge_usd")
-    charge = float(amount) if amount is not None and Decimal(budget["held_usd"]) == 0 else None
+    charge = None
+    if row["charge_micro"] is not None and row["held_micro"] == 0:
+        charge = float(dollars(row["charge_micro"]))
     case = {
         "task_id": str(position // 2 + 1),
         "repetition": 1,
         "batch_id": request_id,
         "elapsed_ms": request.get("elapsed_ms"),
     }
-    return prompt, Reply(case, link["id"], row["digest"], answer), charge
+    return prompt, Reply(case, row["id"], row["digest"], answer), charge
 
 
 def review(service, identifier, actor, body: ReplyReview):
@@ -400,11 +451,10 @@ def review(service, identifier, actor, body: ReplyReview):
         if sorted(body.models) != sorted(models):
             raise Conflict("Choose the original model pair.")
         pairs, charges = {}, {}
-        for index in range(row["completed"] // 2):
-            entries = [
-                _retained(service, db, plan, pos, data["requests"][pos])
-                for pos in (2 * index, 2 * index + 1)
-            ]
+        count = row["completed"] // 2
+        replies = _retained(db, data, range(2 * count))
+        for index in range(count):
+            entries = [replies.get(2 * index), replies.get(2 * index + 1)]
             if not all(entries):
                 continue
             (prompt, left, _), (other, right, _) = entries
