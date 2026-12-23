@@ -232,6 +232,36 @@ Selecting a layout makes no network request. Use **Change file** to start
 over before saving. To measure quality after training, use different groups
 of tasks in [Reviews](paired-workflow-comparisons.md#add-facts-to-each-request).
 
+### Match requests to a second file
+
+When the question and the facts live in separate exports, Studio can match
+them in your browser. Only include facts available at the time of the request.
+Keep reference answers, later outcomes and personal details out of the context.
+
+1. In **Data → Upload and train**, open [support-requests.csv](../examples/datasets/support-requests.csv).
+   It contains a question and a case ID. You can also use **Reviews → Replies →
+   Compare prompts** for an independent evaluation.
+2. Before writing a reply or changing the prompts, choose **Match a second file**,
+   then **Choose context file**. Open [support-records.csv](../examples/datasets/support-records.csv).
+   The columns are `case_id` and `context`. Each file can be a CSV, TSV,
+   JSON array or JSONL export up to 1 MiB and 1,000 records. Comparisons
+   support up to 25 requests.
+3. Check the preview. The six requests match six records in a different
+   order. The extra record stays out. Use **Next** to see the refund request
+   on row 3 paired with the bank timing on context row 7.
+4. Select **Use matched context** to include the facts, or **Back to requests**
+   to leave them out. You can remove the context before drafting or making
+   a choice. Upload, model requests and training still need separate approval.
+
+For your own exports, use one shared ID column such as `ticket_id`, `order_id`
+or `group`. Multiple questions can use one record. Use the same column name
+in both files and one record per ID in the second. ID values must match
+exactly, including case and leading zeros. Quote long numeric IDs as text.
+The second file contributes only the `context` column. If a request has no
+match, an ID is duplicated in the second file, or matched facts fail the
+checks above, Studio leaves every prompt unchanged. Correct the rows shown
+and choose the file again. Always review the matched facts before using them.
+
 ### Draft replies for review
 
 Try [six fictional requests](../examples/datasets/requests-to-draft.csv) in
@@ -242,7 +272,8 @@ requests at a time. Check the destination, data policy, selected row numbers
 and total budget hold before choosing **Approve and send**.
 
 Each selected prompt goes to the chosen model in a separate request for two
-alternatives. This includes the facts if you selected **Add row context**.
+alternatives. This includes the facts if you selected **Add row context**
+or **Use matched context**.
 The file, group IDs and other rows stay in the browser. The
 provider can charge for an unusable response. The hold is an allowance
 reservation and actual charges may differ. **Stop after this request** leaves

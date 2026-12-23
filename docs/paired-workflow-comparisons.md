@@ -34,7 +34,10 @@ a delivery date might be happy with several different replies.
    or your own CSV, TSV, JSON, JSONL or text file. One column named `prompt`,
    `question` or `input` is enough. Use one prompt per line in plain text.
    Studio extracts the prompts locally. A failed import keeps your draft.
-   Check the text and remove private details.
+   Check the text and remove private details. **Use sample** selects synthetic
+   data. Replacing or editing the sample, or typing your own instructions,
+   switches the default back to company data and clears the sample endpoints.
+   An explicit data selection takes precedence.
 2. Choose the data origin and two funded endpoints with the same evaluation
    permissions. **Check budget** sends the prompts to the workspace for
    validation and checks their combined hold, including shared budgets.
@@ -77,6 +80,10 @@ and any data you cannot share with the endpoints.
 - A missing, non-text, multiline or flagged context cell disables the entire
   column. Studio explains which row to check. A repeated prompt needs distinct
   context or a manual edit before comparison.
+- For separate exports, [match a second file](company-data.md#match-requests-to-a-second-file)
+  before editing the prompts. Review the records and select **Use matched context**.
+  Both models receive the same facts. Repeated questions must have distinct
+  combined messages before you can check the budget.
 - **Reply instructions** adds the same optional text to the end of every prompt.
   For example, ask for one customer-facing sentence. **Use example instructions**
   fills in a suggested format for the sample. A successful import resets these

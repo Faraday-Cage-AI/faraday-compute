@@ -2833,7 +2833,7 @@ it("handles unranked replies next to requests that need a written answer", async
 
 async function drafting(
     options: {
-        context?: "include" | "omit";
+        context?: "include" | "omit" | "match";
         synthetic?: boolean;
         onRequest?: (index: number) => Promise<boolean>;
     } = {},
@@ -2878,7 +2878,7 @@ async function drafting(
         .upload(
             new File(
                 [
-                    options.context
+                    options.context && options.context !== "match"
                         ? "group,prompt,context\nprivate1,Alpha,Ships today\nprivate2,Beta,On hold\nprivate3,Gamma,Already paid\nprivate4,Delta,Never share"
                         : "group,prompt\nprivate1,Alpha\nprivate2,Beta\nprivate3,Gamma\nprivate4,Delta",
                 ],
@@ -2886,7 +2886,26 @@ async function drafting(
             ),
         );
     const open = button("Draft replies with a model");
-    if (options.context) {
+    if (options.context === "match") {
+        await button("Match a second file").click();
+        await expect.element(open).not.toBeInTheDocument();
+        await page
+            .getByLabelText("Context file")
+            .upload(
+                new File(
+                    [
+                        "group,context,expected\nprivate3,Already paid,canary\nprivate2,On hold,hidden\nprivate1,Ships today,forbidden\nprivate4,Never share,other",
+                    ],
+                    "facts.csv",
+                ),
+            );
+        await expect.element(page.getByText("Alpha Ships today")).toBeVisible();
+        expect(document.body.innerText).not.toMatch(
+            /private1|canary|forbidden/,
+        );
+        await button("Use matched context").click();
+        await expect.element(button("Remove row context")).toBeVisible();
+    } else if (options.context) {
         await expect.element(open).not.toBeInTheDocument();
         await expect.element(page.getByText("Alpha Ships today")).toBeVisible();
         await button("Next").click();
@@ -2916,12 +2935,12 @@ async function drafting(
     return { h, received, open, send: button("Approve and send 3 requests") };
 }
 
-it.each(["include", "omit"] as const)(
+it.each(["include", "omit", "match"] as const)(
     "respects the local context decision (%s) in both drafting and saved examples",
     async (context) => {
         const { h, received, send } = await drafting({ context });
         const expected =
-            context === "include"
+            context !== "omit"
                 ? ["Alpha Ships today", "Beta On hold", "Gamma Already paid"]
                 : ["Alpha", "Beta", "Gamma"];
         await send.click();
@@ -2929,6 +2948,12 @@ it.each(["include", "omit"] as const)(
             .element(page.getByText(/Drafts ready for 3 requests/))
             .toBeVisible();
         expect(received).toEqual(expected);
+        await expect
+            .element(button("Match a second file"))
+            .not.toBeInTheDocument();
+        await expect
+            .element(button("Remove row context"))
+            .not.toBeInTheDocument();
         await button("Choose A").click();
         await button("Choose B").click();
         await button("Choose A").click();
@@ -3090,4 +3115,48 @@ it("leaves drafting unavailable for personal uploads on synthetic-only targets",
     const { open } = await drafting({ synthetic: true });
     await expect.element(open).not.toBeInTheDocument();
     await expect.element(page.getByLabelText("Your answer")).toBeVisible();
+});
+
+it("corrects or discards a mismatched export before any reply or model request", async () => {
+    const { h } = show();
+    await page
+        .getByLabelText(/CSV, TSV/)
+        .upload(
+            new File(
+                ["order_id,prompt\n002,First\n003,Second"],
+                "requests.csv",
+            ),
+        );
+    await button("Match a second file").click();
+    const file = page.getByLabelText("Context file");
+    await file.upload(
+        new File(["order_id,context\n003,Other\n002,Pickup"], "context.csv"),
+    );
+    await expect.element(page.getByText("First Pickup")).toBeVisible();
+    await button("Next").click();
+    await expect.element(page.getByText("Second Other")).toBeVisible();
+    await file.upload(new File(["order_id,context\n003,hidden"], "bad.csv"));
+    await expect
+        .element(page.getByText(/No match for request row 2/))
+        .toBeVisible();
+    expect(document.body.innerText).not.toMatch(/Other|hidden|Pickup/);
+    await expect.element(button("Use matched context")).not.toBeInTheDocument();
+    await button("Back to requests").click();
+    await expect
+        .element(page.getByText("First", { exact: true }))
+        .toBeVisible();
+    await button("Match a second file").click();
+    await file.upload(
+        new File(["order_id,context\n003,Other\n002,Pickup"], "context.csv"),
+    );
+    await button("Use matched context").click();
+    await button("Remove row context").click();
+    await expect
+        .element(page.getByText("First", { exact: true }))
+        .toBeVisible();
+    await page.getByLabelText("Your answer").fill("Keep this answer");
+    await expect.element(button("Match a second file")).not.toBeInTheDocument();
+    await button("Use answer").click();
+    await expect.element(button("Match a second file")).not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
 });

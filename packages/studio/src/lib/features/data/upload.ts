@@ -179,34 +179,46 @@ export function parseUpload(
             delimiter = Papa.parse<string[]>(header, { delimitersToGuess }).meta
                 .delimiter;
         }
+        // Keep blank rows out of separator detection without removing their
+        // positions in the spreadsheet. A quoted line break is part of one row.
+        if (!delimiter) {
+            const sample = Papa.parse<string[]>(text, {
+                delimitersToGuess,
+                skipEmptyLines: "greedy",
+                preview: 10,
+            });
+            if (!sample.errors.length) delimiter = sample.meta.delimiter;
+        }
         const rows = Papa.parse<string[]>(text, {
             delimiter,
             delimitersToGuess,
-            skipEmptyLines: "greedy",
         });
         if (rows.errors.length)
             throw new Error(
                 "Check the delimiter and quotes in the file. Use comma, tab, semicolon or pipe separators.",
             );
-        columns = (rows.data.shift() ?? []).map((s) => s.trim());
+        const populated = (cells: string[]) => cells.some((s) => s.trim());
+        const headerRow = rows.data.findIndex(populated);
+        columns = (rows.data[headerRow] ?? []).map((s) => s.trim());
         // Only an unanswered request with an explicit group can omit
         // trailing context during training import. Never pad labeled data.
         const { prompt, group } = suggest(columns);
         const optionalLast =
             columns.at(-1)?.toLowerCase() === "context" &&
             (promptsOnly || (columns.length === 3 && prompt && group));
-        inputs = rows.data.map((values, i) => {
+        rows.data.forEach((values, i) => {
+            if (i <= headerRow || !populated(values)) return;
             if (optionalLast && values.length === columns.length - 1)
                 values.push("");
-            return {
-                row: i + 2,
+            inputs.push({
+                row: i + 1,
                 data:
                     values.length === columns.length
                         ? Object.fromEntries(
                               columns.map((k, j) => [k, values[j]]),
                           )
                         : null,
-            };
+            });
         });
     } else throw new Error("Choose CSV, TSV, JSON or JSONL.");
     if (

@@ -1,5 +1,6 @@
 <script lang="ts">
     import { Button } from "#lib/components/ui/button/index.js";
+    import ContextPreview from "./context-preview.svelte";
     import type { LabelRow, Labels } from "./upload-labels.ts";
 
     let {
@@ -15,7 +16,6 @@
         mapColumns: () => void;
         cancel: () => void;
     } = $props();
-    let index = $state(0);
 </script>
 
 <section
@@ -46,38 +46,7 @@
             These facts will go into draft requests and saved examples if you
             add them. Check for answers or private details first.
         </p>
-        <div class="space-y-3 rounded-lg border p-3">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="text-xs text-muted-foreground">
-                    Row {context.rows[index].row} · {index + 1} of {context.rows
-                        .length}
-                </span>
-                <div class="flex gap-1">
-                    <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={index === 0}
-                        onclick={() => index--}
-                    >
-                        Previous
-                    </Button>
-                    <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={index + 1 >= context.rows.length}
-                        onclick={() => index++}
-                    >
-                        Next
-                    </Button>
-                </div>
-            </div>
-            <p
-                dir="auto"
-                class="max-h-56 overflow-y-auto [overflow-wrap:anywhere] whitespace-pre-wrap"
-            >
-                {context.rows[index].prompt}
-            </p>
-        </div>
+        <ContextPreview rows={context.rows} />
     {/if}
     <div class="flex flex-wrap gap-2">
         {#if "rows" in context}
