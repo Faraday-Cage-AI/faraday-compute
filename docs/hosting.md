@@ -71,11 +71,11 @@ the container before stopping it. This authenticated hook rejects new writes
 without reserving budget, fails readiness and leaves liveness responsive. Restart
 clears the drain flag. Interrupted requests with an unknown provider outcome keep
 their holds; never retry automatically on the assumption that disconnection means
-no charge. See the [release and shutdown checks](porter-hosting.md#finish-requests-during-a-release).
+no charge. See the [EC2 release checks](aws-hosting.md#check-an-ec2-release).
 
 Apply remains disabled. No cloud credentials, model API key, Kubernetes context
-or customer data are included in the image. This image does not install `kubectl`;
-adding cluster execution requires a separately reviewed operator image and role.
+or customer data are included in the image. The image includes `kubectl`.
+Cluster access requires a separately approved identity and configuration.
 Provider configuration is an explicit later step, with inference budget admission
 and AWS IAM/private-route checks. Mounting host credentials is not required for
 data preparation or synthetic environment verification.
@@ -141,8 +141,7 @@ inference after restoring an older snapshot.
 ## AWS and Cloudflare
 
 The [AWS first-host launcher](aws-hosting.md) prepares a reviewed CloudFormation
-plan for an existing VPC, encrypted disks, private access and S3 backups. Its
-template and launch guards are verified; the real cloud bootstrap remains to be qualified.
+plan for an existing VPC, encrypted disks, private access and S3 backups.
 
 For AWS, use a small CPU host with encrypted EBS in the selected Region, no public
 application ingress, and a private TLS gateway. The full cost includes compute,
@@ -155,13 +154,10 @@ live in Postgres, so losing the volume no longer loses budgets or history, but
 files on it are still single-writer. Mount the whole data root at `/data`, set
 fsGroup 10000 and mount the token and database URL read-only. Use the exec readiness
 probe `python -m faraday_compute.health_probe`, add `--live` for liveness, and apply
-the pre-stop hook and 360-second termination grace from the Porter template.
+the pre-stop hook and 360-second termination grace in the [EKS installer](aws-eks.md).
 Never run concurrent replicas: background workers still assume one operator.
 Never place the data volume on an object-storage FUSE/NFS mount. Maintain retention on the volume and test its
 restore procedure before customer data is admitted.
-
-The [Porter deployment guide](porter-hosting.md) reuses an existing cluster and
-registry, with staged rollout, explicit exec probes and no public ingress.
 
 Cloudflare can provide private access/TLS, but its Workers runtime cannot directly
 host this Python/filesystem operator. Records now live in Postgres, but Cloudflare

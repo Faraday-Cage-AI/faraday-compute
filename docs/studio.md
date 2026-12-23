@@ -136,7 +136,7 @@ Send directory requests to the installation root. Choose a workspace for all dat
 
 Use `home` as the directory ID for the original workspace. The browser invite URL is `/studio/?invite={invite}`. Company writes require the matching Origin and `X-Faraday-CSRF: 1`. The installation token cannot accept an invitation on someone's behalf. Keep the API private.
 
-See [Porter networking and deployment](porter-hosting.md#add-company-sign-in-with-cloudflare-access).
+See [company sign-in](#company-sign-in) and [AWS hosting](aws-hosting.md).
 
 ## Interface
 

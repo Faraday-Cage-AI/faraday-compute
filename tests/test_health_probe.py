@@ -154,13 +154,8 @@ def test_probe_exits_nonzero_for_missing_storage_and_unreachable_operator(probe_
     assert result.returncode == 1 and result.stderr == "not ready\n"
 
 
-def test_container_and_porter_use_the_standalone_probe():
+def test_operator_container_uses_the_standalone_probe():
     command = ["python", "-m", "faraday_compute.health_probe"]
-    template = json.loads(Path("deploy/porter/helm-overrides.json").read_text())
-    probes = template["faraday-compute-web"]["health"]["overrides"]["probes"]
-    for name, args in [("readinessProbe", []), ("livenessProbe", ["--live"])]:
-        assert probes[name]["exec"]["command"] == command + args
-        assert probes[name]["timeoutSeconds"] == 5
     assert (
         f"CMD {json.dumps(command + ['--live'])}" in Path("deploy/operator.Dockerfile").read_text()
     )

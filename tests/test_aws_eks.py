@@ -1,6 +1,5 @@
 import copy
 import importlib.util
-import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,6 +9,7 @@ from test_managed_runs import profile
 from test_managed_sagemaker import ACCOUNT, REGISTRY
 
 from faraday_compute.managed_models import ManagedProfile
+from faraday_compute.operator_drain import TERMINATION_GRACE_SECONDS
 
 spec = importlib.util.spec_from_file_location("aws_eks", Path("scripts/aws_eks.py"))
 eks = importlib.util.module_from_spec(spec)
@@ -88,7 +88,45 @@ def test_private_native_operator(release):
         "ports": [{"protocol": "TCP", "port": 5432}],
     }
     assert "AWS_ACCESS_KEY_ID" not in env and "envFrom" not in container
-    assert "porter" not in json.dumps(deployment).lower()
+
+
+def test_health_and_shutdown_contract(release):
+    deployment = eks.manifests(*release)[-1]
+    spec = deployment["spec"]["template"]["spec"]
+    assert spec["terminationGracePeriodSeconds"] == TERMINATION_GRACE_SECONDS
+    (container,) = spec["containers"]
+    assert container["lifecycle"]["preStop"]["exec"]["command"] == [
+        "python",
+        "-m",
+        "faraday_compute.operator_drain",
+    ]
+    probe = ["python", "-m", "faraday_compute.health_probe"]
+    for name, args in [("readinessProbe", []), ("livenessProbe", ["--live"])]:
+        assert container[name]["exec"]["command"] == probe + args
+        assert container[name]["timeoutSeconds"] == 5
+    assert container["startupProbe"]["exec"]["command"] == probe
+
+
+def test_operator_egress_is_limited_to_explicit_destinations(release):
+    policy = eks.manifests(*release)[0]["spec"]
+    assert set(policy["policyTypes"]) == {"Ingress", "Egress"}
+    dns, identity, https, database = policy["egress"]
+    assert dns["to"] == [
+        {
+            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+            "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}},
+        }
+    ]
+    assert sorted((p["protocol"], p["port"]) for p in dns["ports"]) == [("TCP", 53), ("UDP", 53)]
+    for rule, cidr, port in [
+        (identity, "169.254.170.23/32", 80),
+        (https, "10.0.1.0/24", 443),
+        (database, "10.0.2.0/24", 5432),
+    ]:
+        assert rule == {
+            "to": [{"ipBlock": {"cidr": cidr}}],
+            "ports": [{"protocol": "TCP", "port": port}],
+        }
 
 
 @pytest.mark.parametrize(
@@ -100,6 +138,7 @@ def test_private_native_operator(release):
         {"https_cidrs": ["169.254.169.254/32"]},
         {"database_cidrs": ["0.0.0.0/0"]},
         {"database_cidrs": []},
+        {"database_cidrs": ["169.254.169.254/32"]},
         {"data_claim": "artifacts"},
         {"namespace": "../elsewhere"},
     ],

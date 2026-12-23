@@ -1,15 +1,12 @@
 # Start the operator on AWS
 
-This first-host path uses one small CPU instance in an existing VPC/subnet. It
-provides Studio without creating an EKS cluster. Records live in an existing
-Postgres database (Neon in production); the instance keeps artifact files. Training,
-model inference and customer-system connections remain separate, explicit setup.
+One EC2 instance runs Studio and the API in an existing VPC. PostgreSQL stores
+workspace records. Keep the artifact volume and database on the same recovery
+timeline. [SageMaker](managed-aws.md) handles managed training and inference.
 
-**Current validation:** CloudFormation accepted the generated template, and
-`cfn-lint` plus bootstrap syntax and launch-guard tests pass. The operator image's
-authentication, crash recovery and restore pass local and Linux CI checks. An
-actual EC2 bootstrap, Session Manager connection and S3 recovery have **not** been
-verified yet. Template validation does not establish a running cloud service.
+For a new installation, review the first-host plan below. To update a running
+installation, use [Release Studio](#release-an-existing-studio-installation-from-github).
+The first-host plan does not provision the production release workflow.
 
 ## What the plan creates
 
@@ -156,3 +153,58 @@ Reconcile later provider charges before enabling inference after an older restor
 Deleting the CloudFormation stack intentionally retains the data volume, S3
 bucket and secret, and never touches the database. They continue to incur storage/secret charges. Review and
 remove them separately only after the ownership and recovery decision is settled.
+
+## Release an existing Studio installation from GitHub
+
+The **Release Studio** workflow is a manual handoff to an existing AWS release
+pipeline. It has no checkout, accepts no image or command, and never runs
+training. Installing Studio does not automatically grant GitHub deployment access.
+
+1. On the Actions tab, choose **Release Studio**, select `main` and run **Verify**.
+   This checks the production path without replacing the running image.
+2. To ship, run **Deploy** on `main`. Both **Checks** and **Cloud Studio bundle**
+   must pass for that exact commit. If the bundle was skipped by its path filter,
+   dispatch it manually on `main` first.
+3. Wait for the AWS result in the run summary. A branch change, failed check or
+   failed AWS operation blocks a successful release. Canceling a GitHub run does
+   not cancel an AWS execution already started. Inspect that execution before
+   dispatching again. The application has one writer, so schedule the restart
+   between active jobs. A brief interruption is possible during replacement.
+
+### Check an EC2 release
+
+* Before a database change, record the schema version and ledger totals. Verify a
+  paired file backup and database recovery point. Rehearse pending SQL in a
+  rollback transaction. Apply it with the migration identity and verify the
+  runtime login can read the upgraded schema. The release job cannot migrate data.
+* Check that the immutable image matches the requested commit. The release
+  workflow sends a versioned Systems Manager command to one instance. Only
+  the mode and full commit SHA are inputs. The operator checks active work,
+  image identity, storage mounts and database compatibility before stopping
+  its current writer.
+* Verify company sign-in, rejection of an anonymous API call, worker readiness
+  and the running revision. Compare workspace counts, open holds and amounts to
+  the pre-release snapshot. Check the next credential refresh and backup.
+* If activation fails, inspect the command result and confirm which image is
+  serving before retrying. Application rollback does not undo a schema change.
+  Keep the previous image compatible with the migrated schema or use the
+  [recovery procedure](#check-backup-and-recovery) after reconciling new writes.
+
+### Operator setup
+
+Create a `studio-production` GitHub environment with a deployment branch rule
+for `main` only. Set its `STUDIO_RELEASE_ROLE` and `STUDIO_RELEASE_MACHINE`
+secrets to the ARNs for the federation role and Standard Step Functions workflow
+in us-east-1. The identifiers are sufficient. Never add AWS keys or SSO tokens.
+Configure [GitHub OIDC in AWS](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws)
+for audience `sts.amazonaws.com`. Match the exact environment subject issued by
+GitHub, repository and owner IDs, main ref, workflow and approved release actors.
+Do not use wildcard subjects. The role only needs `states:StartExecution` on
+the designated state machine and `states:DescribeExecution` on its executions.
+
+The AWS workflow accepts only a revision and mode. Keep the project names,
+build commands, private assets, deployment target, health checks and rollback
+policy inside AWS. Revalidate the main tip inside AWS before switching images.
+Keep the build identity separate from the workload update identity. Never give
+the GitHub role access to cluster credentials or registry contents. Restrict
+execution metadata to non-sensitive summaries and keep diagnostics in private logs.
