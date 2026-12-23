@@ -378,6 +378,8 @@ def test_repeated_request_in_journal_cannot_resume_review_or_spend(settings, wir
 
 
 def test_full_review_fetches_current_evidence_together(settings, wire, monkeypatch):
+    from contextvars import ContextVar
+
     from faraday_compute.db import Connection
 
     spec = setup(settings, wire)
@@ -389,18 +391,26 @@ def test_full_review_fetches_current_evidence_together(settings, wire, monkeypat
         first = vote(api, spec).raise_for_status().json()
         assert first["total"] == 25 and first["pair"]["prompt"] == spec["prompts"][0]
         execute, reads = Connection.execute, []
+        # TestClient propagates this context to the request handler. Independent
+        # workers can poll their queues during the vote without counting as review reads.
+        measuring = ContextVar("measuring_review", default=False)
 
         def count(db, query, params=None):
-            if query.lstrip().upper().startswith(("SELECT", "WITH")):
+            if measuring.get() and query.lstrip().upper().startswith(("SELECT", "WITH")):
                 reads.append(query)
             return execute(db, query, params)
 
         with monkeypatch.context() as patch:
             patch.setattr(Connection, "execute", count)
             choice = {"id": first["pair"]["id"], "choice": "tie"}
-            card = vote(api, spec, choice).raise_for_status().json()
+            token = measuring.set(True)
+            try:
+                card = vote(api, spec, choice).raise_for_status().json()
+            finally:
+                measuring.reset(token)
         # Journal, retained evidence including current charges, reviewer decisions.
-        assert len(reads) <= 3
+        # Also fail if the request stopped inheriting the measurement context.
+        assert 1 <= len(reads) <= 3
         assert card["total"] == 25 and card["reviewed"] == 1
         assert card["pair"]["prompt"] == spec["prompts"][1]
         assert card["model_requests_made"] == 0 and len(wire["requests"]) == 50
