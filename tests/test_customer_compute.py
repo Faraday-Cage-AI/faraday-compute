@@ -697,6 +697,8 @@ def test_mcp_keeps_the_payer_for_rechecks_and_warm_cluster_sessions():
     op.max_hold = None
     disabled = asyncio.run(_recheck_plan(op, args))
     assert disabled["inspect_only"] and "quote_sha256" not in disabled
+    assert disabled["customer_compute"] == owner and "studio_path" not in disabled
+    assert disabled["next_action"] == "review_host_limit"
     op.max_hold = Decimal("1")
     op.workspace = "ws-" + "1" * 16
     with pytest.raises(Problem, match="destination"):

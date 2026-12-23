@@ -429,11 +429,11 @@ async def _recheck_plan(op, args):
     elif (
         not blocked
         and op.max_hold is None
-        and op.tenant
-        and op.target == "default"
         and args.target == "checkpoint"
         and quote.get("first_evaluation") is True
         and "customer_compute" not in quote
+        and getattr(op, "tenant", None)
+        and getattr(op, "target", None) == "default"
     ):
         # Bind the destination and every quoted term. Never put a start token in the URL.
         identifier = args.run_id.hex
