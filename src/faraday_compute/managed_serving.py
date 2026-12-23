@@ -13,8 +13,8 @@ from .managed_request_fit import serving_fit
 from .managed_sagemaker_models import L4_TYPES
 from .managed_sagemaker_storage import training_output_key
 from .managed_store import TERMINAL
-from .managed_weights import approved_export
-from .managed_workflow import harness
+from .managed_weights import approved_export, registered_model
+from .managed_workflow import harness, review_split
 from .model_snapshot import plain_path
 from .source_data import encode, sha
 from .store import Conflict
@@ -110,6 +110,59 @@ def serving_archive_receipt(journal, db, parent, previous, aws):
     return archive
 
 
+def capacity_test_digest(parent):
+    """Read the original split pin when capacity loss left no grading receipt."""
+    result, request = parent["result"], parent["request"]
+    plan = parent.get("workflow") or {}
+    artifact = result.get("artifact", {})
+    if (
+        parent["phase"] != "failed"
+        or "serving_from" in parent
+        or parent["stop_requested"]
+        or parent.get("customer_compute")
+        or parent["source"]["evidence_kind"] != "synthetic"
+        or parent["source"]["kind"] != "datasets"
+        or request["recipe"]["method"] != "sft"
+        or request["serving_requests"] != 0
+        or result.get("provider_status") != "capacity_unavailable"
+        or result.get("cleanup_complete") is not True
+        or result.get("final_phase") != "failed"
+        or any(
+            k in result for k in ("evaluation", "endpoint", "serving_usage", "deployment_sha256")
+        )
+        or artifact.get("kind") != "causal-lm"
+        or artifact.get("state") != "requires_evaluation"
+        or plan.get("engine") != "text"
+        or plan.get("raw_order_check") is not False
+        or plan.get("model_sha256") != parent["model"]["sha256"]
+        or not plan.get("harness_sha256")
+    ):
+        return None
+    return plan.get("test_file_sha256")
+
+
+def _capacity_check(runs, parent, db):
+    """Qualify only a private test after SageMaker failed to allocate the endpoint."""
+    expected = capacity_test_digest(parent)
+    if (
+        not expected
+        or not runs.profile.compute.aws
+        or runs.profile.customer_cloud
+        or parent.get("serving_digest") != runs.serving_digest
+        or registered_model(parent) not in [m.model_dump(mode="json") for m in runs.profile.models]
+    ):
+        raise Conflict("Choose a synthetic checkpoint that could not obtain evaluation capacity")
+    runs.profile_matches(parent, db)
+    source = runs.current_source(parent, db)
+    profile = runs.artifact_access(parent, db=db)
+    # No earlier score exists. The new quote binds the current evaluator and
+    # the controller checks its digest again before executing the child.
+    digest, check = review_split(runs, source, parent["request"])
+    if check or digest != expected:
+        raise Conflict("Held-out evaluation set changed")
+    return profile.compute.aws, digest
+
+
 class SavedServing:
     def __init__(self, runs):
         self.runs = runs
@@ -138,7 +191,12 @@ class SavedServing:
         ):
             raise Conflict("Connect a compatible managed worker before starting inference")
         result, request = parent["result"], parent["request"]
-        previous, check = approved_export(runs, parent, db)
+        test_sha = result.get("evaluation", {}).get("dataset_sha256")
+        if target == "checkpoint" and parent["phase"] == "failed":
+            previous, test_sha = _capacity_check(runs, parent, db)
+            check = None
+        else:
+            previous, check = approved_export(runs, parent, db)
         aws = profile.compute.aws
         if (
             aws
@@ -167,7 +225,7 @@ class SavedServing:
                 require_base_worker(aws, runs.serving_digest)
                 if profile.customer_cloud:
                     require_model_files(runs.files.starting_folder(parent), aws=True, role="base")
-            if not result["evaluation"].get("dataset_sha256"):
+            if not test_sha:
                 raise Conflict("No pinned test set is available for this model")
             if parent["model"]["sha256"] == result["artifact"]["model_sha256"]:
                 raise Conflict("This checkpoint already has the original weights")
@@ -248,7 +306,7 @@ class SavedServing:
                 target=target,
                 base_sha256=parent["model"]["sha256"],
                 checkpoint_sha256=result["artifact"]["model_sha256"],
-                test_sha256=result["evaluation"]["dataset_sha256"],
+                test_sha256=test_sha,
                 metric=request["evaluation"]["metric"],
                 max_samples=request["evaluation"]["max_samples"],
                 max_concurrency=0,
@@ -486,7 +544,7 @@ class SavedServing:
             # Do not recommend less time than the saved startup and grading measurements.
             result = parent["result"]
             startup = quote["original_startup_ms"] or 0
-            grading = result["evaluation"].get("evaluation_elapsed_ms") or 0
+            grading = result.get("evaluation", {}).get("evaluation_elapsed_ms") or 0
             if any(
                 type(value) not in (int, float) or not math.isfinite(value) or value < 0
                 for value in (startup, grading)
@@ -586,10 +644,16 @@ class SavedServing:
             raise Conflict("Source training run changed")
         runs.artifact_access(parent, verify_files=True)
         _, digest = runs.files.held_out(run)
-        if parent["result"]["evaluation"]["dataset_sha256"] != digest:
+        target = link.get("evaluation_only")
+        if target == "checkpoint" and parent["phase"] == "failed":
+            with runs.store.connection() as db:
+                db.execute("BEGIN")
+                _, expected = _capacity_check(runs, parent, db)
+        else:
+            expected = parent["result"]["evaluation"]["dataset_sha256"]
+        if expected != digest:
             raise Conflict("Held-out evaluation set changed")
         backend = runs.controller.backend
-        target = link.get("evaluation_only")
         if target:
             if run["request"]["serving_requests"] or run["model"] != parent["model"]:
                 raise Conflict("The evaluation target changed")
