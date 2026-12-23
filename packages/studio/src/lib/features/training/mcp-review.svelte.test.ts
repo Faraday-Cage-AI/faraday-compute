@@ -1,0 +1,186 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { render } from "vitest-browser-svelte";
+import { studioContext } from "#lib/state/context.ts";
+import { connectHarness, createHarness } from "#lib/test/studio-harness.ts";
+import { sha256 } from "./files.ts";
+import { resolveReview } from "./mcp-review.ts";
+import Review from "./mcp-review.svelte";
+import {
+    budgetReview,
+    managedRun,
+    sagemakerCatalog,
+} from "./testing/fixtures.ts";
+
+afterEach(() => vi.unstubAllGlobals());
+const id = "a5375875-e124-4465-8f40-556d22eaf756";
+const source = { kind: "datasets", id: "e".repeat(64) };
+const p = budgetReview(4, 6).workflow;
+const profile = p.profile_sha256;
+const encoded = (data: object) =>
+    "#review=" +
+    btoa(JSON.stringify(data))
+        .replaceAll("+", "-")
+        .replaceAll("/", "_")
+        .replace(/=+$/, "");
+
+async function review(changes: Record<string, unknown> = {}) {
+    const h = connectHarness(createHarness(), {
+        workspace_role: "admin",
+        artifacts: [{ ...source, name: "Release checks" }] as never,
+    });
+    h.studio.managed.catalog = sagemakerCatalog({
+        compute: { profile_sha256: profile },
+        models: [
+            {
+                name: "tiny",
+                kind: "causal-lm",
+                sha256: p.model_sha256,
+                methods: ["sft"],
+            },
+        ],
+    });
+    const link = {
+        id,
+        model: p.model_sha256,
+        version: p.version_sha256,
+        source: await sha256(
+            new Blob([
+                JSON.stringify(["synthetic", "home", profile, source.id]),
+            ]),
+        ),
+        options: {
+            method: "sft",
+            serving_requests: 4,
+            order_balance: true,
+            full_test_split: true,
+        },
+    };
+    const request = {
+        id,
+        name: "studio-a5375875",
+        model: "tiny",
+        source,
+        serving_requests: 4,
+        evaluation: { max_samples: 96 },
+        recipe: {
+            method: "sft",
+            lora_rank: 16,
+            max_steps: 64,
+            order_balance: "v1",
+        },
+    };
+    const preview = {
+        request,
+        profile_sha256: profile,
+        workflow: { ...p, raw_order_check: true, minimum: 1 },
+        next_action: "approve_training_and_serving",
+        raw_order_review: { min_score: 1 },
+        reserved: false,
+        ...changes,
+    };
+    h.route = async (url, options) => {
+        if (url === "/v1/managed-runs/prepare?include_blocked=true")
+            return h.response(200, preview);
+        if (url === "/v1/managed-runs" && options.method === "POST")
+            return h.response(201, {
+                ...managedRun("queued"),
+                id: id.replaceAll("-", ""),
+            });
+        return h.normal(url);
+    };
+    await render(Review, {
+        props: { fragment: encoded(link) },
+        context: studioContext(h.studio),
+    });
+    return { h, link, request };
+}
+const check = () => page.getByRole("button", { name: "Review run" });
+const start = () => page.getByRole("button", { name: /Start run/ });
+
+it("checks the signed-in workspace first and submits only the reviewed expanded run on a separate click", async () => {
+    const { h, request } = await review();
+    expect(h.calls).toHaveLength(0);
+    await check().click();
+    await expect.element(start()).toBeVisible();
+    await expect.element(page.getByText(/Requires 100%/)).toBeVisible();
+    expect(h.calls).toHaveLength(1);
+    expect(JSON.parse(String(h.calls[0].options.body))).toMatchObject({
+        id,
+        dataset: source.id,
+        model: "tiny",
+        order_balance: true,
+        serving_requests: 4,
+    });
+    await start().click();
+    const posts = h.calls.filter(
+        (c) => c.path === "/v1/managed-runs" && c.options.method === "POST",
+    );
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(String(posts[0].options.body))).toEqual(request);
+    for (const call of [h.calls[0], posts[0]]) {
+        const headers = new Headers(call.options.headers);
+        expect(headers.get("X-Faraday-Profile-SHA256")).toBe(profile);
+        expect(headers.get("X-Faraday-Workflow-SHA256")).toBe(p.version_sha256);
+    }
+});
+
+it.each([
+    { raw_order_review: { min_score: null }, next_action: "review_policy" },
+    { reserved: true },
+    { saved_model: { action: "saved" } },
+    { raw_order_review: { min_score: 0.8 } },
+    {
+        workflow: {
+            ...p,
+            raw_order_check: true,
+            minimum: 1,
+            model_sha256: "7".repeat(64),
+        },
+    },
+    { profile_sha256: "2".repeat(64) },
+    { workflow: { ...p, version_sha256: "f".repeat(64) } },
+    { launch_blocked: { reason: "active_runs" } },
+])(
+    "does not offer a start when the review changes or is blocked %j",
+    async (changes) => {
+        const { h } = await review(changes);
+        await check().click();
+        await expect.element(check()).toBeEnabled();
+        await expect.element(start()).not.toBeInTheDocument();
+        expect(h.calls).toHaveLength(1);
+    },
+);
+
+it("prevents a viewer from refreshing or approving the quote", async () => {
+    const { h } = await review();
+    h.studio.workspace = { ...h.studio.workspace!, workspace_role: "viewer" };
+    await expect.element(check()).toBeDisabled();
+    expect(h.calls).toHaveLength(0);
+});
+
+it("rejects cross-workspace, changed profile, injected fields and ambiguous model links without a request", async () => {
+    const { h, link } = await review();
+    for (const change of [
+        { source: "f".repeat(64) },
+        { model: "7".repeat(64) },
+        { id: "no" },
+        { options: { ...link.options, dataset: source.id } },
+        { options: { ...link.options, serving_requests: -1 } },
+        { url: "https://example.org" },
+    ]) {
+        expect(
+            await resolveReview(h.studio, encoded({ ...link, ...change })),
+        ).toBeUndefined();
+    }
+    const catalog = h.studio.managed.catalog!;
+    catalog.models.push(catalog.models[0]);
+    expect(await resolveReview(h.studio, encoded(link))).toBeUndefined();
+    catalog.models.pop();
+    catalog.compute!.profile_sha256 = "7".repeat(64);
+    expect(await resolveReview(h.studio, encoded(link))).toBeUndefined();
+    catalog.compute!.profile_sha256 = profile;
+    h.studio.workspace!.tenant = "other";
+    expect(await resolveReview(h.studio, encoded(link))).toBeUndefined();
+    expect(h.calls).toHaveLength(0);
+});

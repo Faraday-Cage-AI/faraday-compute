@@ -114,6 +114,25 @@ review. A null list signals incomplete accounting. Older operators omit
 the check. Get a [fresh quote](workspace-budgets.md#check-training-limits-before-upload)
 for the actual compute, storage and inference limits.
 
+A read-only MCP connection can inspect a funded workspace. In
+`customer_preflight`, `host_blockers` apply to this connection and
+`operator_blockers` apply to Studio. `ready_for_studio_quote` checks only
+the latter. The existing `ready_for_training_quote` checks both. Neither
+reserves capacity. Use `quote_training` with `inspect_only=true` to check
+a specific run. A missing raw order score threshold returns
+`review_policy` even when this client cannot start runs.
+
+When `next_action` is `review_in_studio`, open the relative `studio_path`
+on the same Studio deployment. An operator or admin can select **Review run**
+to refresh the quote, then **Start run** to approve the displayed maximum.
+Opening the link and reviewing the quote reserve nothing. This applies to
+new text SFT and DPO jobs on the default target with automatic placement.
+The fragment carries recipe settings, a request ID and fingerprints. It
+contains no rows, dataset names, credentials or approval. Studio resolves
+the data and model in the signed-in workspace and checks the workflow and
+price again. Request a new quote if anything changed. A Studio release
+without the review panel cannot consume this link.
+
 For
 `quote_training` or a new session in `quote_serving`, check `host_limit`.
 It compares the **combined** compute and request hold to this connection's

@@ -1,5 +1,6 @@
 <script lang="ts">
     import CustomerCompute from "#lib/features/training/customer-compute.svelte";
+    import McpReview from "#lib/features/training/mcp-review.svelte";
     import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
     import FieldDrawing from "#lib/components/studio/field-drawing.svelte";
     import { tick, untrack } from "svelte";
@@ -264,6 +265,11 @@
 {/if}
 <div class={uploading ? "hidden" : "flex flex-col gap-4"}>
     <PageHeading title="Training" {actions} />
+    {#if !uploading && page.url.hash?.startsWith("#review=") && page.url.searchParams.get("workspace") === studio.workspaceId && studio.connected && (studio.workspace?.workspace_role === "admin" || studio.workspace?.workspace_role === "operator")}
+        {#key [studio.epoch, studio.workspaceId, page.url.hash].join("/")}
+            <McpReview fragment={page.url.hash} />
+        {/key}
+    {/if}
     {#if studio.connected && studio.workspace && !managed.catalog?.local_lora}
         {#key [studio.epoch, studio.workspaceId].join("/")}
             <CustomerCompute />
