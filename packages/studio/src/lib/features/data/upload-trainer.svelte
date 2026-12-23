@@ -26,6 +26,8 @@
     import type { ImportProgress, UploadSource } from "./erp-files.ts";
     import { importErpDataset } from "./erp-import.ts";
     import UploadStart from "./upload-start.svelte";
+    import LabelReplies from "./label-replies.svelte";
+    import { startLabels, type Labels } from "./upload-labels.ts";
     import { loadArtifact } from "./artifact.ts";
     import {
         savedIssue,
@@ -192,6 +194,7 @@
         group: "Group by",
     };
     let parsed = $state.raw<ParsedUpload | null>(null);
+    let labeling = $state.raw<Labels | null>(null);
     let mapping = $state<Mapping>({ prompt: "", answer: "", group: "" });
     let excluded = $state.raw<Set<number>>(new Set());
     let extras = $state.raw<string[]>([]);
@@ -798,6 +801,7 @@
         recipe?: Recipe | PracticeRecipe,
     ) {
         parsed = null;
+        labeling = null;
         erp = undefined;
         originalSample = undefined;
         edits = [];
@@ -853,6 +857,10 @@
                 mapping.rejected = "";
             fileName = file;
             parsed = next;
+            if (typeof content === "string" && !practice && !recipe) {
+                const queue = startLabels(next);
+                if (queue && (queue.paired || !needsPairs)) labeling = queue;
+            }
             pasting = false;
             if (!needsPairs && coverage?.preferAnswers) mapping.rejected = "";
         } catch (err) {
@@ -1754,6 +1762,21 @@
                 compatible("dpo").length ||
                 compatible("reward").length
             )}
+        />
+    {:else if parsed && labeling && !viewer && epoch === studio.epoch && !dataset}
+        <LabelReplies
+            source={labeling}
+            allowPairs={acceptsPairs && draftTarget?.method !== "sft"}
+            requirePairs={needsPairs}
+            finish={(data, pairs) => {
+                if (!busy && epoch === studio.epoch && (!pairs || acceptsPairs))
+                    load(data, fileName);
+            }}
+            cancel={() => {
+                labeling = null;
+                parsed = null;
+                resetFields();
+            }}
         />
     {:else if parsed}
         <div class="mt-3 flex flex-wrap items-center gap-3 text-sm">

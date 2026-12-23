@@ -173,6 +173,41 @@ evidence label remains a declaration, not proof that a customer workload or live
 Compare prompted/retrieval baselines before tuning. Then run a bounded LoRA experiment, load the exported
 artifact, re-evaluate, and qualify the customer-VPC path. See [platform priorities](platform-plan.md).
 
+## Start without a reference answer
+
+In **Data → Upload and train**, drop a CSV, TSV, JSON or JSONL file, or
+paste the rows. Use one of these two layouts.
+
+| Columns | What to do |
+| --- | --- |
+| `prompt,group` | Write a reply you would accept, or skip the request. |
+| `prompt,group,reply_a,reply_b` | Pick the better reply, mark both or neither, or write your own. |
+
+Keep related requests in the same group. JSON and JSONL can mix the two
+layouts. A request missing both reply keys accepts a written answer. A
+draft that requires preference pairs offers to skip that request. A record
+with only one of the two reply keys opens the standard column mapper. Try the [six fictional support requests](../examples/datasets/replies-to-rank.csv)
+and close the review before saving if you only want to explore it. Studio
+treats uploaded files as company data. A synthetic-only workspace can
+preview these rows locally.
+
+The browser checks the inputs, randomizes which side each candidate appears
+on and keeps choices in this tab. Use **Undo last choice** to go back.
+After three choices, **Review so far** lets you inspect a partial dataset.
+Continue reviewing or pick what to keep. Unreviewed, skipped and tied
+requests stay out. A strict preference keeps a chosen and a rejected reply
+if the workspace permits pairs. **Review answers** keeps only the selected
+or written answers for supervised training. A rewrite never creates an
+implicit ranking. Use three or more distinct groups to continue.
+
+Review the resulting rows and provide a reviewer, approval reference and
+permission to save. Choosing replies alone grants no training rights.
+Human feedback for reward training needs a separate confirmation.
+The existing upload API, data checks and training approval still apply.
+Exact match can reject an equally good paraphrase, so use human review to
+judge open-ended quality. A successful grader check only confirms that the
+saved examples run through the grader.
+
 ## From a spreadsheet to an AWS run
 
 Studio's **Upload and train** action is available in Data, Training and Evaluations. Use a workspace

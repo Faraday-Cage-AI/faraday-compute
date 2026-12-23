@@ -2662,3 +2662,171 @@ it.each(["found", "check", "retry"] as const)(
         }
     },
 );
+
+async function chooseUnranked(count = 5) {
+    const csv = [
+        "prompt,group,reply_a,reply_b",
+        ...Array.from({ length: count }, (_, i) =>
+            ["Check " + i, "g" + i, "reply " + i, "alternative " + i].join(","),
+        ),
+    ].join("\n");
+    await page
+        .getByLabelText(/CSV, TSV/)
+        .upload(new File([csv], "replies.csv"));
+}
+
+it("keeps unranked responses local until explicit approval and never promotes ties or skips", async () => {
+    const { h } = show();
+    h.studio.managed.catalog!.auto_recipe = true;
+    await chooseUnranked();
+    await expect
+        .element(page.getByText("Check 0", { exact: true }))
+        .toBeVisible();
+    await button("Both work").click();
+    await button("Neither works").click();
+    await button("Undo last choice").click();
+    await expect
+        .element(page.getByText("Check 1", { exact: true }))
+        .toBeVisible();
+    await button("Neither works").click();
+    await button("Choose A").click();
+    await button("Choose B").click();
+    await button("Choose A").click();
+    await button("Review 3 preference pairs").click();
+    await expect.element(page.getByText("3 ready")).toBeVisible();
+    await expect
+        .element(page.getByText(/Auto · Preference LoRA/))
+        .toBeVisible();
+    await expect
+        .element(
+            page.getByRole("switch", {
+                name: "A human reviewed each pair for RLHF",
+            }),
+        )
+        .not.toBeChecked();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await page.getByLabelText("Reviewer").fill("Reviewer");
+    await page.getByLabelText("Approval reference").fill("Reviewed pairs");
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const data = JSON.parse(String(writesOf(h.calls)[0].options.body));
+    expect(data.evidence_kind).toBe("customer");
+    expect(data.rows.map((r: { prompt: string }) => r.prompt)).toEqual([
+        "Check 2",
+        "Check 3",
+        "Check 4",
+    ]);
+    for (const [i, row] of data.rows.entries()) {
+        expect(row.group).toMatch(/^[0-9a-f]{64}$/);
+        expect([row.answer, row.rejected].sort()).toEqual([
+            "alternative " + (i + 2),
+            "reply " + (i + 2),
+        ]);
+    }
+    expect(JSON.stringify(data)).not.toMatch(/Check [01]|reply_a|reply_b/);
+});
+
+it("writes missing answers locally, allows corrections and preserves approval gates", async () => {
+    const { h } = show(true);
+    await page
+        .getByLabelText(/CSV, TSV/)
+        .upload(
+            new File(
+                [
+                    "ticket_id,request\n11,Delivery window\n12,Reschedule\n13,Cancelled",
+                ],
+                "tickets.csv",
+            ),
+        );
+    const editor = page.getByLabelText("Your answer");
+    await editor.fill("try@example.org");
+    await expect.element(button("Use answer")).toBeDisabled();
+    for (const reply of [
+        "Between two and four",
+        "Let's find a date",
+        "I will confirm",
+    ]) {
+        await editor.fill(reply);
+        await button("Use answer").click();
+    }
+    await button("Undo last choice").click();
+    await expect.element(editor).toHaveValue("I will confirm");
+    await editor.fill("I will confirm today");
+    await button("Use answer").click();
+    await button("Review 3 answers").click();
+    await expect.element(page.getByText("3 ready")).toBeVisible();
+    await expect.element(page.getByRole("checkbox")).toBeDisabled();
+    await expect
+        .element(
+            page.getByText(/This workspace is limited to synthetic examples/),
+        )
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("lets an SFT-only workspace stop early and sends no rejected or unreviewed text", async () => {
+    const { h } = show();
+    h.studio.managed.catalog!.customer_sft_only = true;
+    await chooseUnranked(7);
+    await button("Choose A").click();
+    await button("Choose B").click();
+    await button("Write my own").click();
+    await page
+        .getByLabelText("Your answer")
+        .fill("Check directly with dispatch");
+    await button("Use answer").click();
+    await button("Review so far").click();
+    await expect.element(page.getByText(/4 unreviewed/)).toBeVisible();
+    await expect
+        .element(button("Review 2 preference pairs"))
+        .not.toBeInTheDocument();
+    await button("Continue reviewing").click();
+    await expect
+        .element(page.getByText("Check 3", { exact: true }))
+        .toBeVisible();
+    await button("Review so far").click();
+    await button("Review 3 answers").click();
+    await expect.element(page.getByText("3 ready")).toBeVisible();
+    await page.getByLabelText("Reviewer").fill("Reviewer");
+    await page.getByLabelText("Approval reference").fill("Reviewed answers");
+    await page.getByRole("checkbox").click();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await button("Save and check evals").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const data = JSON.parse(String(writesOf(h.calls)[0].options.body));
+    expect(data.rows).toHaveLength(3);
+    expect(data.rows[2]).toMatchObject({
+        prompt: "Check 2",
+        answer: "Check directly with dispatch",
+    });
+    expect(JSON.stringify(data)).not.toMatch(
+        /rejected|Check [3-6]|reply 2|alternative 2/,
+    );
+});
+
+it("handles unranked replies next to requests that need a written answer", async () => {
+    const { h } = show();
+    const source = [
+        { prompt: "Check the status", group: "order-1" },
+        {
+            prompt: "Reschedule",
+            group: "order-2",
+            reply_a: "Which day?",
+            reply_b: "No.",
+        },
+        { prompt: "Wrong invoice", group: "order-3" },
+    ];
+    await page
+        .getByLabelText(/CSV, TSV/)
+        .upload(new File([JSON.stringify(source)], "mixed.json"));
+    await page.getByLabelText("Your answer").fill("I will check now.");
+    await button("Use answer").click();
+    await button("Choose B").click();
+    await page.getByLabelText("Your answer").fill("Please wait while I check.");
+    await button("Use answer").click();
+    await expect.element(button("Review 1 preference pair")).toBeDisabled();
+    await button("Review 3 answers").click();
+    await expect.element(page.getByText("3 ready")).toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
