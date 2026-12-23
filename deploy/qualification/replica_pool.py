@@ -685,7 +685,11 @@ def exercise(folder, plan, secret, progress, write):
                         name, summary, call, cuts, claims, persist, reload, progress, write
                     )
                     record["ranking"] = ["aws", *record["ranked"]]
-                    summary.update(result=record, ranking=record["ranking"], faults=["aws-worker"])
+                    summary.update(
+                        result=record,
+                        ranking=record["ranking"],
+                        faults=["aws-worker", record["ranked"][0] + "-worker"],
+                    )
                 elif plan.get("exercise") == "training-loss":
                     record = interrupted.run(
                         train, destroy, persist, reload, plan["prices"], progress, write

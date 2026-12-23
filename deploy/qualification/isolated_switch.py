@@ -182,6 +182,24 @@ def run(name, summary, call, cuts, registry, persist, reload, progress, write):
             elapsed_ms=round((time.monotonic() - start) * 1000, 3),
         )
 
+    def interrupt(provider, offset):
+        # Stop only the disposable CUDA process. Leave its transport up to
+        # deliver the failure to the dispatcher on the next real read.
+        require(pool.rank()[0].provider == provider, "Unexpected primary")
+        exit_reply = call(provider, {"drill": "terminate"}, 15)
+        require(exit_reply.get("exit_code") == -9, "Worker exit unknown")
+        replay = batch(offset)
+        ranked = [r.provider for r in pool.rank()]
+        require(
+            ranked
+            and replay["order"] == [provider, ranked[0]]
+            and replay["provider"] == ranked[0]
+            and pool.failures.get(provider) == "Unavailable",
+            "No confirmed switch",
+        )
+        progress("routed", order=replay["order"])
+        return replay, ranked, exit_reply["exit_code"]
+
     def segment(provider, parent, branch):
         grant = grants[provider]
         require(
@@ -223,20 +241,10 @@ def run(name, summary, call, cuts, registry, persist, reload, progress, write):
         progress("training_primary")
         source = segment("aws", None, "aws")
         write("primary.json", evidence)
-        # Kill only the disposable model process. The endpoint stays up long
-        # enough to return a genuine failed invocation to the dispatcher.
-        exit_reply = call("aws", {"drill": "terminate"}, 15)
-        require(exit_reply.get("exit_code") == -9, "Worker exit unknown")
-        moved = batch(16)
-        ranked = [r.provider for r in pool.rank()]
-        require(
-            set(ranked) == {"modal", "shadeform"}
-            and moved["order"] == ["aws", ranked[0]]
-            and pool.failures["aws"] == "Unavailable",
-            "No confirmed switch",
-        )
-        evidence.update(first_replay=moved, ranked=ranked, exit_code=-9)
-        progress("routed", order=moved["order"])
+        moved, ranked, exit_code = interrupt("aws", 16)
+        require(set(ranked) == {"modal", "shadeform"}, "Missing standby")
+        evidence.update(first_replay=moved, ranked=ranked, exit_code=exit_code)
+        write("first-switch.json", evidence)
         release("aws")
         # Two independent branches exercise both paths once. Each starts with
         # exactly the same verified, durable AWS optimizer state. No shared cursor.
@@ -282,11 +290,14 @@ def run(name, summary, call, cuts, registry, persist, reload, progress, write):
             )
         evidence["traffic"] = results
         write("requests.json", samples)
+        moved, survivors, exit_code = interrupt(ranked[0], 32)
+        require(survivors == ranked[1:], "Lost the remaining standby")
+        evidence.update(second_replay=moved, second_exit_code=exit_code)
         release(ranked[0])
-        require(batch(32)["provider"] == ranked[1], "Secondary loss did not recover")
+        require(batch(48)["provider"] == ranked[1], "Surviving replica not available")
         release(ranked[1])
         try:
-            batch(48)
+            batch(64)
         except live.NoCapacity:
             evidence["denied_all_down"] = True
         else:

@@ -190,7 +190,8 @@ terminates that test CUDA process and retries an idempotent request through
 the dedicated pool. Only after provider-confirmed deletion can two separate
 qualification branches resume the saved optimizer state on Modal and
 Shadeform. The test also checks concurrent requests for 60 seconds, loss
-of a second worker and refusal with no workers. The two branches must never
+of the first standby CUDA process, a second automatic replay to the
+remaining GPU and refusal with no workers. The two branches must never
 publish a shared checkpoint. Keep the claim on any unconfirmed termination.
 
 This exercises already-running alternatives under a customer-style scope

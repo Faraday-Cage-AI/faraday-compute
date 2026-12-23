@@ -89,7 +89,9 @@ def checkpoint(p, req):
     )
 
 
-@pytest.mark.parametrize("fault", ["normal", "release_pending", "wrong_device", "no_exit"])
+@pytest.mark.parametrize(
+    "fault", ["normal", "release_pending", "wrong_device", "no_exit", "standby_survived"]
+)
 def test_dedicated_run(monkeypatch, fault):
     table = SharedTable()
     reg = table.registry()
@@ -97,7 +99,7 @@ def test_dedicated_run(monkeypatch, fault):
     # Short time window for the local test doubles only.
     monkeypatch.setattr(switch, "TRAFFIC_SECONDS", 0.12)
     confirmed = []
-    failed = False
+    failed = set()
     saved = {}
 
     def save(key, value):
@@ -113,11 +115,11 @@ def test_dedicated_run(monkeypatch, fault):
     _, truth = outage.identity()
 
     def invoke(p, q, timeout):
-        nonlocal failed
-        if p == "aws" and failed:
+        if p in failed:
             raise live.Unavailable
         if q.get("drill") == "terminate":
-            failed = True
+            if p == "aws" or fault != "standby_survived":
+                failed.add(p)
             return dict(exit_code=None if fault == "no_exit" else -9)
         if q.get("drill") == continuation.RECIPE:
             r = checkpoint(p, q)
@@ -155,13 +157,18 @@ def test_dedicated_run(monkeypatch, fault):
     if fault != "normal":
         with pytest.raises(ValueError):
             exercise()
-        assert not {"modal-8", "shadeform-8"} & saved.keys()
+        if fault != "standby_survived":
+            assert not {"modal-8", "shadeform-8"} & saved.keys()
         assert any(k.startswith("device#") for k in table.state) == (fault == "release_pending")
         return
     receipt = exercise()
     assert sorted(receipt["released"]) == sorted(confirmed) == sorted(outage.RATES)
     assert receipt["scope_denials"] == 5 and receipt["ownership_conflicts"] == 6
     assert receipt["denied_all_down"] and receipt["first_replay"]["order"][0] == "aws"
+    assert receipt["first_replay"]["order"] == ["aws", receipt["ranked"][0]]
+    assert receipt["second_replay"]["order"] == receipt["ranked"]
+    assert receipt["second_exit_code"] == -9
+    assert failed == {"aws", receipt["ranked"][0]}
     assert set(receipt["traffic"]) == {"modal", "shadeform"}
     assert set(saved) == {"aws-4", "modal-8", "shadeform-8"}
     assert all(s["state"]["S"] == "released" for s in table.state.values())
