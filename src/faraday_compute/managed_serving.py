@@ -13,7 +13,7 @@ from .managed_request_fit import serving_fit
 from .managed_sagemaker_models import L4_TYPES
 from .managed_sagemaker_storage import training_output_key
 from .managed_store import TERMINAL
-from .managed_weights import approved_export
+from .managed_weights import approved_export, registered_model
 from .managed_workflow import harness, review_split
 from .model_snapshot import plain_path
 from .source_data import encode, sha
@@ -110,16 +110,16 @@ def serving_archive_receipt(journal, db, parent, previous, aws):
     return archive
 
 
-def _capacity_check(runs, parent, db):
-    """Qualify only a first, private test after SageMaker failed to allocate the endpoint."""
+def capacity_test_digest(parent):
+    """Read the original split pin when capacity loss left no grading receipt."""
     result, request = parent["result"], parent["request"]
     plan = parent.get("workflow") or {}
     artifact = result.get("artifact", {})
     if (
-        "serving_from" in parent
+        parent["phase"] != "failed"
+        or "serving_from" in parent
         or parent["stop_requested"]
-        or not runs.profile.compute.aws
-        or runs.profile.customer_cloud
+        or parent.get("customer_compute")
         or parent["source"]["evidence_kind"] != "synthetic"
         or parent["source"]["kind"] != "datasets"
         or request["recipe"]["method"] != "sft"
@@ -132,17 +132,33 @@ def _capacity_check(runs, parent, db):
         )
         or artifact.get("kind") != "causal-lm"
         or artifact.get("state") != "requires_evaluation"
+        or plan.get("engine") != "text"
         or plan.get("raw_order_check") is not False
         or plan.get("model_sha256") != parent["model"]["sha256"]
-        or plan.get("harness_sha256") != harness(runs.settings, "sft", False)[1]
+        or not plan.get("harness_sha256")
+    ):
+        return None
+    return plan.get("test_file_sha256")
+
+
+def _capacity_check(runs, parent, db):
+    """Qualify only a private test after SageMaker failed to allocate the endpoint."""
+    expected = capacity_test_digest(parent)
+    if (
+        not expected
+        or not runs.profile.compute.aws
+        or runs.profile.customer_cloud
         or parent.get("serving_digest") != runs.serving_digest
+        or registered_model(parent) not in [m.model_dump(mode="json") for m in runs.profile.models]
     ):
         raise Conflict("Choose a synthetic checkpoint that could not obtain evaluation capacity")
     runs.profile_matches(parent, db)
     source = runs.current_source(parent, db)
     profile = runs.artifact_access(parent, db=db)
-    digest, check = review_split(runs, source, request)
-    if check or not digest or digest != plan.get("test_file_sha256"):
+    # No earlier score exists. The new quote binds the current evaluator and
+    # the controller checks its digest again before executing the child.
+    digest, check = review_split(runs, source, parent["request"])
+    if check or digest != expected:
         raise Conflict("Held-out evaluation set changed")
     return profile.compute.aws, digest
 

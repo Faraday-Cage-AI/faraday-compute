@@ -49,6 +49,9 @@ def test_capacity_failure_only_allows_private_checkpoint_check(
     capacity_failure, aws_managed, monkeypatch, passes
 ):
     runs, cloud, parent = capacity_failure
+    if passes:
+        # The grading code may have changed since the ungraded parent.
+        update_record(runs, parent, lambda r: r["workflow"].update(harness_sha256="b" * 64))
     original = runs.get(parent)
     saved = SavedServing(runs)
     with pytest.raises(Conflict):
@@ -79,6 +82,34 @@ def test_capacity_failure_only_allows_private_checkpoint_check(
     for run_id in (parent, child):
         with pytest.raises(Conflict):
             saved.quote(run_id, 900, 1)
+
+    # The original stays ungraded. Only an explicit latest selection may
+    # display the new score, even if the child did not pass the gate.
+    assert compare_base(runs, parent)["comparison"] is None
+    assert compare_base(runs, parent, latest=True)["test_sha256"] == quote["test_sha256"]
+    other = second(aws_managed, monkeypatch)
+    first = compare_models(runs, parent, other)["baseline"]
+    assert first["has_recheck"] and first["scores"] is None
+    assert first["evaluation_run_id"] == parent and first["test_sha256"] is None
+    latest = compare_models(runs, parent, other, latest=True)["baseline"]
+    assert latest["evaluation_run_id"] == child and latest["receipt_verified"]
+    assert latest["gate_passed"] is passes
+    assert latest["test_sha256"] == quote["test_sha256"]
+    assert latest["grader_sha256"] == result["workflow"]["harness_sha256"]
+    if passes:
+        assert latest["grader_sha256"] != first["grader_sha256"]
+    update_record(runs, child, lambda r: r["result"]["evaluation"].update(dataset_sha256="a" * 64))
+    with pytest.raises(Conflict, match="Recheck does not match"):
+        compare_models(runs, parent, other, latest=True)
+
+
+def test_capacity_recheck_quote_expires_on_grader_change(capacity_failure, monkeypatch):
+    runs, cloud, parent = capacity_failure
+    body = review(runs, parent, "checkpoint")
+    monkeypatch.setattr("faraday_compute.managed_serving.harness", lambda *args: ("text", "c" * 64))
+    with pytest.raises(Conflict, match="Review the current serving limits"):
+        SavedServing(runs).submit(parent, body, "operator")
+    assert len(runs.list()["items"]) == 1 and not cloud.calls
 
 
 @pytest.mark.parametrize(

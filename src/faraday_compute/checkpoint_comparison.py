@@ -12,7 +12,7 @@ from .customer_compute import CustomerCompute
 from .inference_economics import inference_economics
 from .learning_models import Contract, Digest
 from .managed_models import ManagedEvaluation
-from .managed_serving import base_identity
+from .managed_serving import base_identity, capacity_test_digest
 from .models import Image
 from .source_data import encode, sha
 from .store import Conflict, now
@@ -181,6 +181,21 @@ def _latest(runs, db, parent, *, base=False):
     child = runs.journal.get(row["id"], db)
     link = child["serving_from"]
     artifact = base_identity(parent) if base else parent["result"]["artifact"]
+    test = (parent["result"].get("evaluation") or {}).get("dataset_sha256")
+    if not test and not base and link.get("evaluation_only") == "checkpoint":
+        # A capacity failure has no original scores. Bind the first private
+        # receipt to both saved plans, independent of today's compute profile.
+        plan = child.get("workflow") or {}
+        test = capacity_test_digest(parent)
+        if (
+            not test
+            or child["request"]["serving_requests"]
+            or plan.get("test_file_sha256") != test
+            or plan.get("engine") != "text"
+            or plan.get("raw_order_check") is not False
+            or not plan.get("harness_sha256")
+        ):
+            raise Conflict("Recheck does not match the saved model and test data")
     if (
         link["parent_digest"] != parent["digest"]
         or child["source"] != parent["source"]
@@ -188,8 +203,7 @@ def _latest(runs, db, parent, *, base=False):
         or child["model"] != parent["model"]
         or (base and child["request"]["serving_requests"])
         or child["request"]["evaluation"] != parent["request"]["evaluation"]
-        or child["result"]["evaluation"].get("dataset_sha256")
-        != (parent["result"].get("evaluation") or {}).get("dataset_sha256")
+        or child["result"]["evaluation"].get("dataset_sha256") != test
     ):
         raise Conflict("Recheck does not match the saved model and test data")
     return child
