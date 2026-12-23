@@ -129,7 +129,7 @@ project and data path and supply an approval reference covering both compute
 and company data. Use a fresh profile name and directory if upgrading a
 synthetic setup. Finish any active jobs before replacing a connection.
 
-All three copied commands must include `--reviewed-sft`. For example, on AWS
+For supervised training alone, keep `--reviewed-sft` in all three commands. On AWS
 with an approved `orders` project, after checking the model and rate card,
 the sequence is
 
@@ -151,6 +151,32 @@ copy requires its own approval. This option supports supervised text training.
 Preference pairs, traces and unreviewed sources are excluded. Check the quote
 and account before approving any GPU work. The choice does not grant access to
 other projects or authorize an external model comparison.
+
+### Use reviewed preference pairs on AWS
+
+If your team can use both accepted and rejected replies, choose **Allow
+reviewed company examples** and **Include rejected replies for DPO** during
+AWS setup. This creates a new SageMaker profile for LoRA SFT and direct
+preference optimization (DPO). Existing connections keep their original scope.
+Changing the project or provider clears both approvals.
+
+In a fresh directory, use the same project and `--reviewed-dpo` throughout.
+Leave `--reviewed-sft` off. The operator must confirm the approval covers
+both replies, the account and this project.
+
+```sh
+faraday managed init-profile --provider aws --workspace home --tenant demo --project orders --reviewed-dpo
+faraday managed connect ./profile.json --provider aws --workspace home --tenant demo --project orders --reviewed-dpo --check-local
+faraday managed connect ./profile.json --provider aws --workspace home --tenant demo --project orders --reviewed-dpo --out ./customer.json
+```
+
+Mount the verified connection and check `reviewed_dpo`, `customer_preferences`
+and `customer_uploads` in the catalog. In **Upload and train**, use a
+`prompt` and an approved `answer` for SFT. Add a distinct `rejected` reply
+for every row to get a DPO quote. Keep examples from the same case in one
+`group`. Review the pairs and the split before saving. Then check the AWS
+account, model and budget before starting a run. Reward models, GRPO and
+raw traces remain outside this approval.
 
 ### Continue an upload after activation
 

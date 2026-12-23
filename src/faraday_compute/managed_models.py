@@ -427,6 +427,11 @@ class ManagedProfile(StrictModel):
     # Per Datta's Dec 21, 2026 product brief following the 15:13 ET engineering call.
     # Only the reviewed operator can grant this scope. Preserve earlier receipt hashes.
     reviewed_sft_only: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
+    reviewed_dpo: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
+
+    @property
+    def requires_reviewed_connection(self) -> bool:
+        return self.reviewed_sft_only or self.reviewed_dpo
 
     @model_serializer(mode="wrap")
     def preserve_existing_profile(self, handler):
@@ -484,6 +489,17 @@ class ManagedProfile(StrictModel):
                 or not self.approval_ref.strip()
             ):
                 raise ValueError("Reviewed uploads require an approved supervised cloud profile")
+        if self.reviewed_dpo:
+            aws = self.compute.aws
+            if (
+                self.compute.backend != "aws-sagemaker"
+                or not aws
+                or not aws.customer_preferences
+                or self.reviewed_sft_only
+                or any(m.kind != "causal-lm" or m.methods != ["sft", "dpo"] for m in self.models)
+                or not self.approval_ref.strip()
+            ):
+                raise ValueError("Reviewed pairs require an approved SageMaker SFT and DPO profile")
         if cloud := self.customer_cloud:
             if cloud.workspace != "home" and self.tenant != cloud.workspace:
                 raise ValueError("Connect compute only to its own workspace")

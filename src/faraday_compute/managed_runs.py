@@ -125,7 +125,7 @@ def compute_estimates(run):
 
 class ManagedRuns:
     def __init__(self, settings, profile: ManagedProfile | None = None, inference=None):
-        if profile and profile.reviewed_sft_only and not profile.customer_cloud:
+        if profile and profile.requires_reviewed_connection and not profile.customer_cloud:
             raise ValueError("Connect the reviewed company profile before starting the operator")
         self.settings, self.profile = settings, profile
         self.rates = reviewed_rates(profile.compute) if profile else None
@@ -223,6 +223,8 @@ class ManagedRuns:
         if aws.customer_sft_only and (method != "sft" or source["kind"] != "datasets"):
             raise Conflict("This profile accepts company data for supervised text training only")
         if aws.customer_preferences:
+            if self.profile.reviewed_dpo and method not in {"sft", "dpo"}:
+                raise Conflict("This profile permits reviewed company text for SFT and DPO only")
             if (
                 source["evidence_kind"] != "customer"
                 or source["kind"] != "datasets"
@@ -380,6 +382,7 @@ class ManagedRuns:
                 or (placement.aws and placement.aws.customer_sft_only)
             ),
             **({"reviewed_sft_only": True} if self.profile.reviewed_sft_only else {}),
+            **({"reviewed_dpo": True} if self.profile.reviewed_dpo else {}),
             "customer_preferences": bool(
                 self.profile.compute.aws and self.profile.compute.aws.customer_preferences
             ),

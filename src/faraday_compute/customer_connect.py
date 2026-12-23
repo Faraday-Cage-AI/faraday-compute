@@ -123,14 +123,20 @@ def check_prices(path, template):
 
 
 def profile_for_destination(
-    path, provider, workspace, tenant, account, *, project=None, reviewed_sft=False
+    path,
+    provider,
+    workspace,
+    tenant,
+    account,
+    *,
+    project=None,
+    reviewed_sft=False,
+    reviewed_dpo=False,
 ):
     """Validate the file and requested placement before any operator or provider access."""
     profile, destination = _profile_document(path)
-    if profile.reviewed_sft_only != reviewed_sft:
-        raise ValueError(
-            "The company data policy differs. Check --reviewed-sft and review the file again."
-        )
+    if (profile.reviewed_sft_only, profile.reviewed_dpo) != (reviewed_sft, reviewed_dpo):
+        raise ValueError("Company data policy mismatch. Check --reviewed-sft or --reviewed-dpo.")
     if destination is not None and destination != setup_destination(
         profile, provider, workspace, account
     ):
@@ -171,15 +177,31 @@ def validate_destination(profile, provider, workspace, tenant, account, *, proje
 
 
 def check_local_profile(
-    path, provider, workspace, tenant, account, *, project=None, reviewed_sft=False
+    path,
+    provider,
+    workspace,
+    tenant,
+    account,
+    *,
+    project=None,
+    reviewed_sft=False,
+    reviewed_dpo=False,
 ):
     """Offline file review only. No tokens, rate files, cloud clients or database."""
     profile = profile_for_destination(
-        path, provider, workspace, tenant, account, project=project, reviewed_sft=reviewed_sft
+        path,
+        provider,
+        workspace,
+        tenant,
+        account,
+        project=project,
+        reviewed_sft=reviewed_sft,
+        reviewed_dpo=reviewed_dpo,
     )
     return {
         "status": "profile_checked",
         **({"reviewed_sft_only": True} if reviewed_sft else {}),
+        **({"reviewed_dpo": True} if reviewed_dpo else {}),
         "provider": provider,
         "workspace": workspace,
         "model_count": len(profile.models),
@@ -339,9 +361,17 @@ def connect_profile(
     *,
     project=None,
     reviewed_sft=False,
+    reviewed_dpo=False,
 ):
     profile = profile_for_destination(
-        path, provider, workspace, tenant, account, project=project, reviewed_sft=reviewed_sft
+        path,
+        provider,
+        workspace,
+        tenant,
+        account,
+        project=project,
+        reviewed_sft=reviewed_sft,
+        reviewed_dpo=reviewed_dpo,
     )
     if workspace == "home" and settings.tenant != tenant:
         raise ValueError("Check FARADAY_TENANT for this operator")
@@ -383,6 +413,7 @@ def connect_profile(
     return {
         "status": "checked",
         **({"reviewed_sft_only": True} if reviewed_sft else {}),
+        **({"reviewed_dpo": True} if reviewed_dpo else {}),
         "pricing": costs,
         "customer_compute": binding.summary(),
         "profile_sha256": sha(body),

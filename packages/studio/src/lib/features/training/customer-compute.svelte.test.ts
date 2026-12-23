@@ -395,3 +395,60 @@ it("opens with no provisioned GPUs or upload permissions in either template", ()
         expect(k.compute.aws).toBeUndefined();
     }
 });
+
+it("keeps AWS pair approval scoped to one project and all three setup commands", async () => {
+    const h = connectHarness(createHarness());
+    Object.assign(h.studio.workspace!, {
+        tenant: "demo",
+        artifacts: [savedExamples()],
+    });
+    const view = await render(CustomerCompute, {
+        context: studioContext(h.studio),
+    });
+    await view.getByText("Bring your own compute").click();
+    const uploads = view.getByRole("checkbox", {
+        name: "Allow reviewed company examples",
+    });
+    const pairs = view.getByRole("checkbox", {
+        name: "Include rejected replies for DPO",
+    });
+    await expect.element(pairs).not.toBeInTheDocument();
+    await uploads.click();
+    await expect.element(pairs).not.toBeChecked();
+    await pairs.click();
+    await expect
+        .element(view.getByText(/init-profile.*--reviewed-dpo/))
+        .toBeVisible();
+    await expect
+        .element(view.getByText(/--reviewed-sft/))
+        .not.toBeInTheDocument();
+    await view.getByRole("radio", { name: "Check file" }).click();
+    await expect
+        .element(view.getByText(/--reviewed-dpo --check-local/))
+        .toBeVisible();
+    await view.getByRole("radio", { name: "Connect operator" }).click();
+    await expect.element(view.getByText(/--reviewed-dpo --out/)).toBeVisible();
+    await pairs.click();
+    await expect
+        .element(view.getByText(/init-profile.*--reviewed-sft/))
+        .toBeVisible();
+    await pairs.click();
+    await view
+        .getByRole("combobox", { name: "Project for training" })
+        .selectOptions("orders");
+    await expect.element(uploads).not.toBeChecked();
+    await expect.element(pairs).not.toBeInTheDocument();
+    await uploads.click();
+    await expect.element(pairs).not.toBeChecked();
+    await pairs.click();
+    await view.getByRole("radio", { name: /Azure/ }).click();
+    await uploads.click();
+    await expect.element(pairs).not.toBeInTheDocument();
+    await expect
+        .element(view.getByText(/--reviewed-dpo/))
+        .not.toBeInTheDocument();
+    expect(
+        connectCommand("gcp", "home", "demo", "create", "orders", "dpo"),
+    ).toBe("");
+    expect(writesOf(h.calls)).toHaveLength(0);
+});

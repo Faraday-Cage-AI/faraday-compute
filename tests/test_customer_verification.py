@@ -951,21 +951,30 @@ def test_unknown_customer_job_is_recovered_without_duplicate_creation(bound, mon
 
 
 @pytest.mark.parametrize("retain", [False, True])
-def test_company_profile_rechecks_storage_and_review_before_training(bound, monkeypatch, retain):
+@pytest.mark.parametrize("with_pairs", [False, True])
+def test_company_profile_rechecks_storage_and_review_before_training(
+    bound, monkeypatch, retain, with_pairs
+):
     from test_reviewed_uploads import upload
 
     from faraday_compute.managed_models import ManagedProfile, ManagedRunOptions
 
     _, runs, api, cloud, _ = bound
     doc = runs.profile.model_dump(mode="json")
-    doc["reviewed_sft_only"] = True
-    doc["compute"]["aws"].update(synthetic_only=False, customer_sft_only=True)
-    doc["models"][0]["methods"] = ["sft"]
+    flag = "reviewed_dpo" if with_pairs else "reviewed_sft_only"
+    doc[flag] = True
+    doc["compute"]["aws"].update(
+        synthetic_only=False, customer_sft_only=not with_pairs, customer_preferences=with_pairs
+    )
+    doc["models"][0]["methods"] = ["sft", "dpo"] if with_pairs else ["sft"]
     runs.profile = ManagedProfile.model_validate(doc)
     catalog = api.get(ROOT + "/catalog").json()
-    assert catalog["reviewed_sft_only"] is True and catalog["customer_uploads"] is True
+    assert catalog[flag] is True and catalog["customer_uploads"] is True
     headers = {PIN: runs.profile_sha256()}
     body = upload()
+    if with_pairs:
+        for row in body["rows"]:
+            row["rejected"] = "wrong"
     route = "/v1/data/reviewed-uploads"
     if retain:
         body["approve_retained_copy"] = True
@@ -978,18 +987,21 @@ def test_company_profile_rechecks_storage_and_review_before_training(bound, monk
     assert not any(
         d.get("reviewed_upload") for d in api.get("/v1/data/workspace").json()["artifacts"]
     )
-    paired = {**body, "rows": [dict(r, rejected="wrong") for r in body["rows"]]}
-    assert api.post(route, headers=headers, json=paired).status_code == 409
+    if not with_pairs:
+        paired = {**body, "rows": [dict(r, rejected="wrong") for r in body["rows"]]}
+        assert api.post(route, headers=headers, json=paired).status_code == 409
     cloud.calls.clear()
     saved = api.post(route, headers=headers, json=body)
     assert saved.status_code == 201, saved.text
     assert [op for op, _ in cloud.calls] == READS
     dataset = saved.json()["dataset"]["id"]
-    plan = ManagedRunOptions(name="company", dataset=dataset, method="sft")
-    assert not runs.prepare(plan)["reserved"]
+    plan = ManagedRunOptions(name="company", dataset=dataset, method="auto")
+    quote = runs.prepare(plan)
+    assert not quote["reserved"]
+    assert quote["request"]["recipe"]["method"] == ("dpo" if with_pairs else "sft")
     source = dict(kind="datasets", id=dataset, evidence_kind="customer")
     with pytest.raises(Conflict):
-        runs.require_source_policy(source, "dpo")
+        runs.require_source_policy(source, "reward" if with_pairs else "dpo")
     with pytest.raises(Conflict):
         runs.require_source_policy({**source, "trace_source": True}, "sft")
     store = runs.drafts.artifacts
@@ -1001,3 +1013,68 @@ def test_company_profile_rechecks_storage_and_review_before_training(bound, monk
         with pytest.raises(Conflict):
             runs.prepare(plan)
     assert not runs.list()["items"]
+
+
+def test_mcp_aws_reviewed_pairs_bind_upload_and_quote_to_one_profile(bound, monkeypatch):
+    from test_mcp_guide import follow
+    from test_workspace_mcp import REVIEW
+
+    from faraday_compute.managed_models import ManagedProfile
+
+    app, runs, _, cloud, _ = bound
+    doc = runs.profile.model_dump(mode="json")
+    doc["reviewed_dpo"] = True
+    doc["compute"]["aws"].update(synthetic_only=False, customer_preferences=True)
+    doc["models"][0]["methods"] = ["sft", "dpo"]
+    runs.profile = ManagedProfile.model_validate(doc)
+
+    async def exercise(remote):
+        async with stdio(remote, runs.settings) as client:
+            target = (await tool(client, "list_compute_targets"))["targets"][0]
+            assert target["reviewed_dpo"] is True and target["customer_preferences"]
+            catalog = await tool(client, "training_catalog")
+            assert catalog["reviewed_dpo"] and not catalog["customer_sft_only"]
+            pin = catalog["compute"]["profile_sha256"]
+            pairs = "group,prompt,answer,rejected\n" + "".join(
+                f"{i},Check item {i},I can check shipping today.,It will arrive today.\n"
+                for i in range(8)
+            )
+            paste = dict(evidence_kind="customer", content=pairs, clean=True)
+            review = REVIEW | {"project": catalog["project"], "approve_retained_copy": False}
+
+            async def preview(**kw):
+                result = await tool(client, "preview_paste", **paste, **kw)
+                assert result["pairs"] and result["recommendation"]["method"] == "dpo"
+                return dict(
+                    **review,
+                    preview_id=result["preview_id"],
+                    expected_preview_sha256=result["preview_sha256"],
+                )
+
+            await refused(client, "save_data", **await preview())
+            approved = await preview(profile_sha256=pin)
+            with monkeypatch.context() as changed:
+                changed.setattr(runs.profile, "approval_ref", "new policy")
+                await refused(client, "save_data", **approved)
+            assert not cloud.calls
+            approved = await preview(profile_sha256=pin)
+            saved = await tool(client, "save_data", **approved)
+            assert [op for op, _ in cloud.calls] == READS
+            dataset = saved["dataset"]["id"]
+            plan = await tool(
+                client,
+                "next_step",
+                goal="train",
+                dataset_id=dataset,
+                expected_profile_sha256=pin,
+            )
+            quote = (await follow(client, plan))["quote_training"]
+            assert quote["request"]["recipe"]["method"] == "dpo"
+            assert quote["compute"]["profile_sha256"] == pin
+            assert quote["data_origin"] == "customer" and quote["reserved"] is False
+            assert quote["inspect_only"] and "approval_digest" not in quote
+            assert (await tool(client, "training_catalog")) == catalog
+
+    with operator(runs.settings, active_app=app) as remote:
+        asyncio.run(exercise(remote))
+    assert [op for op, _ in cloud.calls] == READS and not runs.list()["items"]

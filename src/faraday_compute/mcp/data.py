@@ -284,7 +284,7 @@ async def save_data(op, args):
         if destination:
             if destination != checked_destination(op, catalog, pin):
                 raise Problem("Compute changed. Review the rows and destination again.")
-        elif catalog.get("reviewed_sft_only"):
+        elif catalog.get("reviewed_sft_only") or catalog.get("reviewed_dpo"):
             raise Problem("Repeat preview_paste with profile_sha256 from training_catalog.")
         else:
             pin = catalog.get("compute", {}).get("profile_sha256")

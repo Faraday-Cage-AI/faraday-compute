@@ -119,9 +119,10 @@ export function connectCommand(
     tenant: string,
     mode: "create" | "local" | "connect" = "connect",
     project = "",
-    reviewedSft = false,
+    policy: "synthetic" | "sft" | "dpo" = "synthetic",
 ) {
     if (
+        (policy === "dpo" && provider !== "aws") ||
         !Object.hasOwn(destinations, provider) ||
         !/^(home|ws-[a-f0-9]{16})$/.test(workspace) ||
         !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(tenant) ||
@@ -147,7 +148,11 @@ export function connectCommand(
         " --tenant " +
         tenant +
         (project ? " --project " + project : "") +
-        (reviewedSft ? " --reviewed-sft" : "") +
+        (policy === "dpo"
+            ? " --reviewed-dpo"
+            : policy === "sft"
+              ? " --reviewed-sft"
+              : "") +
         (mode === "create"
             ? ""
             : mode === "local"

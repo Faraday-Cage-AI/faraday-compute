@@ -384,6 +384,11 @@ profile with `compute.aws.synthetic_only` false and `compute.aws.customer_sft_on
 This restricts company training to dataset SFT. Harbor, preference and reward runs
 remain synthetic under this policy.
 
+For SFT and DPO on your own AWS account, use the
+[reviewed preference setup](customer-compute.md#use-reviewed-preference-pairs-on-aws)
+with `--reviewed-dpo` on a new profile. Each pair requires an approved answer
+and a rejected reply. This option limits training to these two methods.
+
 For a separately authorized mixed workspace, set `compute.aws.synthetic_only`
 and `compute.aws.customer_sft_only` to false and `compute.aws.customer_preferences`
 to true on a new reviewed profile. Preserve the tenant, project, spending controls

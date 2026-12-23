@@ -174,7 +174,7 @@ def data_router(
             model in (ReviewedUpload, EvalSuiteUpload, FollowUpRequest, FollowUpApproval)
             and body.evidence_kind == "customer"
             and managed.profile
-            and managed.profile.reviewed_sft_only
+            and managed.profile.requires_reviewed_connection
             and managed.profile.compute.aws
         ):
             await run_in_threadpool(managed.verify_customer_connection, pin, allow_setup=True)
@@ -472,7 +472,7 @@ def data_router(
         company = parent["evidence_kind"] == "customer"
         pin = profile_header(request, required=bool(company and profile and profile.customer_cloud))
         managed.check_profile(pin)
-        if company and profile and profile.reviewed_sft_only and profile.compute.aws:
+        if company and profile and profile.requires_reviewed_connection and profile.compute.aws:
             managed.verify_customer_connection(pin, allow_setup=True)
         return generate(
             store,

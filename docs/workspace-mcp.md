@@ -577,12 +577,19 @@ occupy the quota.
 For company examples, confirm `customer_uploads` and pass the same
 `profile_sha256` to `preview_paste` with `evidence_kind="customer"`.
 When `reviewed_sft_only` is true, use prompts and approved answers only.
+On an [AWS profile approved for pairs](customer-compute.md#use-reviewed-preference-pairs-on-aws),
+`reviewed_dpo` supports SFT and DPO. Include a distinct `rejected` reply per
+row for DPO. Use `clean=true` and take `profile_sha256` from
+`training_catalog.compute`.
 The preview checks the catalog and keeps the rows local to MCP.
 Review `save_destination`, the split and every page of rows. On approval,
 call `save_data` on the same target with the exact project, preview ID and
 `expected_preview_sha256`. If the project, account or profile changes,
 repeat the preview and review. A local preview without a destination cannot
-be saved to a reviewed-only company profile.
+be saved to a reviewed-only company profile. To inspect the recommendation
+after saving, pass the dataset ID and the same digest as
+`expected_profile_sha256` to `next_step` with `goal="train"`. Check the
+method on the resulting quote before requesting a run.
 
 When `customer_setup_only` is true, `available` stays false. You can use
 `verify_compute_connection` to inspect the account and files. A verified

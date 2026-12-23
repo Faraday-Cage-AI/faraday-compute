@@ -142,6 +142,7 @@ export interface ManagedCatalog {
     /** Only synthetic preferences may train a reward model. */
     synthetic_only?: boolean;
     reviewed_sft_only?: boolean;
+    reviewed_dpo?: boolean;
     auto_recipe?: boolean;
     customer_uploads?: boolean;
     customer_sft_only?: boolean;
