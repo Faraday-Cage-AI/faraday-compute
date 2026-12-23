@@ -7,6 +7,8 @@ import {
     promptWithContext,
     suggest,
     type ParsedUpload,
+    type Example,
+    normalizedValue,
 } from "./upload.ts";
 import { isTextCell } from "./upload-json.ts";
 import { contextLookup, type ContextLookup } from "./record-context.ts";
@@ -116,63 +118,161 @@ export function startLabels(source: ParsedUpload): Labels | null {
             : undefined;
     if (!other.length || context)
         return mapRequests(source, prompt, group, context);
-    const names = other.map((c) => c.toLowerCase().replace(/[ _.-]/g, ""));
+    if (other.length !== 2) return null;
+    const { first, second } = replyColumns(other);
     if (
-        other.length !== 2 ||
-        !["reply", "response", "answer", "candidate"].some(
-            (p) => names.includes(p + "a") && names.includes(p + "b"),
+        !first ||
+        source.inputs.some(
+            ({ data }) =>
+                data &&
+                Object.hasOwn(data, first) !== Object.hasOwn(data, second),
         )
     )
         return null;
-    // A JSON export can include requests with no answers alongside complete
-    // pairs. A partial schema is ambiguous. Keep it in the column mapper.
-    const plain = mapRequests(
-        {
-            columns: source.columns,
-            inputs: source.inputs.filter(
-                ({ data }) =>
-                    data && other.every((c) => !Object.hasOwn(data, c)),
-            ),
-        },
+    const queue = mapReplyPairs(source, {
         prompt,
         group,
+        first,
+        second,
+        context: "",
+    });
+    return typeof queue === "string" ? null : queue;
+}
+
+// Only suggest a single, explicitly named pair. Neither side is a winner.
+export function replyColumns(columns: string[]) {
+    const key = (c: string) =>
+        c
+            .trim()
+            .toLowerCase()
+            .replace(/[ _.-]/g, "");
+    const pick = (name: string) => {
+        const matches = columns.filter((c) => key(c) === name);
+        return matches.length === 1 ? matches[0] : "";
+    };
+    const pairs = ["reply", "response", "answer", "candidate"]
+        .map((root) => ({ first: pick(root + "a"), second: pick(root + "b") }))
+        .filter(({ first, second }) => first && second);
+    return pairs.length === 1 ? pairs[0] : { first: "", second: "" };
+}
+
+export type PairFields = {
+    prompt: string;
+    group: string;
+    first: string;
+    second: string;
+    context: string;
+};
+
+export function replyField(column: string) {
+    return (
+        !privateHeader(column) &&
+        !suggest([column]).group &&
+        column.trim().toLowerCase() !== "context"
     );
-    if (!plain) return null;
-    const { rows, omitted } = plain;
-    const pairedRows = source.inputs.filter(
-        ({ data }) =>
-            !data || other.some((column) => Object.hasOwn(data, column)),
-    );
+}
+
+// Keep the original row numbers, and project only selected text. The two
+// candidates are unordered even when duplicate exports swap their columns.
+export function mapReplyPairs(
+    source: ParsedUpload,
+    fields: PairFields,
+): Labels | string {
+    const { prompt, group, first, second, context } = fields;
+    if (!prompt || !group || !first || !second)
+        return "Choose a request, a group and two reply columns.";
+    const used = [prompt, group, first, second, ...(context ? [context] : [])];
     if (
-        pairedRows.some(
-            ({ data }) =>
-                data && other.some((column) => !Object.hasOwn(data, column)),
+        new Set(used).size !== used.length ||
+        ![first, second].every(
+            (c) => source.columns.includes(c) && replyField(c),
         )
     )
-        return null;
-    const pairs = cleanUpload(
-        { columns: source.columns, inputs: pairedRows },
-        { prompt, group, answer: other[0], rejected: other[1] },
-        new Set(),
-    );
-    if (!pairs) return null;
-    const flips = crypto.getRandomValues(new Uint8Array(pairs.rows.length));
-    omitted.push(...pairs.skipped.map((r) => r.row));
-    for (const [i, pair] of pairs.rows.entries()) {
-        const { row, group, prompt, answer, rejected } = pair;
-        if (!rejected) return null;
-        rows.push({
-            row,
-            group,
-            prompt,
-            replies: flips[i] % 2 ? [answer, rejected] : [rejected, answer],
+        return "Use separate columns for the request, group, replies and facts.";
+    const mapped = mapRequests(source, prompt, group, context);
+    if (!mapped) return "Check the request and group columns.";
+    if (mapped.context && "blocked" in mapped.context)
+        return (
+            "Check the facts on row " +
+            mapped.context.blocked +
+            ". Correct the file or leave out the facts."
+        );
+    const messages = mapped.context?.rows ?? mapped.rows;
+    const records = new Map(source.inputs.map((r) => [r.row, r]));
+    const omitted = [...mapped.omitted];
+    const inputs: ParsedUpload["inputs"] = [];
+    const unanswered: LabelRow[] = [];
+    for (const message of messages) {
+        const record = records.get(message.row)!;
+        // Only absent keys mean "write a reply". A blank, blocked or
+        // incomplete pair must still be reported as an exclusion.
+        if (
+            record.data &&
+            !Object.hasOwn(record.data, first) &&
+            !Object.hasOwn(record.data, second)
+        ) {
+            unanswered.push(message);
+            continue;
+        }
+        const text = (key: string) =>
+            isTextCell(record.data, key) ? editableCell(record, key) : "";
+        const a = text(first),
+            b = text(second);
+        if (!a || !b) {
+            omitted.push(message.row);
+            continue;
+        }
+        if (
+            context &&
+            [a, b].some(
+                (v) => normalizedValue(v) === normalizedValue(text(context)),
+            )
+        )
+            return (
+                "The facts on row " +
+                message.row +
+                " repeat a reply. Check the column before continuing."
+            );
+        const [answer, rejected] = [a, b].sort();
+        inputs.push({
+            row: message.row,
+            data: {
+                prompt: message.prompt,
+                group: message.group,
+                answer,
+                rejected,
+            },
         });
     }
+    const pairs = cleanUpload(
+        { columns: ["prompt", "group", "answer", "rejected"], inputs },
+        {
+            prompt: "prompt",
+            group: group === independent ? independent : "group",
+            answer: "answer",
+            rejected: "rejected",
+        },
+        new Set(),
+    )!;
+    omitted.push(...pairs.skipped.map((r) => r.row));
     return {
         paired: true,
-        rows: rows.sort((a, b) => a.row - b.row),
+        rows: [
+            ...unanswered,
+            ...blindPairs(pairs.rows, group === independent),
+        ].sort((a, b) => a.row - b.row),
         omitted: omitted.sort((a, b) => a - b),
     };
+}
+
+function blindPairs(pairs: Example[], byPrompt = false): LabelRow[] {
+    const flips = crypto.getRandomValues(new Uint8Array(pairs.length));
+    return pairs.map(({ row, prompt, group, answer, rejected }, i) => ({
+        row,
+        prompt,
+        group: byPrompt ? null : group,
+        replies: flips[i] % 2 ? [answer, rejected!] : [rejected!, answer],
+    }));
 }
 
 function selected(row: LabelRow, decision: Decision, pairs: boolean) {

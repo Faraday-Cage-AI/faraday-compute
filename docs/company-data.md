@@ -205,8 +205,8 @@ Studio recognizes these layouts automatically.
 | `prompt,group,context` | Preview the facts for each request before choosing whether to include them. |
 | `prompt,group,reply_a,reply_b` | Pick the better reply, mark both or neither, or write your own. |
 
-Keep related requests in the same group. Without a context column, JSON
-and JSONL can mix requests with and without reply pairs. A request
+Keep related requests in the same group. JSON and JSONL can mix requests
+with and without reply pairs, including when you map facts. A request
 missing both reply keys accepts a written answer. A
 draft that requires preference pairs offers to skip that request. A record
 with only one of the two reply keys opens the standard column mapper. Try the [six fictional support requests](../examples/datasets/replies-to-rank.csv)
@@ -231,6 +231,22 @@ Exact match can reject an equally good paraphrase, so use human review to
 judge open-ended quality. A successful grader check only confirms that the
 saved examples run through the grader.
 
+### Review two replies from a file
+
+In **Data → Upload and train**, open the [eight fictional cases](../examples/datasets/replies-with-facts.csv).
+Choose **Review two replies** even if Studio suggested **Status** as the answer.
+With named pairs like `reply_a` and `reply_b`, Studio can open review directly.
+Use **Back to columns** if you want to predict status instead.
+Map **Inbound** to the request, **Case ref** to the group, and **Baseline** and
+**Challenger** to the two replies. Select **Facts** to include the same context
+with both options. Check the preview, then select **Start review**.
+
+Pick the better reply for each of the first six cases. Mark **Both work** for
+the seventh. For the last case, edit a reply to say the return is still under
+inspection. You can review six preference pairs or seven supervised answers.
+If a model helped draft the uploaded pairs, mark that at review. Files remain
+in the browser until you approve the upload.
+
 ### Include the facts that a reply depends on
 
 Try [six fictional requests with facts](../examples/datasets/requests-to-enrich.csv).
@@ -246,8 +262,9 @@ long the bank may take. Leave out identifying details and reference answers.
   missing, multiline, non-text or flagged context, or the combined prompt
   exceeds 4,000 characters, Studio identifies the row and withholds all
   context. Fix the file or continue with prompts alone.
-- **Map columns** opens the regular importer. Supplied reply pairs with
-  extra columns and already labeled rows still use that path.
+- **Map columns** lets you change the selection before the first choice.
+  Use **Review two replies** for [unranked drafts with extra columns](#review-two-replies-from-a-file).
+  For approved answers use the regular importer.
 
 Selecting a layout makes no network request. Use **Change file** to start
 over before saving. To measure quality after training, use different groups

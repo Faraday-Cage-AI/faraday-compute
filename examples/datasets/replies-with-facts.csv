@@ -1,0 +1,9 @@
+Case ref,Inbound,Facts,Baseline,Challenger,Status,Staff note
+CS-401,Can I still change the delivery address?,The parcel has a label but the carrier has not collected it.,We can check with dispatch before pickup. What is the new address?,The address can no longer be changed once the label prints.,Open,Keep internal
+CS-402,Will a replacement arrive by Friday?,No arrival date is confirmed.,Your replacement will arrive Friday.,I can check with shipping but I cannot promise Friday yet.,Pending,Keep internal
+CS-403,Do I have to pay the second invoice?,The two copies have the same number and a single charge.,We recorded one charge. You do not owe a second payment.,Please pay both invoices and we will review the duplicate.,Open,Keep internal
+CS-404,Is the green case in stock?,Only black and blue are available. No restock date is set.,We expect green next week.,Green is sold out. Would you like black or blue instead?,Open,Keep internal
+CS-405,Can someone else collect my order?,The pickup desk requires a name in advance and photo ID on arrival.,Yes. Send us their name first and ask them to bring photo ID.,Anyone with the confirmation can collect it.,Closed,Keep internal
+CS-406,Where is my receipt?,A copy was sent this morning. A replacement can be sent on request.,We only issue paper receipts.,We sent it this morning. Would you like another copy?,Closed,Keep internal
+CS-407,When is the pickup desk open?,Weekdays from nine to five.,The desk is open weekdays from nine to five.,You can stop by Monday through Friday between nine and five.,Open,Keep internal
+CS-408,Can I get an update on my return?,Inspection is pending and no refund has been issued.,Your refund was issued yesterday.,Your return did not pass inspection.,Pending,Keep internal

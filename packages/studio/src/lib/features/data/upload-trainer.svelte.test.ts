@@ -32,7 +32,7 @@ function show(
     rawOrderMinimum?: number | null,
     plan?: ManagedWorkflow,
     practiceSet?: PracticeSet,
-    forDraft = false,
+    forDraft: boolean | "dpo" | "reward" = false,
 ) {
     const h = connectHarness(createHarness());
     const close = vi.fn();
@@ -291,7 +291,7 @@ function show(
             draftTarget: forDraft
                 ? {
                       name: "order-routing",
-                      method: "sft",
+                      method: forDraft === true ? "sft" : forDraft,
                       id: "draft-1",
                       digest: "a".repeat(64),
                   }
@@ -2833,6 +2833,12 @@ it("handles unranked replies next to requests that need a written answer", async
     await page
         .getByLabelText(/CSV, TSV/)
         .upload(new File([JSON.stringify(source)], "mixed.json"));
+    await button("Map columns").click();
+    await expect.element(page.getByText(/1 pair · 2 unanswered/)).toBeVisible();
+    await button("Start review").click();
+    await expect
+        .element(page.getByText("Check the status", { exact: true }))
+        .toBeVisible();
     await page.getByLabelText("Your answer").fill("I will check now.");
     await button("Use answer").click();
     await button("Choose B").click();
@@ -3324,3 +3330,175 @@ it("lets a reviewer clear an inferred answer and change facts without retaining 
         .not.toBeInTheDocument();
     expect(writesOf(h.calls)).toHaveLength(0);
 });
+
+it("reviews two imported replies with row facts without promoting the status column", async () => {
+    const { h } = show();
+    const raw = [
+        "Inbound,Case ref,Status,Facts,Baseline,Challenger,Internal notes,api_key",
+        "When is it due?,C-01,open,Due tomorrow.,Tomorrow.,Today.,never send,canary",
+        "Can I exchange?,C-02,closed,Exchanges allowed.,Yes.,No.,never send,canary",
+        "Is it ready?,C-03,open,Still pending.,Not yet.,Yes.,never send,canary",
+        "Does it fit?,C-04,open,Standard fit.,Sure.,private@example.org,never send,canary",
+    ].join("\n");
+    await page.getByLabelText(/CSV, TSV/).upload(new File([raw], "help.csv"));
+    await expect
+        .element(page.getByLabelText("Approved answer"))
+        .toHaveValue("Status");
+    await button("Review two replies").click();
+    await expect.element(button("Start review")).toBeDisabled();
+    await page.getByLabelText("Request column").selectOptions("Inbound");
+    await page.getByLabelText("Group by").selectOptions("Case ref");
+    await page.getByLabelText("First reply column").selectOptions("Baseline");
+    await page
+        .getByLabelText("Second reply column")
+        .selectOptions("Challenger");
+    await page.getByLabelText("Supporting facts").selectOptions("Facts");
+    await expect
+        .element(
+            page.getByText("When is it due? Due tomorrow.", { exact: true }),
+        )
+        .toBeVisible();
+    await expect.element(page.getByText(/1 excluded/)).toBeVisible();
+    await button("Start review").click();
+    const choices = ["Tomorrow.", "Yes.", "Not yet."];
+    for (const expected of choices) {
+        const reply = page.getByText(expected, { exact: true });
+        await expect.element(reply).toBeVisible();
+        const choice = reply.element().parentElement!.querySelector("button")!;
+        choice.click();
+    }
+    await button("Review 3 preference pairs").click();
+    await expect.element(page.getByText("3 ready")).toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await page.getByLabelText("Reviewer").fill("Ops");
+    await page.getByLabelText("Approval reference").fill("Approved for test");
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const saved = JSON.parse(String(writesOf(h.calls)[0].options.body));
+    expect(saved.rows.map((r: { answer: string }) => r.answer)).toEqual(
+        choices,
+    );
+    expect(saved.rows.map((r: { rejected: string }) => r.rejected)).toEqual([
+        "Today.",
+        "No.",
+        "Yes.",
+    ]);
+    expect(saved.rows.map((r: { prompt: string }) => r.prompt)).toEqual([
+        "When is it due? Due tomorrow.",
+        "Can I exchange? Exchanges allowed.",
+        "Is it ready? Still pending.",
+    ]);
+    expect(JSON.stringify(saved)).not.toMatch(
+        /C-0|open|closed|never send|canary|example.org|Standard fit|Challenger|Baseline/,
+    );
+});
+
+it("keeps the selected facts on return and saves edits as assisted answers without inventing preferences", async () => {
+    const { h } = show();
+    const raw = [
+        "prompt,group,reply_a,reply_b,context,Status",
+        "Where?,a,East,West,Location unknown,Pending",
+        "When?,b,Today,Tomorrow,Opening date requested,Open",
+        "Which?,c,Red,Blue,Size confirmed,Open",
+        "Can I?,d,Yes,Absolutely,Permission granted,Closed",
+    ].join("\n");
+    await page.getByLabelText(/CSV, TSV/).upload(new File([raw], "pairs.csv"));
+    await expect
+        .element(page.getByLabelText("First reply column"))
+        .toHaveValue("reply_a");
+    await expect
+        .element(page.getByLabelText("Second reply column"))
+        .toHaveValue("reply_b");
+    await expect
+        .element(page.getByLabelText("Supporting facts"))
+        .toHaveValue("");
+    await page.getByLabelText("Supporting facts").selectOptions("context");
+    await button("Start review").click();
+    await button("Map columns").click();
+    await expect
+        .element(page.getByLabelText("Supporting facts"))
+        .toHaveValue("context");
+    await button("Start review").click();
+    await button("Edit A").click();
+    await page.getByLabelText("Your answer").fill("Let me check the location.");
+    await button("Use answer").click();
+    await expect.element(button("Map columns")).not.toBeInTheDocument();
+    await button("Choose B").click();
+    await button("Choose A").click();
+    await button("Both work").click();
+    await expect.element(button("Review 2 preference pairs")).toBeDisabled();
+    await page
+        .getByRole("checkbox", { name: /model helped draft the reply pairs/ })
+        .click();
+    await button("Review 3 answers").click();
+    await expect
+        .element(page.getByText(/A model helped draft 3 of 3/))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await page.getByLabelText("Reviewer").fill("Ops");
+    await page.getByLabelText("Approval reference").fill("Approved for test");
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const { rows } = JSON.parse(String(writesOf(h.calls)[0].options.body));
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toMatchObject({
+        prompt: "Where? Location unknown",
+        answer: "Let me check the location.",
+    });
+    for (const row of rows) {
+        expect(row.model_assisted).toBe(true);
+        expect(row).not.toHaveProperty("rejected");
+    }
+    expect(JSON.stringify(rows)).not.toMatch(
+        /East|West|Permission granted|Pending|Closed/,
+    );
+});
+
+it.each(["dpo", "reward"] as const)(
+    "requires actual preferences for a %s draft with custom reply headings",
+    async (method) => {
+        const { h } = show(
+            false,
+            false,
+            false,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            method,
+        );
+        const raw = [
+            "request,Case ref,Left,Right",
+            "Where?,a,East,West",
+            "When?,b,Today,Tomorrow",
+            "Which?,c,Red,Blue",
+        ].join("\n");
+        await page
+            .getByLabelText(/CSV, TSV/)
+            .upload(new File([raw], "pairs.csv"));
+        await button("Review two replies").click();
+        await page.getByLabelText("Request column").selectOptions("request");
+        await page.getByLabelText("Group by").selectOptions("Case ref");
+        await page.getByLabelText("First reply column").selectOptions("Left");
+        await page.getByLabelText("Second reply column").selectOptions("Right");
+        await button("Start review").click();
+        await expect.element(button("Write my own")).not.toBeInTheDocument();
+        await expect.element(button("Edit A")).not.toBeInTheDocument();
+        await button("Choose A").click();
+        await button("Choose B").click();
+        await button("Both work").click();
+        await expect
+            .element(button("Review 2 preference pairs"))
+            .toBeDisabled();
+        await expect
+            .element(button("Review 2 answers"))
+            .not.toBeInTheDocument();
+        await button("Undo last choice").click();
+        await button("Choose A").click();
+        await button("Review 3 preference pairs").click();
+        await expect.element(page.getByLabelText("Reviewer")).toBeVisible();
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);
