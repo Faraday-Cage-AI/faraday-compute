@@ -3436,6 +3436,31 @@ def test_instance_selection_is_scoped_and_keeps_existing_holds(aws_managed):
     assert not runs.list()["items"] and not cloud.calls
 
 
+def test_larger_instances_require_opt_in_and_follow_both_aws_pool_limits(aws_managed):
+    from faraday_compute.managed_sagemaker_contracts import instance_order
+    from faraday_compute.managed_sagemaker_models import SageMakerCompute
+
+    runs, backend, cloud, request = aws_managed
+    for sku in ("ml.g5.4xlarge", "ml.g6.4xlarge"):
+        with pytest.raises(Conflict, match="approved GPU"):
+            runs.prepare(request.model_copy(update={"instance_type": sku}))
+    assert not cloud.calls
+    cfg = backend.aws.model_dump(mode="json")
+    choices = ["ml.g6.xlarge", "ml.g5.xlarge", "ml.g6.2xlarge", "ml.g6.4xlarge", "ml.g5.4xlarge"]
+    with pytest.raises(ValueError):
+        SageMakerCompute.model_validate({**cfg, "instance_types": choices + ["ml.g5.2xlarge"]})
+    aws = SageMakerCompute.model_validate({**cfg, "instance_types": choices})
+    for stage in ("training", "serving"):
+        assert instance_order(aws, {}, stage) == choices
+        for sku in choices[-2:]:
+            assert instance_order(aws, {"request": {"instance_type": sku}}, stage) == [sku]
+    assert instance_order(aws, {"serving_from": {"l4_only": True}}, "serving") == [
+        "ml.g6.xlarge",
+        "ml.g6.2xlarge",
+        "ml.g6.4xlarge",
+    ]
+
+
 def test_pin_is_bound_to_the_run_and_both_aws_stages(aws_managed, monkeypatch):
     from faraday_compute import aws_inference
 

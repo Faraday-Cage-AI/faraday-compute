@@ -28,7 +28,7 @@ function row(item: unknown, expected: string): item is Row {
         typeof item === "object" &&
         "instance_type" in item &&
         item.instance_type === expected &&
-        /^ml\.g[56]\.(2?xlarge)$/.test(expected) &&
+        /^ml\.g[56]\.[24]?xlarge$/.test(expected) &&
         "training" in item &&
         limit(item.training) &&
         "serving" in item &&
@@ -50,7 +50,7 @@ export function readQuotas(
         !/^[a-z]{2}-[a-z]+-[0-9]$/.test(value.region) ||
         (region && region !== value.region) ||
         !expected?.length ||
-        expected.length > 4 ||
+        expected.length > 5 ||
         new Set(expected).size !== expected.length ||
         !("instances" in value) ||
         !Array.isArray(value.instances) ||

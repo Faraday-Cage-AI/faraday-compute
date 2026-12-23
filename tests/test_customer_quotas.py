@@ -174,23 +174,32 @@ def test_quota_client_uses_regional_endpoint_and_exact_sagemaker_codes(aws_manag
     assert client.meta.config.retries["total_max_attempts"] == 1
     assert client.meta.config.proxies == {}
     assert client.meta.config.read_timeout <= 4
-    types = ["ml.g6.xlarge", "ml.g5.xlarge", "ml.g5.2xlarge", "ml.g6.2xlarge"]
-    assert set(types) == set(get_args(SageMakerInstance))
-    backend.aws.instance_types = types
-    with Stubber(client) as stub:
-        codes = CODES + ["L-2D6DEB3C", "L-9614C779", "L-A1025C0C", "L-98BDE811"]
-        for i, code in enumerate(codes):
-            stub.add_response(
-                "get_service_quota",
-                answer(code, float(i)),
-                {"ServiceCode": "sagemaker", "QuotaCode": code},
-            )
-        report = gpu_limits(backend)
-        stub.assert_no_pending_responses()
-    assert report["instances"] == [
-        {"instance_type": name, "training": 2 * i, "serving": 2 * i + 1}
-        for i, name in enumerate(types)
-    ]
+    codes = {
+        "ml.g6.xlarge": CODES[:2],
+        "ml.g5.xlarge": CODES[2:],
+        "ml.g5.2xlarge": ["L-2D6DEB3C", "L-9614C779"],
+        "ml.g6.2xlarge": ["L-A1025C0C", "L-98BDE811"],
+        "ml.g5.4xlarge": ["L-FE869B40", "L-C1B9A48D"],
+        "ml.g6.4xlarge": ["L-07B51BA0", "L-DFB10FDE"],
+    }
+    assert set(codes) == set(get_args(SageMakerInstance))
+    # No one profile can select all six. Check the full SDK limit and the remaining SKU.
+    for types in (list(codes)[:5], list(codes)[5:]):
+        backend.aws.instance_types = types
+        with Stubber(client) as stub:
+            for i, name in enumerate(types):
+                for j, code in enumerate(codes[name]):
+                    stub.add_response(
+                        "get_service_quota",
+                        answer(code, float(2 * i + j)),
+                        {"ServiceCode": "sagemaker", "QuotaCode": code},
+                    )
+            report = gpu_limits(backend)
+            stub.assert_no_pending_responses()
+        assert report["instances"] == [
+            {"instance_type": name, "training": 2 * i, "serving": 2 * i + 1}
+            for i, name in enumerate(types)
+        ]
 
 
 def test_invalid_or_partial_limits_are_never_reported_as_capacity(bound, monkeypatch):

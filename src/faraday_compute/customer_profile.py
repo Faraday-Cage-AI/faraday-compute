@@ -19,7 +19,7 @@ from .learning_models import Name
 from .managed_compute_budget import minimum_text_compute, stage_amounts
 from .managed_files import require_model_files, write_once
 from .managed_models import ManagedCompute, ManagedProfile
-from .managed_sagemaker_models import SageMakerCompute, SageMakerInstance
+from .managed_sagemaker_models import MAX_PLACEMENTS, SageMakerCompute, SageMakerInstance
 from .model_snapshot import inspect_model, plain_path
 from .models import Image, KubeName, Slug
 from .trace_redaction import redact
@@ -152,16 +152,22 @@ def aws_placement(account):
         hint="Use a lowercase prefix of 2 to 20 letters, digits or hyphens.",
     )
     allowed = get_args(SageMakerInstance)
-    note("One GPU. Choose from " + ", ".join(allowed))
+    note(f"One GPU. Choose up to {MAX_PLACEMENTS} sizes from " + ", ".join(allowed))
 
     def types(value):
         choices = [item.strip() for item in value.split(",")]
-        if len(set(choices)) != len(choices) or any(item not in allowed for item in choices):
+        if (
+            len(choices) > MAX_PLACEMENTS
+            or len(set(choices)) != len(choices)
+            or any(item not in allowed for item in choices)
+        ):
             raise ValueError
         return choices
 
     instances = ask(
-        "Approved instance types, in order", types, hint="Separate distinct types with commas."
+        "Approved instance types, in order",
+        types,
+        hint=f"Separate up to {MAX_PLACEMENTS} distinct types with commas.",
     )
     return {
         "backend": "aws-sagemaker",
