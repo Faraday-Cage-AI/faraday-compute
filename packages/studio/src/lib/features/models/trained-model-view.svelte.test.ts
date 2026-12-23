@@ -853,6 +853,137 @@ it("keeps customer data out of the synthetic adapter transfer flow", async () =>
     expect(h.calls.some((c) => c.path === exportPath)).toBe(false);
 });
 
+const privateModel: TrainedModel = {
+    ...trainedModel(),
+    phase: "failed",
+    base_sha256: "4".repeat(64),
+    source: { kind: "datasets", evidence_kind: "synthetic" },
+    evaluation: null,
+    first_evaluation: {
+        metric: "exact_match",
+        max_samples: 14,
+        held_out: 10,
+        min_score: 0.9,
+        test_sha256: "f".repeat(64),
+    },
+};
+
+function privateCatalog(h: Harness) {
+    h.studio.workspace!.workspace_role = "operator";
+    h.studio.managed.catalog = sagemakerCatalog({
+        evaluation_only: { base: true, checkpoint: true },
+    });
+}
+
+it("can review a first score with zero traffic even when the worker also supports base checks", async () => {
+    const { h } = await show({
+        record: privateModel,
+        setup: privateCatalog,
+        route: (url) =>
+            url ===
+            `/v1/managed-runs/${id}/recheck?target=checkpoint&serving_seconds=900&include_blocked=true`
+                ? response(200, {
+                      ...privateModel.first_evaluation,
+                      run_id: id,
+                      target: "checkpoint",
+                      first_evaluation: true,
+                      base_sha256: privateModel.base_sha256,
+                      checkpoint_sha256: privateModel.model_sha256,
+                      artifact_sha256: privateModel.artifact_sha256,
+                      serving_seconds: 900,
+                      serving_requests: 0,
+                      cleanup_seconds: 1800,
+                      max_serving_usd: "1.236250",
+                      quote_sha256: "a".repeat(64),
+                  })
+                : undefined,
+    });
+    await page.getByRole("button", { name: "Review evaluation" }).click();
+    await expect.element(page.getByText(/1.236250 maximum hold/)).toBeVisible();
+    await expect
+        .element(page.getByRole("button", { name: "Start evaluation" }))
+        .toBeVisible();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect
+        .element(
+            page.getByRole("button", {
+                name: /Start inference|Review base|Retry with|Start from weights/,
+            }),
+        )
+        .not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it.each(["viewer", undefined] as const)(
+    "keeps private checks read-only for role %s",
+    async (role) => {
+        const { h } = await show({
+            record: privateModel,
+            setup: (h) => {
+                privateCatalog(h);
+                h.studio.workspace!.workspace_role = role;
+            },
+        });
+        await expect
+            .element(page.getByText(/Ask a workspace operator/))
+            .toBeVisible();
+        await expect
+            .element(
+                page.getByRole("button", {
+                    name: /Review evaluation|Start evaluation/,
+                }),
+            )
+            .not.toBeInTheDocument();
+        expect(h.calls.some((c) => c.path.includes("/recheck"))).toBe(false);
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);
+
+it("links to the separate result without treating the original as passed", async () => {
+    const child = "b".repeat(32);
+    const { h } = await show({
+        record: {
+            ...privateModel,
+            first_evaluation: undefined,
+            evaluation_run_id: child,
+        },
+        setup: privateCatalog,
+    });
+    await expect
+        .element(
+            page.getByRole("button", {
+                name: /Review evaluation|Start inference/,
+            }),
+        )
+        .not.toBeInTheDocument();
+    await page.getByRole("button", { name: "View evaluation result" }).click();
+    expect(h.studio.detail?.params?.id).toBe(child);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it.each([
+    { source: { kind: "datasets", evidence_kind: "customer" } },
+    { access: { allowed: false } },
+    { serving_session: "b".repeat(32) },
+    { phase: "evaluation_failed" },
+])(
+    "withholds private recovery when the model is ineligible %o",
+    async (fields) => {
+        const { h } = await show({
+            record: { ...privateModel, ...fields },
+            setup: privateCatalog,
+        });
+        await expect
+            .element(
+                page.getByRole("button", {
+                    name: /Review evaluation|Start inference/,
+                }),
+            )
+            .not.toBeInTheDocument();
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);
+
 it("reviews a limited AWS retry without publishing or retraining an ungraded model", async () => {
     const m = trainedModel();
     const { h } = await show({

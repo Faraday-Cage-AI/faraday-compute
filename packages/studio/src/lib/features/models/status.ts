@@ -43,12 +43,8 @@ export function canReuseExport(
     );
 }
 
-export function canRetryCapacity(
-    model: TrainedModel,
-    catalog: ManagedCatalog | null,
-): boolean {
+function canRecover(model: TrainedModel, catalog: ManagedCatalog | null) {
     return Boolean(
-        model.capacity_retry &&
         model.phase === "failed" &&
         model.kind === "causal-lm" &&
         model.method === "sft" &&
@@ -60,8 +56,45 @@ export function canRetryCapacity(
         !model.serving.session_id &&
         !model.serving.available &&
         catalog?.execution === "aws-sagemaker" &&
-        !catalog.inference_budget_unavailable &&
         supportsSavedServing(catalog),
+    );
+}
+
+export function canRetryCapacity(
+    model: TrainedModel,
+    catalog: ManagedCatalog | null,
+): boolean {
+    return Boolean(
+        model.capacity_retry &&
+        !model.first_evaluation &&
+        !catalog?.inference_budget_unavailable &&
+        canRecover(model, catalog),
+    );
+}
+
+export function canCheckPrivateExport(
+    model: TrainedModel,
+    catalog: ManagedCatalog | null,
+): boolean {
+    const test = model.first_evaluation;
+    return Boolean(
+        test &&
+        /^[0-9a-f]{64}$/.test(test.test_sha256) &&
+        Number.isSafeInteger(test.held_out) &&
+        test.held_out > 0 &&
+        Number.isFinite(test.min_score) &&
+        test.min_score >= 0 &&
+        test.min_score <= 1 &&
+        Number.isSafeInteger(test.max_samples) &&
+        test.max_samples > 0 &&
+        test.max_samples <= 1000 &&
+        ["exact_match", "json_match", "contains"].includes(test.metric) &&
+        model.source.kind === "datasets" &&
+        !model.capacity_retry &&
+        !model.evaluation_run_id &&
+        catalog?.evaluation_only?.checkpoint &&
+        !catalog.customer_compute &&
+        canRecover(model, catalog),
     );
 }
 

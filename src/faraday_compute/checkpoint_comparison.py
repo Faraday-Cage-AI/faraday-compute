@@ -12,7 +12,7 @@ from .customer_compute import CustomerCompute
 from .inference_economics import inference_economics
 from .learning_models import Contract, Digest
 from .managed_models import ManagedEvaluation
-from .managed_serving import base_identity, capacity_test_digest, retry_limits
+from .managed_serving import base_identity, capacity_test_digest, latest_evaluation_id, retry_limits
 from .models import Image
 from .source_data import encode, sha
 from .store import Conflict, now
@@ -165,20 +165,12 @@ class BaseCheck(Contract):
         return self
 
 
-def _latest(runs, db, parent, *, base=False):
+def latest_recheck(runs, db, parent, *, base=False):
     """Select by admission order, never by pass rate. A session is not another export."""
-    row = db.execute(
-        """SELECT id FROM managed_runs WHERE tenant=? AND CASE WHEN json_valid(body)
-           THEN json_extract(body, '$.serving_from.run_id')=?
-           AND CASE WHEN json_extract(body, '$.serving_from.evaluation_only') = 'base'
-               THEN 1 ELSE 0 END=?
-           AND json_type(body, '$.result.evaluation')='object' END
-           ORDER BY rowid DESC LIMIT 1""",
-        (parent["tenant"], parent["id"], base),
-    ).fetchone()
-    if not row:
+    identifier = latest_evaluation_id(db, parent, base=base)
+    if not identifier:
         return None
-    child = runs.journal.get(row["id"], db)
+    child = runs.journal.get(identifier, db)
     link = child["serving_from"]
     artifact = base_identity(parent) if base else parent["result"]["artifact"]
     test = (parent["result"].get("evaluation") or {}).get("dataset_sha256")
@@ -328,7 +320,7 @@ def _observe(runs, db, identifier, latest, include_charges):
     if parent["result"]["artifact"]["kind"] != "causal-lm":
         raise Conflict("Choose two saved language models")
     profile = runs.artifact_access(parent, db=db)
-    recheck = _latest(runs, db, parent)
+    recheck = latest_recheck(runs, db, parent)
     run = recheck if latest and recheck else parent
     if run is not parent:
         profile = runs.artifact_access(run, db=db)
@@ -537,7 +529,7 @@ def compare_base(runs, identifier, latest=False, *, include_compute=True, includ
         db.execute("BEGIN")
         candidate = _observe(runs, db, identifier, latest, include_charges)
         parent = runs.journal.get(identifier, db)
-        base = _latest(runs, db, parent, base=True)
+        base = latest_recheck(runs, db, parent, base=True)
         comparison = None
         if base:
             profile = runs.artifact_access(base, db=db)

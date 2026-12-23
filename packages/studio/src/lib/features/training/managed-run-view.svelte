@@ -404,7 +404,11 @@
                                     base_model: run.request?.model,
                                 })}
                         >
-                            View saved model
+                            {#if run.phase === "failed" && progress.provider_status === "capacity_unavailable" && run.request?.serving_requests === 0 && !progress.evaluation}
+                                View saved model and evaluation
+                            {:else}
+                                View saved model
+                            {/if}
                         </Button>
                     {/if}
                     {#if actions.files}

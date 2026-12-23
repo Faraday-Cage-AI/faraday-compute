@@ -498,9 +498,19 @@ class SavedServing:
         # A new session runs the held-out check again, even with the same weights.
         gate = harness(runs.settings, request["recipe"]["method"], check is not None)
         terms = [profile.model_dump(mode="json"), parent["digest"], budget["digest"], gate, review]
+        first_evaluation = False
+        if target == "checkpoint" and parent["phase"] == "failed":
+            # Another operator may have already finished the first check. A
+            # subsequent evaluation needs a fresh quote, even at the same price.
+            if previous_grade := latest_evaluation_id(db, parent):
+                terms.append({"previous_grade": previous_grade})
+            else:
+                first_evaluation = True
         if funded:
             terms.append(funded["approval_sha256"])
         digest = sha(encode(terms))
+        if first_evaluation:
+            review["first_evaluation"] = True
         return parent, archive, {**review, "quote_sha256": digest}
 
     @staticmethod
@@ -892,6 +902,20 @@ def idle_deadline(db, run):
         return None
     start = activity["latest"] or run["updated_at"]
     return datetime.fromisoformat(start).timestamp() + limit
+
+
+def latest_evaluation_id(db, parent, *, base=False):
+    """Most recently admitted graded child. Callers must verify its receipt before display."""
+    row = db.execute(
+        """SELECT id FROM managed_runs WHERE tenant=? AND CASE WHEN json_valid(body)
+           THEN json_extract(body, '$.serving_from.run_id')=?
+           AND CASE WHEN json_extract(body, '$.serving_from.evaluation_only') = 'base'
+               THEN 1 ELSE 0 END=?
+           AND json_type(body, '$.result.evaluation')='object' END
+           ORDER BY rowid DESC LIMIT 1""",
+        (parent["tenant"], parent["id"], base),
+    ).fetchone()
+    return row["id"] if row else None
 
 
 def active_session(db, parent):

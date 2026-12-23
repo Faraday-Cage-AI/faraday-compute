@@ -920,6 +920,15 @@ a time limit in `serving_seconds`. Pass `expected_profile_sha256` from the
 selected operator to pin the review. Show the exact hold and test digest. A quote
 over the host cap is for inspection only.
 
+After AWS runs out of capacity before the first private evaluation,
+`model_status.first_evaluation` identifies the original synthetic SFT test.
+Request a checkpoint quote. If `next_action` is `review_in_studio`, open
+`studio_path` on the same operator. **Review evaluation** checks the live
+quote against the link. Only **Start evaluation** reserves compute. The
+link expires when the terms change or another operator finishes grading.
+Use `model_status.evaluation_run_id` with `training_status` to see that
+separate result. Inference stays off.
+
 If `inspect_only` is true, show the operator and host limits separately.
 When `evaluation_budget.serving_seconds` is present, offer a fresh
 `quote_recheck` with the shorter duration, the same training ID, profile and

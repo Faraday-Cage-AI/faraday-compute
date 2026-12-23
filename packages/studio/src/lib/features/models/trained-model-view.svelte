@@ -34,7 +34,11 @@
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { cn } from "#lib/utils.js";
-    import { canRetryCapacity, canReuseExport } from "./status.ts";
+    import {
+        canCheckPrivateExport,
+        canRetryCapacity,
+        canReuseExport,
+    } from "./status.ts";
     import { modelName, creationTime } from "./identity.ts";
     import { validateInventoryModel } from "./inventory.ts";
     import { openModelComparison } from "./comparison.ts";
@@ -109,6 +113,8 @@
                 ),
             );
             if (!current()) return;
+            if (record.id !== id)
+                throw new Error("Model changed. Reopen the saved model.");
             model = record;
             studio.retitleDetail(
                 detail.key,
@@ -145,6 +151,7 @@
     {@const session = m.serving_session || m.serving.session_id}
     {@const ready = trainedModelReady(m)}
     {@const canServe = canServeTrainedModel(m, catalog)}
+    {@const privateCheck = canCheckPrivateExport(m, catalog)}
     {@const canTrain =
         canReuseExport(m, catalog) &&
         catalog?.start_from_weights &&
@@ -183,6 +190,11 @@
                 >
                     View session
                 </Button>
+            {:else if m.access.allowed && m.evaluation_run_id && /^[a-f0-9]{32}$/.test(m.evaluation_run_id)}
+                {@const result = m.evaluation_run_id}
+                <Button onclick={() => openManagedRun(studio, { id: result })}>
+                    View evaluation result
+                </Button>
             {:else if canRetryCapacity(m, catalog)}
                 <ActionButton action={() => openSavedServing(studio, m)}>
                     Retry with saved weights
@@ -193,7 +205,12 @@
                 </ActionButton>
             {/if}
             <ActionButton
-                variant={canServe || ready || session || !m.access.allowed
+                variant={canServe ||
+                ready ||
+                session ||
+                privateCheck ||
+                m.evaluation_run_id ||
+                !m.access.allowed
                     ? "outline"
                     : "default"}
                 disabled={!m.access.allowed}
@@ -242,6 +259,9 @@
                 View training run
             </Button>
         </div>
+        {#if privateCheck}
+            <Recheck model={m} scored={false} />
+        {/if}
         {#if studio.workspaceId === "home" && studio.session && studio.workspace?.workspace_role === "admin" && m.kind === "causal-lm" && !m.serving_from}
             {#key m.id}
                 <ShareAccess model={m} {current} />

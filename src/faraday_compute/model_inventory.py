@@ -19,6 +19,7 @@ from .checkpoint_comparison import (
     compare_base,
     compare_many,
     compare_models,
+    latest_recheck,
 )
 from .db import DatabaseError
 from .inference_budget import BudgetUnavailable
@@ -27,6 +28,7 @@ from .learning_models import Contract, Digest, Name
 from .managed_runs import compute_estimates
 from .managed_serving import (
     active_session,
+    capacity_test_digest,
     idle_deadline,
     idle_limit,
     recorded_startup_ms,
@@ -257,6 +259,24 @@ class ModelInventory:
             storage["estimated_monthly_usd"] = format(Decimal(rate) * size / 2**30, "f")
         return storage
 
+    def _private_check(self, run, db):
+        """A link to an independent grade or its original test. Never qualify the export."""
+        if run["phase"] != "failed" or not (digest := capacity_test_digest(run)):
+            return {}
+        if child := latest_recheck(self.runs, db, run):
+            self.runs.artifact_access(child, db=db)
+            return {"evaluation_run_id": child["id"]}
+        options = run["request"]["evaluation"]
+        return {
+            "first_evaluation": {
+                "test_sha256": DIGEST.validate_python(digest),
+                "metric": options["metric"],
+                "min_score": options["min_score"],
+                "held_out": run["source"]["counts"]["test"],
+                "max_samples": options["max_samples"],
+            }
+        }
+
     def describe(self, run, db, funding=None):
         artifact = run["result"].get("artifact")
         if not artifact or run.get("serving_from", {}).get("evaluation_only") == "base":
@@ -336,6 +356,7 @@ class ModelInventory:
             **({"metadata": metadata} if metadata and access["allowed"] else {}),
             "evaluation": evaluation,
             **({"capacity_retry": retry} if retry and not session_id else {}),
+            **(self._private_check(run, db) if storage and not session_id else {}),
             "original_startup_ms": recorded_startup_ms(run),
             "serving": self.serving(db, active, access["allowed"], funding),
             **({"serving_session": session_id} if session_id else {}),

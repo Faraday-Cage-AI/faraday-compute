@@ -63,6 +63,7 @@
     import { page } from "$app/state";
     import { checkpointLink } from "#lib/features/models/sharing.ts";
     import SharedCheckpoint from "#lib/features/models/shared-checkpoint.svelte";
+    import EvaluationLink from "#lib/features/models/evaluation-link.svelte";
     const studio = useStudio();
     const link = $derived(checkpointLink(page.url.searchParams));
     const searchId = $props.id();
@@ -297,6 +298,11 @@
 {:else}
     <div class="flex flex-col gap-3">
         <PageHeading title="Models" {filters} {actions} />
+        {#if page.url.hash?.startsWith("#review=") && page.url.searchParams.getAll("workspace").length === 1 && page.url.searchParams.get("workspace") === studio.workspaceId && studio.connected && (studio.workspace?.workspace_role === "admin" || studio.workspace?.workspace_role === "operator")}
+            {#key [studio.epoch, studio.workspaceId, page.url.hash].join("/")}
+                <EvaluationLink fragment={page.url.hash} />
+            {/key}
+        {/if}
 
         <section
             class="flex flex-col gap-3"
