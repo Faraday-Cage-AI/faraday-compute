@@ -101,6 +101,9 @@ def test_local_media_is_explicit(tmp_path):
         ) as c:
             assert "preview_media" in {t.name for t in (await c.list_tools()).tools}
             await refused(c, "preview_media", approve_local_extraction=False)
+            await refused(
+                c, "preview_media", approve_local_extraction=True, profile_sha256="a" * 64
+            )
             result = await tool(c, "preview_media", approve_local_extraction=True)
             assert result["count"] == 6 and result["model_requests"] == 0
 

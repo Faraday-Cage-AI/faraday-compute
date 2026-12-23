@@ -7,9 +7,29 @@ import sys
 
 import pytest
 from mcp import Client, StdioServerParameters
-from test_workspace_mcp import operator, refused, stdio, tool
+from test_customer_verification import READS
+from test_customer_verification import bound as bound
+from test_managed_sagemaker import aws_managed as aws_managed
+from test_workspace_mcp import REVIEW, operator, refused, stdio, tool
 
+from faraday_compute.managed_models import ManagedProfile
 from faraday_compute.mcp import media
+
+
+def media_client(api, settings, directory, **extra):
+    return Client(
+        StdioServerParameters(
+            command=sys.executable,
+            args=["-m", "faraday_compute.mcp"],
+            env={
+                "FARADAY_API_TOKEN": settings.token,
+                "FARADAY_URL": str(api.base_url),
+                "FARADAY_MCP_MEDIA_DIR": str(directory),
+                "FARADAY_CLOUD_ONLY": "1",
+                **extra,
+            },
+        )
+    )
 
 
 def test_labeled_media_in_stdio(settings, tmp_path):
@@ -21,26 +41,11 @@ def test_labeled_media_in_stdio(settings, tmp_path):
     answers = "".join(f"canary{i}.txt,case-{i},repair\n" for i in range(5))
     approved = {"approve_local_extraction": True}
 
-    def client(**extra):
-        return Client(
-            StdioServerParameters(
-                command=sys.executable,
-                args=["-m", "faraday_compute.mcp"],
-                env={
-                    "FARADAY_API_TOKEN": settings.token,
-                    "FARADAY_URL": str(api.base_url),
-                    "FARADAY_MCP_MEDIA_DIR": str(directory),
-                    "FARADAY_CLOUD_ONLY": "1",
-                    **extra,
-                },
-            )
-        )
-
     async def exercise():
         async with stdio(api, settings) as c:
             assert "preview_media" not in {t.name for t in (await c.list_tools()).tools}
             await refused(c, "preview_media", **approved)
-        async with client() as c:
+        async with media_client(api, settings, directory) as c:
             assert "preview_media" in (await tool(c, "capabilities"))["workflows"]["prepare"]
             manifest.write_text(
                 "file,group,answer\n"
@@ -72,7 +77,7 @@ def test_labeled_media_in_stdio(settings, tmp_path):
             ):
                 manifest.write_text(content)
                 await refused(c, "preview_media", **approved)
-        async with client(FARADAY_MCP_MEDIA_KIND="synthetic") as c:
+        async with media_client(api, settings, directory, FARADAY_MCP_MEDIA_KIND="synthetic") as c:
             pairs = answers.replace(",repair\n", ",repair,sales\n")
             manifest.write_text("file,group,answer,rejected\n" + pairs.replace("sales", "", 1))
             p = await tool(c, "preview_media", **approved)
@@ -88,6 +93,71 @@ def test_labeled_media_in_stdio(settings, tmp_path):
 
     with operator(settings) as api:
         asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("pairs", [False, True])
+def test_media_save_requires_the_reviewed_customer_profile(bound, tmp_path, monkeypatch, pairs):
+    app, runs, _, cloud, _ = bound
+    doc = runs.profile.model_dump(mode="json")
+    doc["reviewed_dpo" if pairs else "reviewed_sft_only"] = True
+    doc["compute"]["aws"].update(
+        synthetic_only=False, customer_sft_only=not pairs, customer_preferences=pairs
+    )
+    doc["models"][0]["methods"] = ["sft", "dpo"] if pairs else ["sft"]
+    runs.profile = ManagedProfile.model_validate(doc)
+    directory = (tmp_path / "approved-media").resolve()
+    directory.mkdir()
+    for i in range(6):
+        (directory / f"row{i}.txt").write_text(f"Check ticket {i}")
+    manifest = directory / "media.csv"
+    manifest.write_text(
+        "file,group,answer,rejected\n"
+        + "".join(f"row{i}.txt,ticket-{i},Check first,Promise delivery\n" for i in range(6))
+    )
+    approval = {"approve_local_extraction": True}
+
+    async def exercise(api):
+        async with media_client(api, runs.settings, directory) as c:
+            catalog = await tool(c, "training_catalog")
+            pin = catalog["compute"]["profile_sha256"]
+
+            async def save_args(**kw):
+                preview = await tool(c, "preview_media", **approval, **kw)
+                assert preview["model_requests"] == 0 and preview["count"] == 6
+                if kw:
+                    assert preview["save_destination"]["profile_sha256"] == pin
+                    assert preview["recommendation"]["method"] == ("dpo" if pairs else "sft")
+                return {
+                    **REVIEW,
+                    "project": catalog["project"],
+                    "approve_retained_copy": False,
+                    "preview_id": preview["preview_id"],
+                    "expected_preview_sha256": preview["preview_sha256"],
+                }
+
+            if not pairs:
+                await refused(c, "preview_media", profile_sha256=pin, **approval)
+                manifest.write_text(
+                    "file,group,answer\n"
+                    + "".join(f"row{i}.txt,ticket-{i},Check first\n" for i in range(6))
+                )
+            await refused(c, "save_data", **await save_args())
+            await refused(c, "preview_media", profile_sha256="0" * 64, **approval)
+            approved = await save_args(profile_sha256=pin)
+            with monkeypatch.context() as changed:
+                changed.setattr(runs.profile, "approval_ref", "new policy")
+                await refused(c, "save_data", **approved)
+            assert not cloud.calls
+            saved = await tool(c, "save_data", **await save_args(profile_sha256=pin))
+            assert saved["dataset"]["evidence_kind"] == "customer"
+            assert (
+                "train.dpo.jsonl"
+                in runs.drafts.artifacts.metadata("datasets", saved["dataset"]["id"])["files"]
+            ) == pairs
+
+    with operator(runs.settings, active_app=app) as api:
+        asyncio.run(exercise(api))
+    assert [op for op, _ in cloud.calls] == READS and not runs.list()["items"]
 
 
 def test_reads_stay_in_approved_directory(tmp_path, monkeypatch):

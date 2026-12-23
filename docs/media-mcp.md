@@ -77,6 +77,16 @@ Compare transcripts, OCR and labels to the originals. Check for private informat
 even if automated checks passed. Correct the originals and preview again when
 needed. Saving on a write-enabled workspace requires separate approval.
 
+If you plan to save company examples to customer compute, first check the
+project and account in `training_catalog`. Include `compute.profile_sha256`
+as `profile_sha256` alongside `approve_local_extraction` in `preview_media`.
+This reads the catalog and keeps the extracted rows on the MCP host. Verify
+`save_destination` before approving `save_data`. Repeat the preview and review
+if the profile changed. For a supervised-only profile, omit the `rejected`
+column. A [reviewed AWS pairs profile](customer-compute.md#use-reviewed-preference-pairs-on-aws)
+can also save labeled pairs for DPO. The offline preview server has no
+compute destination or save step.
+
 A batch allows 64 records, 16 MiB per media file and 64 MiB total, with 1 MiB
 each for the manifest and extracted JSON. Each prompt needs 1–4,000 characters
 and each label allows up to 1,000. Use images up to 16 megapixels and recordings
