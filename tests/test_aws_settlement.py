@@ -1,8 +1,12 @@
 """An operator reviews exact evidence before a single atomic, workspace-scoped write."""
 
+import csv
+import gzip
+import io
 import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import date, timedelta
 from decimal import Decimal
 from threading import Barrier
 
@@ -19,7 +23,8 @@ from test_managed_sagemaker import stopped_model as stopped_model
 from typer.testing import CliRunner
 
 from faraday_compute import workspace_budget
-from faraday_compute.aws_settlement import settle_aws
+from faraday_compute.aws_cur import COLUMNS
+from faraday_compute.aws_settlement import settle_aws, settle_export
 from faraday_compute.checkpoint_comparison import compare_base
 from faraday_compute.cli import app
 from faraday_compute.db import workspace_schema
@@ -346,3 +351,163 @@ class TestNamedOperator:
         assert workspace_budget.read(home) == before
         assert not (runs.settings.data_dir / "workspaces").exists()
         assert not cloud.calls
+
+
+@pytest.fixture
+def export_files(bill, monkeypatch, tmp_path):
+    _, _, _, response, _, _ = bill
+    reply = json.loads(response.read_bytes())
+    day = reply["ResultsByTime"][0]
+    first = date.fromisoformat(day["TimePeriod"]["Start"]).replace(day=1)
+    following = (first + timedelta(days=32)).replace(day=1)
+    after_close(monkeypatch, 40)
+    rows = []
+    for index, group in enumerate(day["Groups"]):
+        arn, usage = group["Keys"]
+        row = dict(
+            bill_invoice_id="final-1234",
+            bill_bill_type="Anniversary",
+            bill_billing_period_start_date=f"{first}T00:00:00Z",
+            bill_billing_period_end_date=f"{following}T00:00:00Z",
+            line_item_usage_account_id=ACCOUNT,
+            line_item_line_item_type="Usage",
+            line_item_usage_start_date=day["TimePeriod"]["Start"] + " 00:00:00.000",
+            line_item_usage_end_date=day["TimePeriod"]["End"] + " 00:00:00.000",
+            line_item_product_code="AmazonSageMaker",
+            line_item_usage_type=usage,
+            line_item_operation="RunInstance",
+            line_item_resource_id=arn,
+            line_item_usage_amount=group["Metrics"]["UsageQuantity"]["Amount"],
+            line_item_currency_code="USD",
+            line_item_unblended_cost=group["Metrics"]["UnblendedCost"]["Amount"],
+            pricing_unit="Hrs",
+            product_region_code="us-east-1",
+            identity_line_item_id=f"line-{index}",
+        )
+        rows.append(row)
+    parts = [tmp_path / f"billing-{n:05}.csv.gz" for n in (1, 2)]
+    manifest = tmp_path / "billing-Manifest.json"
+    folder = f"s3://billing-bucket/private/billing/data/BILLING_PERIOD={first:%Y-%m}"
+    meta = dict(
+        executionId="delivery-1",
+        exportArn=f"arn:aws:bcm-data-exports:us-east-1:{ACCOUNT}:export/test",
+        columns=[{"name": k, "type": "string"} for k in COLUMNS],
+        dataFiles=[f"{folder}/{p.name}" for p in parts],
+        additionalInfo=dict(rowCount=len(rows)),
+    )
+
+    def write():
+        manifest.write_bytes(encode(meta))
+        for path, group in zip(parts, [rows[:1], rows[1:]], strict=True):
+            buf = io.StringIO()
+            writer = csv.DictWriter(buf, COLUMNS)
+            writer.writeheader()
+            writer.writerows(group)
+            path.write_bytes(gzip.compress(buf.getvalue().encode(), mtime=0))
+        return manifest, parts
+
+    return rows, meta, write
+
+
+def test_review_cur_delivery_before_posting(bill, export_files):
+    runs, entries, _, _, cloud, _ = bill
+    rows, meta, write = export_files
+    manifest, parts = write()
+    before = ledger(runs, entries)
+    runner = CliRunner()
+    args = [
+        "managed",
+        "settle-aws-export",
+        *entries,
+        "--manifest",
+        str(manifest),
+        "--part",
+        str(parts[1]),
+        "--part",
+        str(parts[0]),
+    ]
+    check = runner.invoke(app, args)
+    assert check.exit_code == 0, check.output
+    plan = json.loads(check.output)
+    assert not plan["ledger_changed"] and plan["source"] == "aws-cur-2.0"
+    assert plan["charge_usd"] == "0.600000" and plan["request_sha256"] == sha(manifest.read_bytes())
+    assert (
+        ACCOUNT not in check.output
+        and "arn:" not in check.output
+        and "final-1234" not in check.output
+    )
+    assert ledger(runs, entries) == before
+    approve = [*args, "--approve-final-charges", plan["approval_sha256"]]
+    meta["executionId"] = "another"
+    write()
+    assert runner.invoke(app, approve).exit_code
+    meta["executionId"] = "delivery-1"
+    rows[0]["identity_line_item_id"] = "changed"
+    write()
+    assert runner.invoke(app, approve).exit_code
+    assert before == ledger(runs, entries)
+    rows[0]["identity_line_item_id"] = "line-0"
+    write()
+    applied = runner.invoke(app, approve)
+    assert applied.exit_code == 0, applied.output
+    assert json.loads(applied.output)["ledger_changed"]
+    assert runner.invoke(app, approve).exit_code
+    assert not cloud.calls
+
+
+def test_cur_refuses_unverified_rows_without_moving_money(bill, export_files):
+    runs, entries, _, _, cloud, _ = bill
+    rows, meta, write = export_files
+    before = ledger(runs, entries)
+    original = dict(rows[0])
+    for change in (
+        {"bill_invoice_id": ""},
+        {"bill_invoice_id": "-"},
+        {"bill_bill_type": "Refund"},
+        {"line_item_usage_account_id": "000000000000"},
+        {"product_region_code": "eu-west-1"},
+        {"line_item_usage_amount": "900"},
+        {"line_item_currency_code": "CAD"},
+        {"line_item_unblended_cost": "NaN"},
+        {"line_item_line_item_type": "Credit"},
+        {"line_item_usage_type": "USE1-Train:ml.g5.48xlarge"},
+        {"identity_line_item_id": rows[1]["identity_line_item_id"]},
+        {"line_item_resource_id": rows[1]["line_item_resource_id"]},
+        {"line_item_usage_end_date": original["line_item_usage_start_date"]},
+        {"bill_billing_period_end_date": "2030-02-01T00:00:00Z"},
+    ):
+        rows[0] = dict(original, **change)
+        with pytest.raises(Conflict):
+            settle_export(runs.settings, entries, *write())
+    rows[0] = original
+    manifest, parts = write()
+    for selected in ([], parts[:1], [parts[0], parts[0]]):
+        with pytest.raises(Conflict):
+            settle_export(runs.settings, entries, manifest, selected)
+    parts[1].write_bytes(parts[1].read_bytes()[:-8])
+    with pytest.raises(Conflict):
+        settle_export(runs.settings, entries, manifest, parts)
+    meta["additionalInfo"]["rowCount"] += 1
+    with pytest.raises(Conflict):
+        settle_export(runs.settings, entries, *write())
+    assert ledger(runs, entries) == before and not cloud.calls
+
+
+def test_export_new_delivery_and_decimal_precision(bill, export_files):
+    runs, entries, _, _, _, _ = bill
+    rows, meta, write = export_files
+    prefix = "20261212T050000Z-" + meta["executionId"]
+    meta["dataFiles"] = [
+        f"{name.rpartition('/')[0]}/{prefix}/{name.rpartition('/')[2]}"
+        for name in meta["dataFiles"]
+    ]
+    for row in rows:
+        if ":training-job/" in row["line_item_resource_id"]:
+            row["line_item_usage_amount"] = "1.0000000000000000E-1"
+        row["line_item_unblended_cost"] = "1.6666666666666666E-2"
+    plan = settle_export(runs.settings, entries, *write())
+    assert plan["charge_usd"] == "0.050001"
+    assert Decimal(plan["unblended_usage_usd"]) == Decimal("0.049999999999999998")
+    meta["executionId"] = "unrelated"
+    with pytest.raises(Conflict):
+        settle_export(runs.settings, entries, *write())

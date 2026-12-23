@@ -8,6 +8,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 from . import managed_billing_batch as batch
+from .aws_cur import Invoice, delivery
 from .config import Settings
 from .db import DatabaseError
 from .inference_budget import dollars
@@ -26,9 +27,12 @@ def _plan(journal, db, entries, request, response, connected_profile):
         raise Conflict("Review charges on the operator for the saved compute account")
     start, end = _window(scopes)
     today = batch._today()
-    if end > today or end - start > 14 * DAY:
-        raise Conflict("Review up to 14 completed UTC days from the original billing files")
-    report = batch.checked_report(scopes, request, response, today)
+    if isinstance(response, Invoice):
+        report = response.report(scopes, today)
+    else:
+        if end > today or end - start > 14 * DAY:
+            raise Conflict("Review up to 14 completed UTC days from the original billing files")
+        report = batch.checked_report(scopes, request, response, today)
     if report["status"] != "review":
         raise Conflict("Every stage needs final matched usage. Check the AWS billing report.")
     total = Decimal(0)
@@ -86,6 +90,19 @@ def settle_aws(
     except (ValueError, OSError, RuntimeError):
         raise Conflict("Check the two private AWS billing files on the operator host.") from None
 
+    return _settle(settings, entries, files, approve_final_charges, connected_profile)
+
+
+def settle_export(
+    settings, entries, manifest, parts, *, approve_final_charges=None, connected_profile=None
+):
+    """Use only complete, final CUR 2.0 exports on the trusted operator."""
+    batch.validate_entries(entries, minimum=1)
+    files = delivery(manifest, parts)
+    return _settle(settings, entries, files, approve_final_charges, connected_profile)
+
+
+def _settle(settings, entries, files, approve_final_charges, connected_profile):
     if approve_final_charges is None:
         with read_ledger(settings) as (journal, db):
             plan = _plan(journal, db, entries, *files, connected_profile)
