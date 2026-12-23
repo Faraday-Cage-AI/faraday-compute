@@ -852,6 +852,23 @@ transaction. The displayed limit covers only the extra amount still in use
 by the evaluation. Settlement and corrections recalculate that amount.
 Unused funding never increases the general allowance.
 
+#### After an AWS pool change
+
+If the original checkpoint belongs to a previous profile, include
+`--source-profile-sha256` with the training receipt's original profile digest
+in both operator commands. This is available only for the same synthetic
+capacity failure, with all original GPU options still present. The replacement
+must match the entire AWS boundary, worker, storage, model registry, project,
+hourly ceiling and evaluation policies. Only its name, approval reference,
+reservation limit, GPU list and price reference may differ.
+
+The replacement profile must already have its allowance fully committed.
+Review the two profile digests, allowed GPU list and **full** evaluation hold.
+The original profile keeps its own charges. On the new profile the operator
+funds all of this evaluation independently. Use the active profile digest
+for the new MCP quote. Ordinary serving and training remain unavailable
+through this recovery path.
+
 ### Evaluate a late SageMaker upload
 
 If a synthetic dataset SFT run reached its training deadline during upload, check

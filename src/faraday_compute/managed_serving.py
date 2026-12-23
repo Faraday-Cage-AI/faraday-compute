@@ -142,7 +142,7 @@ def capacity_test_digest(parent):
     return plan.get("test_file_sha256")
 
 
-def _capacity_check(runs, parent, db):
+def _capacity_check(runs, parent, db, *, funded=None, child=None):
     """Qualify only a private test after SageMaker failed to allocate the endpoint."""
     expected = capacity_test_digest(parent)
     if (
@@ -153,7 +153,17 @@ def _capacity_check(runs, parent, db):
         or registered_model(parent) not in [m.model_dump(mode="json") for m in runs.profile.models]
     ):
         raise Conflict("Choose a synthetic checkpoint that could not obtain evaluation capacity")
-    runs.profile_matches(parent, db)
+    if parent["profile_digest"] == runs.profile_sha256():
+        runs.profile_matches(parent, db)
+    else:
+        if child is not None:
+            runs.profile_matches(child, db)
+            if not evaluation_funding.consumed(db, parent, child):
+                raise Conflict("Missing approved evaluation after a GPU pool change")
+            funded = child["evaluation_funding"]
+        evaluation_funding.check_rotation(
+            runs.journal, db, parent, runs.profile, (funded or {}).get("source_profile_sha256")
+        )
     source = runs.current_source(parent, db)
     profile = runs.artifact_access(parent, db=db)
     # No earlier score exists. The new quote binds the current evaluator and
@@ -193,8 +203,12 @@ class SavedServing:
             raise Conflict("Connect a compatible managed worker before starting inference")
         result, request = parent["result"], parent["request"]
         test_sha = result.get("evaluation", {}).get("dataset_sha256")
+        amount = runs._amounts(0, seconds, serving_from=True)["serving"]
+        capacity = runs.journal.capacity(db, profile)
+        funded = None
         if target == "checkpoint" and parent["phase"] == "failed":
-            previous, test_sha = _capacity_check(runs, parent, db)
+            funded = evaluation_funding.matching(db, profile, parent, capacity, seconds, amount)
+            previous, test_sha = _capacity_check(runs, parent, db, funded=funded)
             check = None
         else:
             previous, check = approved_export(runs, parent, db)
@@ -258,11 +272,6 @@ class SavedServing:
         if not target and not budget["can_dispatch"] and (not include_blocked or not requests):
             raise Conflict("The inference budget cannot cover this request count")
         rate = profile.compute.full_hourly_usd
-        amount = runs._amounts(0, seconds, serving_from=True)["serving"]
-        capacity = runs.journal.capacity(db, profile)
-        funded = None
-        if target == "checkpoint" and parent["phase"] == "failed":
-            funded = evaluation_funding.matching(db, profile, parent, capacity, seconds, amount)
         # Check the full request allowance and GPU time against each monthly
         # limit once. Evaluation-only sessions still require compute.
         blocked = runs.review_capacity(
@@ -653,7 +662,7 @@ class SavedServing:
         if target == "checkpoint" and parent["phase"] == "failed":
             with runs.store.connection() as db:
                 db.execute("BEGIN")
-                _, expected = _capacity_check(runs, parent, db)
+                _, expected = _capacity_check(runs, parent, db, child=run)
         else:
             expected = parent["result"]["evaluation"]["dataset_sha256"]
         if expected != digest:
