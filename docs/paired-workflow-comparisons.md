@@ -232,6 +232,44 @@ all checks on the remaining eligible pairs. A retry must include the same
 overall choice, checks and suggested revision. Removing either source
 removes its ratings along with its vote.
 
+### Find the reply behind a missed check
+
+After voting on all available pairs, select **Review declined replies** on
+a model to step through the replies you did not accept. Select an underlined
+checklist score to see just the replies that missed that requirement. A reply
+you preferred overall can still miss a check. Skipped checks stay out of
+both the score and the list for that check.
+
+Each page shows one request, its recorded tool results when available, the
+selected model's reply, your overall decision and any checks or suggested
+revision you saved. Select **Back to results** to refresh the comparison.
+Opening or paging through these details makes no model calls and saves
+nothing. Your evaluation data stays separate from training.
+
+Both `reply-review` endpoints accept `inspect_miss` in place of `vote`.
+Read `review_digest` from your completed comparison. For example, to read
+the first reply that missed a facts check, post this body with your model
+names and the digest returned by Studio.
+
+```json
+{
+  "models": ["baseline", "candidate"],
+  "inspect_miss": {
+    "review_digest": "<review_digest>",
+    "model": "candidate",
+    "criterion": "grounding",
+    "index": 0
+  }
+}
+```
+
+Omit `criterion` for all declined replies. Use the zero-based `index` up to
+`miss.total - 1`. The response adds `miss` to the refreshed result. Its
+`accepted` and `criteria` values describe your judgment of this reply.
+Each request rechecks the original permissions and retention. The digest
+binds the ordered pairs to your review. On HTTP 409, discard the previous
+detail and reopen the review with just `models`.
+
 Operators upgrading an existing installation should run `faraday db migrate`
 for its workspaces before serving the new review route.
 

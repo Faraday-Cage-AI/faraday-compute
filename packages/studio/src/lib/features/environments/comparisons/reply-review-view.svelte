@@ -13,9 +13,12 @@
         type Criterion,
         type Choice,
         type ReviewResult,
+        type MissFilter,
+        type ReplyContext,
     } from "./reply-review.ts";
     import { reportPath } from "./report-poll.svelte.ts";
     import Results from "./reply-results.svelte";
+    import Miss from "./reply-miss.svelte";
 
     let { detail }: DetailViewProps = $props();
     const studio = useStudio();
@@ -42,9 +45,13 @@
     let busy = $state(false);
     let top = $state<HTMLElement>();
 
-    async function load(vote = false) {
+    async function load(vote = false, filter?: MissFilter) {
         if (busy || !current() || selected.length !== 2) return;
         const pair = result?.pair;
+        const digest = result?.review_digest;
+        if (filter && (!digest || vote)) return;
+        // Hide the previous reply while rechecking retention on every page.
+        if (result?.miss) result = null;
         if (vote && (!pair || !choice)) return;
         busy = true;
         error = "";
@@ -55,6 +62,9 @@
                     : reportPath(run)) + "/reply-review",
                 {
                     models: selected,
+                    ...(filter
+                        ? { inspect_miss: { ...filter, review_digest: digest } }
+                        : {}),
                     ...(vote
                         ? {
                               vote: {
@@ -74,6 +84,17 @@
                 card.run_id !== run ||
                 card.model_requests_made !== 0 ||
                 card.reviewed > card.total ||
+                (filter
+                    ? !card.miss ||
+                      card.pair ||
+                      card.reviewed !== card.total ||
+                      !card.summary ||
+                      card.review_digest !== digest ||
+                      card.miss.model !== filter.model ||
+                      card.miss.criterion !== filter.criterion ||
+                      card.miss.index !== filter.index ||
+                      card.miss.total <= filter.index
+                    : !!card.miss) ||
                 (card.reviewed < card.total && !card.pair) ||
                 (card.total > 0 &&
                     card.reviewed === card.total &&
@@ -102,12 +123,18 @@
                 revision = "";
                 error =
                     e instanceof ApiError && e.status === 409
-                        ? "The replies or a saved decision changed. Resume to see the latest pair."
+                        ? filter
+                            ? "These results changed. Resume to see the available replies."
+                            : "The replies or a saved decision changed. Resume to see the latest pair."
                         : "Couldn’t confirm the review. Resume to check your saved progress.";
             }
         } finally {
             busy = false;
         }
+    }
+
+    function inspect(filter: MissFilter) {
+        void load(false, filter);
     }
 
     function start(pair: string[]) {
@@ -118,6 +145,37 @@
         if (models.length === 1) start(models[0]);
     });
 </script>
+
+{#snippet context(item: ReplyContext)}
+    <div class="space-y-1">
+        <p class="text-xs text-muted-foreground">Request</p>
+        <p
+            dir="auto"
+            class="font-medium [overflow-wrap:anywhere] whitespace-pre-wrap"
+        >
+            {item.prompt}
+        </p>
+    </div>
+    {#if item.observations?.length}
+        <section class="min-w-0 space-y-2 rounded-lg border p-3">
+            <h4 class="text-xs font-medium text-muted-foreground">
+                Recorded tool results
+            </h4>
+            <ol class="max-h-52 space-y-2 overflow-y-auto">
+                {#each item.observations as observation, index (index)}
+                    <li class="space-y-1 text-xs [overflow-wrap:anywhere]">
+                        <strong class="font-medium">
+                            {index + 1}. {observation.tool}
+                        </strong>
+                        <p dir="auto" class="font-mono whitespace-pre-wrap">
+                            {observation.result}
+                        </p>
+                    </li>
+                {/each}
+            </ol>
+        </section>
+    {/if}
+{/snippet}
 
 <div class="flex min-w-0 flex-col gap-4 text-sm" aria-busy={busy}>
     {#if !selected.length}
@@ -136,11 +194,14 @@
         <h3
             bind:this={top}
             tabindex="-1"
-            class="font-medium outline-none"
+            class="font-medium [overflow-wrap:anywhere] outline-none"
             aria-live="polite"
         >
             {#if card.pair}
                 Reply pair {card.reviewed + 1} of {card.total}
+            {:else if card.miss}
+                {label(card.miss.model)} · {card.miss.index + 1} of {card.miss
+                    .total}
             {:else if card.summary}
                 Your results · {card.reviewed} reviewed
             {:else}
@@ -162,39 +223,7 @@
                 max={card.total}
                 aria-label="Reviewed pairs"
             />
-            <div class="space-y-1">
-                <p class="text-xs text-muted-foreground">Request</p>
-                <p
-                    dir="auto"
-                    class="font-medium [overflow-wrap:anywhere] whitespace-pre-wrap"
-                >
-                    {item.prompt}
-                </p>
-            </div>
-            {#if item.observations?.length}
-                <section class="min-w-0 space-y-2 rounded-lg border p-3">
-                    <h4 class="text-xs font-medium text-muted-foreground">
-                        Recorded tool results
-                    </h4>
-                    <ol class="max-h-52 space-y-2 overflow-y-auto">
-                        {#each item.observations as observation, index (index)}
-                            <li
-                                class="space-y-1 text-xs [overflow-wrap:anywhere]"
-                            >
-                                <strong class="font-medium">
-                                    {index + 1}. {observation.tool}
-                                </strong>
-                                <p
-                                    dir="auto"
-                                    class="font-mono whitespace-pre-wrap"
-                                >
-                                    {observation.result}
-                                </p>
-                            </li>
-                        {/each}
-                    </ol>
-                </section>
-            {/if}
+            {@render context(item)}
             <div class="grid gap-2 sm:grid-cols-2">
                 {#each ["a", "b"] as side (side)}
                     <article class="min-w-0 rounded-lg border bg-muted/25 p-3">
@@ -326,8 +355,18 @@
                           : "Save and next"}
                 </Button>
             </div>
+        {:else if card.miss}
+            {@const item = card.miss}
+            <Miss {item} {prompts} {inspect} {busy} back={() => load()}>
+                {@render context(item)}
+            </Miss>
         {:else if card.summary}
-            <Results summary={card.summary} total={card.total} />
+            <Results
+                summary={card.summary}
+                total={card.total}
+                {busy}
+                inspect={card.review_digest ? inspect : undefined}
+            />
             <div class="flex flex-wrap gap-2">
                 <Button
                     variant="outline"

@@ -13,18 +13,39 @@ export const criteria = [
 ] as const;
 export type Criterion = (typeof criteria)[number]["id"];
 
+export interface MissFilter {
+    model: string;
+    criterion: Criterion | null;
+    index: number;
+}
+
+export interface ReplyContext {
+    prompt: string;
+    observations?: { tool: string; result: string }[];
+}
+
+export interface MissDetail extends MissFilter, ReplyContext {
+    total: number;
+    task_id: string;
+    repetition: number;
+    reply: string;
+    accepted: boolean;
+    criteria: Partial<Record<Criterion, boolean>>;
+    revision: string | null;
+}
+
 export interface ReviewResult {
     run_id: string;
     total: number;
     reviewed: number;
     excluded: number;
     model_requests_made: number;
-    pair?: {
+    review_digest?: string;
+    miss?: MissDetail;
+    pair?: ReplyContext & {
         id: string;
-        prompt: string;
         a: string;
         b: string;
-        observations?: { tool: string; result: string }[];
     };
     summary?: {
         models: {

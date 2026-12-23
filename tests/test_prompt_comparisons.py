@@ -163,6 +163,74 @@ def test_ratings_follow_the_answer_skip_unrated_pairs_and_do_not_change_acceptan
         assert "criteria" not in api.get(PATH).text
 
 
+def test_inspect_only_my_misses_after_voting_without_replaying_or_mutating(settings, wire):
+    spec = setup(settings, wire)
+    with client(settings) as api:
+        digest = approve(api, spec)
+        for i in range(4):
+            send(api, spec, digest, i).raise_for_status()
+        query = {"model": "writer", "review_digest": "0" * 64}
+        assert vote(api, spec, inspect_miss=query).status_code == 409
+        start = vote(api, spec).raise_for_status().json()
+        assert "review_digest" not in start
+        one = start["pair"]
+        decision = {
+            "id": one["id"],
+            "choice": "a" if one["a"] == "What day works?" else "b",
+            "criteria": {"grounding": "tie", "tone": "neither"},
+        }
+        assert vote(api, spec, decision, inspect_miss=query).status_code == 422
+        assert vote(api, spec).json() == start
+        second = vote(api, spec, decision).raise_for_status().json()
+        assert "review_digest" not in second
+        assert vote(api, spec, inspect_miss=query).status_code == 409
+        revision = "I can check the gift return policy for you."
+        last = {"id": second["pair"]["id"], "choice": "neither", "revision": revision}
+        done = vote(api, spec, last).raise_for_status().json()
+        assert "miss" not in done and "What day works?" not in json.dumps(done)
+        assert vote(api, spec, inspect_miss=query).status_code == 409
+        query["review_digest"] = done["review_digest"]
+        for change in [{"model": "third"}, {"index": -1}, {"index": True}, {"criterion": "text"}]:
+            assert vote(api, spec, inspect_miss={**query, **change}).status_code == 422
+        for criterion in ("grounding", "instructions"):
+            assert (
+                vote(api, spec, inspect_miss={**query, "criterion": criterion}).status_code == 409
+            )
+        selected = {**query, "criterion": "tone"}
+        detail = vote(api, spec, models=MODELS[::-1], inspect_miss=selected).raise_for_status()
+        assert detail.headers["cache-control"] == "no-store"
+        assert "Which date is best?" not in detail.text
+        assert detail.json() == {
+            **done,
+            "miss": {
+                "model": "writer",
+                "criterion": "tone",
+                "index": 0,
+                "total": 1,
+                "task_id": "1",
+                "repetition": 1,
+                "prompt": QUESTIONS[0],
+                "observations": [],
+                "reply": "What day works?",
+                "accepted": True,
+                "criteria": {"grounding": True, "tone": False},
+                "revision": None,
+            },
+        }
+        # The second pair was rejected but tone was skipped.
+        assert vote(api, spec, inspect_miss={**selected, "index": 1}).status_code == 409
+        miss = vote(api, spec, inspect_miss=query).raise_for_status().json()["miss"]
+        assert miss["revision"] == revision and not miss["accepted"] and miss["total"] == 1
+        assert miss["prompt"] == QUESTIONS[1] and miss["criterion"] is None
+        other = {**query, "model": "helper"}
+        for index, question in enumerate(QUESTIONS):
+            miss = vote(api, spec, inspect_miss={**other, "index": index}).json()["miss"]
+            assert miss["index"] == index and miss["total"] == 2
+            assert miss["prompt"] == question and miss["reply"] == "Which date is best?"
+        assert vote(api, spec).json() == done
+        assert len(wire["requests"]) == 4
+
+
 def test_unmatched_or_changed_approval_makes_no_calls(settings, wire):
     spec = setup(settings, wire)
     with client(settings) as api:
@@ -313,6 +381,8 @@ def test_review_uses_reconciled_charges_and_expires_with_either_source(settings,
                 ),
             )
         summary = vote(api, spec).json()["summary"]
+        inspected = {"review_digest": vote(api, spec).json()["review_digest"], "model": "writer"}
+        assert vote(api, spec, inspect_miss=inspected).json()["miss"]["prompt"] == QUESTIONS[0]
         assert summary["revisions"][0]["revision"] == decision["revision"]
         for model in summary["models"]:
             assert model["recorded_usd"] == model["usd_per_accepted"] == 0.01
@@ -329,7 +399,10 @@ def test_review_uses_reconciled_charges_and_expires_with_either_source(settings,
         assert trace["comparison"]["run_id"] == spec["run_id"]
         traces.revoke(trace_id, TraceRevocation(digest=trace["digest"], reason="consent_withdrawn"))
         assert vote(api, spec, decision).status_code == 409
+        stale = vote(api, spec, inspect_miss=inspected)
+        assert stale.status_code == 409 and QUESTIONS[0] not in stale.text
         result = vote(api, spec).json()
+        assert result["review_digest"] != inspected["review_digest"]
         assert (
             result["total"] == 1
             and result["excluded"] == 1

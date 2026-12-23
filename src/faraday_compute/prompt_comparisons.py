@@ -421,7 +421,7 @@ def review(service, identifier, actor, body: ReplyReview):
             _actor(service, identifier, actor),
             models,
             pairs,
-            body.vote,
+            body,
             expected=len(plan["prompts"]),
             charges=charges,
             prompts=True,
