@@ -62,6 +62,7 @@ function show(
         .mockImplementation(() => {});
     const dataset = {
         ...savedExamples(),
+        follow_ups_available: true,
         id: "d".repeat(64),
         project: "orders",
         kind: "datasets",
@@ -374,6 +375,7 @@ function savedCluster(pairs = false, name = "company-examples", setup = false) {
     };
     const manifest = {
         ...row,
+        follow_ups_available: false,
         files: { ...row.files },
         spec: { name: row.name, metric: row.metric },
         policy,
@@ -3709,4 +3711,64 @@ it("drafts only the approved follow-up and preserves the edit and model credit t
             new Headers(p.options.headers).get("X-Faraday-Profile-SHA256"),
         ).toBe("c".repeat(64));
     }
+});
+
+it("hides follow-ups for exact-match labels when reopening a dataset", async () => {
+    const { h, pick, check } = savedCluster();
+    await pick();
+    await check.click();
+    await expect
+        .element(button("Start training on Google Cloud GKE"))
+        .toBeEnabled();
+    await expect.element(button("Add follow-ups")).not.toBeInTheDocument();
+    await button("Preview examples").click();
+    await page.getByRole("checkbox", { name: "Use variant of row 2" }).click();
+    await button("Approve 1 for training").click();
+    await expect
+        .element(button("Start training on Google Cloud GKE"))
+        .toBeEnabled();
+    const calls = writesOf(h.calls).filter((p) =>
+        p.path.includes("/training-variants"),
+    );
+    expect(calls).toHaveLength(2);
+    for (const p of calls)
+        expect(
+            new Headers(p.options.headers).get("X-Faraday-Profile-SHA256"),
+        ).toBe("c".repeat(64));
+});
+it("saves follow-ups after reopening a customer cluster upload with an operator token", async () => {
+    const { h, manifest, pick, check } = savedCluster();
+    manifest.follow_ups_available = true;
+    expect(h.studio.session?.email).toBeFalsy();
+    await pick();
+    await check.click();
+    await button("Add follow-ups").click();
+    await button("Preview follow-ups").click();
+    await page
+        .getByLabelText("Your answer")
+        .fill("I can check the available times again.");
+    await button("Use answer").click();
+    await button("Review 1 answer").click();
+    await page
+        .getByRole("checkbox", {
+            name: /I reviewed these replies.*operator-token/,
+        })
+        .click();
+    await button("Save training version").click();
+    await expect
+        .element(button("Start training on Google Cloud GKE"))
+        .toBeEnabled();
+    const posts = writesOf(h.calls);
+    const follow = posts.filter((p) => p.path.includes("/follow-ups"));
+    expect(follow).toHaveLength(2);
+    for (const p of follow)
+        expect(
+            new Headers(p.options.headers).get("X-Faraday-Profile-SHA256"),
+        ).toBe("c".repeat(64));
+    expect(JSON.parse(String(follow[1].options.body)).approved_by).toBe(
+        "operator-token",
+    );
+    expect(JSON.parse(String(posts.at(-1)?.options.body)).dataset).toBe(
+        "f".repeat(64),
+    );
 });

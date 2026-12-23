@@ -201,6 +201,9 @@ Preference pairs and already augmented datasets cannot be extended this way.
 With the operator client and the original supervised upload's dataset ID,
 request a preview. Review the returned `variants` and `max_additions` before
 selecting IDs. Send only explicit selections from that dataset and recipe.
+For customer compute set the reviewed `X-Faraday-Profile-SHA256` header on
+the client for both requests. A cluster's company upload policy and verified
+destination must still permit use of that source when saving.
 
 ```python
 base = f"/v1/data/datasets/{dataset_id}/training-variants"
@@ -236,6 +239,13 @@ customer asks about a replacement, choose **Decision needed today**. A reviewer
 can explain what shipping has confirmed and offer to check the date. A firm
 delivery promise would require evidence. Skip the case if the follow-up makes
 no sense for that request.
+
+Studio offers this action for free-text replies on eligible SageMaker,
+Kubernetes and evaluation-only workspaces. The check uses training targets
+only. To avoid treating short labels as replies, each target must contain text
+with at least three space-separated words and more than half the targets must
+be distinct. Structured answers are excluded. This conservative check can
+hide the action for terse replies or heavily reused templates.
 
 Studio selects up to 20 eligible training rows in order. **Mix of situations**
 rotates through urgency, written replies, missing references, a delegate and

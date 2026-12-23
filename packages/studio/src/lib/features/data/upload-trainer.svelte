@@ -1260,7 +1260,11 @@
             setup = null;
             origin = entry.evidence_kind;
             fromSaved = true;
-            dataset = entry;
+            approver = studio.session?.email || "operator-token";
+            dataset = {
+                ...entry,
+                follow_ups_available: manifest.follow_ups_available,
+            };
             await checkAndQuote(undefined, target);
         } catch (error) {
             if (activeEditor && epoch === studio.epoch)

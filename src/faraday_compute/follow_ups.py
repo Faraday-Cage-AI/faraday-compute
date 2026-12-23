@@ -6,11 +6,11 @@ from pydantic import Field, StrictBool, field_validator, model_validator
 
 from .learning_models import Actor, Contract, Digest
 from .reply_drafts import checked
-from .reviewed_uploads import same_answer
-from .source_data import encode, sha
+from .reviewed_uploads import same_answer, structured
+from .source_data import encode, normalize, sha
 from .store import Conflict
 from .trace_redaction import redact
-from .training_variants import _input_key, save_augmented, training_partition
+from .training_variants import _input_key, _rows, save_augmented, training_partition
 
 RECIPE = "follow-up-v1"
 CHANGES = {
@@ -73,21 +73,44 @@ class FollowUpApproval(FollowUpRequest):
         return self
 
 
+def reply_targets(train):
+    # Exact match also covers class names, short IDs, numbers and JSON. Be conservative
+    # without looking at held-out answers or guessing the meaning of a request.
+    replies = {normalize(r["completion"]) for r in train}
+    return len(replies) * 2 > len(train) and all(
+        not structured(r["completion"])
+        and len(r["completion"].split()) >= 3
+        and any(c.isalpha() for c in r["completion"])
+        for r in train
+    )
+
+
+def follow_up_options(store, manifest):
+    """Advertise this action on upload and reopen without changing saved dataset IDs."""
+    if (
+        not manifest.get("reviewed_upload")
+        or manifest.get("spec", {}).get("metric") != "exact_match"
+        or "train.dpo.jsonl" in manifest["files"]
+        or sum(manifest["counts"].values()) >= 1000
+    ):
+        return {}
+    name = "train.sft.jsonl"
+    folder = store._folder("datasets", manifest["id"])
+    content = (folder / name).read_bytes()
+    if sha(content) != manifest["files"][name]:
+        raise Conflict("Check the training file before reviewing replies")
+    return {"follow_ups_available": True} if reply_targets(_rows(content)) else {}
+
+
 def follow_ups(store, identifier, settings, profile, request: FollowUpRequest, *, synthetic_only):
     # Check the source policy again on save. Never accept a prompt, group or split from a client.
     parent, files, groups, train, seen = training_partition(
         store, identifier, settings, profile, synthetic_only
     )
-    if parent["spec"]["metric"] != "exact_match":
-        raise Conflict("Use a reviewed dataset with free-text replies")
     if parent["evidence_kind"] != request.evidence_kind:
         raise Conflict("Confirm whether the source contains company data or synthetic examples")
-    if (
-        request.evidence_kind == "customer"
-        and profile
-        and not profile.compute.customer_uploads_enabled(settings)
-    ):
-        raise Conflict("This workspace cannot accept company examples")
+    if parent["spec"]["metric"] != "exact_match" or not reply_targets(train):
+        raise Conflict("Use a reviewed dataset with varied free-text replies")
     capacity = 1000 - len(seen)
     if capacity < 1:
         raise Conflict("This dataset is at the 1,000-example limit")

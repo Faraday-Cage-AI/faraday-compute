@@ -89,6 +89,17 @@
     const api = $derived(
         "/v1/data/datasets/" + source.id + "/training-variants",
     );
+    const profile = $derived(studio.managed.catalog?.compute?.profile_sha256);
+    let previewProfile: string | undefined;
+    function post<T>(path: string, body: unknown) {
+        return studio.api<T>(path, {
+            method: "POST",
+            headers: previewProfile
+                ? { "X-Faraday-Profile-SHA256": previewProfile }
+                : undefined,
+            body: JSON.stringify(body),
+        });
+    }
     let alive = true;
     onDestroy(() => {
         alive = false;
@@ -108,7 +119,8 @@
         offset = 0;
         error = "";
         try {
-            const result = await studio.post<Preview>(api + "/preview", {
+            previewProfile = profile;
+            const result = await post<Preview>(api + "/preview", {
                 recipe: next,
                 ...(limit === undefined ? {} : { limit }),
             });
@@ -120,6 +132,7 @@
             )
                 return;
             if (
+                previewProfile !== profile ||
                 result.dataset !== dataset ||
                 (next !== "auto" && result.recipe !== next) ||
                 ![
@@ -162,16 +175,17 @@
         pending = true;
         error = "";
         try {
-            const { dataset: d } = await studio.post<{ dataset: DataArtifact }>(
-                api,
-                {
-                    recipe,
-                    ...(limit === undefined ? {} : { limit }),
-                    selected: [...selected],
-                    approved_by: reviewer,
-                    approved_for_training: true,
-                },
-            );
+            if (previewProfile !== profile || preview.dataset !== dataset)
+                throw new Error(
+                    "The dataset or compute changed. Preview the examples again.",
+                );
+            const { dataset: d } = await post<{ dataset: DataArtifact }>(api, {
+                recipe,
+                ...(limit === undefined ? {} : { limit }),
+                selected: [...selected],
+                approved_by: reviewer,
+                approved_for_training: true,
+            });
             if (
                 !alive ||
                 epoch !== studio.epoch ||
@@ -180,6 +194,7 @@
             )
                 return;
             if (
+                previewProfile !== profile ||
                 !d?.id ||
                 d.id === dataset ||
                 d.kind !== "datasets" ||
@@ -266,7 +281,7 @@
             >
                 Preview examples
             </Button>
-            {#if source.reviewed_upload && source.metric === "exact_match" && source.counts?.train && (source.evidence_kind === "customer" || source.evidence_kind === "synthetic")}
+            {#if source.follow_ups_available && source.reviewed_upload && source.metric === "exact_match" && source.counts?.train && (source.evidence_kind === "customer" || source.evidence_kind === "synthetic")}
                 <Button
                     size="sm"
                     variant="outline"

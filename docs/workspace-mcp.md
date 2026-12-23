@@ -951,7 +951,8 @@ group identifier. Never use a unique row ID to split related conversations.
 
 In the full workspace MCP, after [review and save](#preview-review-and-save),
 call `preview_training_variants` with the saved SFT `dataset_id`, `recipe: "auto"`
-and `limit: 10` (1–20). Allow `include_customer_examples: true` only on a client
+and `limit: 10` (1–20). On customer compute, include the reviewed
+`profile_sha256` from `training_catalog`. Allow `include_customer_examples: true` only on a client
 approved to see those inputs and labels. Inspect each original and proposed
 answer. After approval, pass the returned `preview_id`, `selected` candidate
 IDs, `approved_by` and `approved_for_training: true` to `save_training_variants`.

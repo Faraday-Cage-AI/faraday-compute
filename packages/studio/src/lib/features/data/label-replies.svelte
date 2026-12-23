@@ -473,8 +473,12 @@
                     Undo last choice
                 </Button>{/if}
             <p class="text-xs text-muted-foreground">
-                Your choices stay in this tab until you approve the upload.
-                Closing it clears them.
+                {#if supplemental}
+                    Closing this review discards unsaved answers.
+                {:else}
+                    Your choices stay in this tab until you approve the upload.
+                    Closing it clears them.
+                {/if}
             </p>
         </div>
     {/if}

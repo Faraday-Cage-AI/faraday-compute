@@ -20,7 +20,8 @@ def test_stdio_support_review_save_subset_and_recheck_held_out_cases(settings):
             cap = await tool(client, "capabilities")
             assert "save_follow_ups" in cap["requires_approval"]
             content = "id,question,answer\n" + "".join(
-                f"case-{i},Can I change delivery {i}?,Original reply {i}\n" for i in range(40)
+                f"case-{i},Can I change delivery {i}?,Original reply for delivery {i}\n"
+                for i in range(40)
             )
             data = await tool(
                 client,

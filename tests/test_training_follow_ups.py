@@ -47,6 +47,8 @@ def test_follow_ups_require_new_answers_and_preserve_evaluation(settings, aws_ma
     runs, _, cloud, _ = aws_managed
     with client_for(settings) as c:
         parent = original(c, runs)
+        assert parent["follow_ups_available"]
+        assert c.get(f"/v1/data/artifacts/datasets/{parent['id']}").json()["follow_ups_available"]
         url = route(parent)
         root = settings.data_dir / settings.tenant / "sources" / "datasets"
         folder = root / parent["id"]
@@ -230,3 +232,86 @@ def test_withdrawal_blocks_new_previews_pending_replies_and_training_versions(
         assert c.post(url, json=body | {"replies": body["replies"][:1]}).status_code == 409
         assert c.post(f"/v1/data/datasets/{saved['id']}/eval-check").status_code == 409
         assert not cloud.calls
+
+
+def test_label_only_sft_is_ineligible_even_with_exact_match(settings, aws_managed):
+    runs, _, cloud, _ = aws_managed
+    with client_for(settings) as c:
+        configure(runs, company=True)
+        c.app.state.managed_runs = runs
+        for labels in [("ship", "hold"), ("send for review", "allow the shipment")]:
+            data = upload()
+            for i, row in enumerate(data["rows"]):
+                row["answer"] = labels[i % 2]
+            parent = c.post(URL, json=data).raise_for_status().json()["dataset"]
+            assert parent["metric"] == "exact_match" and "follow_ups_available" not in parent
+            manifest = c.get(f"/v1/data/artifacts/datasets/{parent['id']}").json()
+            assert "follow_ups_available" not in manifest
+            assert c.post(route(parent) + "/preview", json=spec()).status_code == 409
+        assert not cloud.calls
+
+
+def test_kubernetes_support_rechecks_company_upload_policy_before_save(settings, monkeypatch):
+    from test_managed_kube import setup
+
+    from faraday_compute.managed_runs import ManagedRuns
+
+    cluster, driver, _ = setup(settings)
+    profile = cluster.profile
+    profile.compute.kubernetes_customer_uploads = True
+    managed = ManagedRuns(cluster.settings, profile)
+    verified = []
+    monkeypatch.setattr(
+        "faraday_compute.training_variants.verify_data_target",
+        lambda cfg, target: verified.append((cfg.context, target.name)),
+    )
+    with client_for(settings) as c:
+        c.app.state.managed_runs = managed
+        data = upload()
+        for i, row in enumerate(data["rows"]):
+            row["answer"] = f"We can check the delivery time for request {i}."
+        headers = {"X-Faraday-Profile-SHA256": managed.profile_sha256()}
+        parent = c.post(URL, headers=headers, json=data).raise_for_status().json()["dataset"]
+        assert parent["follow_ups_available"]
+        url = route(parent)
+        preview = c.post(url + "/preview", headers=headers, json=spec()).raise_for_status().json()
+        body = approve(preview, approved_by="operator-token")
+        assert (
+            c.post(url, headers={"X-Faraday-Profile-SHA256": "e" * 64}, json=body).status_code
+            == 409
+        )
+        profile.compute.kubernetes_customer_uploads = False
+        assert (
+            c.post(
+                url, headers={"X-Faraday-Profile-SHA256": managed.profile_sha256()}, json=body
+            ).status_code
+            == 409
+        )
+        profile.compute.kubernetes_customer_uploads = True
+        saved = c.post(url, headers=headers, json=body).raise_for_status().json()["dataset"]
+        assert verified == [(cluster.settings.context, profile.name)] * 2
+        assert saved["counts"]["train"] == parent["counts"]["train"] + 2
+        assert parent["files"]["test.eval.jsonl"] == saved["files"]["test.eval.jsonl"]
+        variants = f"/v1/data/datasets/{parent['id']}/training-variants"
+        args = {"recipe": "format-v1", "limit": 1}
+        offered = (
+            c.post(variants + "/preview", headers=headers, json=args).raise_for_status().json()
+        )
+        choice = dict(
+            **args,
+            approved_by="operator-token",
+            approved_for_training=True,
+            selected=[offered["variants"][0]["id"]],
+        )
+        assert (
+            c.post(
+                variants, headers={"X-Faraday-Profile-SHA256": "a" * 64}, json=choice
+            ).status_code
+            == 409
+        )
+        revised = (
+            c.post(variants, headers=headers, json=choice).raise_for_status().json()["dataset"]
+        )
+        assert revised["counts"]["train"] == parent["counts"]["train"] + 1
+        assert verified == [(cluster.settings.context, profile.name)] * 4
+        assert managed.list()["items"] == []

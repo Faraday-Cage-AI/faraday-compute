@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import Field, StrictBool, model_validator
 
 from .connectors import strict_json
+from .customer_compute import verify_data_target
 from .decision_boundaries import find_boundary, flat_record
 from .learning_models import Actor, Contract, Digest
 from .local_lora.orders import parse as parse_order
@@ -117,12 +118,16 @@ def _read(store, identifier, settings, profile, synthetic_only):
     ):
         raise Conflict("The original upload is not approved for this workspace")
     if profile and (
-        profile.compute.backend != "aws-sagemaker"
-        or not profile.compute.aws
-        or (profile.compute.aws.synthetic_only and parent["evidence_kind"] != "synthetic")
+        profile.compute.backend not in {"aws-sagemaker", "kubernetes"}
+        or (profile.compute.backend == "aws-sagemaker" and not profile.compute.aws)
+        or (profile.synthetic_only(settings) and parent["evidence_kind"] != "synthetic")
         or not any(m.kind == "causal-lm" and "sft" in m.methods for m in profile.models)
     ):
         raise Conflict("This workspace cannot train on the source dataset")
+    if profile and parent["evidence_kind"] == "customer":
+        if not profile.compute.customer_uploads_enabled(settings):
+            raise Conflict("This workspace cannot accept company examples")
+        verify_data_target(settings, profile)
     root = store._folder("datasets", identifier)
     files = {}
     for name, digest in parent["files"].items():
