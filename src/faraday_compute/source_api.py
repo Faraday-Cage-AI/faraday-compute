@@ -5,13 +5,14 @@ import tempfile
 from itertools import zip_longest
 from pathlib import Path
 from typing import Annotated, Literal
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import Field, StrictBool, field_validator
 from starlette.concurrency import run_in_threadpool
 
-from . import cpu_revisions, cpu_trial, workspace_budget
+from . import cpu_revisions, cpu_trial, prompt_comparisons, workspace_budget
 from .api_examples import SOURCE_EXAMPLES
 from .api_schema import json_request
 from .column_plan import PlanRequest, suggest_columns
@@ -19,12 +20,14 @@ from .config import Settings
 from .connectors import strict_json
 from .dataset_checks import DatasetChecks
 from .db import DatabaseError
-from .environment_api import comparison_keys
+from .environment_api import comparison_keys, review_actor
 from .environment_models import DatasetBenchmark
+from .environment_reply_review import ReplyReview
 from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
 from .learning_models import Actor, Contract, Digest, Name
 from .managed_api import profile_header, workspace_policy
+from .prompt_comparisons import PromptSet, SendPrompt, StartComparison
 from .record_practice import RecordPractice, practice_examples
 from .reply_drafts import ReplyDraft, draft_replies
 from .reviewed_uploads import MAX_UPLOAD, ReviewedUpload, build_reviewed, save_reviewed
@@ -146,6 +149,10 @@ def data_router(
         try:
             body = model.model_validate(strict_json(raw.decode()))
         except (ValueError, TypeError, RecursionError):
+            if model in (PromptSet, SendPrompt, StartComparison):
+                raise HTTPException(
+                    422, "Check approval and select distinct prompts without private details."
+                ) from None
             if model is ReplyDraft:
                 raise HTTPException(
                     422, "Check the prompt for private details and approve one request"
@@ -206,6 +213,67 @@ def data_router(
         if profile and profile.customer_cloud:
             await run_in_threadpool(managed.verify_customer_connection, pin, allow_setup=True)
         return await run_in_threadpool(draft_replies, environments.inference, body)
+
+    async def comparison_input(request, model):
+        actor = review_actor(request)
+        state = request.app.state
+        managed = state.managed_runs
+        profile = managed.profile
+        if state.synthetic_only or (
+            profile and not profile.compute.customer_uploads_enabled(managed.settings)
+        ):
+            raise HTTPException(403, "This workspace cannot send uploaded prompts for comparison")
+        pin = profile_header(request, required=bool(profile and profile.customer_cloud))
+        managed.check_profile(pin)
+        body = await approved_rows(request, model)
+        if model is not PromptSet and profile and profile.customer_cloud:
+            await run_in_threadpool(managed.verify_customer_connection, pin, allow_setup=True)
+        return body, actor, pin
+
+    @router.get("/prompt-comparisons")
+    def prompt_history(request: Request):
+        """Recent two-model prompt comparisons. No prompts or replies."""
+        review_actor(request)
+        return prompt_comparisons.history(environments)
+
+    @router.post(
+        "/prompt-comparisons/preview",
+        openapi_extra=upload_request(
+            PromptSet,
+            description="Check two models and the combined hold. No saved prompts or model calls.",
+        ),
+    )
+    async def preview_prompts(request: Request):
+        body, _, pin = await comparison_input(request, PromptSet)
+        return await run_in_threadpool(prompt_comparisons.preview, environments, body, pin)
+
+    @router.post(
+        "/prompt-comparisons",
+        status_code=201,
+        openapi_extra=upload_request(
+            StartComparison,
+            description="Save prompt fingerprints with capture approval. No model calls.",
+        ),
+    )
+    async def start_prompts(request: Request):
+        args = await comparison_input(request, StartComparison)
+        return await run_in_threadpool(prompt_comparisons.start, environments, *args)
+
+    @router.post(
+        "/prompt-comparisons/{run_id}/requests",
+        openapi_extra=upload_request(
+            SendPrompt,
+            description="Send one approved prompt to the next endpoint, in preview order.",
+        ),
+    )
+    async def send_prompt(run_id: UUID, request: Request):
+        args = await comparison_input(request, SendPrompt)
+        return await run_in_threadpool(prompt_comparisons.send, environments, str(run_id), *args)
+
+    @router.post("/prompt-comparisons/{run_id}/reply-review")
+    def review_prompt_pair(run_id: UUID, body: ReplyReview, request: Request):
+        """Blind review of available pairs. No additional model calls."""
+        return prompt_comparisons.review(environments, str(run_id), review_actor(request), body)
 
     @router.post("/synthetic-examples")
     def generate_examples(body: SyntheticExamples):

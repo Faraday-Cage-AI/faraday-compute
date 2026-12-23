@@ -415,8 +415,50 @@ describe("the setup form", () => {
             } else if (value !== null && value !== undefined)
                 data.set(field.name, String(value));
         }
-        return setupRequest(parseFields(data, resolved));
+        return setupRequest(parseFields(data, resolved), "demo");
     }
+
+    it("requires explicit retention and permission for evaluation capture", () => {
+        const base = {
+            name: "review-only",
+            "aws.account_id": "123456789012",
+            region: "us-east-1",
+            model: "claude",
+            model_revision: "v1",
+            data_policy_ref: "Approved test",
+            budget: "pilot",
+            capture_metadata: true,
+            "trace.evidence_kind": "synthetic",
+            "evaluation.rights_ref": "Review-23",
+            "evaluation.approved_by": "Operations",
+            "evaluation.redaction_ref": "PII removed",
+            "evaluation.retention_days": 2,
+        };
+        expect(shown(valuesFor(base))).not.toContain("evaluation.rights_ref");
+        expect(submitted(valuesFor(base))).not.toHaveProperty("trace.consent");
+        const opted = valuesFor({ ...base, capture_evaluation: true });
+        expect(shown(opted)).toContain("evaluation.rights_ref");
+        expect(submitted(opted)).toMatchObject({
+            trace: {
+                consent: {
+                    fields: ["input", "output"],
+                    retention_days: 2,
+                    redaction_ref: "PII removed",
+                    policy: {
+                        project: "workflow-review",
+                        tenant: "demo",
+                        principals: ["Operations"],
+                        rights_ref: "Review-23",
+                        approved_by: "Operations",
+                        allowed_uses: ["evaluation"],
+                    },
+                },
+            },
+        });
+        expect(
+            submitted({ ...opted, capture_metadata: false }),
+        ).not.toHaveProperty("trace");
+    });
 
     it("builds an AWS request with every approved destination region", () => {
         const body = submitted(

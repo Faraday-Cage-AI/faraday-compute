@@ -89,6 +89,8 @@ export async function openSetupForm(studio: Studio): Promise<boolean> {
         submitLabel: "Review endpoint",
         update: (values) => setupFieldUpdate(catalog, values),
         onChange: (name, values) => {
+            if (name === "capture_metadata" && !values.capture_metadata)
+                values.capture_evaluation = false;
             normalizeSetup(catalog, values, name === "provider");
             remember();
         },
@@ -97,7 +99,7 @@ export async function openSetupForm(studio: Studio): Promise<boolean> {
             remember();
             const config = await studio.post<SetupConfig>(
                 "/v1/inference/configuration",
-                setupRequest(values),
+                setupRequest(values, studio.workspace?.tenant),
             );
             if (studio.epoch !== epoch) return;
             reviewSetup(studio, config);
