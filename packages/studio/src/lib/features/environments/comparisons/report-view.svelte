@@ -37,6 +37,7 @@
     } from "./messages.ts";
     import { reportPath, ReportView } from "./report-poll.svelte.ts";
     import Regrade from "./regrade.svelte";
+    import { openReplyReview, reviewModels } from "./reply-review.ts";
     import RequestLog from "./request-log.svelte";
     import PromptSearch from "./prompt-search.svelte";
     import TaskEconomics from "./task-economics.svelte";
@@ -236,6 +237,11 @@
                 >
                     {stopLabel(r)}
                 </ActionButton>
+            {/if}
+            {#if studio.workspace?.workspace_role !== "viewer" && reviewModels(r).length >= 2}
+                <Button onclick={() => openReplyReview(studio, r)}>
+                    Review replies
+                </Button>
             {/if}
             <Button variant="outline" onclick={refresh}>Refresh report</Button>
             <ActionButton variant="outline" action={() => download(id)}>

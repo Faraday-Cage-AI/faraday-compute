@@ -7,4 +7,5 @@ export const comparisonDetailViews: DetailViewRegistry = {
     "environment-report": () => import("./report-view.svelte"),
     "comparison-request": () => import("./request-view.svelte"),
     "paired-results": () => import("./paired-view.svelte"),
+    "reply-review": () => import("./reply-review-view.svelte"),
 };

@@ -1,0 +1,240 @@
+"""Blind human evaluation of two retained answers to the same development trial."""
+
+import math
+import secrets
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from typing import Literal
+from uuid import uuid4
+
+from pydantic import Field, model_validator
+
+from .environment_regrade import verified_development_replies
+from .learning_models import Contract, Name
+from .reviewed_uploads import CONTACT, CONTROL, same_answer
+from .source_data import encode, sha
+from .store import Conflict, now
+from .trace_redaction import MARKER, redact
+from .workflow_comparisons import trial_charges
+
+
+class ReplyDecision(Contract):
+    id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    choice: Literal["a", "b", "tie", "neither"]
+    revision: str | None = Field(default=None, min_length=1, max_length=1000)
+
+    @model_validator(mode="after")
+    def validate_revision(self):
+        text = self.revision
+        if text and (
+            self.choice != "neither"
+            or CONTROL.search(text)
+            or CONTACT.search(text)
+            or MARKER in text
+            or redact(text)[1]
+        ):
+            raise ValueError("Only suggest a revision for neither. Remove sensitive text.")
+        return self
+
+
+class ReplyReview(Contract):
+    models: tuple[Name, Name]
+    vote: ReplyDecision | None = None
+
+
+@dataclass(frozen=True)
+class Reply:
+    case: dict
+    trace: str
+    digest: str
+    answer: str
+
+
+@dataclass(frozen=True)
+class Pair:
+    task: dict
+    replies: tuple[Reply, Reply]
+
+
+def _pairs(report, models, verified):
+    """Join by both task and repetition. Selection order must never choose A or B."""
+    plan = report["plan"]
+    if len(set(models)) != 2 or not set(models) <= set(plan["spec"]["models"]):
+        raise Conflict("Choose two different models from this report.")
+    trials, tasks = defaultdict(dict), {}
+    for task, case, entry, answer, digest in verified:
+        name = case["model"]
+        if name not in models:
+            continue
+        tasks[task["id"]] = task
+        group = trials[task["id"], case["repetition"]]
+        if name in group:
+            raise Conflict("Duplicate task and trial for this model.")
+        group[name] = Reply(case, entry["captured_trace"]["id"], digest, answer)
+
+    pairs = {}
+    for (task_id, repeat), group in sorted(trials.items()):
+        if len(group) != 2:
+            continue
+        first, second = (group[name] for name in models)
+        key = sha(
+            encode(
+                [
+                    plan["approval_digest"],
+                    task_id,
+                    repeat,
+                    models,
+                    first.trace,
+                    first.digest,
+                    second.trace,
+                    second.digest,
+                ]
+            )
+        )
+        pairs[key] = Pair(tasks[task_id], (first, second))
+    return pairs
+
+
+def _decision(vote, review, replies):
+    if vote.choice in ("tie", "neither"):
+        if vote.revision and any(same_answer(vote.revision, r.answer) for r in replies):
+            raise ValueError("Choose the matching reply or suggest a different answer.")
+        return vote.choice
+    if replies[0].answer == replies[1].answer:
+        raise Conflict("Identical replies must be marked both or neither.")
+    return "first" if (vote.choice == "a") != review["swapped"] else "second"
+
+
+def _record(db, mine, pairs, vote):
+    key = next((k for k, row in mine.items() if row["id"] == vote.id), None)
+    if key is None:
+        raise Conflict("This pair is no longer available. Reopen the review.")
+    review = mine[key]
+    decision = _decision(vote, review, pairs[key].replies)
+    if review["decision"]:
+        if (review["decision"], review["revision"]) != (decision, vote.revision):
+            raise Conflict("This decision is already saved. Reopen the review.")
+        return
+    db.execute(
+        "UPDATE environment_reply_reviews SET decision=?,revision=?,reviewed_at=? "
+        "WHERE id=? AND decision IS NULL",
+        (decision, vote.revision, now(), vote.id),
+    )
+    mine[key] = {**review, "decision": decision, "revision": vote.revision}
+
+
+def _next(db, run_id, reviewer, key, pair, review):
+    a, b = pair.replies
+    if not review:
+        review = {"id": uuid4().hex, "swapped": bool(secrets.randbelow(2))}
+        db.execute(
+            "INSERT INTO environment_reply_reviews "
+            "(id,run_id,pair_digest,reviewer,first_trace,second_trace,swapped) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (review["id"], run_id, key, reviewer, a.trace, b.trace, review["swapped"]),
+        )
+    if review["swapped"]:
+        a, b = b, a
+    return {
+        "id": review["id"],
+        "prompt": pair.task["input"],
+        "a": a.answer,
+        "b": b.answer,
+    }
+
+
+def _model_result(model, index, pairs, counts, charges):
+    wins = counts["second" if index else "first"]
+    accepted = wins + counts["tie"]
+    costs, times = [], []
+    for pair in pairs.values():
+        case = pair.replies[index].case
+        cost = charges.get((model, case["batch_id"], case["task_id"]))
+        if cost is not None:
+            costs.append(cost)
+        elapsed = case.get("elapsed_ms")
+        if type(elapsed) in {int, float} and math.isfinite(elapsed) and elapsed >= 0:
+            times.append(elapsed)
+    total = math.fsum(costs) if len(costs) == len(pairs) else None
+    times.sort()
+
+    def percentile(fraction):
+        if len(times) == len(pairs):
+            return times[math.ceil(len(times) * fraction) - 1]
+        return None
+
+    return {
+        "model": model,
+        "wins": wins,
+        "accepted": accepted,
+        "recorded_usd": total,
+        "usd_per_accepted": total / accepted if accepted and total is not None else None,
+        "p50_ms": percentile(0.5),
+        "p95_ms": percentile(0.95),
+    }
+
+
+def _summary(report, models, pairs, mine, others):
+    counts = Counter(r["decision"] for r in mine.values())
+    charges = trial_charges(report)
+    return {
+        "models": [
+            _model_result(name, index, pairs, counts, charges) for index, name in enumerate(models)
+        ],
+        "ties": counts["tie"],
+        "neither": counts["neither"],
+        "agreement": {
+            "matches": sum(mine[k]["decision"] == decision for k, decision in others),
+            "comparisons": len(others),
+        },
+        "revisions": [
+            {
+                "task_id": pairs[k].task["id"],
+                "request": pairs[k].task["input"][:240],
+                "repetition": pairs[k].replies[0].case["repetition"],
+                "revision": row["revision"],
+            }
+            for k, row in mine.items()
+            if row["revision"]
+        ],
+    }
+
+
+def review_replies(service, run_id, actor, body):
+    # A shared operator token represents one reviewer, even across browsers.
+    reviewer = sha(encode([service.tenant, run_id, actor]))
+    models = sorted(body.models)
+    with service.store.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        report, _, verified, _, _ = verified_development_replies(service, db, run_id)
+        pairs = _pairs(report, models, verified)
+        mine, others = {}, []
+        for row in db.execute(
+            "SELECT id,pair_digest,reviewer,swapped,decision, "
+            "CASE WHEN reviewer=? THEN revision END AS revision "
+            "FROM environment_reply_reviews WHERE run_id=? ORDER BY rowid",
+            (reviewer, run_id),
+        ):
+            key = row["pair_digest"]
+            if key in pairs:
+                if row["reviewer"] == reviewer:
+                    mine[key] = dict(row)
+                elif row["decision"]:
+                    others.append((key, row["decision"]))
+        if body.vote:
+            _record(db, mine, pairs, body.vote)
+
+        pending = [key for key in pairs if key not in mine or not mine[key]["decision"]]
+        result = {
+            "run_id": run_id,
+            "total": len(pairs),
+            "excluded": report["plan"]["measured_cases_per_model"] - len(pairs),
+            "reviewed": len(pairs) - len(pending),
+            "model_requests_made": 0,
+        }
+        if pending:
+            key = pending[0]
+            result["pair"] = _next(db, run_id, reviewer, key, pairs[key], mine.get(key))
+        elif pairs:
+            result["summary"] = _summary(report, models, pairs, mine, others)
+        return result

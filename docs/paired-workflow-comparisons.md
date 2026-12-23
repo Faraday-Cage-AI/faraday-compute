@@ -22,6 +22,52 @@ unknown. Recorded charges include warm-ups when present and exclude shared
 infrastructure. Prompt searches show the original prompt only. Opening the
 history makes no model calls.
 
+## Review replies without a single right answer
+
+For a support response, two different phrasings might both solve the problem.
+Open **Reviews → Replies** or a saved comparison, then select **Review replies**.
+Choose two models if the report contains more. An operator sees one request
+and two replies. Each pair has its own random order that stays the same on
+reload. Pick a reply you would use, **Both work**, or **Neither works**.
+If neither works, you can suggest a replacement of up to 1,000 characters.
+Leave out private details. Saving a decision is final. Return to the same
+comparison and model pair to continue.
+
+Start with a completed development comparison on fixed prompts using
+`direct_answer` or `json_actions`. Existing tasks still require references.
+Both models need approved output capture for evaluation. Only matched
+measured trials with two pending, unredacted, unexpired final replies
+qualify. The review checks eligibility on every request. It excludes
+one-sided trials and keeps frozen assessments, prompt searches and final
+tests out. Losing either source removes the pair from results. Withdrawing,
+purging, redacting or changing a source's pending status also deletes its
+linked votes and edits. Review adds no inference calls.
+
+Results appear after the last pair. Each preferred reply counts as accepted.
+**Both work** gives each model credit. **Neither works** gives neither credit.
+Agreement counts matching decisions between you and each other reviewer on
+the same pairs, regardless of which side each person saw. Only you see your
+suggestions. A shared operator token counts as a single reviewer.
+
+Cost per accepted reply divides the recorded charges for that model across
+all reviewed trials, including losses, by the number accepted. It excludes
+other trials, warm-ups and shared infrastructure. Missing charge attribution
+or zero acceptances leaves this rate blank. Median and P95 use measured
+trial times for those same pairs. Review leaves the reference grades,
+training data and release decision unchanged.
+
+For the API, post `{"models":["baseline","candidate"]}` to
+`/v1/environments/reports/{run_id}/reply-review`. Read `pair.id` and submit
+the same models with `"vote":{"id":"<pair.id>","choice":"neither","revision":"I’ll confirm the date today."}`.
+Choices are `a`, `b`, `tie` and `neither`. Only `neither` accepts an optional
+revision. Identical replies allow only `tie` or `neither`. Repeating a saved
+vote is safe. A conflict means you should reopen the review. Invalid edits
+can be corrected and resubmitted. The response contains the next pair,
+a summary, or a zero count if no trials qualify.
+
+Operators upgrading an existing installation should run `faraday db migrate`
+for its workspaces before serving the new review route.
+
 ## Check what changed between two saved models
 
 Under **Model results**, open **Compare task outcomes**. Pick a baseline
