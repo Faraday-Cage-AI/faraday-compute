@@ -13,7 +13,9 @@ from ..reviewed_uploads import CONTACT, CONTROL, MARKER, Example, same_answer
 from ..source_data import normalize, sha
 from ..trace_redaction import KEY, redact
 from .operator import Problem
+from .preparation import MISSING as MISSING
 from .preparation import enrich, match_context, primary, quality
+from .preparation import missing as _missing
 
 
 class Export(StrictModel):
@@ -57,9 +59,6 @@ class Paste(Export):
     independent_questions: StrictBool = Field(
         default=False, description="Only for unrelated prompts with no shared entity or group ID."
     )
-
-
-MISSING = {"", "n/a", "nan", "null", "undefined"}
 
 
 def _json(text):
@@ -145,7 +144,13 @@ def _chat(messages):
     return pairs[:-1], pairs[-1][1]
 
 
-def _expand(record):
+def _expand(record, *, supervised=False):
+    if supervised:
+        # Preserve the headers for the omission notice, without parsing rejected chat turns.
+        record = {
+            k: None if role_key(k) in ALIASES["rejected"].split() else value
+            for k, value in record.items()
+        }
     chat = "messages" in record
     pair = isinstance(record.get("chosen"), list) or isinstance(record.get("rejected"), list)
     if not chat and not pair:
@@ -155,11 +160,12 @@ def _expand(record):
         in (ALIASES["prompt"] + " " + ALIASES["answer"] + " " + ALIASES["rejected"]).split()
         for k in record
         if not (pair and k in ("chosen", "rejected"))
+        and not (supervised and role_key(k) in ALIASES["rejected"].split())
     ):
         raise Problem("Use one consistent chat or labeled format per row.")
     context, answer = _chat(record["messages"] if chat else record.get("chosen"))
     data = dict(record)
-    if pair:
+    if pair and not supervised:
         other, data["rejected"] = _chat(record.get("rejected"))
         if other != context:
             raise Problem("Chosen and rejected chats must have the same conversation history.")
@@ -194,7 +200,8 @@ def _mapping(args, keys, records):
                     break
             else:
                 if role == "prompt" and "extra_columns" not in args.model_fields_set:
-                    name = primary(records, keys) or name
+                    # Choose numeric inputs only after identifying both answer columns.
+                    continue
         if role == "rejected" and name is None:
             continue
         if name not in keys:
@@ -211,6 +218,11 @@ def _mapping(args, keys, records):
             ):
                 raise Problem("Mixed answer columns. Map answer_column or separate the exports.")
         columns[role] = name
+    if "prompt" not in columns:
+        inferred = primary(records, keys, columns)
+        if not inferred:
+            raise Problem("Select an existing prompt column.")
+        columns["prompt"] = inferred
     if any(reserved_input(k) for k in args.extra_columns):
         raise Problem("Do not add identifiers, answers or rejected labels as extra input columns.")
     names = [*columns.values(), *args.extra_columns]
@@ -240,10 +252,6 @@ def _value(value, index, field):
     if CONTROL.search(text) or CONTACT.search(text) or MARKER in text or redact(text)[1]:
         raise SensitiveRow(f"Check record {index} for private or unsupported content.")
     return text
-
-
-def _missing(value):
-    return value is None or isinstance(value, str) and value.strip().lower() in MISSING
 
 
 def _project(args, records, columns):
@@ -328,20 +336,30 @@ def _project(args, records, columns):
     return rows, {k: sorted(v) for k, v in excluded.items()}
 
 
-def _load(args):
+def _load(args, *, supervised=False):
     records = []
     for index, record in enumerate(_records(args), 1):
         if index > 1000 or not isinstance(record, dict):
             raise Problem("Paste at most 1,000 records, each an object or table row.")
-        records.append(_expand(record) if args.clean else record)
+        records.append(_expand(record, supervised=supervised) if args.clean else record)
     keys = list(dict.fromkeys(k for r in records for k in r))
     if len(keys) > 100:
         raise Problem("Use at most 100 columns.")
     return records, keys
 
 
-def project(args):
-    return _prepare(args, *_load(args))
+def project(args, *, supervised=False):
+    if supervised and args.rejected_column is not None:
+        raise Problem("Use prompts and approved answers only for supervised training.")
+    records, keys = _load(args, supervised=supervised)
+    omitted = False
+    if supervised and args.clean and "rejected_column" not in args.model_fields_set:
+        omitted = any(role_key(k) in ALIASES["rejected"].split() for k in keys)
+        args = args.model_copy(update={"rejected_column": None})
+    rows, excluded, mapping = _prepare(args, records, keys)
+    if omitted:
+        mapping["preferences_omitted"] = "workspace_sft_only"
+    return rows, excluded, mapping
 
 
 def _prepare(args, records, keys):

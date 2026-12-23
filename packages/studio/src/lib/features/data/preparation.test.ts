@@ -19,6 +19,17 @@ it("keeps automatic inputs narrow and recognizes a typed worksheet without a que
         Stock: "8",
     });
 });
+it("never suggests quantity or grade copies of a label hidden by blank answers", () => {
+    const data = parseUpload(
+        "id,item_qty,Stock,amount,answer\n01,4,8,10,4\n02,5,5,12,5\n03,6,3,9,6\n04,2,3,3,",
+        "stock.csv",
+    );
+    const plan = prepareFields(data);
+    expect(plan.mapping.prompt).toBe("amount");
+    expect(plan.extras).toEqual(["Stock"]);
+    expect(plan.withheld).toEqual(["item_qty"]);
+});
+
 it("flags skew, single-answer exports, and input leakage without displaying answer values", () => {
     const rows = Array.from({ length: 9 }, (_, i) => ({
         row: i + 1,

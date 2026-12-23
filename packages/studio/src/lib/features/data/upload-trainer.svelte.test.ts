@@ -3484,6 +3484,23 @@ it("lets a reviewer clear an inferred answer and change facts without retaining 
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 
+it("keeps two-reply review available when stock is auto-selected", async () => {
+    show();
+    const raw = [
+        "Case ID,Request,Stock,Status,Reply A,Reply B",
+        "s1,Order 300,315,open,ship,hold",
+        "s2,Order 310,310,closed,ship,hold",
+        "s3,Order 330,300,closed,hold,ship",
+    ].join("\n");
+    await page.getByLabelText(/CSV, TSV/).upload(new File([raw], "orders.csv"));
+    await expect
+        .element(page.getByLabelText("First reply column"))
+        .toHaveValue("Reply A");
+    await expect
+        .element(page.getByLabelText("Second reply column"))
+        .toHaveValue("Reply B");
+});
+
 it("reviews two imported replies with row facts without promoting the status column", async () => {
     const { h } = show();
     const raw = [
@@ -3925,6 +3942,30 @@ it("recovers distinct decisions, adds approved context and rechecks the augmente
     await expect
         .element(page.getByText("Lead time 1 days", { exact: true }))
         .toBeVisible();
+    await button("Edit row 2").click();
+    await page
+        .getByRole("textbox", { name: /^corrected answer$/i })
+        .fill("ship");
+    await button("Apply and recheck").click();
+    await expect.element(button("Remove matched context")).toBeVisible();
+    await expect
+        .element(page.getByText("Lead time 1 days", { exact: true }))
+        .toBeVisible();
+    await button("Undo edit to row 2").click();
+    await expect.element(button("Remove matched context")).toBeVisible();
+    await button("Edit row 2").click();
+    await page.getByRole("textbox", { name: /^case id$/i }).fill("s10");
+    await button("Apply and recheck").click();
+    await expect
+        .element(button("Remove matched context"))
+        .not.toBeInTheDocument();
+    await expect.element(button("Match a second file")).toBeVisible();
+    await button("Undo edit to row 2").click();
+    await button("Match a second file").click();
+    await page
+        .getByLabelText("Context file")
+        .upload(new File([context], "facts.csv"));
+    await button("Use matched context").click();
     await page.getByLabelText("Reviewer").fill("Reviewer");
     await page.getByLabelText("Approval reference").fill("Policy");
     await page.getByRole("checkbox").click();

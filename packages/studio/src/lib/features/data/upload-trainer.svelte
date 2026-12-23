@@ -222,6 +222,7 @@
     let mapping = $state<Mapping>({ prompt: "", answer: "", group: "" });
     let excluded = $state.raw<Set<number>>(new Set());
     let extras = $state.raw<string[]>([]);
+    let suggestedExtras = $state.raw<string[]>([]);
     let withheld = $state.raw<string[]>([]);
     let checkFields = $state.raw<string[]>([]);
     let matching = $state(false);
@@ -238,7 +239,7 @@
     let setup = $state<BenchmarkSetup | null>(null);
     let edits = $state.raw<InputRow[]>([]);
     const lookup = $derived(
-        rawRequests && parsed && !joined && !edits.length && !mask
+        rawRequests && parsed && !joined && !editing && !mask
             ? supportingFacts(parsed, mapping)
             : undefined,
     );
@@ -421,7 +422,6 @@
     }
     function applyEdit(patch: Record<string, string>) {
         if (!parsed || !editing || busy) return;
-        resetJoin();
         withheld = [];
         // A reviewer can type company information into any sample. Never
         // retain synthetic approval or send these edits as temporary practice.
@@ -434,12 +434,7 @@
         }
         const row = editing.row;
         edits = [...edits, editing];
-        parsed = {
-            ...parsed,
-            inputs: parsed.inputs.map((r) =>
-                r.row === row ? { row, data: { ...r.data, ...patch } } : r,
-            ),
-        };
+        replaceRow({ row, data: { ...editing.data, ...patch } });
         editing = null;
         invalidate();
         const issue = review?.skipped.find((r) => r.row === row);
@@ -451,15 +446,35 @@
             offset = Math.floor(Math.max(0, idx) / pageSize) * pageSize;
         }
     }
+    function replaceRow(next: InputRow) {
+        if (!parsed) return;
+        // Keep approved context through corrections and undo, but never move it across IDs.
+        if (joined) {
+            const previous = joined.inputs.find((r) => r.row === next.row);
+            if (
+                !previous?.data ||
+                previous.data[mapping.group] !== next.data?.[mapping.group]
+            ) {
+                resetJoin();
+            } else {
+                const data = { ...next.data, context: previous.data.context };
+                joined = {
+                    ...joined,
+                    inputs: joined.inputs.map((r) =>
+                        r.row === next.row ? { row: next.row, data } : r,
+                    ),
+                };
+            }
+        }
+        parsed = {
+            ...parsed,
+            inputs: parsed.inputs.map((r) => (r.row === next.row ? next : r)),
+        };
+    }
     function undoEdit() {
         const original = edits.at(-1);
         if (!parsed || !original || editing || busy) return;
-        parsed = {
-            ...parsed,
-            inputs: parsed.inputs.map((r) =>
-                r.row === original.row ? original : r,
-            ),
-        };
+        replaceRow(original);
         edits = edits.slice(0, -1);
         if (originalSample && !edits.length) {
             origin = "synthetic";
@@ -581,9 +596,10 @@
             !editing &&
             !excluded.size &&
             !mask &&
-            !extras.length,
+            !joined &&
+            (!extras.length || extras === suggestedExtras),
     );
-    const canLabel = $derived(freshUpload && !needsPairs);
+    const canLabel = $derived(freshUpload && !extras.length && !needsPairs);
     const canMapPairs = $derived(
         freshUpload &&
             !!parsed &&
@@ -954,6 +970,7 @@
                 const fields = prepareFields(next);
                 mapping = fields.mapping;
                 extras = fields.extras;
+                suggestedExtras = fields.extras;
                 withheld = fields.withheld;
                 checkFields = fields.incomplete;
             }

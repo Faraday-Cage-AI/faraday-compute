@@ -80,8 +80,30 @@ def typed_fields(records, keys):
     return fields
 
 
-def primary(records, keys):
-    fields = typed_fields(records, keys)
+MISSING = {"", "n/a", "nan", "null", "undefined"}
+
+
+def missing(value):
+    return value is None or isinstance(value, str) and value.strip().lower() in MISSING
+
+
+def copies_label(records, key, columns):
+    for role in ("answer", "rejected"):
+        label = columns.get(role)
+        if not label:
+            continue
+        labeled = [row for row in records if not missing(row.get(label))]
+        if labeled and all(normalize(str(r[key])) == normalize(str(r[label])) for r in labeled):
+            return True
+    return False
+
+
+def primary(records, keys, columns):
+    fields = [
+        k
+        for k in typed_fields(records, keys)
+        if k not in columns.values() and not copies_label(records, k, columns)
+    ]
     if len(fields) < 2:
         return None
     for alias in PRIMARY:
@@ -100,11 +122,7 @@ def enrich(records, keys, columns):
         if k in columns.values():
             continue
         # Even an innocent-looking QA grade may in fact encode the target.
-        if any(
-            all(normalize(str(row[k])) == normalize(str(row.get(label, ""))) for row in records)
-            for role, label in columns.items()
-            if role in ("answer", "rejected")
-        ):
+        if copies_label(records, k, columns):
             copies.append(k)
         else:
             fields.append(k)

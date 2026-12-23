@@ -178,12 +178,7 @@ async def preview_paste(op, args):
             ):
                 raise Problem("Check customer upload permissions on this compute target.")
             supervised = catalog.get("customer_sft_only") or catalog.get("reviewed_sft_only")
-    rows, excluded, mapping = project(args)
-    if supervised and rows[0].rejected is not None:
-        if not args.clean or "rejected_column" in args.model_fields_set:
-            raise Problem("Use prompts and approved answers only for supervised training.")
-        rows, excluded, mapping = project(args.model_copy(update={"rejected_column": None}))
-        mapping["preferences_omitted"] = "workspace_sft_only"
+    rows, excluded, mapping = project(args, supervised=supervised)
     preview.update(
         rows=rows,
         mapping=mapping,
@@ -387,9 +382,12 @@ async def prepare_saved(
     result["next_step"] = {
         "goal": "train",
         "dataset_id": source.dataset_id,
-        "expected_dev_sha256": dev,
-        **({"expected_profile_sha256": pin} if pin else {}),
+        "compute_target": op.target,
     }
+    if not op.private_studio:
+        result["next_step"]["expected_dev_sha256"] = dev
+        if pin:
+            result["next_step"]["expected_profile_sha256"] = pin
     result["preparation"] = "grader_checked"
     if pairs or revision or op.private_studio:
         return

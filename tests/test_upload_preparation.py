@@ -45,6 +45,62 @@ def test_restore_context_without_notes_or_target_copies():
     assert json.loads(extracted[0].prompt) == {"item_qty": "4", "Stock": "8"}
 
 
+def test_incomplete_labels_cannot_hide_an_inferred_copy():
+    data = "id,item_qty,Stock,amount,answer\n01,4,8,10,4\n02,5,5,12,5\n03,6,3,9,6\n04,2,3,3,"
+    rows, excluded, plan = clean(data)
+    assert plan["columns"]["prompt"] == "amount"
+    assert plan["withheld_copies"] == ["item_qty"]
+    assert excluded["incomplete"] == [4]
+    assert all("item_qty" not in r.prompt for r in rows)
+
+
+def test_sft_profiles_drop_unusable_rejected_cells_before_mapping():
+    data = [
+        {"id": str(i), "prompt": f"request {i}", "answer": "ok", "rejected": rejected}
+        for i, rejected in enumerate([None, {"hidden": "canary"}, ["canary"], ""])
+    ]
+    args = Paste(content=json.dumps(data), evidence_kind="customer", clean=True)
+    rows, excluded, info = project(args, supervised=True)
+    assert len(rows) == 4 and not any(excluded.values())
+    assert info["preferences_omitted"] == "workspace_sft_only" and "canary" not in str(rows)
+    with pytest.raises(Problem, match="supervised"):
+        project(args.model_copy(update={"rejected_column": "rejected"}), supervised=True)
+
+
+def test_private_multi_target_handoff_selects_original_destination(monkeypatch):
+    from faraday_compute.mcp import compute, data, guide
+    from faraday_compute.mcp.operator import Operator
+
+    async def exercise():
+        op = Operator("http://127.0.0.1", "c" * 48, "home", "0.00", private_studio=True)
+        op.target = "isolated"
+        op.targets = {"default": object(), op.target: op}
+        result = {
+            "dataset": {"id": "a" * 64, "evidence_kind": "customer"},
+            "evaluation": {
+                "dataset_id": "a" * 64,
+                "evidence_kind": "customer",
+                "model_requests": 0,
+                "split": "dev",
+                "dev_sha256": "b" * 64,
+            },
+        }
+
+        async def private_dataset(client, goal, dataset):
+            assert client is op and goal == "train" and dataset == result["dataset"]["id"]
+            return "Private", "Check", "training", [("workspace", {})]
+
+        async with op.http:
+            monkeypatch.setattr(guide, "private_dataset", private_dataset)
+            await data.prepare_saved(op, result, None)
+            args = result["next_step"].copy()
+            chosen = compute.select(op, args)
+            plan = await guide.next_step(chosen, guide.Guide(**args))
+            assert plan["calls"][0]["arguments"]["compute_target"] == "isolated"
+
+    asyncio.run(exercise())
+
+
 def test_join_never_falls_back_to_row_order_or_sends_ids():
     facts = "Case ID,context,answer\n" + "".join(
         f"s{i},Lead time {i} days,canary\n" for i in range(6, 0, -1)
@@ -165,6 +221,8 @@ def test_customer_scoped_csv_to_managed_quote(settings, aws_managed, tmp_path, m
             )
             assert result["preparation"] == "grader_checked_review_gaps_in_studio"
             assert "gap_preview" not in result
+            assert result["next_step"]["compute_target"] == result["compute_target"]
+            assert result["next_step"]["expected_dev_sha256"] == result["evaluation"]["dev_sha256"]
             plan = await tool(mcp, "next_step", **result["next_step"])
             quote = (await follow(mcp, plan))["quote_training"]
             assert quote["request"]["recipe"]["method"] == "sft"

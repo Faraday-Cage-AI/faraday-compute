@@ -1,6 +1,7 @@
 import {
     editableCell,
     field,
+    missing,
     normalizedValue,
     suggest,
     type Example,
@@ -39,45 +40,49 @@ export function prepareFields(source: ParsedUpload) {
             pattern.test(field(r.data?.[column])),
         );
     });
+    const withheld: string[] = [];
+    const usable = typed.filter((column) => {
+        if (Object.values(mapping).includes(column)) return false;
+        for (const label of [mapping.answer, mapping.rejected]) {
+            if (!label) continue;
+            const labeled = source.inputs.filter(
+                ({ data }) => !missing(field(data?.[label])),
+            );
+            if (
+                labeled.length &&
+                labeled.every(
+                    ({ data }) =>
+                        normalizedValue(field(data?.[column])) ===
+                        normalizedValue(field(data?.[label])),
+                )
+            ) {
+                withheld.push(column);
+                return false;
+            }
+        }
+        return true;
+    });
     if (
         !mapping.prompt &&
-        typed.length >= 2 &&
+        usable.length >= 2 &&
         mapping.answer &&
         mapping.group &&
         !source.columns.some((k) => suggest([k]).prompt)
     ) {
         for (const name of primary) {
-            const matches = typed.filter((k) => key(k) === name);
+            const matches = usable.filter((k) => key(k) === name);
             if (matches.length) {
                 if (matches.length === 1) mapping.prompt = matches[0];
                 break;
             }
         }
     }
-    const withheld: string[] = [];
     const incomplete = candidates.filter(
         (k) => !typed.includes(k) && !Object.values(mapping).includes(k),
     );
     if (!mapping.answer || !mapping.group || !mapping.prompt)
         return { mapping, extras: [], withheld, incomplete };
-    const extras = typed.filter((column) => {
-        if (Object.values(mapping).includes(column)) return false;
-        if (
-            [mapping.answer, mapping.rejected].some(
-                (label) =>
-                    label &&
-                    source.inputs.every(
-                        ({ data }) =>
-                            normalizedValue(field(data?.[column])) ===
-                            normalizedValue(field(data?.[label])),
-                    ),
-            )
-        ) {
-            withheld.push(column);
-            return false;
-        }
-        return true;
-    });
+    const extras = usable.filter((column) => column !== mapping.prompt);
     if (extras.length > 16) incomplete.push(...extras);
     return {
         mapping,
