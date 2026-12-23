@@ -49,7 +49,7 @@ class ReplyDraft(Contract):
     request_id: UUID
     endpoint_digest: Digest
     budget_digest: Digest
-    approve_one_request: StrictBool
+    approve_one_request: StrictBool = Field(json_schema_extra={"const": True})
 
     @field_validator("prompt")
     @classmethod

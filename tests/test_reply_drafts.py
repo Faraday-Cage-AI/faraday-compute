@@ -43,6 +43,29 @@ def respond(wire, text, finish="stop"):
     }
 
 
+def test_draft_schema_requires_approval_and_digests(settings):
+    with client(settings) as api:
+        document = api.get("/openapi.json").json()
+    operation = document["paths"][URL]["post"]
+    body = operation["requestBody"]
+    assert body["required"]
+    assert body["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/ReplyDraft"
+    }
+    schema = document["components"]["schemas"]["ReplyDraft"]
+    assert set(schema["required"]) == {
+        "prompt",
+        "model",
+        "request_id",
+        "endpoint_digest",
+        "budget_digest",
+        "approve_one_request",
+    }
+    assert schema["properties"]["approve_one_request"]["const"] is True
+    assert schema["additionalProperties"] is False
+    assert any(p["name"] == "X-Faraday-Profile-SHA256" for p in operation["parameters"])
+
+
 def test_only_one_approved_prompt_at_a_time(settings, wire):
     spec = setup(settings, wire, limits={"max_requests": 1, "max_output_tokens": 128})
     respond(wire, json.dumps({"replies": REPLIES}))
