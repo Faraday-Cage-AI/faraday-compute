@@ -66,7 +66,7 @@
         { id: "connect", label: "Connect operator" },
     ] as const;
     let mode = $state<(typeof modes)[number]["id"]>("create");
-    let approvalScope = $state("");
+    let approval = $state<{ scope: string; method: "sft" | "dpo" }>();
     const scope = $derived(
         JSON.stringify([
             studio.epoch,
@@ -76,10 +76,12 @@
             project,
         ]),
     );
-    const reviewedSft = $derived(approvalScope === scope);
+    const policy = $derived(
+        approval?.scope === scope ? approval.method : "synthetic",
+    );
     function resetSetup() {
         mode = "create";
-        approvalScope = "";
+        approval = undefined;
     }
     const cmd = $derived(
         connectCommand(
@@ -88,7 +90,7 @@
             studio.workspace?.tenant ?? "",
             mode,
             project,
-            reviewedSft,
+            policy,
         ),
     );
     const choices = Object.keys(destinations) as CloudName[];
@@ -162,10 +164,14 @@
                     </p>
                 {/if}
                 <p class="text-xs break-words text-muted-foreground">
-                    Profile {catalog?.profile} · Project {catalog?.project} · {catalog?.reviewed_sft_only
+                    Profile {catalog?.profile} · Project {catalog?.project} · {catalog?.reviewed_sft_only ||
+                    catalog?.reviewed_dpo
                         ? catalog.customer_uploads &&
+                          !catalog.synthetic_only &&
                           !studio.workspace?.synthetic_only
-                            ? "Reviewed company examples · SFT"
+                            ? catalog.reviewed_dpo
+                                ? "Reviewed company examples · SFT and DPO"
+                                : "Reviewed company examples · SFT"
                             : setupOnly && catalog.execution === "kubernetes"
                               ? "Synthetic examples only during setup"
                               : catalog.customer_uploads &&
@@ -273,22 +279,50 @@
                         >
                             <input
                                 type="checkbox"
-                                checked={reviewedSft}
+                                checked={policy !== "synthetic"}
                                 onchange={(event) => {
-                                    approvalScope = event.currentTarget.checked
-                                        ? scope
-                                        : "";
+                                    approval = event.currentTarget.checked
+                                        ? { scope, method: "sft" }
+                                        : undefined;
                                     mode = "create";
                                 }}
                             />
                             Allow reviewed company examples
                         </label>
-                        {#if reviewedSft}
+                        {#if policy !== "synthetic"}
+                            {#if provider === "aws"}
+                                <label
+                                    class="ml-5 flex cursor-pointer items-center gap-2"
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={policy === "dpo"}
+                                        onchange={(event) => {
+                                            approval = {
+                                                scope,
+                                                method: event.currentTarget
+                                                    .checked
+                                                    ? "dpo"
+                                                    : "sft",
+                                            };
+                                            mode = "create";
+                                        }}
+                                    />
+                                    Include rejected replies for DPO
+                                </label>
+                            {/if}
                             <p class="text-xs text-muted-foreground">
-                                Your operator must approve this project for LoRA
-                                SFT. Upload prompts and approved answers only.
-                                {#if provider !== "aws"}Enable jobs before
-                                    uploading company data.{/if}
+                                {#if policy === "dpo"}
+                                    Ask the operator to approve both replies for
+                                    this project. Pairs use DPO. Single answers
+                                    use SFT.
+                                {:else}
+                                    Your operator must approve this project for
+                                    LoRA SFT. Upload prompts and approved
+                                    answers only.
+                                    {#if provider !== "aws"}Enable jobs before
+                                        uploading company data.{/if}
+                                {/if}
                             </p>
                         {/if}
                     </div>
@@ -351,14 +385,16 @@
                         </div>
                         {#if mode === "create"}
                             <p class="text-xs text-muted-foreground">
-                                {reviewedSft
-                                    ? "Reviewed uploads"
-                                    : "Synthetic data"} · One GPU per run · No cloud
+                                {policy === "dpo"
+                                    ? "Reviewed uploads · SFT and DPO"
+                                    : policy === "sft"
+                                      ? "Reviewed uploads · SFT"
+                                      : "Synthetic data"} · One GPU per run · No cloud
                                 access yet
                             </p>
                         {/if}
                     </section>
-                    {#if mode !== "connect" && !reviewedSft}
+                    {#if mode !== "connect" && policy === "synthetic"}
                         <details class="rounded-lg border p-2">
                             <summary class="cursor-pointer font-medium">
                                 Set up manually

@@ -58,11 +58,29 @@ def init_profile(
             "--reviewed-sft", help="Request approval for reviewed company prompts and answers."
         ),
     ] = False,
+    reviewed_dpo: Annotated[
+        bool,
+        typer.Option(
+            "--reviewed-dpo",
+            help="Require operator approval for reviewed SFT and DPO examples on AWS.",
+        ),
+    ] = False,
 ):
-    """Build a supervised training profile offline. Defaults to synthetic examples only."""
+    """Build a training profile offline. Defaults to synthetic examples only."""
     from .customer_profile import init_profile as create
 
-    output(create(provider, workspace, tenant, account, project, out, reviewed_sft=reviewed_sft))
+    output(
+        create(
+            provider,
+            workspace,
+            tenant,
+            account,
+            project,
+            out,
+            reviewed_sft=reviewed_sft,
+            reviewed_dpo=reviewed_dpo,
+        )
+    )
 
 
 @managed.command("connect")
@@ -77,6 +95,13 @@ def connect(
         bool,
         typer.Option(
             "--reviewed-sft", help="Require the reviewed company SFT profile selected during setup."
+        ),
+    ] = False,
+    reviewed_dpo: Annotated[
+        bool,
+        typer.Option(
+            "--reviewed-dpo",
+            help="Require the reviewed AWS SFT and DPO profile selected during setup.",
         ),
     ] = False,
     check_local: Annotated[
@@ -108,6 +133,7 @@ def connect(
                 account,
                 project=project,
                 reviewed_sft=reviewed_sft,
+                reviewed_dpo=reviewed_dpo,
             )
         )
         return
@@ -122,6 +148,7 @@ def connect(
             output_file,
             project=project,
             reviewed_sft=reviewed_sft,
+            reviewed_dpo=reviewed_dpo,
         )
     )
 
@@ -141,7 +168,7 @@ def _operator_ledger():
         raise ValueError("Check the connected operator profile and its file permissions") from None
     if cloud_only() and profile.compute.backend != "aws-sagemaker":
         raise ValueError(CLOUD_REQUIRED)
-    if profile.reviewed_sft_only and not profile.customer_cloud:
+    if profile.requires_reviewed_connection and not profile.customer_cloud:
         raise ValueError("Connect the reviewed company profile before checking the budget")
     space = profile.customer_cloud.workspace if profile.customer_cloud else "home"
     schema = workspace_schema(space)

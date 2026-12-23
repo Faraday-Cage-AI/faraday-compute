@@ -288,7 +288,7 @@ READS = {
     "list_runs": (benchmarks.History, benchmarks.list_runs),
 }
 if media.configured():
-    READS["preview_media"] = (media.Preview, media.preview_media)
+    READS["preview_media"] = (media.BoundPreview, media.preview_media)
 
 WRITES = {
     "start_local_lora": (Start, local_lora.start_local_lora),

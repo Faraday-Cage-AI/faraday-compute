@@ -217,7 +217,11 @@ def cluster_placement():
     }
 
 
-def init_profile(provider, workspace, tenant, account, project, out, *, reviewed_sft=False):
+def init_profile(
+    provider, workspace, tenant, account, project, out, *, reviewed_sft=False, reviewed_dpo=False
+):
+    if reviewed_dpo and (reviewed_sft or provider != "aws"):
+        raise ValueError("Use --reviewed-dpo alone with --provider aws.")
     try:
         path = plain_path(out)
         if path.exists() or not path.parent.is_dir():
@@ -247,26 +251,30 @@ def init_profile(provider, workspace, tenant, account, project, out, *, reviewed
             "Check the workspace, tenant, project and account for this provider."
         ) from None
 
+    reviewed = reviewed_sft or reviewed_dpo
     policy = (
-        "Reviewed company examples and synthetic data"
-        if reviewed_sft
-        else "Synthetic examples only"
+        "Reviewed company examples and synthetic data" if reviewed else "Synthetic examples only"
     )
-    note(f"Offline setup · One GPU · LoRA SFT · {policy}")
+    methods = "LoRA SFT and DPO" if reviewed_dpo else "LoRA SFT"
+    note(f"Offline setup · One GPU · {methods} · {policy}")
     note("Use approved local files and infrastructure. Do not enter credentials.")
     project = project or name("Project", "workspace")
-    if reviewed_sft:
+    if reviewed:
         note(f"Workspace {workspace} · Project {project} · {provider}")
-        note(
-            "Allow approved prompts and answers for training and evaluation. "
-            "Each upload still requires review."
+        examples = (
+            "prompts, chosen replies and rejected replies"
+            if reviewed_dpo
+            else "prompts and answers"
         )
+        note(f"Allow approved {examples} for training and evaluation. Review each upload.")
         if not confirm("Has your team approved this project and data path for company examples?"):
             raise ValueError("Company data needs operator approval. No profile saved.")
     profile_name = name("New compute profile name")
     budget = name("Inference budget name", project[:54] + "-requests")
     placement = aws_placement(account) if provider == "aws" else cluster_placement()
-    if reviewed_sft:
+    if reviewed_dpo:
+        placement["aws"].update(synthetic_only=False, customer_preferences=True)
+    elif reviewed_sft:
         if provider == "aws":
             placement["aws"].update(synthetic_only=False, customer_sft_only=True)
         else:
@@ -318,7 +326,7 @@ def init_profile(provider, workspace, tenant, account, project, out, *, reviewed
     elif cap < default_hold:
         note("The default hold exceeds the limit. Review a shorter run before approval.")
     approval = ask(
-        "Approval reference for compute and company data" if reviewed_sft else "Approval reference"
+        "Approval reference for compute and company data" if reviewed else "Approval reference"
     )
 
     data = {
@@ -334,13 +342,19 @@ def init_profile(provider, workspace, tenant, account, project, out, *, reviewed
             "price_ref": price_ref,
         },
         "models": [
-            {"name": model, "sha256": digest, "license_ref": license_ref, "methods": ["sft"]}
+            {
+                "name": model,
+                "sha256": digest,
+                "license_ref": license_ref,
+                "methods": ["sft", "dpo"] if reviewed_dpo else ["sft"],
+            }
         ],
         "inference_budget": budget,
         "max_reserved_usd": str(cap),
         "max_active_runs": 1,
         "approval_ref": approval,
         **({"reviewed_sft_only": True} if reviewed_sft else {}),
+        **({"reviewed_dpo": True} if reviewed_dpo else {}),
     }
     try:
         profile = ManagedProfile.model_validate(data)
@@ -351,11 +365,9 @@ def init_profile(provider, workspace, tenant, account, project, out, *, reviewed
     payer = data["setup_destination"]["account"]
     scope = f"ending in {payer[-4:]}" if payer else "private cluster"
     note(f"{provider} {scope} · {workspace} / {project} · {model} · ${cap} compute limit")
-    if reviewed_sft:
-        note(
-            "Reviewed company examples enabled for this profile. "
-            "Keep --reviewed-sft on both connection commands."
-        )
+    if reviewed:
+        flag = "--reviewed-dpo" if reviewed_dpo else "--reviewed-sft"
+        note(f"Reviewed company examples for {methods}. Keep {flag} on both connection commands.")
     if not confirm("Save the private profile for review?"):
         raise ValueError("Cancelled. No profile saved.")
     try:
@@ -367,6 +379,7 @@ def init_profile(provider, workspace, tenant, account, project, out, *, reviewed
     return {
         "status": "profile_created",
         "reviewed_sft_only": reviewed_sft,
+        **({"reviewed_dpo": True} if reviewed_dpo else {}),
         "workspace": workspace,
         "provider": provider,
         "default_compute_hold_usd": f"{default_hold:.6f}",

@@ -216,6 +216,10 @@ def test_field_retries_and_unaffordable_limit(local):
 
 def test_mismatch_or_unknown_scope_fails_before_any_file_or_prompt(local):
     for args in [
+        [*options("aws"), "--reviewed-sft", "--reviewed-dpo"],
+        [*options("kubernetes"), "--reviewed-dpo"],
+        [*options("azure", AZURE), "--reviewed-dpo"],
+        [*options("gcp", GCP), "--reviewed-dpo"],
         options("gcp"),
         options("kubernetes", AZURE),
         options("azure", GCP),
@@ -262,3 +266,64 @@ def test_company_examples_need_explicit_project_scope(local, provider, account):
 def test_synthetic_draft_cannot_gain_company_access_at_connect(local):
     assert create().exit_code == 0
     assert check([*options(), "--reviewed-sft"]).exit_code != 0
+
+
+def test_reviewed_aws_pairs_need_explicit_approval_and_only_allow_sft_and_dpo(local):
+    from faraday_compute.managed_runs import ManagedRuns
+
+    base = options(account=ACCOUNT)
+    approved = [*base, "--reviewed-dpo"]
+    runner = CliRunner()
+    command = ["init-profile", *approved]
+    declined = runner.invoke(managed, command, input="n\n")
+    assert declined.exit_code != 0 and not local.exists()
+    assert "rejected replies" in declined.stderr
+    made = runner.invoke(managed, command, input="y\n" + answers(AWS))
+    assert made.exit_code == 0, made.output
+    assert json.loads(made.stdout)["reviewed_dpo"] is True
+    draft = reviewed_profile(local)
+    assert draft.reviewed_dpo and not draft.reviewed_sft_only
+    assert draft.compute.aws.customer_preferences and not draft.compute.aws.synthetic_only
+    assert draft.models[0].methods == ["sft", "dpo"]
+    with pytest.raises(ValueError, match="Connect the reviewed"):
+        ManagedRuns(None, draft)
+    for flags in ([], ["--reviewed-sft"], ["--reviewed-sft", "--reviewed-dpo"]):
+        assert check([*base, *flags]).exit_code != 0
+    assert json.loads(check(approved).stdout)["reviewed_dpo"] is True
+    for methods in (["sft"], ["sft", "dpo", "reward"], ["sft", "dpo", "grpo"]):
+        doc = draft.model_dump(mode="json")
+        doc["models"][0]["methods"] = methods
+        with pytest.raises(ValidationError, match="approved SageMaker"):
+            ManagedProfile.model_validate(doc)
+    doc = draft.model_dump(mode="json")
+    doc["compute"]["aws"].pop("customer_preferences")
+    with pytest.raises(ValidationError, match="approved SageMaker"):
+        ManagedProfile.model_validate(doc)
+    raw = local.read_bytes()
+    doc = json.loads(raw)
+    doc.pop("reviewed_dpo")
+    local.write_text(json.dumps(doc))
+    assert check(base).exit_code != 0
+
+
+def test_authorize_aws_pairs_only_on_the_selected_profile(cloud, local, monkeypatch):
+    base = options(account=ACCOUNT)
+    runner = CliRunner()
+    made = runner.invoke(
+        managed, ["init-profile", *base, "--reviewed-dpo"], input="y\n" + answers(AWS)
+    )
+    assert made.exit_code == 0 and not cloud.calls
+    monkeypatch.delenv("FARADAY_DATABASE_URL_FILE")
+    monkeypatch.delenv("FARADAY_API_TOKEN_FILE")
+    monkeypatch.setenv("FARADAY_TENANT", "demo")
+    monkeypatch.delenv("FARADAY_SAGEMAKER_RATES", raising=False)
+    monkeypatch.setattr("botocore.session.Session", lambda: Session(cloud))
+    args = ["connect", "./profile.json", *base, "--out", "./customer.json"]
+    assert runner.invoke(managed, args).exit_code != 0 and not cloud.calls
+    result = runner.invoke(managed, [*args, "--reviewed-dpo"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["reviewed_dpo"] is True
+    profile = reviewed_profile(local.with_name("customer.json"))
+    assert profile.customer_cloud.account == ACCOUNT and profile.reviewed_dpo
+    assert profile.models[0].methods == ["sft", "dpo"]
+    assert profile.project == "orders" and profile.max_reserved_usd == Decimal("10")

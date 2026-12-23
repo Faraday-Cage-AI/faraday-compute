@@ -2721,6 +2721,77 @@ async function chooseUnranked(count = 5) {
         .upload(new File([csv], "replies.csv"));
 }
 
+it("pins the reviewed AWS upload and quotes both replies for DPO without starting training", async () => {
+    const { h } = show();
+    const catalog = h.studio.managed.catalog!;
+    Object.assign(catalog, {
+        customer_compute: {
+            owner: "customer",
+            workspace: "home",
+            provider: "aws",
+            reference_suffix: "1234",
+        },
+        reviewed_dpo: true,
+        customer_uploads: true,
+        customer_preferences: true,
+        customer_sft_only: false,
+        auto_recipe: true,
+        training_options: catalog.training_options!.filter(
+            (o) => o.method !== "reward",
+        ),
+    });
+    const rows = Array.from({ length: 8 }, (_, i) => [
+        String(i),
+        "Check item " + i,
+        "I can check shipping.",
+        "It arrives today.",
+    ]);
+    const csv = [
+        "group,prompt,answer,rejected",
+        ...rows.map((row) => row.join(",")),
+    ].join("\n");
+    await page
+        .getByLabelText(/CSV, TSV/)
+        .upload(new File([csv], "reviewed.csv"));
+    await expect
+        .element(page.getByText(/Auto · Preference LoRA/))
+        .toBeVisible();
+    await page.getByLabelText("Reviewer").fill("Reviewer");
+    await page.getByLabelText("Approval reference").fill("Reviewed pairs");
+    await page.getByRole("checkbox", { name: /I reviewed/ }).click();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await button("Save and check evals").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const posts = writesOf(h.calls);
+    expect(posts.map((p) => p.path)).toEqual([
+        "/v1/data/reviewed-uploads",
+        "/v1/data/datasets/" + "d".repeat(64) + "/eval-check",
+        "/v1/managed-runs/prepare?include_blocked=true",
+    ]);
+    expect(
+        new Headers(posts[0].options.headers).get("X-Faraday-Profile-SHA256"),
+    ).toBe(catalog.compute!.profile_sha256);
+    const saved = JSON.parse(String(posts[0].options.body));
+    expect(saved).toMatchObject({
+        project: "orders",
+        evidence_kind: "customer",
+    });
+    expect(
+        saved.rows.map(
+            (r: { prompt: string; answer: string; rejected: string }) => [
+                r.prompt,
+                r.answer,
+                r.rejected,
+            ],
+        ),
+    ).toEqual(rows.map((row) => row.slice(1)));
+    expect(JSON.parse(String(posts[2].options.body))).toMatchObject({
+        model: "preference",
+        method: "auto",
+        dataset: "d".repeat(64),
+    });
+});
+
 it("keeps unranked responses local until explicit approval and never promotes ties or skips", async () => {
     const { h } = show();
     h.studio.managed.catalog!.auto_recipe = true;

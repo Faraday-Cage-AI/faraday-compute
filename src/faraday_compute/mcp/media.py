@@ -11,8 +11,9 @@ from collections import Counter
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from pydantic import StrictBool
+from pydantic import Field, StrictBool
 
+from ..learning_models import Digest
 from ..models import StrictModel
 from . import data, intake
 from .operator import Operator, PreviewStore, Problem
@@ -72,6 +73,14 @@ _busy = asyncio.Lock()
 
 class Preview(StrictModel):
     approve_local_extraction: StrictBool
+
+
+class BoundPreview(Preview):
+    profile_sha256: Digest | None = Field(
+        default=None,
+        description="For customer compute, pass compute.profile_sha256 from training_catalog. "
+        "Only the catalog is requested. Extracted rows stay local until save_data.",
+    )
 
 
 def configured():
@@ -227,7 +236,7 @@ async def _extract(ext, raw):
     raise ValueError
 
 
-async def _prepare(folder, kind):
+async def _prepare(folder, kind, profile_sha256=None):
     sheet = _read(folder, "media.csv", MIB).decode("utf-8-sig")
     reader = csv.DictReader(io.StringIO(sheet, newline=""), strict=True)
     names = reader.fieldnames or []
@@ -262,7 +271,8 @@ async def _prepare(folder, kind):
     body = json.dumps(records, ensure_ascii=False)
     if len(body.encode()) > MIB:
         raise Problem("Split the extracted records into previews of at most 1 MiB.")
-    return intake.Paste(
+    return data.BoundPaste(
+        profile_sha256=profile_sha256,
         content=body,
         format="json",
         evidence_kind=kind,
@@ -290,7 +300,8 @@ async def preview_media(op, args):
     try:
         async with _busy, asyncio.timeout(120):
             with _directory() as folder:
-                paste, counts = await _prepare(folder, kind)
+                pin = args.profile_sha256 if isinstance(args, BoundPreview) else None
+                paste, counts = await _prepare(folder, kind, pin)
     except (OSError, ValueError, TimeoutError, csv.Error):
         raise Problem("Check the approved folder, UTF-8 media.csv and preview limits.") from None
     if op.contains_token(paste.content.encode()):
