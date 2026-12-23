@@ -118,46 +118,25 @@ export function startLabels(source: ParsedUpload): Labels | null {
             : undefined;
     if (!other.length || context)
         return mapRequests(source, prompt, group, context);
-    if (other.length !== 2 || !replyColumns(other).first) return null;
-    // A JSON export can include requests with no answers alongside complete
-    // pairs. A partial schema is ambiguous. Keep it in the column mapper.
-    const plain = mapRequests(
-        {
-            columns: source.columns,
-            inputs: source.inputs.filter(
-                ({ data }) =>
-                    data && other.every((c) => !Object.hasOwn(data, c)),
-            ),
-        },
-        prompt,
-        group,
-    );
-    if (!plain) return null;
-    const { rows, omitted } = plain;
-    const pairedRows = source.inputs.filter(
-        ({ data }) =>
-            !data || other.some((column) => Object.hasOwn(data, column)),
-    );
+    if (other.length !== 2) return null;
+    const { first, second } = replyColumns(other);
     if (
-        pairedRows.some(
+        !first ||
+        source.inputs.some(
             ({ data }) =>
-                data && other.some((column) => !Object.hasOwn(data, column)),
+                data &&
+                Object.hasOwn(data, first) !== Object.hasOwn(data, second),
         )
     )
         return null;
-    const pairs = cleanUpload(
-        { columns: source.columns, inputs: pairedRows },
-        { prompt, group, answer: other[0], rejected: other[1] },
-        new Set(),
-    );
-    if (!pairs) return null;
-    omitted.push(...pairs.skipped.map((r) => r.row));
-    rows.push(...blindPairs(pairs.rows));
-    return {
-        paired: true,
-        rows: rows.sort((a, b) => a.row - b.row),
-        omitted: omitted.sort((a, b) => a - b),
-    };
+    const queue = mapReplyPairs(source, {
+        prompt,
+        group,
+        first,
+        second,
+        context: "",
+    });
+    return typeof queue === "string" ? null : queue;
 }
 
 // Only suggest a single, explicitly named pair. Neither side is a winner.
@@ -222,8 +201,19 @@ export function mapReplyPairs(
     const records = new Map(source.inputs.map((r) => [r.row, r]));
     const omitted = [...mapped.omitted];
     const inputs: ParsedUpload["inputs"] = [];
+    const unanswered: LabelRow[] = [];
     for (const message of messages) {
         const record = records.get(message.row)!;
+        // Only absent keys mean "write a reply". A blank, blocked or
+        // incomplete pair must still be reported as an exclusion.
+        if (
+            record.data &&
+            !Object.hasOwn(record.data, first) &&
+            !Object.hasOwn(record.data, second)
+        ) {
+            unanswered.push(message);
+            continue;
+        }
         const text = (key: string) =>
             isTextCell(record.data, key) ? editableCell(record, key) : "";
         const a = text(first),
@@ -267,7 +257,10 @@ export function mapReplyPairs(
     omitted.push(...pairs.skipped.map((r) => r.row));
     return {
         paired: true,
-        rows: blindPairs(pairs.rows, group === independent),
+        rows: [
+            ...unanswered,
+            ...blindPairs(pairs.rows, group === independent),
+        ].sort((a, b) => a.row - b.row),
         omitted: omitted.sort((a, b) => a - b),
     };
 }

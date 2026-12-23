@@ -205,8 +205,8 @@ Studio recognizes these layouts automatically.
 | `prompt,group,context` | Preview the facts for each request before choosing whether to include them. |
 | `prompt,group,reply_a,reply_b` | Pick the better reply, mark both or neither, or write your own. |
 
-Keep related requests in the same group. Without a context column, JSON
-and JSONL can mix requests with and without reply pairs. A request
+Keep related requests in the same group. JSON and JSONL can mix requests
+with and without reply pairs, including when you map facts. A request
 missing both reply keys accepts a written answer. A
 draft that requires preference pairs offers to skip that request. A record
 with only one of the two reply keys opens the standard column mapper. Try the [six fictional support requests](../examples/datasets/replies-to-rank.csv)

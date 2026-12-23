@@ -113,20 +113,33 @@ it.each(["records.json", "records.jsonl"])(
             { prompt: "Four", group: "g4", reply_a: "", reply_b: "missing" },
             { prompt: "private@example.org", group: "g5" },
         ];
-        const labels = startLabels(
-            parseUpload(
-                name.endsWith(".json")
-                    ? JSON.stringify(mixed)
-                    : mixed.map((o) => JSON.stringify(o)).join("\n"),
-                name,
-            ),
-        )!;
+        const source = parseUpload(
+            name.endsWith(".json")
+                ? JSON.stringify(mixed)
+                : mixed.map((o) => JSON.stringify(o)).join("\n"),
+            name,
+        );
+        const labels = startLabels(source)!;
         expect(labels.omitted).toEqual([4, 5]);
         expect(labels.rows.map((row) => [row.row, !!row.replies])).toEqual([
             [1, false],
             [2, true],
             [3, false],
         ]);
+        const mapped = mapReplyPairs(source, {
+            prompt: "prompt",
+            group: "group",
+            first: "reply_a",
+            second: "reply_b",
+            context: "",
+        });
+        if (typeof mapped === "string") throw Error(mapped);
+        expect(mapped.rows.map((r) => [r.row, !!r.replies])).toEqual([
+            [1, false],
+            [2, true],
+            [3, false],
+        ]);
+        expect(mapped.omitted).toEqual([4, 5]);
         const choices = [
             { written: "First" },
             "a",
@@ -589,4 +602,50 @@ it("does not silently turn spreadsheet numbers or JSON objects into text replies
     expect(pairs.rows).toHaveLength(1);
     expect(pairs.rows[0].replies).toContain("42");
     expect(pairs.omitted).toHaveLength(4);
+});
+
+it("keeps facts on requests with no draft keys and excludes present but unusable replies", () => {
+    const raw = [
+        { Request: "One", Case: "a", Facts: "On route" },
+        {
+            Request: "Two",
+            Case: "b",
+            Facts: "Still open",
+            Left: "Maybe",
+            Right: "Wait",
+        },
+        { Request: "Three", Case: "c", Facts: "Today", Left: "Only one" },
+        {
+            Request: "Four",
+            Case: "d",
+            Facts: "Check it",
+            Left: null,
+            Right: null,
+        },
+        { Request: "Five", Case: "e", Facts: "Later", Left: "", Right: "" },
+        {
+            Request: "Six",
+            Case: "f",
+            Facts: "Never",
+            Left: "private@example.org",
+            Right: "Never share",
+        },
+    ];
+    const source = parseUpload(JSON.stringify(raw), "drafts.json");
+    const queue = mapReplyPairs(source, pairFields);
+    if (typeof queue === "string") throw Error(queue);
+    expect(
+        queue.rows.map(({ row, prompt, replies }) => [row, prompt, !!replies]),
+    ).toEqual([
+        [1, "One On route", false],
+        [2, "Two Still open", true],
+    ]);
+    expect(queue.omitted).toEqual([3, 4, 5, 6]);
+    expect(
+        projectLabels(
+            queue.rows,
+            [{ written: "I'll check." }, "b"],
+            true,
+        ).parsed.inputs.map((r) => r.row),
+    ).toEqual([2]);
 });

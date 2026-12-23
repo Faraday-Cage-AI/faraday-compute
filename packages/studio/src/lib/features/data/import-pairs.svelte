@@ -54,6 +54,16 @@
     );
     const outcome = $derived(mapReplyPairs(source, fields));
     const labels = $derived(typeof outcome === "string" ? null : outcome);
+    const counts = $derived.by(() => {
+        if (!labels) return "";
+        const pairs = labels.rows.filter((r) => r.replies).length;
+        const unanswered = labels.rows.length - pairs;
+        return (
+            pairs +
+            (pairs === 1 ? " pair" : " pairs") +
+            (unanswered ? " · " + unanswered + " unanswered" : "")
+        );
+    });
     function allowed(role: keyof PairFields, column: string) {
         if (role === "first" || role === "second") return replyField(column);
         if (role === "group")
@@ -119,9 +129,7 @@
         {#if outcome.rows.length}
             <div class="space-y-2">
                 <p class="text-xs text-muted-foreground">
-                    {outcome.rows.length}
-                    {outcome.rows.length === 1 ? "pair" : "pairs"} · Preview the model
-                    input
+                    {counts} · Preview the model input
                 </p>
                 {#key outcome.rows}<ContextPreview rows={outcome.rows} />{/key}
             </div>

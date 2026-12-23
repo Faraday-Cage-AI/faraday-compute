@@ -2833,6 +2833,12 @@ it("handles unranked replies next to requests that need a written answer", async
     await page
         .getByLabelText(/CSV, TSV/)
         .upload(new File([JSON.stringify(source)], "mixed.json"));
+    await button("Map columns").click();
+    await expect.element(page.getByText(/1 pair · 2 unanswered/)).toBeVisible();
+    await button("Start review").click();
+    await expect
+        .element(page.getByText("Check the status", { exact: true }))
+        .toBeVisible();
     await page.getByLabelText("Your answer").fill("I will check now.");
     await button("Use answer").click();
     await button("Choose B").click();
