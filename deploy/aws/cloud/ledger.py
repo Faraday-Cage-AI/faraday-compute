@@ -46,6 +46,50 @@ def receipt_hash(job):
     ).hexdigest()
 
 
+def _review_fields(job, row):
+    """After automatic failover, require a separate admin evidence digest per attempt."""
+    fields = {"original_sha256", "evidence_sha256", "metered_cents", "buffer_cents"}
+    attempts = job.get("attempts", [])
+    if all(a.get("state") == "completed" for a in attempts):
+        return fields
+    evidence = row.get("attempt_evidence")
+    routes = job.get("routes", [])
+    if (
+        job.get("qualify_all") is not False
+        or not isinstance(evidence, list)
+        or not 2 <= len(attempts) == len(evidence) <= len(routes) <= 3
+        or job.get("selected_provider") != attempts[-1].get("provider")
+        or job.get("selected_sku") != attempts[-1].get("sku")
+        or job.get("cancel")
+    ):
+        raise ValueError("Unverified failover receipt")
+    seen = set()
+    for i, (attempt, record) in enumerate(zip(attempts, evidence, strict=True)):
+        route = routes[i]
+        provider = route["provider"]
+        last = i == len(attempts) - 1
+        if (
+            provider in seen
+            or provider not in ("aws", "modal", "shadeform")
+            or (provider, route["sku"]) != (attempt.get("provider"), attempt.get("sku"))
+            or attempt.get("state") != ("completed" if last else "unavailable")
+            or (not last and attempt.get("allocated") is not False)
+            or not isinstance(record, dict)
+            or set(record) != {"provider", "evidence_sha256", "metered_cents"}
+            or record["provider"] != provider
+            or not isinstance(record["evidence_sha256"], str)
+            or not re.fullmatch("[0-9a-f]{64}", record["evidence_sha256"])
+            or type(record["metered_cents"]) is not int
+            or record["metered_cents"] != (row["metered_cents"] if last else 0)
+            or record["metered_cents"] > route["hold_cents"]
+        ):
+            raise ValueError("Invalid attempt reconciliation")
+        seen.add(provider)
+    if len({r["evidence_sha256"] for r in evidence}) != len(evidence):
+        raise ValueError("Duplicate attempt evidence")
+    return fields | {"attempt_evidence"}
+
+
 def charge(key, job):
     hold = job["hold_cents"]
     if type(hold) is not int or hold <= 0:
@@ -57,8 +101,7 @@ def charge(key, job):
         not isinstance(row, dict)
         or job.get("job_id") != key
         or job.get("state") != "completed"
-        or any(a.get("state") != "completed" for a in job.get("attempts", []))
-        or set(row) != {"original_sha256", "evidence_sha256", "metered_cents", "buffer_cents"}
+        or set(row) != _review_fields(job, row)
         or row["original_sha256"] != receipt_hash(job)
         or not isinstance(row["evidence_sha256"], str)
         or not re.fullmatch("[a-f0-9]{64}", row["evidence_sha256"])

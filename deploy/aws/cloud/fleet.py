@@ -14,7 +14,7 @@ from botocore.exceptions import ClientError
 
 from deploy.qualification import gpu, verify
 
-from . import ledger, lora, routing
+from . import capacity, ledger, lora, routing
 from .access import aws
 
 WORK = "qwen3-4b-lora-routed-v1"
@@ -97,6 +97,36 @@ def rank(cfg, today=None):
     return list(ordered.values())
 
 
+def required_seconds(route):
+    return route["runtime_s"] + (0 if route["provider"] == "aws" else 45)
+
+
+def forecast(routes, deadline):
+    """Normal automatic routing if one provider declines before allocation.
+
+    This read-only calculation uses benchmark eligibility, never inventory or
+    deployment permission. The second window includes one scheduler interval.
+    """
+
+    def eligible(delay, unavailable=None):
+        return [
+            r["provider"]
+            for r in routes
+            if r["provider"] != unavailable and required_seconds(r) <= deadline - delay
+        ]
+
+    return dict(
+        benchmark_only=True,
+        deadline_s=deadline,
+        order=eligible(0),
+        routes=routes,
+        unavailable=[
+            dict(provider=p, immediate=eligible(0, p), after_120s=eligible(120, p))
+            for p in sorted(FLOORS)
+        ],
+    )
+
+
 def preview(cfg, jobs, left, now, fingerprint):
     report = dict(
         workload=WORK,
@@ -108,14 +138,17 @@ def preview(cfg, jobs, left, now, fingerprint):
         excluded=[],
         available_cents=max(0, left),
     )
-    if not cfg or cfg["expires"] <= now:
+    if not cfg:
+        return dict(report, reason="No current job approval"), None
+    routes = rank(cfg)
+    report["capacity_forecast"] = forecast(routes, min(3600, cfg["study"]["deadline_s"]))
+    if cfg["expires"] <= now:
         return dict(report, reason="No current job approval"), None
     job_id = fingerprint([WORK, cfg["serial"]])[:32]
     if job_id in jobs:
         return dict(report, reason="Already submitted"), None
     if any(j["state"] not in FINISHED for j in jobs.values()) or len(jobs) >= ledger.MAX_JOBS:
         return dict(report, reason="Reconcile earlier jobs first"), None
-    routes = rank(cfg)
     admitted = {r["profile"] for r in routes}
     report["excluded"] = [
         dict(profile=opt["id"], reason="Outside the active route or benchmark limits")
@@ -143,6 +176,7 @@ def preview(cfg, jobs, left, now, fingerprint):
         routes=routes,
         qualify_all=cfg["qualify_all"],
         attempts=[],
+        launch_until=cfg["expires"],
         worker_sha=os.environ["LORA_WORKER"],
         image=os.environ["LORA_IMAGE"],
         min_correct=cfg["study"]["min_correct"],
@@ -179,6 +213,7 @@ def aws_child(job, route):
         handle="fc-batch-" + job["job_id"],
         runtime_s=route["runtime_s"],
         capacity=[route],
+        fleet_fallback=True,
     )
 
 
@@ -186,7 +221,9 @@ def start(job, route):
     p = route["provider"]
     if p == "aws":
         name = lora.spec(aws_child(job, route))
-        aws("sagemaker").create_training_job(**name)
+        receipt = aws("sagemaker").create_training_job(**name)
+        if not receipt["TrainingJobArn"].endswith("/" + name["TrainingJobName"]):
+            raise ValueError("SageMaker receipt mismatch")
     else:
         aws("stepfunctions").start_execution(
             stateMachineArn=os.environ[p.upper() + "_FLOW"], name="fc-" + job["job_id"], input="{}"
@@ -272,13 +309,36 @@ def advance(job, stop=False):
         route = job["routes"][len(attempts)]
         p = route["provider"]
         if (
-            job["stop_at"] - now < route["runtime_s"]
+            now >= job.get("launch_until", job["stop_at"])
             or job["policy"] != os.environ["POLICY_SHA"]
             or (not attempts and now >= job["dispatch_before"])
         ):
             return ledger.transition(
                 job["job_id"], job, state="failed", stage="Launch window closed", updated=now
             )
+        # CodeBuild needs the runtime plus its pre-launch safety window.
+        # A shorter approved worker may still fit after an earlier refusal.
+        needed = required_seconds(route)
+        if job["stop_at"] - now < needed:
+            attempts.append(
+                dict(
+                    provider=p,
+                    sku=route["sku"],
+                    started=now,
+                    state="unavailable",
+                    stage="Insufficient time before shutdown",
+                    allocated=False,
+                )
+            )
+            saved = ledger.transition(
+                job["job_id"],
+                job,
+                attempts=attempts,
+                state=next_state(job, attempts, False),
+                stage="Insufficient time before shutdown",
+                updated=now,
+            )
+            return continue_if_unavailable(saved, attempts)
         attempts.append(
             dict(
                 provider=p,
@@ -301,10 +361,7 @@ def advance(job, stop=False):
             start(job, route)
             state, detail = "running", dict(stage="Waiting for capacity")
         except ClientError as exc:
-            if p == "aws" and exc.response["Error"]["Code"] in (
-                "ResourceLimitExceeded",
-                "InsufficientInstanceCapacity",
-            ):
+            if p == "aws" and capacity.rejected(exc):
                 state, detail = "unavailable", dict(stage="AWS rejected capacity")
         except Exception:
             pass
@@ -333,6 +390,8 @@ def advance(job, stop=False):
             or result["p95_ms"] > job["max_p95_ms"]
         ):
             state, detail = "failed", dict(detail, stage="Evaluation missed the release threshold")
+    if state == "unavailable":
+        detail = dict(detail, allocated=False)
     attempts[-1].update(state=state, **detail)
     final = next_state(job, attempts, cancel)
     good = next((a for a in attempts if a["state"] == "completed"), None)
@@ -343,4 +402,18 @@ def advance(job, stop=False):
         )
     if final == "completed":
         change["stage"] = "Checkpoint verified"
-    return ledger.transition(job["job_id"], job, **change)
+    saved = ledger.transition(job["job_id"], job, **change)
+    return continue_if_unavailable(saved, attempts)
+
+
+def continue_if_unavailable(saved, attempts):
+    """Advance without another poll. Each step consumes one of at most three providers."""
+    if (
+        attempts[-1]["state"] == "unavailable"
+        and saved["state"] == "running"
+        and not saved.get("cancel")
+        and saved["attempts"] == attempts
+        and len(attempts) < len(saved["routes"])
+    ):
+        return advance(saved)
+    return saved

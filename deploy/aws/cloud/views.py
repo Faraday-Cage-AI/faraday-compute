@@ -244,7 +244,7 @@ def job(result):
             text += (
                 "<p>The provider has not confirmed the job. Its reservation remains in place.</p>"
             )
-        if row["provider"] == "shadeform" and "routes" not in row:
+        if row["provider"] == "shadeform" and ("routes" not in row or row.get("capacity_failover")):
             text += "<p>This status tracks the rental. Verify the model output separately.</p>"
     elif "jobs" in result:
         text = job_panel(result)
@@ -254,7 +254,17 @@ def job(result):
             choice = result["choice"]
             amount = f"${result['hold_cents'] / 100:.2f}"
             capacity = ""
-            if "routes" in result:
+            if result.get("capacity_failover"):
+                capacity = "<p>Synthetic batch. Switch only when capacity is confirmed unavailable.</p><ol>"
+                for r in result["routes"]:
+                    label = (
+                        f"{r['provider']} · {r['sku']} · {r['region']} · "
+                        f"{r['correct']}/{r['samples']} correct · {r['runtime_s']}s limit · "
+                        f"${r['estimate_usd']:.4f} estimate · ${r['hold_cents'] / 100:.2f} hold"
+                    )
+                    capacity += "<li>" + escape(label) + "</li>"
+                capacity += "</ol>"
+            elif "routes" in result:
                 mode = (
                     "Run each eligible provider once for comparison"
                     if result["qualify_all"]
@@ -286,6 +296,36 @@ def job(result):
             {action("submit_job", f"Reserve {amount} and start", workload=result["workload"], quote=result["quote"])}</article>"""
         else:
             text += f'<p class="notice">{escape(result["reason"])}</p>'
+            if plan := result.get("capacity_forecast"):
+                text += "<h3>GPU failover</h3>"
+                text += "<p>Based on recent synthetic benchmarks. Live capacity is checked at launch.</p>"
+                if not plan["order"]:
+                    text += (
+                        "<p>No eligible route. Refresh the benchmark before requesting a run.</p>"
+                    )
+                else:
+                    text += "<ol>"
+                    for r in plan["routes"]:
+                        if r["provider"] in plan["order"]:
+                            label = (
+                                f"{r['provider']} · {r['sku']} · {r['measured_on']} · "
+                                f"${r['estimate_usd']:.4f} estimate · {r['correct']}/96 correct"
+                            )
+                            if not r["network_isolated"]:
+                                label += " · Public synthetic inputs only"
+                            text += "<li>" + escape(label) + "</li>"
+                    text += "</ol><h3>If a provider declines</h3><ul>"
+                    for case in plan["unavailable"]:
+                        first = " → ".join(case["immediate"]) or "Stop"
+                        later = " → ".join(case["after_120s"]) or "Stop"
+                        text += (
+                            "<li>"
+                            + escape(
+                                f"{case['provider']} unavailable · {first} · After 2 min · {later}"
+                            )
+                            + "</li>"
+                        )
+                    text += "</ul>"
             choice = result.get("estimate")
             if choice:
                 score = choice.get("correct", choice.get("best_correct"))
@@ -323,6 +363,8 @@ def job_panel(book):
         for k in book["previewable"]
         if k in ("qwen3-4b-lora-balance-v1", "qwen3-4b-lora-routed-v1")
     )
+    if book.get("fleet_review") and book["fleet_review"] not in book["previewable"]:
+        ready += action("preview_job", "View GPU failover", workload=book["fleet_review"])
     return f'<div class="notice"><strong>{title}</strong><br>{detail}{ready}</div>' + (
         f"<h2>Cloud jobs</h2><ul>{rows}</ul>" if rows else ""
     )
