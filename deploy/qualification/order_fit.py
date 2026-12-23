@@ -11,6 +11,10 @@ import time
 from pathlib import Path
 
 INPUT_SHA = "b9372763a8c215216d5299b310e0f7d328a3365873de9e63c9f4f6e8f4ca8ccb"
+BOUNDARY_SHA = "938c50da92d1c9c1421fd953ba1797fe2ee02a19be6834c87aa1910309c1fca7"
+PARENT_SHA = "3562532484cd569b7411f321d531054309b87ab98d769345c6d38627a1c73283"
+PARENT_CONFIG = "bd6b63946bf57242ad523e60d95ad7394516d105618a2ce2fdebbe3f092e857b"
+CONTINUE_EPOCHS = 4
 EPOCHS = 5
 SEED = 261223175
 WIDTH = 16
@@ -37,7 +41,19 @@ def receive(parts):
 
 
 def read_input(data):
-    if hashlib.sha256(data).hexdigest() != INPUT_SHA:
+    digest = hashlib.sha256(data).hexdigest()
+    if digest == BOUNDARY_SHA:
+        payload = json.loads(data)
+        train, test = payload["train"], payload["test"]
+        if (
+            len(train) != 2304
+            or len(test) != 2832
+            or any(set(t) != {"v1", "answer"} or t["answer"] not in LABELS for t in train)
+            or any(set(t) != {"id", "v1"} for t in test)
+        ):
+            raise ValueError("Invalid continuation split")
+        return train, test
+    if digest != INPUT_SHA:
         raise ValueError("Unrecognized study")
     payload = json.loads(data)
     if (
@@ -69,6 +85,9 @@ def run(data):
 
     proof = worker_proof.start()
     train, test = read_input(data)
+    fixture = hashlib.sha256(data).hexdigest()
+    continuing = fixture == BOUNDARY_SHA
+    epochs = CONTINUE_EPOCHS if continuing else EPOCHS
     import gpu
     import replica
     import torch
@@ -81,14 +100,17 @@ def run(data):
     folder = Path(__file__).resolve().parent
     base, original = folder / "model", folder / "adapter"
     filename = "adapter_model.safetensors"
-    if gpu.sha(original / filename) != replica.ADAPTER:
+    parent = PARENT_SHA if continuing else replica.ADAPTER
+    if continuing and gpu.sha(original / "adapter_config.json") != PARENT_CONFIG:
+        raise ValueError("Wrong parent configuration")
+    if gpu.sha(original / filename) != parent:
         raise ValueError("Wrong initial weights")
     result = dict(
         gpu=torch.cuda.get_device_name(0),
         base=gpu.base_identity(base),
         isolation=worker_proof.device(proof),
-        fixture=INPUT_SHA,
-        adapter=replica.ADAPTER,
+        fixture=fixture,
+        adapter=parent,
         train_count=len(train),
         order_ids=[r["id"] for r in test],
         batch_size=WIDTH,
@@ -123,7 +145,7 @@ def run(data):
         params = [p for p in model.parameters() if p.requires_grad]
         if not params or any(not p.is_cuda for p in params):
             raise RuntimeError("Missing trainable weights")
-        optimizer = torch.optim.AdamW(params, lr=0.0001, weight_decay=0)
+        optimizer = torch.optim.AdamW(params, lr=0.00006 if continuing else 0.0001, weight_decay=0)
         started = now()
         samples = []
         for row in train:
@@ -131,7 +153,7 @@ def run(data):
             target = tok.encode(row["answer"], add_special_tokens=False) + [eos]
             samples.append((ids + target, [-100] * len(ids) + target))
         history = []
-        for _ in range(EPOCHS):
+        for _ in range(epochs):
             model.train()
             rng.shuffle(samples)
             losses = []
@@ -154,10 +176,10 @@ def run(data):
         elapsed = now() - started
         model.save_pretrained(output, safe_serialization=True, save_embedding_layers=False)
         digest = gpu.sha(output / filename)
-        if digest == replica.ADAPTER:
+        if digest == parent:
             raise ValueError("Unchanged adapter")
         return dict(
-            steps=EPOCHS * len(samples) // 8,
+            steps=epochs * len(samples) // 8,
             loss=history,
             seconds=elapsed,
             parameters=sum(p.numel() for p in params),
@@ -174,7 +196,7 @@ def run(data):
         for i in range(-WIDTH, len(test), WIDTH):
             block = train[:WIDTH] if i < 0 else test[i : i + WIDTH]
             started = now()
-            ids = [prompt(r[view if i >= 0 else "raw"]) for r in block]
+            ids = [prompt(r[view if i >= 0 or continuing else "raw"]) for r in block]
             n = max(map(len, ids))
             x = torch.tensor([[pad] * (n - len(a)) + a for a in ids], device="cuda")
             y = model.generate(
@@ -212,8 +234,8 @@ def run(data):
     ).to("cuda")
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         paths = {"initial": original}
-        # Unload without merging. Both fits start from the identical adapter.
-        for view in ("raw", "v1"):
+        # Unload without merging. Only the original experiment trains both views.
+        for view in ("v1",) if continuing else ("raw", "v1"):
             paths[view] = Path(tmp) / view
             model = PeftModel.from_pretrained(
                 net, str(original), local_files_only=True, is_trainable=True
@@ -225,7 +247,8 @@ def run(data):
             model = PeftModel.from_pretrained(
                 net, str(path), local_files_only=True, is_trainable=False
             )
-            for view in ("raw", "supplied", "v1") if variant == "initial" else (variant,):
+            views = ("raw", "supplied", "v1") if variant == "initial" else (variant,)
+            for view in ("v1",) if continuing else views:
                 result["predictions"][variant + "_" + view] = evaluate(model, view)
             net = model.unload()
             del model
