@@ -18,7 +18,7 @@
         type Drafts,
         type DraftResult,
     } from "./reply-drafts.ts";
-    import type { ParsedUpload } from "./upload.ts";
+    import { normalizedValue, type ParsedUpload } from "./upload.ts";
 
     let {
         source,
@@ -27,6 +27,7 @@
         allowDrafts,
         profile,
         finish,
+        mapColumns,
         cancel,
     }: {
         source: Labels;
@@ -39,6 +40,7 @@
             pairs: boolean,
             assisted: Set<number>,
         ) => void;
+        mapColumns?: () => void;
         cancel: () => void;
     } = $props();
     let history = $state.raw<Decision[]>([]);
@@ -69,6 +71,9 @@
             !Object.keys(drafts).length,
     );
     const row = $derived(paused ? undefined : rows[index]);
+    const groups = $derived(
+        new Set(rows.map((r) => r.group ?? normalizedValue(r.prompt))).size,
+    );
     const pending = $derived(
         allowDrafts && row && !row.replies && !written.trim() && !writing
             ? pendingPrompts(rows, index)
@@ -156,10 +161,25 @@
             {:else if !row}Review your choices
             {:else}Request {index + 1} of {source.rows.length} · Row {row.row}{/if}
         </h3>
-        <Button size="sm" variant="ghost" onclick={cancel}>
-            {matching ? "Change requests" : "Change file"}
-        </Button>
+        <div class="flex flex-wrap gap-1">
+            {#if mapColumns && !matching && canMatch && !source.paired && !matched}
+                <Button size="sm" variant="ghost" onclick={mapColumns}>
+                    Map columns
+                </Button>
+            {/if}
+            <Button size="sm" variant="ghost" onclick={cancel}>
+                {matching ? "Change requests" : "Change file"}
+            </Button>
+        </div>
     </div>
+    {#if row && !matching && groups < 3}
+        <p role="status" class="rounded-lg bg-muted p-3 text-sm">
+            {groups === 1 ? "1 group" : groups + " groups"}. Saving a dataset
+            needs at least 3.
+            {#if allowDrafts && draftModels(studio.endpoints).length}Drafts can
+                still cost money.{/if}
+        </p>
+    {/if}
     {#if source.omitted.length}
         <details class="text-xs text-muted-foreground">
             <summary class="cursor-pointer">

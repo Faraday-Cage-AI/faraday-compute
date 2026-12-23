@@ -1,6 +1,6 @@
 import { it, expect } from "vitest";
-import { startLabels, projectLabels } from "./upload-labels.ts";
-import { parseUpload } from "./upload.ts";
+import { startLabels, projectLabels, mapRequests } from "./upload-labels.ts";
+import { parseUpload, independent } from "./upload.ts";
 
 const parse = (rows: string[]) =>
     startLabels(parseUpload(rows.join("\n"), "replies.csv"));
@@ -261,3 +261,196 @@ it.each([".json", ".jsonl"])(
         });
     },
 );
+
+it("maps only the chosen fields and joins by the selected case ID", () => {
+    const file = parseUpload(
+        "Case ref,Inbound,Notes,id\n" +
+            "0002,First question,private@example.org,other\n" +
+            "0003,Second question,internal only,different\n" +
+            "0002,Follow up,not shared,another",
+        "export.csv",
+        "guided",
+    );
+    expect(startLabels(file)).toBeNull();
+    const queue = mapRequests(file, "Inbound", "Case ref")!;
+    expect(queue.rows.map((r) => r.group)).toEqual(["0002", "0003", "0002"]);
+    expect(JSON.stringify(queue)).not.toMatch(
+        /example\.org|internal only|not shared|another/,
+    );
+    const join = queue.lookup!;
+    expect(join.column).toBe("Case ref");
+    expect(
+        join
+            .match("Case ref,context\n0003,Open\n0002,Closed", "record.csv")
+            .rows.map((r) => r.prompt),
+    ).toEqual([
+        "First question Closed",
+        "Second question Open",
+        "Follow up Closed",
+    ]);
+    expect(() =>
+        join.match("Case ref,context\n0003,Open\n2,Closed", "record.csv"),
+    ).toThrow(/rows 2, 4/);
+});
+
+it("offers prompt-only files in guided upload and requires a grouping choice", () => {
+    const text = 'prompt\n"One, two?"\n\nThree?\nFour?\nFive?';
+    expect(() => parseUpload(text, "input.csv")).toThrow();
+    const file = parseUpload(text, "input.csv", "guided");
+    expect(mapRequests(file, "prompt", "")).toBeNull();
+    const queue = mapRequests(file, "prompt", independent)!;
+    expect(queue.lookup).toBeUndefined();
+    expect(queue.rows.map((r) => r.row)).toEqual([2, 4, 5, 6]);
+    const result = projectLabels(
+        queue.rows,
+        queue.rows.map((_, i) => ({ written: "Yes " + i })),
+        false,
+    );
+    expect(result.review.groups).toBe(4);
+    expect(result.review.rows[0]).toMatchObject({
+        prompt: "One, two?",
+        group: "one, two?",
+    });
+    expect(result.parsed.columns).not.toContain("group");
+});
+
+it("keeps independent duplicates together and supports long prompts and explicit preferences", () => {
+    const question = "a".repeat(4000);
+    const file = parseUpload(
+        JSON.stringify([
+            { content: question },
+            { content: "ok" },
+            { content: "OK" },
+        ]),
+        "input.json",
+        "guided",
+    );
+    const queue = mapRequests(file, "content", independent)!;
+    const rows = queue.rows.map((r) => ({
+        ...r,
+        replies: ["better", "worse"] as [string, string],
+    }));
+    const { review } = projectLabels(rows, ["a", "a", "a"], true);
+    expect(review.groups).toBe(2);
+    expect(review.rows[0]).toMatchObject({
+        answer: "better",
+        rejected: "worse",
+        prompt: question,
+    });
+    expect(review.skipped).toHaveLength(1);
+});
+
+it("keeps a custom facts column all-or-nothing and never converts a numeric fact", () => {
+    const file = parseUpload(
+        '[{"ref":"007","body":"First","facts":"Open"},{"ref":"009","body":"Second","facts":199}]',
+        "data.json",
+        "guided",
+    );
+    const queue = mapRequests(file, "body", "ref", "facts")!;
+    expect(queue.context).toEqual({ blocked: 2 });
+    expect(queue.rows.map((r) => r.prompt)).toEqual(["First", "Second"]);
+    expect(queue.lookup).toBeUndefined();
+    const clean = parseUpload(
+        "ref,body,facts\n1,Delivery?,By noon\n2,Return?,Not eligible",
+        "custom.csv",
+        "guided",
+    );
+    expect(mapRequests(clean, "body", "ref", "facts")!.context).toMatchObject({
+        rows: [
+            { prompt: "Delivery? By noon" },
+            { prompt: "Return? Not eligible" },
+        ],
+    });
+});
+
+it("skips unsafe requests without exposing them and refuses unsafe field choices", () => {
+    const file = parseUpload(
+        '{"case":"a","body":17,"api_key":"hidden","answer":"yes","id":"001"}\n' +
+            '{"case":"b","body":"private@example.org"}\n' +
+            '{"case":"c","body":"Normal question"}\n' +
+            '{"case":null,"body":"Missing ID"}\n' +
+            '{"case":"d","body":"null"}',
+        "input.jsonl",
+        "guided",
+    );
+    const safe = mapRequests(file, "body", "case")!;
+    expect(safe.omitted).toEqual([1, 2, 4, 5]);
+    expect(safe.rows).toEqual([
+        { prompt: "Normal question", row: 3, group: "c" },
+    ]);
+    for (const [p, g, c] of [
+        ["api_key", "case"],
+        ["body", "api_key"],
+        ["body", "answer"],
+        ["answer", "case"],
+        ["id", "case"],
+        ["body", "body"],
+        ["body", "case", "case"],
+        ["body", "case", "answer"],
+        ["body", "case", "api_key"],
+        ["body", "case", "id"],
+        ["body", "missing"],
+    ])
+        expect(mapRequests(file, p, g, c)).toBeNull();
+});
+
+it("allows one text field across formats only in the guided importer", () => {
+    for (const [name, raw] of [
+        ["request.tsv", "message\nHello"],
+        ["request.jsonl", '{"message":"Hello"}'],
+        ["request.json", '[{"message":"Hello"}]'],
+    ]) {
+        expect(() => parseUpload(raw, name)).toThrow();
+        const mapped = mapRequests(
+            parseUpload(raw, name, "guided"),
+            "message",
+            independent,
+        );
+        expect(mapped?.rows).toMatchObject([{ prompt: "Hello" }]);
+    }
+    expect(() =>
+        parseUpload("message\t\nHello", "missing-header.tsv", "guided"),
+    ).toThrow();
+    expect(() =>
+        parseUpload("prompt;answer\nWhat?\nWhen?", "bad.csv", "guided"),
+    ).toThrow();
+    expect(() =>
+        parseUpload('prompt\n"unclosed', "bad.csv", "guided"),
+    ).toThrow();
+    expect(() =>
+        parseUpload(
+            "prompt,answer,target\nWhat?,,x\nWhen?,b,",
+            "bad.csv",
+            "guided",
+        ),
+    ).toThrow(/Mixed answer columns/);
+});
+
+it("recognizes a quoted request header without mistaking punctuation for a separator", () => {
+    for (const [raw, column] of [
+        ['"Customer question, verbatim"', "Customer question, verbatim"],
+        ['"Ask ""as is""; Q | A"', 'Ask "as is"; Q | A'],
+    ]) {
+        const csv = raw + '\r\nFirst?\r\n"Second, please?"\r\nThird?';
+        const file = parseUpload(csv, "questions.csv", "guided");
+        expect(file.columns).toEqual([column]);
+        expect(
+            mapRequests(file, column, independent)?.rows.map((r) => r.prompt),
+        ).toEqual(["First?", "Second, please?", "Third?"]);
+        expect(() => parseUpload(csv, "questions.csv")).toThrow();
+    }
+    for (const header of [
+        '"Customer question",',
+        "message;",
+        "prompt|",
+        "prompt\t",
+    ]) {
+        expect(() =>
+            parseUpload(
+                header + "\nFirst?\nSecond?\nThird?",
+                "bad.csv",
+                "guided",
+            ),
+        ).toThrow();
+    }
+});

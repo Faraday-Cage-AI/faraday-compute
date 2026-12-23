@@ -176,7 +176,28 @@ artifact, re-evaluate, and qualify the customer-VPC path. See [platform prioriti
 ## Start without a reference answer
 
 In **Data → Upload and train**, drop a CSV, TSV, JSON or JSONL file, or
-paste the rows. Use one of these layouts.
+paste the rows. If you have only a list of independent questions, keep the
+header and choose **Use independent questions**. Studio groups repeated
+questions together. If several questions relate to one case, include a case
+ID instead so one case cannot end up in both training and evaluation.
+
+For example, try [this fictional support export](../examples/datasets/support-inbox.csv).
+
+1. Select **Inbound** for **Primary input** and **Case ref** for **Group by**.
+   Leave **Approved answer** at **No answers yet**. If Studio picked a status
+   column, you can clear it here.
+2. Choose **Facts** under **Supporting facts**. Review the messages with
+   **Next**. Six requests have usable text. The last contains an email address
+   and is excluded. Leave out staff notes, contact details and answer keys.
+3. Select **Create answers** to start a local review. To adjust the fields,
+   use **Map columns** before writing or drafting. Without a facts column,
+   you can [match a second file](#match-requests-to-a-second-file) by the
+   selected ID, including a custom header like `Case ref`.
+4. Write a reply or [review two model drafts](#draft-replies-for-review).
+   Only the selected request and any included facts go to the drafting model.
+   Saving reviewed examples requires separate approval.
+
+Studio recognizes these layouts automatically.
 
 | Columns | What to do |
 | --- | --- |

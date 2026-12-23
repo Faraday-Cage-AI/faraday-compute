@@ -1,4 +1,5 @@
 import type { InferenceEndpoint } from "../inference/types.ts";
+import { independent, normalizedValue } from "./upload.ts";
 import { startLabels, type LabelRow } from "./upload-labels.ts";
 
 export type Draft = {
@@ -45,8 +46,7 @@ export function modelId(endpoint: InferenceEndpoint) {
 }
 
 export function pendingPrompts(rows: LabelRow[], index: number) {
-    const key = (row: LabelRow) =>
-        row.prompt.trim().replace(/\s+/g, " ").toLowerCase();
+    const key = (row: LabelRow) => normalizedValue(row.prompt);
     const seen = new Set(
         rows.filter((r, i) => i < index || r.replies).map(key),
     );
@@ -84,7 +84,9 @@ export function checkedDraft(
                 row: row.row,
                 data: {
                     prompt: row.prompt,
-                    group: row.group,
+                    // Validate only this reply pair. The reviewed dataset
+                    // still groups independent requests by normalized prompt.
+                    group: row.group ?? independent,
                     reply_a,
                     reply_b,
                 },
