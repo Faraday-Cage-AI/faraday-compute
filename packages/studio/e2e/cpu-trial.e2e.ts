@@ -45,7 +45,9 @@ test("a new workspace can train, inspect errors, and try either side of the scor
     expect(report.candidate.correct).toBe(report.dev);
     expect(report.fixed).toBeGreaterThan(0);
     expect(report.regressed).toBe(0);
-    await expect(panel).toContainText("Score ≥ Minimum");
+    await expect(panel).toContainText(
+        "review when Minimum > Score, otherwise pass",
+    );
     await button("Review cases").click();
     await expect(
         panel.getByRole("region", { name: "Development cases" }),
@@ -56,11 +58,11 @@ test("a new workspace can train, inspect errors, and try either side of the scor
     const output = panel.getByRole("status");
     await panel.getByLabel("Minimum").fill("25");
     await expect(button("Run prediction")).toBeDisabled();
-    for (const [available, decision] of [
+    for (const [score, decision] of [
         ["24", "review"],
         ["25", "pass"],
     ]) {
-        await panel.getByLabel("Score").fill(available);
+        await panel.getByLabel("Score").fill(score);
         await expect(output).toHaveCount(0);
         await button("Run prediction").click();
         await expect(output.locator("code").last()).toHaveText(decision);
