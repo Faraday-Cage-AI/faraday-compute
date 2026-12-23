@@ -1,0 +1,167 @@
+"""Contract checks only. These tests never connect to provider accounts."""
+
+import base64
+import time
+from pathlib import Path
+
+import pytest
+
+with pytest.MonkeyPatch.context() as paths:
+    paths.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    paths.syspath_prepend(str(Path(__file__).resolve().parent))
+    from scoped_outages import SharedTable
+
+    from deploy.aws.cloud import live
+    from deploy.qualification import (
+        continuation,
+        outage,
+        replica,
+        traffic,
+    )
+    from deploy.qualification import (
+        isolated_switch as switch,
+    )
+
+
+def witness(p):
+    return dict(
+        gpu=traffic.DEVICES[p],
+        adapter=replica.ADAPTER,
+        fixture=replica.FIXTURE,
+        cuda="13",
+        isolation=dict(
+            policy_version="linux-x86_64-v2",
+            provider_env=False,
+            uid=10000,
+            effective_capabilities=0,
+            device_sha256=continuation.digest(p.encode()),
+            denied=True,
+            seccomp_installed=True,
+            outbound_connect_denied=True,
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        dict(uid=0),
+        dict(uid=True),
+        dict(denied=1),
+        dict(device_sha256="x"),
+        dict(provider_env=True),
+        dict(seccomp_installed=False),
+        dict(effective_capabilities=1),
+        dict(outbound_connect_denied=False),
+    ],
+)
+def test_reject_unverified_worker(wrong):
+    value = witness("shadeform")
+    switch.device(value, "shadeform")
+    value["isolation"].update(wrong)
+    with pytest.raises(ValueError):
+        switch.device(value, "shadeform")
+
+
+def checkpoint(p, req):
+    prior = req["parent"]
+    before = prior["sha256"] if prior else replica.ADAPTER
+    # The fixture uses the exact projection byte counts and optimizer layout.
+    pos = req["step"]
+    a, b = 8 * 2560 * 4, 8 * 1024 * 4
+    payload = bytes([pos + 1]) * (3 * (a + b))
+    after = continuation.digest(payload[:a] + payload[3 * a : 3 * a + b])
+    state = dict(
+        adapter=replica.ADAPTER,
+        training=outage.identity()[0],
+        recipe=continuation.RECIPE,
+        step=pos + 4,
+        payload=base64.b64encode(payload).decode(),
+        sha256=continuation.digest(payload),
+    )
+    return dict(
+        **witness(p),
+        losses=[1.0] * 4,
+        restored=before,
+        before=continuation.digest(bytes([1]) * (a + b)) if prior else replica.ADAPTER,
+        after=after,
+        checkpoint=state,
+    )
+
+
+@pytest.mark.parametrize("fault", ["normal", "release_pending", "wrong_device", "no_exit"])
+def test_dedicated_run(monkeypatch, fault):
+    table = SharedTable()
+    reg = table.registry()
+    reg.table += "-qual-123456789abc"
+    # Short time window for the local test doubles only.
+    monkeypatch.setattr(switch, "TRAFFIC_SECONDS", 0.12)
+    confirmed = []
+    failed = False
+    saved = {}
+
+    def save(key, value):
+        assert key not in saved
+        saved[key] = value
+        return continuation.digest(outage.encoded(value))
+
+    def load(key, digest):
+        value = saved[key]
+        assert continuation.digest(outage.encoded(value)) == digest
+        return value
+
+    _, truth = outage.identity()
+
+    def invoke(p, q, timeout):
+        nonlocal failed
+        if p == "aws" and failed:
+            raise live.Unavailable
+        if q.get("drill") == "terminate":
+            failed = True
+            return dict(exit_code=None if fault == "no_exit" else -9)
+        if q.get("drill") == continuation.RECIPE:
+            r = checkpoint(p, q)
+            if fault == "wrong_device" and p == "aws":
+                r["isolation"]["device_sha256"] = "f" * 64
+            return r
+        if failed:
+            time.sleep(0.002)
+        return dict(**q, **witness(p), ms=1, answers=[truth[i] for i in q["indices"]])
+
+    def released(p):
+        if p == "aws" and fault == "release_pending":
+            return False
+        confirmed.append(p)
+        return True
+
+    def exercise():
+        return switch.run(
+            "fc-load-261223-v1",
+            dict(
+                started=time.time(),
+                shade_start=time.time(),
+                modal_app="modal-drill",
+                shade_id="test",
+            ),
+            invoke,
+            {p: lambda p=p: released(p) for p in outage.RATES},
+            reg,
+            save,
+            load,
+            lambda *a, **kw: None,
+            lambda *a: None,
+        )
+
+    if fault != "normal":
+        with pytest.raises(ValueError):
+            exercise()
+        assert not {"modal-8", "shadeform-8"} & saved.keys()
+        assert any(k.startswith("device#") for k in table.state) == (fault == "release_pending")
+        return
+    receipt = exercise()
+    assert sorted(receipt["released"]) == sorted(confirmed) == sorted(outage.RATES)
+    assert receipt["scope_denials"] == 5 and receipt["ownership_conflicts"] == 6
+    assert receipt["denied_all_down"] and receipt["first_replay"]["order"][0] == "aws"
+    assert set(receipt["traffic"]) == {"modal", "shadeform"}
+    assert set(saved) == {"aws-4", "modal-8", "shadeform-8"}
+    assert all(s["state"]["S"] == "released" for s in table.state.values())

@@ -83,6 +83,8 @@ def run():
                 "gpu.py",
                 "replica.py",
                 "continuation.py",
+                "worker_egress.py",
+                "worker_proof.py",
                 "adapter/adapter_config.json",
                 "adapter/adapter_model.safetensors",
             ):
@@ -101,6 +103,10 @@ def run():
         stage = "install"
         report(stage, driver=driver)
         command(["python3", "-m", "pip", "install", "-q", "--target", "tool", "uv==0.9.18"])
+        # Keep the interpreter outside /root. Only the offline process needs to
+        # traverse these paths after dropping privileges. Never expose the mailbox.
+        os.environ["UV_PYTHON_INSTALL_DIR"] = str(Path("interpreter").resolve())
+        os.environ["UV_LINK_MODE"] = "copy"
         uv = "tool/bin/uv"
         command([uv, "venv", "--python", "3.12", "env"])
         install = [uv, "pip", "install", "--python", "env/bin/python"]
@@ -126,12 +132,25 @@ def run():
             timeout=330,
         )
         stage = "worker"
+        Path.cwd().chmod(0o711)
+        command(["chmod", "-R", "a+rX", "env", "model", "adapter"])
+        if Path("interpreter").is_dir():
+            command(["chmod", "-R", "a+rX", "interpreter"])
+        for script in (
+            "gpu.py",
+            "replica.py",
+            "worker_proof.py",
+            "worker_egress.py",
+            "continuation.py",
+        ):
+            Path(script).chmod(0o444)
         report(stage)
         env = {
             k: v
             for k, v in os.environ.items()
             if k in ("PATH", "CUDA_HOME", "LD_LIBRARY_PATH", "NVIDIA_VISIBLE_DEVICES", "LANG")
         }
+        env["FARADAY_QUALIFY_ISOLATION"] = "1"
         with subprocess.Popen(
             ["env/bin/python", "-u", "replica_shade.py", "serve"],
             env=env,

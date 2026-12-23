@@ -171,3 +171,28 @@ The transport receives the full allocation and each release callback must
 verify that same allocation before confirming removal. Wrong scopes fail
 before either traffic or cleanup begins. The lease monitor retires a worker
 when its calibration becomes ineligible, even when there are no new requests.
+
+### AWS worker loss with isolated model processes
+
+Use the private operator runner with the fixed synthetic Qwen3-4B adapter and
+`exercise=isolated-switch`. The controller needs a fresh, empty regional
+`faraday-gpu-owners-qual-<12 hex characters>` table, a unique encrypted S3
+prefix and a bounded reservation covering all three devices and shutdown.
+Package the matching `src/faraday_compute/worker_egress.py` beside
+`worker_proof.py`. Set `FARADAY_QUALIFY_ISOLATION=1` on the AWS worker.
+Keep SageMaker network isolation, Modal network blocking, and the independent
+provider lifetime limits in force. The Shadeform controller needs network
+access to its mailbox. Only the child loading model weights is fenced.
+
+The controller verifies the worker process, checks conflicting workspace
+and physical device claims, and commits four optimizer steps on AWS. It
+terminates that test CUDA process and retries an idempotent request through
+the dedicated pool. Only after provider-confirmed deletion can two separate
+qualification branches resume the saved optimizer state on Modal and
+Shadeform. The test also checks concurrent requests for 60 seconds, loss
+of a second worker and refusal with no workers. The two branches must never
+publish a shared checkpoint. Keep the claim on any unconfirmed termination.
+
+This exercises already-running alternatives under a customer-style scope
+using public inputs. It cannot certify a provider's hardware tenancy, allow
+private data transfers, or enable a managed Studio launch.

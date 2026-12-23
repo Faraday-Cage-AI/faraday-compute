@@ -209,6 +209,11 @@ def reuse_allowed(enabled, device, torch_version, transformers_version):
 
 def cuda():
     start = time.monotonic()
+    proof = None
+    if os.environ.get("FARADAY_QUALIFY_ISOLATION") == "1":
+        import worker_proof
+
+        proof = worker_proof.start()
     import gpu
     import torch
     import transformers
@@ -264,6 +269,8 @@ def cuda():
         load_s=round(time.monotonic() - start, 3),
         cuda=torch.version.cuda,
     )
+    if proof is not None:
+        intro["isolation"] = worker_proof.device(proof)
     print("FC " + json.dumps(intro), flush=True)
     for line in sys.stdin:
         query = json.loads(line)
@@ -294,6 +301,7 @@ class Replica:
                 "LANG",
                 "PYTHONPATH",
                 "FARADAY_REPLICA_MLP_REUSE",
+                "FARADAY_QUALIFY_ISOLATION",
             }
         }
         env.update(

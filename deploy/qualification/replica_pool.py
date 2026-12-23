@@ -28,11 +28,12 @@ from botocore.exceptions import (
     ReadTimeoutError,
 )
 
-from deploy.aws.cloud import controller, live
+from deploy.aws.cloud import controller, live, ownership
 from deploy.qualification import (
     blackout,
     continuation,
     interrupted,
+    isolated_switch,
     outage,
     replica,
     traffic,
@@ -188,7 +189,15 @@ def bootstrap(store, bucket, base, folder, expires):
     bits = package(
         {
             n: (folder / n).read_bytes()
-            for n in ("gpu.py", "continuation.py", "replica.py", verify.CONFIG, verify.WEIGHTS)
+            for n in (
+                "gpu.py",
+                "continuation.py",
+                "replica.py",
+                "worker_proof.py",
+                "worker_egress.py",
+                verify.CONFIG,
+                verify.WEIGHTS,
+            )
         }
     )
     store.put_object(
@@ -583,6 +592,12 @@ def provider_blackout(send, cuts, progress):
 def exercise(folder, plan, secret, progress, write):
     """The caller already holds the full ceiling and a unique, conditional run claim."""
     name = plan["name"]
+    # Pack the application worker policy from the checked-out revision, never
+    # the user input or a downloaded helper. The staged copy is also in the
+    # immutable AWS image. The other providers get these exact bytes.
+    policy = HERE.parents[1] / "src/faraday_compute/worker_egress.py"
+    if not (folder / "worker_egress.py").is_file():
+        (folder / "worker_egress.py").write_bytes(policy.read_bytes())
     summary = {}
     try:
         progress("dependencies")
@@ -590,7 +605,8 @@ def exercise(folder, plan, secret, progress, write):
         key = secret("shadeform")["key"]
         cuts = (
             {}
-            if plan.get("exercise") in ("allocation-loss", "training-loss", "provider-blackout")
+            if plan.get("exercise")
+            in ("allocation-loss", "training-loss", "provider-blackout", "isolated-switch")
             else None
         )
         with ExitStack() as stack:
@@ -663,7 +679,14 @@ def exercise(folder, plan, secret, progress, write):
                 def train(provider, query):
                     return call(provider, query, 50)
 
-                if plan.get("exercise") == "training-loss":
+                if plan.get("exercise") == "isolated-switch":
+                    claims = ownership.Registry(boto3.client("dynamodb"), plan["registry"])
+                    record = isolated_switch.run(
+                        name, summary, call, cuts, claims, persist, reload, progress, write
+                    )
+                    record["ranking"] = ["aws", *record["ranked"]]
+                    summary.update(result=record, ranking=record["ranking"], faults=["aws-worker"])
+                elif plan.get("exercise") == "training-loss":
                     record = interrupted.run(
                         train, destroy, persist, reload, plan["prices"], progress, write
                     )
