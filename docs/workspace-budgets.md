@@ -312,9 +312,10 @@ operator volume, or `list_budgets(storage_usd_per_gib_month="0.08")` in MCP.
 Omit the rate in the API or CLI, or use `list_budgets(measure_storage=true)`,
 to get sizes alone. These reads return aggregate counts without file names
 or contents. No scan runs during inference, budget admission or ordinary
-budget reads. A scan stops after 100,000 entries or a five-second time
-check. If the volume changes during a count or a file cannot be inspected,
-retry the measurement. An incomplete count never supplies an estimate.
+budget reads. Two passes compare file counts and bytes for each category.
+Each pass allows up to 100,000 entries. Both share a five-second deadline.
+If the volume changes during a count or a file cannot be inspected, retry
+the measurement. An incomplete count never supplies an estimate.
 
 ## Reserve space for model archives
 

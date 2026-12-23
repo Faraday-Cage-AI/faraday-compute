@@ -86,9 +86,9 @@ def _folder(parent, name, *, optional=False):
 
 
 class _Scan:
-    def __init__(self):
+    def __init__(self, deadline):
         self.remaining = MAX_ENTRIES
-        self.deadline = time.monotonic() + MAX_SECONDS
+        self.deadline = deadline
 
     def count(self, parent, name, *, depth, staging):
         size = Size(files=0, bytes=0)
@@ -127,22 +127,16 @@ def measure(settings, query: Query) -> Measurement:
     tenant = settings.tenant
     if not tenant or tenant in (".", "..") or "/" in tenant:
         raise Conflict("Invalid workspace storage")
-    scan = _Scan()
-    parts = {}
+    # File resizes do not update the parent directory's mtime. A rename can
+    # also land in the same filesystem clock tick. Compare the amounts that
+    # determine the estimate across two bounded walks under one deadline.
+    deadline = time.monotonic() + MAX_SECONDS
     try:
-        with _folder(None, settings.data_dir.expanduser()) as root:
-            with _folder(root, tenant, optional=True) as workspace:
-                if workspace is None:
-                    return _empty(query)
-                with _folder(workspace, "sources", optional=True) as sources:
-                    for kind in ("snapshots", "datasets", "environments"):
-                        parts[kind] = scan.count(sources, kind, depth=1, staging=".pending-")
-                parts["checkpoints"] = scan.count(
-                    workspace, "training-state", depth=2, staging=".partial-"
-                )
-                parts["receipts"] = scan.count(
-                    workspace, "training-receipts", depth=2, staging=".partial-"
-                )
+        parts = _tally(settings, tenant, _Scan(deadline))
+        if parts != _tally(settings, tenant, _Scan(deadline)):
+            raise Conflict("Storage changed during the count. Measure again.")
+        if time.monotonic() > deadline:
+            raise Conflict("Storage exceeds the scan limit. Ask the operator to review.")
     except OSError:
         raise Conflict(
             "Could not measure workspace storage. Ask the operator to check the volume."
@@ -150,14 +144,25 @@ def measure(settings, query: Query) -> Measurement:
     return _report(parts, query)
 
 
-def _empty(query):
-    return _report(
-        {
-            k: Size(files=0, bytes=0)
-            for k in ("snapshots", "datasets", "environments", "checkpoints", "receipts")
-        },
-        query,
-    )
+def _tally(settings, tenant, scan):
+    parts = {}
+    with _folder(None, settings.data_dir.expanduser()) as root:
+        with _folder(root, tenant, optional=True) as workspace:
+            if workspace is None:
+                return {
+                    k: Size(files=0, bytes=0)
+                    for k in ("snapshots", "datasets", "environments", "checkpoints", "receipts")
+                }
+            with _folder(workspace, "sources", optional=True) as sources:
+                for kind in ("snapshots", "datasets", "environments"):
+                    parts[kind] = scan.count(sources, kind, depth=1, staging=".pending-")
+            parts["checkpoints"] = scan.count(
+                workspace, "training-state", depth=2, staging=".partial-"
+            )
+            parts["receipts"] = scan.count(
+                workspace, "training-receipts", depth=2, staging=".partial-"
+            )
+    return parts
 
 
 def _report(parts, query):

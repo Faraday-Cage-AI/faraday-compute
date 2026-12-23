@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -187,3 +188,37 @@ def test_an_interrupted_scan_never_returns_a_partial_amount(settings, monkeypatc
         with pytest.raises(Conflict, match="changed"):
             workspace_storage.measure(settings, query)
     assert workspace_storage.measure(settings, query).bytes == 20
+
+
+def test_file_growth_with_unchanged_directory_times_requires_a_new_measurement(
+    settings, monkeypatch
+):
+    path = settings.data_dir / settings.tenant / "sources/snapshots/one/data"
+    put(path, 12)
+    original = path.parent.stat().st_mtime_ns
+    query = workspace_storage.Query(usd_per_gib_month="0.15")
+    visit = workspace_storage._Scan._visit
+
+    def resize(scan, folder, size, depth, staging):
+        visit(scan, folder, size, depth, staging)
+        if depth == 0 and size.bytes == 12:
+            put(path, 44)
+            assert path.parent.stat().st_mtime_ns == original
+
+    with monkeypatch.context() as m:
+        m.setattr(workspace_storage._Scan, "_visit", resize)
+        with pytest.raises(Conflict, match="changed"):
+            workspace_storage.measure(settings, query)
+    assert workspace_storage.measure(settings, query).bytes == 44
+
+
+def test_verification_shares_one_deadline_and_keeps_the_entry_limit(settings, monkeypatch):
+    put(settings.data_dir / settings.tenant / "sources/snapshots/one/data", 9)
+    monkeypatch.setattr(workspace_storage, "MAX_ENTRIES", 2)
+    query = workspace_storage.Query()
+    assert workspace_storage.measure(settings, query).bytes == 9
+
+    clock = iter([0, 1, 2, 6, 7, 8])
+    monkeypatch.setattr(workspace_storage, "time", SimpleNamespace(monotonic=clock.__next__))
+    with pytest.raises(Conflict, match="scan limit"):
+        workspace_storage.measure(settings, query)
