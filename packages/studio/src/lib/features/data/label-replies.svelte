@@ -51,6 +51,7 @@
     let heading = $state<HTMLHeadingElement>();
     const studio = useStudio();
     let drafting = $state(false);
+    let importedAssisted = $state(false);
     let drafts = $state.raw<Drafts>({});
     let notice = $state("");
     let matching = $state(false);
@@ -98,11 +99,15 @@
         void focusRow();
     }
     function review(data: ParsedUpload, paired: boolean) {
-        finish(
-            data,
-            paired,
-            new Set(data.inputs.filter((r) => drafts[r.row]).map((r) => r.row)),
+        const imported = new Set(
+            importedAssisted
+                ? source.rows.filter((r) => r.replies).map((r) => r.row)
+                : [],
         );
+        const assisted = data.inputs.filter(
+            (r) => drafts[r.row] || imported.has(r.row),
+        );
+        finish(data, paired, new Set(assisted.map((r) => r.row)));
     }
     const done = $derived(!row);
     const pairs = $derived(
@@ -162,7 +167,7 @@
             {:else}Request {index + 1} of {source.rows.length} · Row {row.row}{/if}
         </h3>
         <div class="flex flex-wrap gap-1">
-            {#if mapColumns && !matching && canMatch && !source.paired && !matched}
+            {#if mapColumns && !matching && canMatch && !matched}
                 <Button size="sm" variant="ghost" onclick={mapColumns}>
                     Map columns
                 </Button>
@@ -273,7 +278,7 @@
                         >
                             Choose {side === 0 ? "A" : "B"}
                         </Button>
-                        {#if !requirePairs && !writing && drafts[row.row]}
+                        {#if !requirePairs && !writing}
                             <Button
                                 size="sm"
                                 variant="ghost"
@@ -371,6 +376,14 @@
             <p role="status">
                 {source.rows.length - index} unreviewed · left out of the dataset
             </p>
+        {/if}
+        {#if source.paired && source.rows
+                .slice(0, index)
+                .some((r) => r.replies)}
+            <label class="flex items-center gap-2">
+                <input type="checkbox" bind:checked={importedAssisted} />
+                A model helped draft the reply pairs in my file
+            </label>
         {/if}
         {#if requirePairs && !allowPairs}
             <p role="status">

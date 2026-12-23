@@ -27,9 +27,15 @@
     import { importErpDataset } from "./erp-import.ts";
     import UploadStart from "./upload-start.svelte";
     import LabelReplies from "./label-replies.svelte";
+    import ImportPairs from "./import-pairs.svelte";
     import RequestSetup from "./request-setup.svelte";
     import ContextOptions from "./context-options.svelte";
-    import { startLabels, type Labels } from "./upload-labels.ts";
+    import {
+        startLabels,
+        replyColumns,
+        type Labels,
+        type PairFields,
+    } from "./upload-labels.ts";
     import { loadArtifact } from "./artifact.ts";
     import {
         savedIssue,
@@ -198,6 +204,8 @@
     let parsed = $state.raw<ParsedUpload | null>(null);
     let labeling = $state.raw<Labels | null>(null);
     let rawRequests = $state(false);
+    let choosingPairs = $state(false);
+    let pairFields = $state.raw<PairFields>();
     function cancelLabels() {
         labeling = null;
         parsed = null;
@@ -532,7 +540,7 @@
     const viewer = $derived(studio.workspace?.workspace_role === "viewer");
     // Only a fresh tabular export can start a review. Do not re-label
     // generated examples, repair edits or an already reviewed projection.
-    const canLabel = $derived(
+    const freshUpload = $derived(
         rawRequests &&
             !viewer &&
             epoch === studio.epoch &&
@@ -541,6 +549,14 @@
             !excluded.size &&
             !mask &&
             !extras.length,
+    );
+    const canLabel = $derived(freshUpload && !needsPairs);
+    const canMapPairs = $derived(
+        freshUpload &&
+            !!parsed &&
+            parsed.columns.length >= 3 &&
+            !dataset &&
+            (!needsPairs || acceptsPairs),
     );
     const creatingAnswers = $derived(
         canLabel && !mapping.answer && !mapping.rejected,
@@ -843,6 +859,8 @@
         recipe?: Recipe | PracticeRecipe,
     ) {
         parsed = null;
+        choosingPairs = false;
+        pairFields = undefined;
         assisted = new Set();
         labeling = null;
         erp = undefined;
@@ -886,17 +904,13 @@
                   ? "practice-reviewer"
                   : "");
         try {
-            rawRequests =
-                typeof content === "string" &&
-                !practice &&
-                !recipe &&
-                !needsPairs;
+            rawRequests = typeof content === "string" && !practice && !recipe;
             const next =
                 typeof content === "string"
                     ? parseUpload(
                           content,
                           file,
-                          rawRequests ? "guided" : "training",
+                          rawRequests && !needsPairs ? "guided" : "training",
                       )
                     : content;
             mapping = suggest(next.columns);
@@ -912,6 +926,14 @@
             if (typeof content === "string" && !practice && !recipe) {
                 const queue = startLabels(next);
                 if (queue && (queue.paired || !needsPairs)) labeling = queue;
+                else if (
+                    !queue &&
+                    (!mapping.answer ||
+                        mapping.answer.trim().toLowerCase() === "status") &&
+                    !mapping.rejected &&
+                    replyColumns(next.columns).first
+                )
+                    choosingPairs = true;
             }
             pasting = false;
             if (!needsPairs && coverage?.preferAnswers) mapping.rejected = "";
@@ -1844,7 +1866,12 @@
                 requirePairs={needsPairs}
                 {allowDrafts}
                 {profile}
-                mapColumns={canLabel ? () => (labeling = null) : undefined}
+                mapColumns={(labeling.paired ? canMapPairs : canLabel)
+                    ? () => {
+                          choosingPairs = !!labeling?.paired;
+                          labeling = null;
+                      }
+                    : undefined}
                 finish={(data, pairs, drafted) => {
                     if (
                         !busy &&
@@ -1860,6 +1887,23 @@
                 cancel={cancelLabels}
             />
         {/if}
+    {:else if parsed && canMapPairs && choosingPairs}
+        <ImportPairs
+            source={parsed}
+            {mapping}
+            previous={pairFields}
+            disabled={busy}
+            back={() => {
+                choosingPairs = false;
+                pairFields = undefined;
+            }}
+            choose={(queue, fields) => {
+                if (!canMapPairs || busy) return;
+                pairFields = fields;
+                invalidate();
+                labeling = queue;
+            }}
+        />
     {:else if parsed}
         <div class="mt-3 flex flex-wrap items-center gap-3 text-sm">
             <strong class="max-w-full truncate">{fileName}</strong><span>
@@ -1869,6 +1913,19 @@
                       ? "Synthetic data"
                       : "Synthetic practice"}
             </span>
+            {#if canMapPairs}
+                <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onclick={() => {
+                        invalidate();
+                        choosingPairs = true;
+                    }}
+                >
+                    Review two replies
+                </Button>
+            {/if}
             <Button
                 variant="link"
                 size="sm"

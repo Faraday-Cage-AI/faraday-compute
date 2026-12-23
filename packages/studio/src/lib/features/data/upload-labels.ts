@@ -7,6 +7,8 @@ import {
     promptWithContext,
     suggest,
     type ParsedUpload,
+    type Example,
+    normalizedValue,
 } from "./upload.ts";
 import { isTextCell } from "./upload-json.ts";
 import { contextLookup, type ContextLookup } from "./record-context.ts";
@@ -116,14 +118,7 @@ export function startLabels(source: ParsedUpload): Labels | null {
             : undefined;
     if (!other.length || context)
         return mapRequests(source, prompt, group, context);
-    const names = other.map((c) => c.toLowerCase().replace(/[ _.-]/g, ""));
-    if (
-        other.length !== 2 ||
-        !["reply", "response", "answer", "candidate"].some(
-            (p) => names.includes(p + "a") && names.includes(p + "b"),
-        )
-    )
-        return null;
+    if (other.length !== 2 || !replyColumns(other).first) return null;
     // A JSON export can include requests with no answers alongside complete
     // pairs. A partial schema is ambiguous. Keep it in the column mapper.
     const plain = mapRequests(
@@ -156,23 +151,135 @@ export function startLabels(source: ParsedUpload): Labels | null {
         new Set(),
     );
     if (!pairs) return null;
-    const flips = crypto.getRandomValues(new Uint8Array(pairs.rows.length));
     omitted.push(...pairs.skipped.map((r) => r.row));
-    for (const [i, pair] of pairs.rows.entries()) {
-        const { row, group, prompt, answer, rejected } = pair;
-        if (!rejected) return null;
-        rows.push({
-            row,
-            group,
-            prompt,
-            replies: flips[i] % 2 ? [answer, rejected] : [rejected, answer],
-        });
-    }
+    rows.push(...blindPairs(pairs.rows));
     return {
         paired: true,
         rows: rows.sort((a, b) => a.row - b.row),
         omitted: omitted.sort((a, b) => a - b),
     };
+}
+
+// Only suggest a single, explicitly named pair. Neither side is a winner.
+export function replyColumns(columns: string[]) {
+    const key = (c: string) =>
+        c
+            .trim()
+            .toLowerCase()
+            .replace(/[ _.-]/g, "");
+    const pick = (name: string) => {
+        const matches = columns.filter((c) => key(c) === name);
+        return matches.length === 1 ? matches[0] : "";
+    };
+    const pairs = ["reply", "response", "answer", "candidate"]
+        .map((root) => ({ first: pick(root + "a"), second: pick(root + "b") }))
+        .filter(({ first, second }) => first && second);
+    return pairs.length === 1 ? pairs[0] : { first: "", second: "" };
+}
+
+export type PairFields = {
+    prompt: string;
+    group: string;
+    first: string;
+    second: string;
+    context: string;
+};
+
+export function replyField(column: string) {
+    return (
+        !privateHeader(column) &&
+        !suggest([column]).group &&
+        column.trim().toLowerCase() !== "context"
+    );
+}
+
+// Keep the original row numbers, and project only selected text. The two
+// candidates are unordered even when duplicate exports swap their columns.
+export function mapReplyPairs(
+    source: ParsedUpload,
+    fields: PairFields,
+): Labels | string {
+    const { prompt, group, first, second, context } = fields;
+    if (!prompt || !group || !first || !second)
+        return "Choose a request, a group and two reply columns.";
+    const used = [prompt, group, first, second, ...(context ? [context] : [])];
+    if (
+        new Set(used).size !== used.length ||
+        ![first, second].every(
+            (c) => source.columns.includes(c) && replyField(c),
+        )
+    )
+        return "Use separate columns for the request, group, replies and facts.";
+    const mapped = mapRequests(source, prompt, group, context);
+    if (!mapped) return "Check the request and group columns.";
+    if (mapped.context && "blocked" in mapped.context)
+        return (
+            "Check the facts on row " +
+            mapped.context.blocked +
+            ". Correct the file or leave out the facts."
+        );
+    const messages = mapped.context?.rows ?? mapped.rows;
+    const records = new Map(source.inputs.map((r) => [r.row, r]));
+    const omitted = [...mapped.omitted];
+    const inputs: ParsedUpload["inputs"] = [];
+    for (const message of messages) {
+        const record = records.get(message.row)!;
+        const text = (key: string) =>
+            isTextCell(record.data, key) ? editableCell(record, key) : "";
+        const a = text(first),
+            b = text(second);
+        if (!a || !b) {
+            omitted.push(message.row);
+            continue;
+        }
+        if (
+            context &&
+            [a, b].some(
+                (v) => normalizedValue(v) === normalizedValue(text(context)),
+            )
+        )
+            return (
+                "The facts on row " +
+                message.row +
+                " repeat a reply. Check the column before continuing."
+            );
+        const [answer, rejected] = [a, b].sort();
+        inputs.push({
+            row: message.row,
+            data: {
+                prompt: message.prompt,
+                group: message.group,
+                answer,
+                rejected,
+            },
+        });
+    }
+    const pairs = cleanUpload(
+        { columns: ["prompt", "group", "answer", "rejected"], inputs },
+        {
+            prompt: "prompt",
+            group: group === independent ? independent : "group",
+            answer: "answer",
+            rejected: "rejected",
+        },
+        new Set(),
+    )!;
+    omitted.push(...pairs.skipped.map((r) => r.row));
+    return {
+        paired: true,
+        rows: blindPairs(pairs.rows, group === independent),
+        omitted: omitted.sort((a, b) => a - b),
+    };
+}
+
+function blindPairs(pairs: Example[], byPrompt = false): LabelRow[] {
+    const flips = crypto.getRandomValues(new Uint8Array(pairs.length));
+    return pairs.map(({ row, prompt, group, answer, rejected }, i) => ({
+        row,
+        prompt,
+        group: byPrompt ? null : group,
+        replies: flips[i] % 2 ? [answer, rejected!] : [rejected!, answer],
+    }));
 }
 
 function selected(row: LabelRow, decision: Decision, pairs: boolean) {

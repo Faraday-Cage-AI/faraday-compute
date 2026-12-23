@@ -1,5 +1,11 @@
 import { it, expect } from "vitest";
-import { startLabels, projectLabels, mapRequests } from "./upload-labels.ts";
+import {
+    startLabels,
+    projectLabels,
+    mapRequests,
+    mapReplyPairs,
+    replyColumns,
+} from "./upload-labels.ts";
 import { parseUpload, independent } from "./upload.ts";
 
 const parse = (rows: string[]) =>
@@ -453,4 +459,134 @@ it("recognizes a quoted request header without mistaking punctuation for a separ
             ),
         ).toThrow();
     }
+});
+
+const pairFields = {
+    prompt: "Request",
+    group: "Case",
+    first: "Left",
+    second: "Right",
+    context: "Facts",
+};
+
+it("suggests a single named pair, with no assumption about the winner", () => {
+    expect(
+        replyColumns(["Context", "Response A", "Response-b", "Order"]),
+    ).toEqual({ first: "Response A", second: "Response-b" });
+    for (const columns of [
+        ["reply_a", "candidate_b"],
+        ["reply_a", "reply b", "Reply.A"],
+        ["answer a", "answer b", "reply a", "reply b"],
+        ["approved", "rejected"],
+    ]) {
+        expect(replyColumns(columns)).toEqual({ first: "", second: "" });
+    }
+});
+
+it("treats swapped pairs as duplicates and preserves row numbers, case boundaries and the combined input", () => {
+    const source = parseUpload(
+        [
+            "Request,Case,Facts,Left,Right,Notes",
+            "When?,a,Tuesday,Yes,No,never",
+            "",
+            "When?,a,Tuesday,No,Yes,never",
+            "When?,a,Thursday,Later,Now,never",
+            "Where?,b,London,Paris,Here,never",
+            "Where?,c,London,Paris,Here,never",
+            "Next?,d,Today,Late,LATE,never",
+            "Another?,e,Today,name@example.org,Private,never",
+            "More?,f,Today,,Incomplete,never",
+        ].join("\n"),
+        "case.csv",
+    );
+    const result = mapReplyPairs(source, pairFields);
+    if (typeof result === "string") throw Error(result);
+    expect(result.omitted).toEqual([4, 6, 7, 8, 9, 10]);
+    expect(result.rows.map((r) => [r.row, r.prompt, r.group])).toEqual([
+        [2, "When? Tuesday", "a"],
+        [5, "When? Thursday", "a"],
+    ]);
+    expect(result.rows[0].replies?.slice().sort()).toEqual(["No", "Yes"]);
+    expect(JSON.stringify(result)).not.toMatch(
+        /never|name@|Incomplete|London|Private/,
+    );
+});
+
+it("requires distinct safe columns and withholds the whole context preview on bad facts or answer copies", () => {
+    const columns = [
+        "Request",
+        "Case",
+        "Facts",
+        "Left",
+        "Right",
+        "Authorization",
+        "Order ID",
+        "answer_a",
+    ];
+    const row = {
+        Request: "When?",
+        Case: "group",
+        Facts: "Next week",
+        Left: "Friday",
+        Right: "Saturday",
+        Authorization: "should not appear",
+        "Order ID": "ID",
+        answer_a: "Sunday",
+    };
+    const run = (overrides = {}, extra = {}) =>
+        mapReplyPairs(
+            { columns, inputs: [{ row: 3, data: { ...row, ...extra } }] },
+            { ...pairFields, ...overrides },
+        );
+    for (const patch of [
+        { first: "" },
+        { first: "Unknown" },
+        { first: "Right" },
+        { first: "Case" },
+        { second: "Authorization" },
+        { second: "Order ID" },
+        { context: "answer_a" },
+        { context: "Left" },
+        { group: "Facts" },
+        { prompt: "Authorization" },
+    ]) {
+        expect(typeof run(patch)).toBe("string");
+    }
+    for (const facts of [
+        "",
+        "A\nB",
+        "private@example.org",
+        "  FRIDAY  ",
+        "Saturday",
+        "a".repeat(4000),
+    ]) {
+        expect(run({}, { Facts: facts })).toMatch(/row 3/);
+    }
+    expect(run({}, { Right: false })).toMatchObject({ rows: [], omitted: [3] });
+    expect(run({ group: independent })).toMatchObject({
+        rows: [{ group: null, prompt: "When? Next week" }],
+    });
+    expect(run({ context: "" })).toMatchObject({
+        rows: [{ group: "group", prompt: "When?" }],
+    });
+});
+
+it("does not silently turn spreadsheet numbers or JSON objects into text replies", () => {
+    const source = parseUpload(
+        JSON.stringify(
+            [42, { answer: "yes" }, true, null, "42"].map((Left, i) => ({
+                Request: "Request " + i,
+                Case: i,
+                Facts: "Today",
+                Left,
+                Right: "Tomorrow",
+            })),
+        ),
+        "examples.json",
+    );
+    const pairs = mapReplyPairs(source, pairFields);
+    if (typeof pairs === "string") throw Error(pairs);
+    expect(pairs.rows).toHaveLength(1);
+    expect(pairs.rows[0].replies).toContain("42");
+    expect(pairs.omitted).toHaveLength(4);
 });
