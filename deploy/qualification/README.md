@@ -287,3 +287,56 @@ and 384 paired edge cases separately. Each group needs at least 90/96
 accuracy, no false shipments and no invalid outputs. Durations cover
 warm batches of 16 on the worker. They exclude provisioning and transport.
 No live routing, customer access or promotion is changed by this study.
+
+### Continue the Studio-format checkpoint
+
+The follow-up experiment uses 2,304 new examples. It varies the stock level
+and grade within each group. All 26 grades have examples at balances of
+−1, 0 and +1. The input starts as a shuffled raw worksheet and goes through
+Studio's existing order parser and balance calculation. This measures the
+whole decision path with that feature, including the model's original
+mistakes before any review. It does not measure unaided arithmetic.
+
+From the repository root, repeat the preparation above with
+`from deploy.qualification.order_boundary import prepare` and a new private
+directory. Keep the truth file on the evaluator. The worker gets only
+formatted inputs, opaque test IDs and training labels. The original study's
+verified receipt contains `training.v1`. In the isolated runner stage its
+base64-decoded `weights` and UTF-8 `config` as `adapter/adapter_model.safetensors`
+and `adapter/adapter_config.json`. Check both digests against `PARENT_SHA`
+and `PARENT_CONFIG` in `order_fit.py` before staging. These pins refer to the
+synthetic qualification artifact only.
+
+Use the same private supervisor and shutdown checks, with
+`python order_fit_modal.py --continue-orders < "$STUDY_DIR/inputs.json"`.
+The worker runs four more epochs on one L4, saves and reloads the adapter,
+then compares it to the saved parent. Pass the decoded private receipt to
+`deploy.qualification.order_boundary.review`. Both checkpoints get the same
+two sets of 1,024 standard and 384 stress orders. Keep the final batch of
+five previous errors and eleven controlled variations out of the fresh scores.
+Every panel must pass independently and the replay must be perfect.
+The fixture is now a regression set. Freeze new groups before any further
+tuning. This study never registers a model or authorizes fulfillment.
+
+### Verify the merged candidate
+
+Use only the approved synthetic continuation receipt. In the private
+controller, call `order_portable.portable(receipt_bytes)` to get the two
+adapter files. The conversion spells out the sixteen attention modules
+and removes the worker's base directory. It keeps the original tensors
+and leaves Studio's adapter checks unchanged. Use
+`order_boundary.serving_input(receipt_bytes)` for the confirmation input.
+The example pins the exact completed run. Other checkpoints require a
+new review and new test groups.
+
+Stage those two files in `adapter/` and only the tracked Python sources
+from `src/faraday_compute/` in `faraday_compute/` next to the private runner.
+With the same supervision and budget controls, use
+`python order_fit_modal.py --check-merged < "$STUDY_DIR/confirmation.json"`.
+The worker validates the base, checks the LoRA layout, merges the adapter,
+saves and reloads a temporary artifact, and runs Studio's candidate handler.
+It checks authentication and malformed input using the in-process ASGI
+transport. The private check never opens an endpoint. Grade the returned
+RECEIPT with `order_boundary.review_serving`. Report the new 512 standard
+and 384 stress cases separately from the 16 repeats and their API replay.
+The temporary merged files are removed at the end of the check.

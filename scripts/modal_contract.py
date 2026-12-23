@@ -19,6 +19,23 @@ def main():
     try:
         job = runpy.run_path("deploy/qualification/order_fit_modal.py", run_name="order_contract")
         assert callable(job["evaluate"].remote_gen)
+        assert job["LIMIT"] == 750
+        argv = sys.argv
+        try:
+            sys.argv = ["order_fit_modal.py", "--continue-orders"]
+            continuation = runpy.run_path(
+                "deploy/qualification/order_fit_modal.py", run_name="order_continuation"
+            )
+            assert continuation["LIMIT"] == 420
+            assert callable(continuation["evaluate"].remote_gen)
+            sys.argv = ["order_fit_modal.py", "--check-merged"]
+            merged = runpy.run_path(
+                "deploy/qualification/order_fit_modal.py", run_name="order_merged"
+            )
+            assert merged["LIMIT"] == 180 and merged["WORKER"] == "order_serving_check.py"
+            assert callable(merged["evaluate"].remote_gen)
+        finally:
+            sys.argv = argv
     finally:
         sys.path.pop(0)
     digest = hashlib.sha256(b"checkpoint").digest()
