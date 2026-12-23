@@ -766,6 +766,21 @@ Neither step calls AWS, charges a payment method or applies cloud credits.
 For a zero, a different cost basis or a correction, review the specific
 stage with [manual reconciliation](#find-outstanding-compute-reservations).
 
+### Test a saved checkpoint after a capacity failure
+
+If training finished but SageMaker reported `capacity_unavailable` before the
+first evaluation, wait for cleanup. For a synthetic SFT dataset run with no
+serving requests, use MCP `quote_recheck` with the original `run_id` and
+`target="checkpoint"`. The private evaluation uses the original weights, test
+file, grader and compute profile. Customer compute, raw order safety checks,
+stopped requests and runs with existing scores are excluded from this recovery.
+
+The quote is read-only. A blocked quote cannot start a GPU. A new evaluation
+requires approval for its own hold and a separate `start_recheck` request.
+Check `training_status` on the new ID through cleanup. The original run and its
+reservations stay unchanged. The check never repeats training, publishes an
+endpoint or makes the original model eligible to serve.
+
 ### Evaluate a late SageMaker upload
 
 If a synthetic dataset SFT run reached its training deadline during upload, check

@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 from test_checkpoint_comparison import second, update_record
 from test_managed_sagemaker import aws_managed as aws_managed
+from test_managed_sagemaker import evaluating, exported
 from test_managed_sagemaker import stopped_model as stopped_model
 
 from faraday_compute import workspace_budget
@@ -14,6 +15,126 @@ from faraday_compute.managed_models import EvaluateSavedModel
 from faraday_compute.managed_serving import SavedServing
 from faraday_compute.model_inventory import ModelInventory
 from faraday_compute.store import Conflict
+
+
+@pytest.fixture
+def capacity_failure(aws_managed):
+    runs, backend, cloud, request = aws_managed
+    request = request.model_copy(update={"serving_requests": 0})
+    run, _ = exported((runs, backend, cloud, request))
+    key = run["id"]
+    for _ in range(5):
+        runs.controller.tick(key)
+        if runs.get(key)["phase"] == "candidate":
+            break
+    runs.controller.tick(key)
+    endpoint = next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "endpoint")
+    cloud.objects[endpoint].update(
+        EndpointStatus="Failed", FailureReason="InsufficientInstanceCapacity"
+    )
+    for _ in range(2):
+        runs.controller.tick(key)
+    cloud.objects.pop(endpoint)
+    for _ in range(5):
+        runs.controller.tick(key)
+    current = runs.journal.get(key)
+    assert current["phase"] == "failed" and current["result"]["cleanup_complete"]
+    assert current["result"]["provider_status"] == "capacity_unavailable"
+    cloud.calls.clear()
+    return runs, cloud, key
+
+
+@pytest.mark.parametrize("passes", [True, False])
+def test_capacity_failure_only_allows_private_checkpoint_check(
+    capacity_failure, aws_managed, monkeypatch, passes
+):
+    runs, cloud, parent = capacity_failure
+    original = runs.get(parent)
+    saved = SavedServing(runs)
+    with pytest.raises(Conflict):
+        saved.quote(parent, 900, 1)
+    with pytest.raises(Conflict):
+        review(runs, parent, "base")
+    quote = saved.quote_evaluation(parent, "checkpoint", 900, include_blocked=True)
+    assert quote["test_sha256"] == original["workflow"]["test_file_sha256"]
+    assert quote["serving_requests"] == 0
+    assert not cloud.calls and runs.get(parent) == original
+    child = start(runs, parent, "checkpoint")
+    assert runs.get(child)["request"]["evaluation"] == original["request"]["evaluation"]
+    _, endpoint = evaluating(
+        aws_managed, monkeypatch, passes, prepared=(runs.journal.get(child), None)
+    )
+    runs.controller.tick(child)
+    assert runs.get(child)["phase"] == "stopping"
+    runs.controller.tick(child)
+    cloud.objects.pop(endpoint)
+    for _ in range(5):
+        runs.controller.tick(child)
+    result = runs.get(child)
+    assert result["phase"] == ("stopped" if passes else "evaluation_failed")
+    assert result["progress"]["evaluation"]["dataset_sha256"] == quote["test_sha256"]
+    assert "endpoint" not in result["progress"] and "training" not in result["progress"]
+    assert not any(name == "create_training_job" for name, _ in cloud.calls)
+    assert runs.get(parent) == original
+    for run_id in (parent, child):
+        with pytest.raises(Conflict):
+            saved.quote(run_id, 900, 1)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda p: p.update(stop_requested=True),
+        lambda p: p["source"].update(evidence_kind="customer"),
+        lambda p: p["result"].update(cleanup_complete=False),
+        lambda p: p["result"].update(provider_status="health_check_failed"),
+        lambda p: p["result"].update(evaluation={"gate_passed": False}),
+        lambda p: p["workflow"].update(test_file_sha256="a" * 64),
+    ],
+)
+def test_capacity_check_revalidates_parent_before_admission(capacity_failure, change):
+    runs, cloud, parent = capacity_failure
+    body = review(runs, parent, "checkpoint")
+    update_record(runs, parent, change)
+    with pytest.raises(Conflict):
+        SavedServing(runs).submit(parent, body, "operator")
+    assert not cloud.calls
+
+
+def test_capacity_recheck_requires_fresh_mcp_approval(capacity_failure, settings, monkeypatch):
+    import asyncio
+
+    from test_workspace_mcp import approval, operator, refused, stdio, tool
+
+    from faraday_compute import api
+
+    runs, cloud, parent = capacity_failure
+    monkeypatch.setattr(api, "ManagedRuns", lambda *args: runs)
+    monkeypatch.setattr(api, "ManagedController", lambda *args: runs.controller)
+    monkeypatch.setattr(runs.controller, "start", lambda: None)
+    monkeypatch.setattr(runs.controller, "close", lambda: None)
+    with operator(settings) as http:
+
+        async def exercise():
+            async with stdio(http, settings, max_hold="3") as client:
+                opts = dict(
+                    run_id=parent,
+                    target="checkpoint",
+                    expected_profile_sha256=runs.profile_sha256(),
+                )
+                await refused(client, "quote_serving", run_id=parent)
+                await refused(client, "quote_recheck", run_id=parent, target="base")
+                plan = await tool(client, "quote_recheck", **opts)
+                assert plan["action"] == "evaluate_only" and plan["serving_requests"] == 0
+                assert plan["test_sha256"] == runs.get(parent)["workflow"]["test_file_sha256"]
+                await refused(client, "start_recheck", **approval(plan, approved=False))
+                cap(runs, Decimal("0.01"))
+                blocked = await tool(client, "quote_recheck", **opts)
+                assert blocked["action"] == "blocked" and "approval_digest" not in blocked
+                await refused(client, "start_recheck", **approval(plan))
+                assert len(runs.list()["items"]) == 1 and not cloud.calls
+
+        asyncio.run(exercise())
 
 
 @pytest.fixture
