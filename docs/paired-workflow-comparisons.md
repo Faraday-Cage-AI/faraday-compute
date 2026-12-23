@@ -182,7 +182,36 @@ results make no model calls.
 ## Review replies without a single right answer
 
 For a support response, two different phrasings might both solve the problem.
-Open **Reviews → Replies** or a saved comparison, then select **Review replies**.
+After an upload or from an approved dataset, choose **Compare replies blind**.
+Studio retains a separate evaluation copy if needed. Pick two models and
+a number of development questions. **Review budget** shows the destinations,
+capture settings and maximum charges held. Only after approval does each
+model receive the same questions, one call per question. Reference answers,
+rejected replies, training rows and final tests stay out of these calls.
+Select **Review replies** before revealing the model scores.
+
+Use two endpoints that save output for evaluation. The project, tenant,
+data origin, approver, access list and rights reference must match the
+dataset approval. For this review, an endpoint can restrict a dataset
+approval to evaluation only. Other changes to the policy block the run.
+Studio never turns on capture or changes endpoint permissions for you.
+
+For the API, include the following fields in the benchmark plan for an
+environment built from that dataset. Set the same options in MCP
+`plan_benchmark` with the environment ID.
+
+```json
+{
+  "models": ["baseline", "candidate"],
+  "blind_review": true,
+  "split": "dev",
+  "protocol": "direct_answer",
+  "max_cases": 5,
+  "max_requests": 10
+}
+```
+
+For existing runs, open **Reviews → Replies** or a saved comparison, then select **Review replies**.
 Choose two models if the report contains more. An operator sees one request
 and two replies. Each pair has its own random order that stays the same on
 reload. Pick a reply you would use, **Both work**, or **Neither works**.

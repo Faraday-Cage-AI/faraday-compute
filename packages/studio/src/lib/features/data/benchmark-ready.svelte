@@ -44,6 +44,15 @@
         >
             Open environment
         </Button>
+        <Button
+            variant="outline"
+            size="sm"
+            {disabled}
+            onclick={() =>
+                compareEnvironment(studio, id, { blind_review: true })}
+        >
+            Compare replies blind
+        </Button>
         {#if plan}
             <Button
                 size="sm"

@@ -186,15 +186,33 @@ def captured_trace(db, request_id):
     return {"id": row["id"], "status": status, "training_allowed": False}
 
 
-def capture_contract(endpoint, manifest):
+def capture_policy(manifest, *, evaluation_only):
+    """Keep every source restriction. A review endpoint can drop training permission."""
+    policy = manifest["policy"]
+    if evaluation_only:
+        if not manifest.get("dataset_id") or "evaluation" not in policy["allowed_uses"]:
+            raise Conflict("Review replies on a dataset approved for evaluation.")
+        return {**policy, "allowed_uses": ["evaluation"]}
+    return policy
+
+
+def capture_contract(endpoint, manifest, *, blind_review=False):
     policy = endpoint["config"].get("trace")
     if not policy:
         return {"mode": "off", "fields": [], "training_allowed": False}, True
     consent = policy.get("consent")
+    # Opt in only for dataset blind reviews. Bind the narrower policy in the
+    # approval so evidence verification can require that exact policy later.
+    evaluation_only = bool(
+        blind_review and consent and consent["policy"]["allowed_uses"] == ["evaluation"]
+    )
     compatible = (
         policy["project"] == manifest["policy"]["project"]
         and policy["evidence_kind"] == manifest["evidence_kind"]
-        and (not consent or consent["policy"] == manifest["policy"])
+        and (
+            not consent
+            or consent["policy"] == capture_policy(manifest, evaluation_only=evaluation_only)
+        )
     )
     return {
         "mode": "content" if consent else "metadata",
@@ -203,4 +221,5 @@ def capture_contract(endpoint, manifest):
         "fields": consent["fields"] if consent else [],
         "retention_days": consent["retention_days"] if consent else 7,
         "training_allowed": False,
+        **({"evaluation_only": True} if evaluation_only else {}),
     }, compatible

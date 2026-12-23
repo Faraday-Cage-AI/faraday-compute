@@ -13,10 +13,17 @@
         type ModelChoice,
     } from "#lib/features/inference/model-labels.ts";
 
+    import { reviewChoices } from "./reply-review.ts";
+    import type { ComparisonEnvironment } from "./types.ts";
+
     let {
+        blind = false,
+        environment,
         values,
         select,
     }: {
+        blind?: boolean;
+        environment?: ComparisonEnvironment;
         values: FormValues;
         select: (models: string[]) => void;
     } = $props();
@@ -26,7 +33,13 @@
     let selectedOnly = $state(false);
     let input: HTMLInputElement;
     let list: HTMLDivElement;
-    const models = $derived(modelChoices(studio));
+    const models = $derived(
+        blind ? reviewChoices(studio, environment) : modelChoices(studio),
+    );
+    const limit = $derived(blind ? 2 : 4);
+    const needsSetup = $derived(
+        blind && models.filter((m) => !m.reason).length < 2,
+    );
     const selected = $derived(values.models as string[]);
     const terms = $derived(query.trim().toLowerCase().split(/\s+/));
     const matching = $derived(
@@ -43,7 +56,7 @@
             (name) => !models.some((m) => m.name === name && !m.reason),
         ),
     );
-    const full = $derived(selected.length >= 4);
+    const full = $derived(selected.length >= limit);
 
     function choose(name: string) {
         if (selected.includes(name)) {
@@ -124,14 +137,27 @@
 
 <fieldset class="flex min-w-0 flex-col gap-3">
     <legend class="sr-only">Models</legend>
+    {#if needsSetup}
+        <p class="text-sm leading-relaxed text-muted-foreground" role="status">
+            Use two funded endpoints that save replies for evaluation under this
+            dataset’s approval.
+            <a
+                class="text-primary hover:underline"
+                onclick={() => studio.closeForm()}
+                href={resolve("/(app)/inference")}
+            >
+                Set up endpoints
+            </a>
+        </p>
+    {/if}
     {#each selected as name (name)}
         <input type="hidden" name="models" value={name} />
     {/each}
     <div class="flex items-center justify-between gap-2">
         <span class="font-medium" aria-live="polite">
             {full
-                ? "4 of 4 · Deselect to swap"
-                : selected.length + " of 4 selected"}
+                ? limit + " of " + limit + " · Deselect to swap"
+                : selected.length + " of " + limit + " selected"}
         </span>
         {#if !selected.length}
             <span class="text-xs text-muted-foreground">
@@ -208,7 +234,7 @@
         bind:this={list}
         class="choices -mx-1 flex h-[min(29dvh,17rem)] min-h-0 flex-col gap-3 overflow-y-auto px-1 pt-0.5 pb-1 sm:h-[min(44dvh,28rem)]"
     >
-        {#if !matching.length}
+        {#if !matching.length && (query || selectedOnly || !needsSetup)}
             <div class="flex flex-col items-center gap-2 py-6" role="status">
                 <span>No matching models</span>
                 <button
@@ -219,7 +245,7 @@
                     Reset filter
                 </button>
             </div>
-        {:else if !available.length && !query && !selectedOnly}
+        {:else if !available.length && !query && !selectedOnly && !needsSetup}
             <p class="px-1 text-sm leading-relaxed text-muted-foreground">
                 No models are available.
                 <a
@@ -255,7 +281,10 @@
             {/if}
         {/each}
         {#if inactive.length}
-            <details class="group border-t pt-2" open={!!query || blocked}>
+            <details
+                class="group border-t pt-2"
+                open={!!query || blocked || needsSetup}
+            >
                 <summary
                     class="flex cursor-pointer list-none items-center gap-1 px-2 py-2 text-xs font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden"
                 >

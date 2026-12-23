@@ -310,6 +310,10 @@ def test_stdio_bounded_comparison_reports_only_saved_aggregates(settings, wire):
             )
             assert frontier["model_contracts"]["frontier"]["provider"] == "openai"
             assert frontier["blockers"] and not frontier["run_id"]
+            blind = await tool(client, "plan_benchmark", **args, blind_review=True)
+            assert blind["spec"]["blind_review"] and not blind["run_id"]
+            assert blind["issues"][0]["code"] == "reply_capture_required"
+            await refused(client, "plan_benchmark", **args, split="test", blind_review=True)
             final = await tool(client, "plan_benchmark", **args, split="test")
             assert final["consumes_final_test"] and not final["test_used"]
             blocked = await tool(client, "plan_benchmark", **args, protocol="native_tools")

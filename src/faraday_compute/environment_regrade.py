@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import StrictBool, model_validator
 
+from .comparison_traces import capture_policy
 from .environment_runtime import canonical, parse_action
 from .learning_models import Contract, Digest
 from .source_data import encode, sha
@@ -113,7 +114,8 @@ def _answer(db, report, manifest, case, entry):
         or body.get("evidence_kind") != manifest["evidence_kind"]
         or body.get("project") != contract["project"]
         or body.get("workflow") != contract["workflow"]
-        or consent.get("policy") != manifest["policy"]
+        or consent.get("policy")
+        != capture_policy(manifest, evaluation_only=contract.get("evaluation_only", False))
         or "evaluation" not in manifest["policy"]["allowed_uses"]
         or "output" not in consent.get("fields", [])
     ):

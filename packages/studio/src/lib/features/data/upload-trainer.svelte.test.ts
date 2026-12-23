@@ -453,7 +453,7 @@ it("explains the limit of exact grading before supervised training", async () =>
     await expect
         .element(page.getByText("Exact match can fail a good paraphrase."))
         .toBeVisible();
-    await expect.element(page.getByText("Reviews → Replies")).toBeVisible();
+    await expect.element(button("Compare replies blind")).toBeEnabled();
     expect(
         JSON.parse(String(writesOf(h.calls).at(-1)?.options.body)),
     ).toMatchObject({ method: "sft" });
@@ -822,6 +822,17 @@ it("saves an approved eval suite in the bound project during setup without prepa
         project: "orders",
         approve_retained_copy: true,
     });
+    await button("Compare replies blind").click();
+    await vi.waitFor(() =>
+        expect(h.studio.form?.title).toBe("Compare replies blind"),
+    );
+    expect(h.studio.form?.fields.map((f) => f.name)).toEqual([
+        "models",
+        "max_cases",
+    ]);
+    expect(writesOf(h.calls).map((c) => c.path)).toEqual([
+        "/v1/data/eval-suites",
+    ]);
 });
 
 it("keeps data restrictions in setup mode", async () => {
@@ -1855,6 +1866,32 @@ it("requires a full test quote before starting DPO with new wording", async () =
         method: "dpo",
         full_test_split: true,
     });
+});
+
+it("checks the development split before opening a blind comparison for an upload", async () => {
+    const { h } = show(true);
+    await button("Try feedback pairs").click();
+    await expect.element(page.getByText("60 ready")).toBeVisible();
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const normal = h.route;
+    h.route = async (url, options) =>
+        url === "/v1/environments/from-dataset"
+            ? h.response(201, {
+                  id: "b".repeat(64),
+                  dataset_id: "d".repeat(64),
+                  files: { "dev.tasks.jsonl": "c".repeat(64) },
+              })
+            : normal(url, options);
+    await button("Compare replies blind").click();
+    await expect
+        .element(page.getByText(/development examples changed/))
+        .toBeVisible();
+    expect(h.studio.form).toBeNull();
+    expect(writesOf(h.calls).at(-1)?.path).toBe(
+        "/v1/environments/from-dataset",
+    );
 });
 
 it("uses pairs for DPO and prices the reward step separately before RLHF", async () => {

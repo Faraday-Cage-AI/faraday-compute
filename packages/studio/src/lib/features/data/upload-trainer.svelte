@@ -2779,7 +2779,18 @@
                     onadopt={blocked && !evalOnly ? undefined : useVariants}
                 />
             {/key}
-            <BenchmarkReady report={checkedReport} disabled={busy} />
+            <BenchmarkReady
+                report={checkedReport}
+                disabled={busy || reviewingVariants || permission}
+            />
+            {#if !checkedReport.environment_id && !reviewingVariants && !permission && studio.workspace?.workspace_role !== "viewer"}
+                <DatasetComparison
+                    dataset={checkedReport.dataset_id}
+                    expectedDev={checkedReport.dev_sha256}
+                    disabled={busy}
+                    showCheck={false}
+                />
+            {/if}
         {/snippet}
         {#if localLabels}
             <details class="my-3 rounded-lg border bg-card px-4 py-3">
@@ -3075,9 +3086,9 @@
                         {/if}
                         {#if (quote.request.recipe.method === "sft" || quote.request.recipe.method === "dpo") && dataset.metric === "exact_match" && !quote.raw_order_review}
                             <p class="mt-2">
-                                Exact match can fail a good paraphrase. For
-                                open-ended replies, compare models on separate
-                                requests in Reviews → Replies.
+                                Exact match can fail a good paraphrase. Choose
+                                Compare replies blind to judge the wording on
+                                development questions.
                             </p>
                         {/if}
                     </div>
@@ -3231,12 +3242,6 @@
                     {busy ? "Checking budget…" : "Review run"}
                 </Button>
             {/if}
-            {#if !report.environment_id}<DatasetComparison
-                    dataset={dataset.id}
-                    expectedDev={report.dev_sha256}
-                    disabled={busy}
-                    showCheck={false}
-                />{/if}
         {/if}
         {#if studio.managed.pending && !busy}<p class="mt-2 text-sm">
                 Check your last submission in Training first.

@@ -35,6 +35,11 @@ MESSAGES = {
         "Ask the operator to install the pinned Harbor worker runtime, then preview again. "
         "No model requests were started.",
     ),
+    "reply_capture_required": (
+        "This endpoint cannot save replies under the dataset approval.",
+        "Use output capture for evaluation with the same tenant, project, data origin, "
+        "approver, access list and rights reference. Check both endpoints before running.",
+    ),
     "capture_policy_mismatch": (
         "The endpoint's trace policy does not match this environment's data approval.",
         "Use an endpoint with capture disabled or an explicitly reviewed matching project, "

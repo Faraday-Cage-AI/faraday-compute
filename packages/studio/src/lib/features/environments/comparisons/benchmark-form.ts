@@ -34,18 +34,39 @@ export function needsJsonActions(
 export function comparisonFields(
     endpoints: readonly InferenceEndpoint[],
     previous: ComparisonSpec = {},
+    developmentCount?: number,
 ): FieldSpec[] {
     const names = endpoints.map((e) => endpointConfig(e).name ?? "");
     const direct = previous.protocol === "direct_answer";
+    const models: FieldSpec = {
+        name: "models",
+        label: "Models",
+        type: "choices",
+        value: (previous.models ?? []).filter((name) => names.includes(name)),
+    };
+    if (previous.blind_review) {
+        const max = Math.min(developmentCount || 128, 128);
+        return [
+            models,
+            {
+                name: "max_cases",
+                label: "Development questions",
+                type: "number",
+                value: Math.min(
+                    max,
+                    typeof previous.max_cases === "number"
+                        ? previous.max_cases
+                        : 5,
+                ),
+                min: 1,
+                max,
+                required: true,
+                hint: "Two calls per question. Reference answers and final tests stay in this workspace.",
+            },
+        ];
+    }
     return [
-        {
-            name: "models",
-            label: "Models",
-            type: "choices",
-            value: (previous.models ?? []).filter((name) =>
-                names.includes(name),
-            ),
-        },
+        models,
         {
             name: "protocol",
             label: direct ? "Response format" : "How the model uses tools",
@@ -207,10 +228,32 @@ export function personalProviders(
 export function benchmarkRequest(
     values: FieldValues,
     endpoints: readonly InferenceEndpoint[],
+    blind = false,
 ): ComparisonSpec {
     const models = (values.models as string[] | undefined) ?? [];
     if (!models.length || models.length > 4)
         throw new Error("Select one to four endpoints.");
+    if (blind) {
+        const count = Number(values.max_cases);
+        if (
+            models.length !== 2 ||
+            models[0] === models[1] ||
+            !Number.isInteger(count) ||
+            count < 1 ||
+            count > 128
+        )
+            throw new Error(
+                "Choose two different models and 1 to 128 development questions.",
+            );
+        values = {
+            models,
+            blind_review: true,
+            protocol: "direct_answer",
+            split: "dev",
+            max_cases: count,
+            max_requests: count * 2,
+        };
+    }
     const spec: ComparisonSpec = { ...values, models };
     if (values.full_split === true) {
         if (spec.prompt_search)

@@ -49,6 +49,7 @@
     const modelLabel = $derived(modelLabels(studio));
     let view = $state.raw<ReportView | null>(null);
     let results = $state<HTMLElement>();
+    let revealedRun = $state("");
 
     // Refresh the report in place. Reopening the dialog loses the filter and
     // can load the report twice while the detail host replaces the old view.
@@ -72,6 +73,13 @@
     const report = $derived(view?.report ?? null);
     const plan = $derived((report?.plan ?? {}) as ComparisonPlan);
     const spec = $derived(plan.spec ?? {});
+    const concealScores = $derived(
+        spec.blind_review &&
+            revealedRun !== view?.id &&
+            studio.workspace?.workspace_role !== "viewer" &&
+            !detail.params?.missed &&
+            !detail.params?.afterReview,
+    );
 
     function reviewRequests() {
         const heading =
@@ -146,6 +154,41 @@
             <Button variant="outline" onclick={refresh}>Refresh report</Button>
         </div>
     </div>
+{:else if concealScores && (environmentRunActive(report) || reviewModels(report).length === 2)}
+    {@const v = view}
+    {@const r = report}
+    {@const active = environmentRunActive(r)}
+    <section class="flex flex-col gap-3 text-sm" aria-label="Blind review">
+        <h3 class="font-medium">
+            {active ? "Collecting replies" : "Ready to review"}
+        </h3>
+        <p role="status" class="text-muted-foreground">{v.status}</p>
+        <p>
+            Rate each pair before seeing the model scores. Redacted, expired or
+            missing replies are skipped.
+        </p>
+        <div class="flex flex-wrap gap-2">
+            {#if active}
+                <ActionButton
+                    variant="outline"
+                    disabled={v.stopping || r.execution?.state === "stopping"}
+                    action={() => v.stop()}
+                >
+                    {stopLabel(r)}
+                </ActionButton>
+                <Button variant="outline" onclick={refresh}>
+                    Refresh report
+                </Button>
+            {:else}
+                <Button onclick={() => openReplyReview(studio, r)}>
+                    Review replies
+                </Button>
+            {/if}
+            <Button variant="ghost" onclick={() => (revealedRun = v.id)}>
+                Show report and scores
+            </Button>
+        </div>
+    </section>
 {:else}
     {@const v = view}
     {@const r = report}

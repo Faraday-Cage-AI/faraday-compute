@@ -78,7 +78,7 @@
             checking = false;
         }
     }
-    async function build(compare: boolean) {
+    async function build(mode: "benchmark" | "environment" | "review") {
         if (disabled || pending || checking || !studio.requireConnection())
             return;
         const source = dataset;
@@ -109,7 +109,7 @@
                 );
             await studio.refresh();
             if (!current()) return;
-            if (!compare) {
+            if (mode === "environment") {
                 openEnvironment(studio, env);
                 return;
             }
@@ -123,6 +123,7 @@
             compareEnvironment(studio, env.id, {
                 protocol: "direct_answer",
                 split: "dev",
+                ...(mode === "review" ? { blind_review: true } : {}),
                 models,
             });
         } catch (err) {
@@ -187,7 +188,7 @@
     {#if !setup && (!report?.environment_id || report.dataset_id !== dataset)}
         <h3 class="font-medium">Benchmark on the same split</h3>
         <p class="text-muted-foreground">
-            Both actions save a separate copy of the approved tasks. Model calls
+            Each option saves a separate copy of the approved tasks. Model calls
             require a budget review.
         </p>
         <div class="flex flex-wrap gap-2">
@@ -195,15 +196,23 @@
                 size="sm"
                 variant="outline"
                 disabled={disabled || pending || checking}
-                onclick={() => build(true)}
+                onclick={() => build("benchmark")}
             >
                 {pending ? "Preparing…" : "Compare models"}
             </Button>
             <Button
                 size="sm"
+                variant="outline"
+                disabled={disabled || pending || checking}
+                onclick={() => build("review")}
+            >
+                Compare replies blind
+            </Button>
+            <Button
+                size="sm"
                 variant="ghost"
                 disabled={disabled || pending || checking}
-                onclick={() => build(false)}
+                onclick={() => build("environment")}
             >
                 Build environment
             </Button>
