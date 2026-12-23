@@ -38,6 +38,9 @@ def _pinned(url):
 
 
 ADMIN_URL = _pinned(os.getenv("FARADAY_TEST_DATABASE_URL", "").strip())
+# Background jobs outlive the test that queued them. A later test may mock
+# psycopg.connect for the application while a database is being copied or dropped.
+_admin_connect = psycopg.connect
 _PREFIX = f"faraday_test_{os.getpid()}_"
 _TEMPLATE = _PREFIX + "template"
 _pending: set[str] = set()
@@ -49,7 +52,7 @@ def _url_for(name):
 
 
 def _admin(sql):
-    with psycopg.connect(ADMIN_URL, autocommit=True) as conn:
+    with _admin_connect(ADMIN_URL, autocommit=True) as conn:
         conn.execute(sql)
 
 
@@ -151,7 +154,7 @@ class _Databases:
                 break
         self.dropping.put(None)
         self.dropping.join()
-        with psycopg.connect(ADMIN_URL, autocommit=True) as conn:
+        with _admin_connect(ADMIN_URL, autocommit=True) as conn:
             leftovers = conn.execute(
                 "SELECT datname FROM pg_database WHERE datname LIKE %s", (_PREFIX + "%",)
             ).fetchall()
