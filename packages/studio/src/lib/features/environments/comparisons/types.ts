@@ -20,6 +20,7 @@ export interface ComparisonIssue {
 /** The comparison choices the benchmark form sends. */
 export interface ComparisonSpec extends BenchmarkSpec {
     prompt_search?: boolean;
+    blind_review?: boolean;
     models?: string[];
     protocol?: string;
     split?: string;
@@ -62,6 +63,8 @@ export interface ModelContract {
 
 /** A preview plan with the fields the review shows. */
 export interface ComparisonPlan extends BenchmarkPlan {
+    dataset_id?: string;
+    model_requests_made?: number;
     batches?: {
         id: number;
         variant?: string;
@@ -283,6 +286,8 @@ export const endpointConfig = (
 /** A workflow environment as the list returns it. */
 export interface ComparisonEnvironment {
     id: string;
+    project?: string;
+    dataset_id?: string;
     name?: string;
     counts?: { dev?: number; test?: number };
     evidence_kind?: string;

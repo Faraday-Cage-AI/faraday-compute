@@ -78,6 +78,12 @@ CaseLimit = Annotated[int, Field(ge=1, le=256)] | Literal["all"]
 class EnvironmentBenchmark(Contract):
     models: list[Name] = Field(min_length=1, max_length=4)
     prompt_search: StrictBool = False
+    blind_review: StrictBool = Field(
+        default=False,
+        # Keep old approval and frozen rule digests stable when review is off.
+        exclude_if=lambda value: not value,
+        description="Require output capture for a blind comparison of two models on a dataset.",
+    )
     split: Literal["dev", "test"] = "dev"
     protocol: Literal["native_tools", "json_actions", "direct_answer"] = "native_tools"
     max_cases: CaseLimit = Field(
@@ -105,6 +111,19 @@ class EnvironmentBenchmark(Contract):
 
     @model_validator(mode="after")
     def unique_models(self):
+        if self.blind_review and (
+            self.split != "dev"
+            or self.protocol != "direct_answer"
+            or len(self.models) != 2
+            or self.prompt_search
+            or self.evaluation_policy_id
+            or self.repetitions != 1
+            or self.warmup_cases
+        ):
+            raise ValueError(
+                "Blind review needs two direct answers on fixed development prompts, "
+                "without repeats, warm-ups or final evaluation rules."
+            )
         if self.prompt_search and (self.max_cases == "all" or self.max_cases > 20):
             raise ValueError("Choose up to 20 development tasks for prompt search")
         if self.prompt_search and (

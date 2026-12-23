@@ -114,6 +114,8 @@ class EnvironmentService:
         manifest = self.artifacts.load("environments", identifier)
         self.eligibility.require(manifest)
         engine = execution_contract(self.settings)
+        if spec.blind_review and not manifest.get("dataset_id"):
+            raise Conflict("Choose an environment built from an approved dataset for blind review.")
         if spec.protocol == "direct_answer" and manifest["tool_names"]:
             raise Conflict("Choose a tool protocol for environments with recorded calls")
         tasks = selected_tasks(self.artifacts.tasks(identifier, spec.split), spec.max_cases)
@@ -149,9 +151,13 @@ class EnvironmentService:
         for endpoint in endpoints:
             name, budget = endpoint["config"]["name"], endpoint["budget"]
             capture_contracts[name], compatible = comparison_traces.capture_contract(
-                endpoint, manifest
+                endpoint, manifest, blind_review=spec.blind_review
             )
-            if not compatible:
+            if spec.blind_review and (
+                not compatible or "output" not in capture_contracts[name]["fields"]
+            ):
+                issues.append(issue("reply_capture_required", endpoint=name))
+            elif not compatible:
                 issues.append(issue("capture_policy_mismatch", endpoint=name))
             if (
                 spec.protocol == "native_tools"

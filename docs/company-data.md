@@ -338,9 +338,11 @@ candidates only. It never grades the model or approves an upload. Measure
 performance on independently reviewed tasks.
 
 Supervised and preference runs using exact text grading can reject a
-useful paraphrase. For open-ended replies, also [compare two models in
-Reviews → Replies](paired-workflow-comparisons.md#check-whether-one-exact-answer-is-enough)
-on separate development requests. Keep final test cases out of this review.
+useful paraphrase. After checking an upload, choose [Compare replies
+blind](paired-workflow-comparisons.md#review-replies-without-a-single-right-answer)
+to rate two models on the same development questions. Each question costs
+up to two calls. You review the budget and capture settings before starting.
+If you only have prompts, start in [Reviews → Replies](paired-workflow-comparisons.md#check-whether-one-exact-answer-is-enough).
 
 Drafting requires operator access, a workspace that accepts company
 uploads and a direct endpoint with available budget and no content

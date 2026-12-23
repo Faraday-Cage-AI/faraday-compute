@@ -1,6 +1,12 @@
+import { modelChoices } from "#lib/features/inference/model-labels.ts";
 import { type Studio } from "#lib/state/studio.svelte.ts";
 import { environmentRunState } from "./messages.ts";
-import type { ComparisonReport } from "./types.ts";
+import type {
+    ComparisonEnvironment,
+    ComparisonReport,
+    ComparisonPlan,
+    ComparisonSpec,
+} from "./types.ts";
 
 export type Choice = "a" | "b" | "tie" | "neither";
 
@@ -73,10 +79,86 @@ export interface ReviewResult {
     };
 }
 
+/** Show obvious permission problems before the authoritative server check. */
+export function reviewChoices(
+    studio: Studio,
+    environment: ComparisonEnvironment | undefined,
+) {
+    const endpoints = new Map(studio.endpoints.map((e) => [e.config?.name, e]));
+    return modelChoices(studio).map((choice) => {
+        if (choice.reason) return choice;
+        const trace = endpoints.get(choice.name)?.config?.trace;
+        const consent = trace?.consent;
+        const uses = consent?.policy?.allowed_uses;
+        if (
+            !consent?.fields?.includes("output") ||
+            !Array.isArray(uses) ||
+            !uses.includes("evaluation")
+        )
+            return { ...choice, reason: "Reply capture off" };
+        if (environment?.project && trace?.project !== environment.project)
+            return { ...choice, reason: "Different project" };
+        if (
+            environment?.evidence_kind &&
+            trace?.evidence_kind !== environment.evidence_kind
+        )
+            return { ...choice, reason: "Different data origin" };
+        return choice;
+    });
+}
+
+/** Never downgrade a review to scores only, including when refreshing a quote. */
+export function verifyReviewPlan(
+    plan: ComparisonPlan,
+    environmentId: string,
+    requested: ComparisonSpec,
+    datasetId?: string,
+) {
+    const spec = plan.spec;
+    const models = requested.models ?? [];
+    if (
+        !spec?.blind_review ||
+        spec.split !== "dev" ||
+        spec.protocol !== "direct_answer" ||
+        spec.prompt_search ||
+        spec.evaluation_policy_id ||
+        spec.warmup_cases ||
+        spec.repetitions !== 1 ||
+        plan.environment_id !== environmentId ||
+        !plan.dataset_id ||
+        (datasetId && plan.dataset_id !== datasetId) ||
+        spec.max_cases !== requested.max_cases ||
+        spec.max_requests !== requested.max_requests ||
+        !plan.maximum_model_requests ||
+        plan.maximum_model_requests > (requested.max_requests ?? 0) ||
+        plan.model_requests_made !== 0 ||
+        !plan.approval_digest ||
+        spec.models?.length !== 2 ||
+        models.length !== 2 ||
+        models[0] === models[1] ||
+        spec.models.some((name, index) => name !== models[index]) ||
+        (!plan.blockers?.length && capturedModels(plan).length !== 2)
+    )
+        throw new Error(
+            "Couldn’t confirm both models can save development replies. Check the endpoints and try again.",
+        );
+}
+
+function capturedModels(plan: ComparisonPlan): string[] {
+    return (plan.spec?.models ?? []).filter((name) => {
+        const capture = plan.capture_contracts?.[name];
+        return (
+            capture?.mode === "content" && capture.fields?.includes("output")
+        );
+    });
+}
+
 /** Plan eligibility only. The operator verifies live retention on every read and vote. */
 export function reviewModels(report: ComparisonReport): string[] {
-    const spec = report.plan?.spec;
+    const plan = report.plan;
+    const spec = plan?.spec;
     if (
+        !plan ||
         !report.id ||
         report.status !== "completed" ||
         environmentRunState(report) !== "completed" ||
@@ -86,12 +168,7 @@ export function reviewModels(report: ComparisonReport): string[] {
         (spec.protocol !== "direct_answer" && spec.protocol !== "json_actions")
     )
         return [];
-    return (spec.models ?? []).filter((name) => {
-        const capture = report.plan?.capture_contracts?.[name];
-        return (
-            capture?.mode === "content" && capture.fields?.includes("output")
-        );
-    });
+    return capturedModels(plan);
 }
 
 export function openReplyReview(studio: Studio, report: ComparisonReport) {

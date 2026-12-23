@@ -2,6 +2,7 @@ import type { ApiError } from "#lib/api/errors.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
 import { openEnvironmentReport } from "../open.ts";
 import type { EnvironmentPreview } from "../types.ts";
+import { verifyReviewPlan } from "./reply-review.ts";
 import { compareEnvironment, showEnvironmentPreview } from "./actions.ts";
 import type { ComparisonIssue, ComparisonPlan } from "./types.ts";
 
@@ -117,8 +118,17 @@ export async function recheckPreview(
         `/v1/environments/${encodeURIComponent(preview.id)}/benchmark-plan`,
         preview.plan.spec,
     );
-    if (epoch === studio.epoch && previewOpen(studio, preview))
+    if (epoch === studio.epoch && previewOpen(studio, preview)) {
+        const previous = preview.plan as ComparisonPlan;
+        if (previous.spec?.blind_review)
+            verifyReviewPlan(
+                plan,
+                preview.id,
+                previous.spec,
+                previous.dataset_id,
+            );
         showEnvironmentPreview(studio, preview.id, plan);
+    }
 }
 
 /** Reopens the comparison form with the preview's choices. A new review is needed. */

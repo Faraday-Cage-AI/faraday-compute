@@ -23,12 +23,19 @@ export function openEnvironmentReport(
     runId: string,
     missed?: string,
 ): void {
+    const afterReview =
+        studio.detail?.view === "reply-review" &&
+        studio.detail.params?.id === runId;
     studio.openDetail({
         key: `environment-report:${runId}`,
         title: "Workflow comparison",
         label: "Recorded-path benchmark",
         view: "environment-report",
-        params: { id: runId, ...(missed ? { missed } : {}) },
+        params: {
+            id: runId,
+            ...(missed ? { missed } : {}),
+            ...(afterReview ? { afterReview: "yes" } : {}),
+        },
     });
 }
 

@@ -90,6 +90,8 @@ async def plan_benchmark(op, args):
     exactly the same settings. To retry confirmed development timeouts only, also set
     retry_timeouts=true. Original holds remain. Review the new hold and get fresh approval.
     Use direct_answer for datasets or json_actions for recorded tools with frontier endpoints.
+    For two models on a dataset, blind_review=true requires output capture for human review
+    in Studio. Use direct_answer on dev with no repeats or warm-ups.
     Review destinations, capture, partition, request limit and holds. Final tests are single use.
     """
     spec = args.model_dump(mode="json", exclude={"environment_id"})
@@ -151,7 +153,7 @@ def summary(report):
         **fields(report, "id status created_at updated_at"),
         "active": (report.get("execution") or {}).get("state") in ACTIVE,
         **fields(plan, "environment_id evidence_kind maximum_model_requests"),
-        **fields(plan["spec"], "models protocol split evaluation_policy_id"),
+        **fields(plan["spec"], "models protocol split evaluation_policy_id blind_review"),
         "execution": fields(
             report.get("execution") or {},
             "state submitted_at started_at finished_at stop_requested_at reason",

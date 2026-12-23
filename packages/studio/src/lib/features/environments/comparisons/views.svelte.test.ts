@@ -1100,6 +1100,30 @@ const firstPair = {
 const reviewButton = (name: string) =>
     dialog().getByRole("button", { name, exact: true });
 
+it("opens a blind dataset comparison without exposing scores or sending new model calls", async () => {
+    const { h } = await setup();
+    const original = reviewed();
+    original.plan!.spec!.blind_review = true;
+    const url = reportPath(runId) + "/reply-review";
+    h.route = async (path) => {
+        if (path === reportPath(runId)) return h.response(200, original);
+        if (path === url) return h.response(200, { ...baseCard, total: 0 });
+        return h.normal(path);
+    };
+    openEnvironmentReport(h.studio, runId);
+    await expect.element(reviewButton("Review replies")).toBeVisible();
+    expect(reviewButton("Download report").query()).toBeNull();
+    expect(dialog().element().textContent).not.toMatch(/baseline|candidate/);
+    expect(writes(h)).toEqual([]);
+    await reviewButton("Review replies").click();
+    await expect
+        .element(dialog().getByText("No matching replies left"))
+        .toBeVisible();
+    await reviewButton("Open report").click();
+    await expect.element(reviewButton("Download report")).toBeVisible();
+    expect(writes(h).map((c) => c.path)).toEqual([url]);
+});
+
 it("keeps model names hidden until voting and sends only the vote and pair reference", async () => {
     const { h } = await setup();
     const original = reviewed();

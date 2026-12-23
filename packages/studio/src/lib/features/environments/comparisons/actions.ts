@@ -10,6 +10,7 @@ import {
     coverageControls,
     needsJsonActions,
 } from "./benchmark-form.ts";
+import { reviewChoices, verifyReviewPlan } from "./reply-review.ts";
 import { environmentLoadTest } from "./messages.ts";
 import {
     endpointConfig,
@@ -83,26 +84,26 @@ export function compareEnvironment(
     environmentId: string,
     previous: Partial<BenchmarkSpec> = {},
 ): boolean {
-    if (!studio.endpoints.length) {
+    const blind = previous.blind_review === true;
+    if (!studio.endpoints.length && !blind) {
         startModelComparison(studio);
         return false;
     }
     const environment = studio.environments.items.find(
         (e) => e.id === environmentId,
-    );
+    ) as ComparisonEnvironment | undefined;
     const fromDataset = environment?.dataset_id;
     const spec = {
         ...(fromDataset ? { protocol: "direct_answer" } : {}),
         ...previous,
+        ...(blind ? { protocol: "direct_answer", split: "dev" } : {}),
     } as ComparisonSpec;
-    const coverage = coverageControls(
-        (environment as ComparisonEnvironment | undefined)?.counts,
-        spec,
-    );
+    const coverage = coverageControls(environment?.counts, spec);
     const epoch = studio.epoch;
     const prior = studio.detail;
     const page = studio.page;
     const onChange = (name: string, values: FormValues) => {
+        if (blind) return;
         coverage.change(name, values);
         if (name !== "models") return;
         const names = (values.models as readonly string[] | null) ?? [];
@@ -113,16 +114,24 @@ export function compareEnvironment(
             values.protocol = "json_actions";
     };
     const opened = studio.openForm({
-        title: "Benchmark models",
-        description: "Compare accuracy, latency and cost per successful task.",
-        fields: comparisonFields(studio.endpoints, spec),
-        update: coverage.update,
+        title: blind ? "Compare replies blind" : "Benchmark models",
+        description: blind
+            ? "Choose two models. Rate their replies to the same development questions before seeing the scores."
+            : "Compare accuracy, latency and cost per successful task.",
+        fields: comparisonFields(
+            studio.endpoints,
+            spec,
+            environment?.counts?.dev,
+        ),
+        update: blind ? undefined : coverage.update,
         picker: {
             heading: String(environment?.name || "Evaluation settings"),
             note: "Nothing runs until you approve the budget.",
             content: componentSection(() => import("./model-picker.svelte"), {
                 context: studioContext(studio),
                 props: (values) => ({
+                    blind,
+                    environment,
                     get values() {
                         return values();
                     },
@@ -140,7 +149,11 @@ export function compareEnvironment(
         canSubmit: (values) => {
             const selected = values.models as string[];
             if (!selected?.length || selected.length > 4) return false;
-            const choices = modelChoices(studio);
+            if (blind && (selected.length !== 2 || selected[0] === selected[1]))
+                return false;
+            const choices = blind
+                ? reviewChoices(studio, environment)
+                : modelChoices(studio);
             return selected.every((n) =>
                 choices.some((c) => c.name === n && !c.reason),
             );
@@ -157,12 +170,19 @@ export function compareEnvironment(
                 studio.openDetail(prior);
         },
         onSubmit: async (values) => {
-            const request = benchmarkRequest(values, studio.endpoints);
+            const request = benchmarkRequest(values, studio.endpoints, blind);
             const plan = await studio.post<ComparisonPlan>(
                 `/v1/environments/${encodeURIComponent(environmentId)}/benchmark-plan`,
                 request,
             );
             if (epoch !== studio.epoch || !studio.connected) return;
+            if (blind)
+                verifyReviewPlan(
+                    plan,
+                    environmentId,
+                    request,
+                    environment?.dataset_id,
+                );
             showEnvironmentPreview(studio, environmentId, plan);
         },
     });

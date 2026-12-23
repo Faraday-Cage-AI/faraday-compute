@@ -271,6 +271,13 @@
         {#if !accepting}
             <ReadinessCard worker={plan.worker} />
         {/if}
+        {#if spec.blind_review}
+            <p class="rounded-lg border bg-muted/30 p-3 text-sm">
+                Rate the two replies side by side before seeing scores. Only
+                retained, unredacted pairs qualify. Your votes stay separate
+                from training and final tests.
+            </p>
+        {/if}
         {#if spec.prompt_search}<PromptSearch {plan} />{/if}
         <details class="flex flex-col gap-3">
             <summary class="cursor-pointer text-sm font-medium">

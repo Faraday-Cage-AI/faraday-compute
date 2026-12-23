@@ -299,3 +299,82 @@ it("previews all held-out tasks for every model and preserves an edited request 
     });
     expect(body).not.toHaveProperty("full_split");
 });
+
+it("requires two reviewable endpoints and pins a development-only request budget", async () => {
+    const h = setup();
+    const trace = {
+        project: "help",
+        evidence_kind: "synthetic",
+        consent: {
+            fields: ["output"],
+            policy: { allowed_uses: ["evaluation"] },
+        },
+    };
+    h.studio.endpoints = [
+        endpoint("first", { trace }),
+        endpoint("second", { trace }),
+        endpoint("no-capture"),
+        endpoint("other", { trace: { ...trace, project: "different" } }),
+        endpoint("customer", {
+            trace: { ...trace, evidence_kind: "customer" },
+        }),
+        endpoint("paused", { trace }, { enabled: false }),
+    ];
+    h.studio.environments.items[0].project = "help";
+    h.studio.environments.items[0].dataset_id = "checked";
+    compareEnvironment(h.studio, "ready", { blind_review: true });
+    const form = h.studio.form!;
+    expect(form.fields.map((field) => field.name)).toEqual([
+        "models",
+        "max_cases",
+    ]);
+    expect(field(h, "max_cases")).toMatchObject({ max: 3, value: 3 });
+    for (const name of ["no-capture", "other", "customer", "paused", "first"])
+        expect(form.canSubmit?.({ models: ["first", name] })).toBe(false);
+    const models = ["first", "second"];
+    expect(form.canSubmit?.({ models })).toBe(true);
+    expect(form.canSubmit?.({ models: ["first"] })).toBe(false);
+    const values = {
+        models,
+        split: "test",
+        protocol: "json_actions",
+        prompt_search: true,
+        max_cases: 2,
+        max_requests: 200,
+    };
+    const capture = { mode: "content", fields: ["output"] };
+    let wrong = true;
+    h.route = async (path, options) =>
+        path.endsWith("/benchmark-plan")
+            ? h.response(200, {
+                  environment_id: "ready",
+                  dataset_id: "checked",
+                  approval_digest: "a".repeat(64),
+                  spec: { ...JSON.parse(String(options.body)), repetitions: 1 },
+                  capture_contracts: {
+                      first: capture,
+                      second: wrong ? { mode: "off" } : capture,
+                  },
+                  model_requests_made: 0,
+                  maximum_model_requests: 4,
+              })
+            : h.normal(path);
+    await expect(form.onSubmit(values, null as never)).rejects.toThrow(
+        /save development replies/,
+    );
+    expect(h.studio.environmentPreview).toBeNull();
+    wrong = false;
+    await form.onSubmit(values, null as never);
+    expect(posts(h).map((c) => c.path)).toEqual(
+        Array(2).fill("/v1/environments/ready/benchmark-plan"),
+    );
+    expect(JSON.parse(String(posts(h)[1].options.body))).toEqual({
+        models,
+        split: "dev",
+        protocol: "direct_answer",
+        blind_review: true,
+        max_cases: 2,
+        max_requests: 4,
+    });
+    expect(h.studio.environmentPreview?.started).toBe(false);
+});

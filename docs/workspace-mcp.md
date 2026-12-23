@@ -1167,6 +1167,10 @@ additions persist in the new version. Use its ID with `check_dataset` and
 3. Use `list_endpoints` to select the exact names of the candidate and any
    configured frontier references. Call `plan_benchmark` with `environment_id`,
    `models` (one to four names), `max_cases`, `max_requests` and `protocol`.
+   For an uploaded dataset with multiple acceptable answers, set
+   `blind_review: true`, `split: "dev"`, `protocol: "direct_answer"` and two
+   endpoints with output capture for evaluation. Allow two requests per
+   question. After the run, [review the pairs in Studio](paired-workflow-comparisons.md#review-replies-without-a-single-right-answer).
    Use `max_cases: "all"` to include every task in the selected split. A
    37-order test with two direct-answer endpoints and one trial needs
    `max_requests: 74`. Check `partition_size`, `unique_tasks_per_model`,
