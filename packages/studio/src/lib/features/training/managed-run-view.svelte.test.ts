@@ -56,6 +56,40 @@ async function show(
     return view;
 }
 
+it.each([
+    [
+        "Evaluation passed. Saved without serving.",
+        "Evaluation passed. The GPU stopped without serving requests.",
+    ],
+    ["Serving request limit reached", "The GPU stopped at the request limit."],
+    ["Idle limit reached", "The GPU stopped at the idle limit."],
+])(
+    "reports a normal stop once without an error alert for %s",
+    async (reason, sentence) => {
+        const h = connectHarness(createHarness());
+        const run = servableRun();
+        run.progress = { ...run.progress, reason };
+        if (reason.startsWith("Evaluation")) {
+            run.serving_from = sessionId;
+            run.evaluation_only = "checkpoint";
+        }
+        const view = await show(h, runId, { [runId]: run });
+        await expect.element(view.getByText(sentence)).toBeVisible();
+        await expect.element(view.getByText(reason)).not.toBeInTheDocument();
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);
+
+it("preserves an unexpected failure after the GPU stops", async () => {
+    const h = connectHarness(createHarness());
+    const run = servableRun();
+    run.progress = { ...run.progress, reason: "Missed scheduled start" };
+    const view = await show(h, runId, { [runId]: run });
+    await expect
+        .element(view.getByRole("alert"))
+        .toHaveTextContent("Missed scheduled start");
+});
+
 it("opens the funded retry from a failed parent without resubmitting", async () => {
     const h = connectHarness(createHarness());
     const parent = managedRun("failed");

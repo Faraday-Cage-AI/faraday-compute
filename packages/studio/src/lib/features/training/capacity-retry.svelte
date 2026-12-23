@@ -24,10 +24,18 @@
         onchange={(event) => onchange(event.currentTarget.checked)}
     />
     <span class="grid gap-1">
-        <span class="font-medium">Retry once if AWS has no serving GPU</span>
+        <span class="font-medium">
+            {offer.workflow.serving_requests
+                ? "Retry once if AWS has no serving GPU"
+                : "Retry once if AWS has no evaluation GPU"}
+        </span>
         <span class="text-muted-foreground">
-            Reuse the saved weights and run the same tests. Only a passing model
-            can serve requests.
+            Reuse the saved weights and run the same tests.
+            {#if offer.workflow.serving_requests}
+                Only a passing model can serve requests.
+            {:else}
+                The GPU stops after evaluation. Inference stays off.
+            {/if}
         </span>
         <span>
             Up to {managedMoney(offer.max_serving_usd)} extra if needed · {managedMoney(

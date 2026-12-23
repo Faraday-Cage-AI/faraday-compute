@@ -779,9 +779,10 @@ def test_automatic_retry_needs_separate_review_with_full_exposure(
         compact = dict(name="automatic", method="sft", dataset=req.source.id, serving_requests=4)
         prepare = path + "/prepare?include_blocked=true&include_capacity_retry=true"
         assert "capacity_retry" not in client.post(path + "/prepare", json=compact).json()
-        for change in ({"method": "dpo"}, {"serving_requests": 0}):
-            preview = client.post(prepare, json=compact | change)
-            assert preview.status_code == 200 and "capacity_retry" not in preview.json()
+        preview = client.post(prepare, json=compact | {"method": "dpo"})
+        assert preview.status_code == 200 and "capacity_retry" not in preview.json()
+        private = client.post(prepare, json=compact | {"serving_requests": 0}).json()
+        assert private["capacity_retry"]["workflow"]["serving_requests"] == 0
         quote = client.post(prepare, json=compact).json()
         offer = quote["capacity_retry"]
         base, plan = quote["workflow"], offer["workflow"]
@@ -938,9 +939,101 @@ def test_automatic_retry_has_no_second_retry(aws_managed):
     assert sum(name == "create_endpoint" for name, _ in cloud.calls) == 1
 
 
-def automatic_run(aws_managed):
+@pytest.mark.parametrize("passes", [True, False])
+def test_automatic_private_retry_stops_after_evaluation(aws_managed, monkeypatch, passes):
+    fixture = automatic_run(aws_managed, requests=0)
+    runs, cloud, parent = failed_endpoint(fixture)
+    original = runs.get(parent)
+    child = original["progress"]["capacity_retry"]["run_id"]
+    retry = runs.get(child)
+    assert retry["evaluation_only"] == "checkpoint"
+    assert retry["request"]["serving_requests"] == 0
+    assert "capacity_retry_usd" not in retry["request"]
+    assert "evaluation_funding" not in runs.journal.get(child)
+    assert retry["workflow"]["stages"]["evaluation"] == original["workflow"]["stages"]["evaluation"]
+    assert "deployment" not in retry["workflow"]["stages"]
+    assert retry["workflow"]["limits_usd"]["requests"] == "0.000000"
+    _, endpoint = evaluating(fixture, monkeypatch, passes, prepared=(retry, None))
+    runs.controller.tick(child)
+    assert runs.get(child)["phase"] == "stopping"
+    runs.controller.tick(child)
+    cloud.objects.pop(endpoint)
+    for _ in range(5):
+        runs.controller.tick(child)
+    scored = runs.get(child)
+    assert scored["phase"] == ("stopped" if passes else "evaluation_failed")
+    assert "endpoint" not in scored["progress"]
+    assert not any(name == "create_training_job" for name, _ in cloud.calls)
+    assert sum(name == "create_endpoint" for name, _ in cloud.calls) == 1
+    assert len(runs.journal.list()) == 2
+    for identifier in (parent, child):
+        with pytest.raises(Conflict):
+            SavedServing(runs).quote(identifier, 900, 1)
+    assert (
+        compare_base(runs, parent, latest=True)["test_sha256"]
+        == original["workflow"]["test_file_sha256"]
+    )
+
+
+@pytest.mark.parametrize("count", [0, 4])
+def test_automatic_retry_mcp_caps_both_attempts(
+    aws_managed, settings, monkeypatch, tmp_path, count
+):
+    import asyncio
+    import base64
+    import json
+
+    from test_workspace_mcp import (
+        approval,
+        managed_operator_settings,
+        operator,
+        refused,
+        stdio,
+        tool,
+    )
+
+    runs, _, cloud, request = aws_managed
+    settings = managed_operator_settings(settings, aws_managed, tmp_path, monkeypatch)
+    opts = dict(dataset=request.source.id, name="retry", method="sft", serving_requests=count)
+
+    async def exercise(http):
+        async with stdio(http, settings, max_hold=None) as readonly:
+            inspect = await tool(readonly, "quote_training", **opts, retry_on_capacity=True)
+            assert "approval_digest" not in inspect
+            fragment = inspect["studio_path"].split("#review=")[1]
+            handoff = json.loads(base64.urlsafe_b64decode(fragment + "==="))
+            assert handoff["options"]["retry_on_capacity"] is True
+            assert handoff["version"] == inspect["workflow"]["version_sha256"]
+        async with stdio(http, settings, max_hold="2.50") as low:
+            original = await tool(low, "quote_training", **opts)
+            assert "approval_digest" in original
+            blocked = await tool(low, "quote_training", **opts, retry_on_capacity=True)
+            assert "approval_digest" not in blocked and blocked["inspect_only"]
+            assert not {"stage_budget", "request_fit"}.intersection(blocked)
+        async with stdio(http, settings, max_hold="5") as client:
+            quote = await tool(client, "quote_training", **opts, retry_on_capacity=True)
+            extra = quote["request"]["capacity_retry_usd"]
+            assert Decimal(quote["total_hold_usd"]) == Decimal(
+                original["total_hold_usd"]
+            ) + Decimal(extra)
+            assert quote["workflow"]["limits_usd"]["capacity_retry"] == extra
+            assert quote["workflow"]["limits_usd"]["combined"] == quote["total_hold_usd"]
+            await refused(
+                client, "start_training", **approval(quote, max_hold_usd=original["total_hold_usd"])
+            )
+            assert not runs.journal.list()
+            launched = await tool(client, "start_training", **approval(quote))
+            assert launched["workflow"] == quote["workflow"]
+            assert runs.journal.get(launched["id"])["request"]["serving_requests"] == count
+            assert not cloud.calls
+
+    with operator(settings) as http:
+        asyncio.run(exercise(http))
+
+
+def automatic_run(aws_managed, *, requests=4):
     runs, backend, cloud, req = aws_managed
-    request = req.model_copy(update={"serving_requests": 4})
+    request = req.model_copy(update={"serving_requests": requests})
     preview = runs.prepare(request, include_capacity_retry=True)
     offer = preview["capacity_retry"]
     approved = request.model_copy(update={"capacity_retry_usd": Decimal(offer["max_serving_usd"])})

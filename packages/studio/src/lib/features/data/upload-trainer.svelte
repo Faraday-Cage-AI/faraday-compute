@@ -292,7 +292,11 @@
             !quote.customer_compute &&
             quote.data_origin === "synthetic" &&
             quote.request.recipe.method === "sft"
-            ? checkedRetry(quote.workflow, quote.capacity_retry)
+            ? checkedRetry(
+                  quote.workflow,
+                  quote.capacity_retry,
+                  quote.request.serving_requests,
+              )
             : undefined,
     );
     let interrupted = $state.raw<Quote | null>(null);

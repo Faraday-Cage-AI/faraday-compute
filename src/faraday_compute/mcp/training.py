@@ -17,6 +17,7 @@ from ..learning_models import Contract, Digest, Name
 from ..managed_compute_budget import (
     minimum_text_compute,
     serving_preview_limit,
+    stage_amounts,
     stage_budget,
     training_pricing,
 )
@@ -510,7 +511,7 @@ async def prepare(op, options):
     if (
         not selected
         or preview["reserved"] is not False
-        or run.capacity_retry_usd is not None
+        or (run.capacity_retry_usd is not None) != options.get("retry_on_capacity", False)
         or str(run.id) != options["id"]
         or run.source.id != options["dataset"]
         or run.name != options["name"]
@@ -529,6 +530,36 @@ async def prepare(op, options):
         raise Problem("Operator returned a different run or allowance. Request a new quote.")
     total = money(preview["compute_hold_usd"]) + money(preview["inference_hold_usd"])
     reviewed = workflow_fields(preview, compare_to)
+    plan = reviewed.get("workflow") or {}
+    extra = plan.get("limits_usd", {}).get("capacity_retry")
+    if run.capacity_retry_usd is not None:
+        # Recompute the separate serving-only ceiling, including cleanup and overhead.
+        # This amount is conditional, but it must fit even the tighter client limit.
+        rates = catalog["compute_rate"]
+        if (
+            catalog["execution"] != "aws-sagemaker"
+            or catalog.get("customer_compute")
+            or run.recipe.method != "sft"
+            or preview.get("data_origin") != "synthetic"
+            or plan.get("raw_order_check") is not False
+            or plan.get("engine") != "text"
+            or not _known_cleanup(catalog, rates.get("cleanup_seconds"))
+            or not extra
+            or money(extra) != run.capacity_retry_usd
+            or stage_amounts(
+                0,
+                run.serving_seconds,
+                serving_only=True,
+                rate=money(rates["hourly_usd"]),
+                overhead=money(rates["run_overhead_usd"]),
+                cleanup=rates["cleanup_seconds"],
+            )["serving"]
+            != run.capacity_retry_usd
+        ):
+            raise Problem("The AWS retry terms changed. Request a new quote.")
+        total += run.capacity_retry_usd
+    elif extra is not None:
+        raise Problem("Unexpected AWS retry in the training review.")
     samples = reviewed.get("workflow", {}).get("development_samples")
     interval = run.recipe.sample_every_steps
     if bool(samples) != bool(interval) or (
@@ -632,6 +663,7 @@ def studio_training_review(op, args, quote):
             "gradient_accumulation_steps",
             "sample_every_steps",
             "short_answers",
+            "retry_on_capacity",
             "serving_requests",
             "order_balance",
             "full_test_split",
@@ -653,6 +685,8 @@ async def quote_training(op, args):
     """Preview a managed LoRA job and holds. Use dataset ID, or environment ID for *_env.
     training_pricing compares full compute windows before credits, including cleanup.
     Compare the training and serving options separately. total_hold_usd is the approval limit.
+    For synthetic text SFT, retry_on_capacity adds one AWS capacity retry from saved weights
+    to the approval limit. With zero serving requests the retry can only evaluate privately.
     Set order_balance for SFT on release worksheets with reserved inventory.
     Optional sample_every_steps checks SFT on up to three fixed development prompts.
     Takes extra time inside the training limit. No additional worker or requests.
@@ -732,6 +766,7 @@ async def quote_training(op, args):
             or _known_cleanup(quote, quote.get("compute_rate", {}).get("cleanup_seconds"))
         )
         and quote.get("workflow")
+        and not args.retry_on_capacity
         and limit["status"] != "starts_disabled"
         and ("launch_blocked" not in quote or "launch_blockers" in quote)
         and not needs_minimum

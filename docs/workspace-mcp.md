@@ -122,6 +122,16 @@ reserves capacity. Use `quote_training` with `inspect_only=true` to check
 a specific run. A missing raw order score threshold returns
 `review_policy` even when this client cannot start runs.
 
+For synthetic text SFT on managed AWS, `quote_training` accepts the optional
+flag `retry_on_capacity=true`. The conditional cost appears in
+`workflow.limits_usd.capacity_retry`. Both the approval limit
+(`total_hold_usd`) and the MCP spending cap account for it. Only the initial
+compute is reserved when the run starts. On confirmed capacity loss before
+grading, Studio can start one extra session with the saved weights, subject
+to the remaining budget. With zero serving requests, both attempts stay
+private and stop after evaluation. Use `training_status` on
+`capacity_retry.run_id` to check the new session. No retry is enabled by default.
+
 When `next_action` is `review_in_studio`, open the relative `studio_path`
 on the same Studio deployment. An operator or admin can select **Review run**
 to refresh the quote, then **Start run** to approve the displayed maximum.

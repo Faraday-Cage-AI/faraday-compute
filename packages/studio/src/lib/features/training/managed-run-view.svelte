@@ -41,6 +41,7 @@
         managedPerformance,
         managedRunActions,
         managedRunMessage,
+        managedStopMessage,
         managedStages,
         managedTrainingSummary,
         refreshManagedRuns,
@@ -274,7 +275,7 @@
                         Open retry session
                     </Button>
                 </div>
-            {:else if progress.reason && !progress.capacity_retry && !(run.phase === "evaluation_failed" && progress.reason === "Held-out evaluation did not pass")}
+            {:else if progress.reason && !progress.capacity_retry && !managedStopMessage(run) && !(run.phase === "evaluation_failed" && progress.reason === "Held-out evaluation did not pass")}
                 <Alert.Root
                     variant={run.phase === "stopped" &&
                     progress.reason === "Stopped by request"

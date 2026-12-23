@@ -15,7 +15,12 @@ const numeric = {
     stage_limit_seconds: [60, 900],
     serving_requests: [0, 9900],
 } as const;
-const flags = ["short_answers", "order_balance", "full_test_split"];
+const flags = [
+    "short_answers",
+    "order_balance",
+    "full_test_split",
+    "retry_on_capacity",
+];
 const digest = (value: unknown): value is string =>
     typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 
@@ -92,6 +97,8 @@ export async function resolveReview(studio: Studio, fragment: string) {
         profile,
         version,
         modelSHA: models[0].sha256,
+        withRetry: data.options.retry_on_capacity === true,
+        expectedRequests: data.options.serving_requests as number | undefined,
         label: dataset.name || dataset.id,
         body: {
             ...(data.options as Record<string, unknown>),

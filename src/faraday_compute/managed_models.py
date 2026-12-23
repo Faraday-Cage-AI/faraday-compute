@@ -138,6 +138,12 @@ class ManagedRunOptions(ManagedPlacement):
         description="Use zero to evaluate and stop without publishing an inference endpoint.",
     )
     short_answers: bool = Field(default=False, strict=True)
+    retry_on_capacity: bool = Field(
+        default=False,
+        strict=True,
+        exclude_if=lambda v: not v,
+        description="Quote one extra AWS GPU session after a capacity failure on synthetic SFT.",
+    )
     order_balance: bool = Field(
         default=False,
         strict=True,
@@ -161,6 +167,10 @@ class ManagedRunOptions(ManagedPlacement):
 
     @model_validator(mode="after")
     def provenance(self):
+        if self.retry_on_capacity and (
+            self.method not in {"sft", "auto"} or self.start_from or self.order_balance
+        ):
+            raise ValueError("A capacity retry requires a new synthetic text SFT run")
         if self.sample_every_steps is not None and self.method != "sft":
             raise ValueError("Choose SFT to sample development prompts")
         if self.order_balance and (

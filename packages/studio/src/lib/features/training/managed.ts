@@ -507,13 +507,32 @@ function failureRows(result: ManagedEvaluationResult): [string, string][] {
     return rows;
 }
 
+/** Normal shutdowns need one status line. Preserve unexpected provider errors. */
+export function managedStopMessage(
+    run: Partial<ManagedRun>,
+): string | undefined {
+    if (run.phase !== "stopped") return;
+    switch (run.progress?.reason) {
+        case "Evaluation passed. Saved without serving.":
+            if (run.progress.evaluation?.gate_passed)
+                return "Evaluation passed. The GPU stopped without serving requests.";
+            return;
+        case "Serving request limit reached":
+            return "The GPU stopped at the request limit.";
+        case "Idle limit reached":
+            return "The GPU stopped at the idle limit.";
+    }
+}
+
 /** The sentence under the run's status, explaining what happens now. */
 export function managedRunMessage(run: Partial<ManagedRun>): string {
     const phase = run.phase ?? "";
     const retry = run.progress?.capacity_retry;
     if (phase === "failed" && retry) {
         if ("run_id" in retry)
-            return "Training finished. Open the retry to check evaluation and serving with the saved weights.";
+            return run.workflow?.serving_requests === 0
+                ? "Training finished. Open the retry to check the private evaluation. Inference stays off."
+                : "Training finished. Open the retry to check evaluation and serving with the saved weights.";
         return {
             budget: "The remaining budget could not cover the retry. The weights are saved.",
             expired:
@@ -522,6 +541,8 @@ export function managedRunMessage(run: Partial<ManagedRun>): string {
             review: "The retry could not be approved. Review the saved model and current limits.",
         }[retry.blocked];
     }
+    const stopped = managedStopMessage(run);
+    if (stopped) return stopped;
     if (run.evaluation_only && phase === "stopped" && run.progress?.evaluation)
         return "Evaluation saved. The GPU has stopped.";
     if (
