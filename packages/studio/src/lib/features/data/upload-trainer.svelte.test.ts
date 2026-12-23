@@ -3160,3 +3160,154 @@ it("corrects or discards a mismatched export before any reply or model request",
     await expect.element(button("Match a second file")).not.toBeInTheDocument();
     expect(writesOf(h.calls)).toHaveLength(0);
 });
+
+it("starts independent questions only after the reviewer confirms and keeps a training approval separate", async () => {
+    const { h } = show();
+    await page
+        .getByLabelText(/CSV, TSV/)
+        .upload(
+            new File(['prompt\n"First, please"\nSecond\nThird'], "inbox.csv"),
+        );
+    await expect.element(page.getByText("First, please")).toBeVisible();
+    await expect
+        .element(page.getByLabelText("Your answer"))
+        .not.toBeInTheDocument();
+    await button("Use independent questions").click();
+    for (const answer of ["Yes", "No", "Maybe"]) {
+        await page.getByLabelText("Your answer").fill(answer);
+        await button("Use answer").click();
+    }
+    await button("Review 3 answers").click();
+    await expect.element(page.getByText("3 ready")).toBeVisible();
+    await expect.element(page.getByRole("checkbox")).not.toBeChecked();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await page.getByLabelText("Reviewer").fill("Ops");
+    await page.getByLabelText("Approval reference").fill("Approved for test");
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const saved = JSON.parse(String(writesOf(h.calls)[0].options.body));
+    expect(saved.evidence_kind).toBe("customer");
+    expect(saved.rows.map((r: { prompt: string }) => r.prompt)).toEqual([
+        "First, please",
+        "Second",
+        "Third",
+    ]);
+    expect(
+        new Set(saved.rows.map((r: { group: string }) => r.group)).size,
+    ).toBe(3);
+    expect(
+        saved.rows.every((r: { group: string }) =>
+            /^[0-9a-f]{64}$/.test(r.group),
+        ),
+    ).toBe(true);
+});
+
+it("maps an unanswered export, previews only selected facts and lets the reviewer go back before drafting", async () => {
+    const { h } = show();
+    await page
+        .getByLabelText(/CSV, TSV/)
+        .upload(
+            new File(
+                [
+                    "Case ref,Inbound,Facts,Internal,api_key\n" +
+                        "007,First,Closed,never use,secret value\n" +
+                        "008,Second,Pending,never use,another value\n" +
+                        "009,Third,Ready,never use,hidden\n" +
+                        "010,email@example.com,Draft,never use,last",
+                ],
+                "support.csv",
+            ),
+        );
+    await expect.element(button("Create answers")).toBeDisabled();
+    await page.getByLabelText("Primary input").selectOptions("Inbound");
+    await page.getByLabelText("Group by").selectOptions("Case ref");
+    await expect
+        .element(page.getByText("First", { exact: true }))
+        .toBeVisible();
+    await expect.element(page.getByText(/1 excluded/)).toBeVisible();
+    await page.getByLabelText("Supporting facts").selectOptions("Facts");
+    await expect
+        .element(page.getByText("First Closed", { exact: true }))
+        .toBeVisible();
+    await button("Next").click();
+    await expect
+        .element(page.getByText("Second Pending", { exact: true }))
+        .toBeVisible();
+    await button("Create answers").click();
+    await expect
+        .element(page.getByText("First Closed", { exact: true }))
+        .toBeVisible();
+    await button("Map columns").click();
+    await page.getByLabelText("Supporting facts").selectOptions("Facts");
+    await button("Create answers").click();
+    await expect.element(button("Match a second file")).not.toBeInTheDocument();
+    for (const answer of ["Fine", "No", "Yes"]) {
+        await page.getByLabelText("Your answer").fill(answer);
+        await expect.element(button("Map columns")).not.toBeInTheDocument();
+        await button("Use answer").click();
+    }
+    await button("Review 3 answers").click();
+    await expect.element(page.getByText("3 ready")).toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await page.getByLabelText("Reviewer").fill("Ops");
+    await page.getByLabelText("Approval reference").fill("Approved for test");
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const saved = JSON.parse(String(writesOf(h.calls)[0].options.body));
+    expect(saved.rows.map((r: { prompt: string }) => r.prompt)).toEqual([
+        "First Closed",
+        "Second Pending",
+        "Third Ready",
+    ]);
+    expect(JSON.stringify(saved)).not.toMatch(
+        /never use|secret value|example.com|another value|Case ref|Inbound|api_key/,
+    );
+});
+
+it("warns before reviewing an export with too few independent questions", async () => {
+    const { h } = show();
+    await page
+        .getByLabelText(/CSV, TSV/)
+        .upload(new File(["request\nStraße\nSTRASSE\nOther"], "input.csv"));
+    await button("Use independent questions").click();
+    await expect.element(page.getByLabelText("Your answer")).toBeVisible();
+    await expect
+        .element(
+            page
+                .getByRole("region", { name: "Create answers" })
+                .getByRole("status"),
+        )
+        .toHaveTextContent("2 groups. Saving a dataset needs at least 3.");
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("lets a reviewer clear an inferred answer and change facts without retaining the last column or sending data", async () => {
+    const { h } = show();
+    await page
+        .getByLabelText(/CSV, TSV/)
+        .upload(
+            new File(
+                [
+                    "prompt,case_id,status,Notes,Other\nA,101,open,Wed,red\nB,102,closed,Friday,blue\nC,103,open,Mon,green",
+                ],
+                "input.csv",
+            ),
+        );
+    await expect.element(button("Create answers")).not.toBeInTheDocument();
+    await page.getByLabelText("Approved answer").selectOptions("");
+    await page.getByLabelText("Supporting facts").selectOptions("Notes");
+    await expect
+        .element(page.getByText("A Wed", { exact: true }))
+        .toBeVisible();
+    await page.getByLabelText("Primary input").selectOptions("Other");
+    await expect.element(page.getByText("red", { exact: true })).toBeVisible();
+    await button("Create answers").click();
+    await expect.element(page.getByText("red", { exact: true })).toBeVisible();
+    await expect.element(button("Match a second file")).toBeVisible();
+    await expect
+        .element(page.getByText("A Wed", { exact: true }))
+        .not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});

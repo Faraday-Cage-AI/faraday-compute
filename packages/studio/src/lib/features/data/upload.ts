@@ -120,9 +120,10 @@ export function suggest(columns: string[]): Mapping {
 export function parseUpload(
     raw: string,
     name: string,
-    purpose: "training" | "prompts" = "training",
+    purpose: "training" | "prompts" | "guided" = "training",
 ): ParsedUpload {
     const promptsOnly = purpose === "prompts";
+    const allowSingle = purpose !== "training";
     if (new TextEncoder().encode(raw).length > 1048576)
         throw new Error("Use a file up to 1 MiB.");
     const text = raw.replace(/^\uFEFF/, "").replace(/[\r\n]+$/, "");
@@ -188,6 +189,17 @@ export function parseUpload(
                 preview: 10,
             });
             if (!sample.errors.length) delimiter = sample.meta.delimiter;
+            else if (
+                allowSingle &&
+                !/[,\t;|]/.test(text.trimStart().split(/[\r\n]/, 1)[0]) &&
+                sample.errors.every(
+                    (err) => err.code === "UndetectableDelimiter",
+                )
+            ) {
+                // A single-column CSV has no separator to guess. Still parse
+                // quotes and check the width of every record below.
+                delimiter = ",";
+            }
         }
         const rows = Papa.parse<string[]>(text, {
             delimiter,
@@ -230,7 +242,7 @@ export function parseUpload(
             "Use 1 to 1,000 records, with a header for CSV or TSV.",
         );
     if (
-        columns.length < (promptsOnly ? 1 : 2) ||
+        columns.length < (allowSingle ? 1 : 2) ||
         columns.length > 100 ||
         columns.some(
             (c) =>
@@ -245,7 +257,7 @@ export function parseUpload(
             columns.length
     )
         throw new Error(
-            promptsOnly
+            allowSingle
                 ? "Use 1 to 100 distinct column names, including a prompt, question or input column."
                 : "Use 2 to 100 distinct column names, including a question and an approved answer.",
         );
@@ -287,7 +299,8 @@ export const field = (v: unknown) =>
           ? String(v)
           : "";
 const missing = (s: string) => /^(?:null|n\/a|undefined|nan)?$/i.test(s);
-const key = (s: string) => caseFold(s.trim().replace(/\s+/g, " "));
+export const normalizedValue = (s: string) =>
+    caseFold(s.trim().replace(/\s+/g, " "));
 
 // Bound the local part so a long damaged field can't trigger quadratic scanning.
 // Fail closed if an address isn't one we can fully replace.
@@ -398,7 +411,7 @@ export function cleanUpload(
             rejected = mapping.rejected ? read(mapping.rejected) : undefined,
             group =
                 mapping.group === independent
-                    ? key(prompt)
+                    ? normalizedValue(prompt)
                     : read(mapping.group);
         const fields = [prompt, answer, ...inputs, group];
         if (fields.some(missing)) {
@@ -432,12 +445,12 @@ export function cleanUpload(
             else if (control.test(rejected))
                 invalidPairs.set(row, "Unsupported character");
             else if (
-                key(answer) === key(rejected) ||
+                normalizedValue(answer) === normalizedValue(rejected) ||
                 sameJsonAnswer(answer, rejected)
             )
                 invalidPairs.set(row, "Answers are identical");
         }
-        const bucket = candidates.get(key(prompt)) ?? [];
+        const bucket = candidates.get(normalizedValue(prompt)) ?? [];
         bucket.push({
             row,
             prompt,
@@ -445,7 +458,7 @@ export function cleanUpload(
             group,
             ...(rejected !== undefined ? { rejected } : {}),
         });
-        candidates.set(key(prompt), bucket);
+        candidates.set(normalizedValue(prompt), bucket);
     }
     const rows: Example[] = [];
     for (const bucket of candidates.values()) {
@@ -482,13 +495,15 @@ export function cleanUpload(
     if (
         extras.length &&
         rows.length >= 3 &&
-        new Set(rows.map((r) => key(r.answer))).size > 1
+        new Set(rows.map((r) => normalizedValue(r.answer))).size > 1
     ) {
         copies = [...extras];
         for (const row of rows) {
             const fields: Record<string, string> = JSON.parse(row.prompt);
             copies = copies.filter(
-                (column) => key(fields[column]) === key(row.answer),
+                (column) =>
+                    normalizedValue(fields[column]) ===
+                    normalizedValue(row.answer),
             );
             if (!copies.length) break;
         }
