@@ -10,12 +10,17 @@ from uuid import uuid4
 from pydantic import Field, model_validator
 
 from .environment_regrade import verified_development_replies
+from .environment_runtime import canonical
 from .learning_models import Contract, Name
 from .reviewed_uploads import CONTACT, CONTROL, same_answer
 from .source_data import encode, sha
 from .store import Conflict, now
 from .trace_redaction import MARKER, redact
 from .workflow_comparisons import trial_charges
+
+
+def _private(text):
+    return bool(CONTROL.search(text) or CONTACT.search(text) or MARKER in text or redact(text)[1])
 
 
 class ReplyDecision(Contract):
@@ -26,13 +31,7 @@ class ReplyDecision(Contract):
     @model_validator(mode="after")
     def validate_revision(self):
         text = self.revision
-        if text and (
-            self.choice != "neither"
-            or CONTROL.search(text)
-            or CONTACT.search(text)
-            or MARKER in text
-            or redact(text)[1]
-        ):
+        if text and (self.choice != "neither" or _private(text)):
             raise ValueError("Only suggest a revision for neither. Remove sensitive text.")
         return self
 
@@ -54,6 +53,19 @@ class Reply:
 class Pair:
     task: dict
     replies: tuple[Reply, Reply]
+    observations: list[dict[str, str]]
+
+
+def _observations(task):
+    # A graded final follows the entire recorded path. Reproduce just the tool
+    # results shown to both models. Withhold the whole pair if any are unsafe.
+    observations = []
+    for call in task["calls"]:
+        text = canonical(call["result"])
+        if redact(call["result"])[1] or _private(text) or _private(call["name"]):
+            return None
+        observations.append({"tool": call["name"], "result": text})
+    return observations
 
 
 def _pairs(report, models, verified):
@@ -77,6 +89,12 @@ def _pairs(report, models, verified):
         if len(group) != 2:
             continue
         first, second = (group[name] for name in models)
+        task = tasks[task_id]
+        if any(_private(text) for text in (task["input"], first.answer, second.answer)):
+            continue
+        observations = _observations(task)
+        if observations is None:
+            continue
         key = sha(
             encode(
                 [
@@ -91,7 +109,7 @@ def _pairs(report, models, verified):
                 ]
             )
         )
-        pairs[key] = Pair(tasks[task_id], (first, second))
+        pairs[key] = Pair(task, (first, second), observations)
     return pairs
 
 
@@ -138,6 +156,7 @@ def _next(db, run_id, reviewer, key, pair, review):
     return {
         "id": review["id"],
         "prompt": pair.task["input"],
+        **({"observations": pair.observations} if pair.observations else {}),
         "a": a.answer,
         "b": b.answer,
     }

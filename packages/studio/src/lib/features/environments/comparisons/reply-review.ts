@@ -10,7 +10,13 @@ export interface ReviewResult {
     reviewed: number;
     excluded: number;
     model_requests_made: number;
-    pair?: { id: string; prompt: string; a: string; b: string };
+    pair?: {
+        id: string;
+        prompt: string;
+        a: string;
+        b: string;
+        observations?: { tool: string; result: string }[];
+    };
     summary?: {
         models: {
             model: string;

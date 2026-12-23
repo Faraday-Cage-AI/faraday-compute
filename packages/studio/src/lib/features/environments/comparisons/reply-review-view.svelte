@@ -137,8 +137,8 @@
         {#if card.excluded}
             <p class="text-xs text-muted-foreground">
                 {card.excluded}
-                {card.excluded === 1 ? "trial needs" : "trials need"} two available
-                replies. Only complete pairs count.
+                {card.excluded === 1 ? "trial excluded" : "trials excluded"}.
+                Each pair needs two eligible replies and reviewable context.
             </p>
         {/if}
         {#if card.pair}
@@ -158,6 +158,30 @@
                     {item.prompt}
                 </p>
             </div>
+            {#if item.observations?.length}
+                <section class="min-w-0 space-y-2 rounded-lg border p-3">
+                    <h4 class="text-xs font-medium text-muted-foreground">
+                        Recorded tool results
+                    </h4>
+                    <ol class="max-h-52 space-y-2 overflow-y-auto">
+                        {#each item.observations as observation, index (index)}
+                            <li
+                                class="space-y-1 text-xs [overflow-wrap:anywhere]"
+                            >
+                                <strong class="font-medium">
+                                    {index + 1}. {observation.tool}
+                                </strong>
+                                <p
+                                    dir="auto"
+                                    class="font-mono whitespace-pre-wrap"
+                                >
+                                    {observation.result}
+                                </p>
+                            </li>
+                        {/each}
+                    </ol>
+                </section>
+            {/if}
             <div class="grid gap-2 sm:grid-cols-2">
                 {#each ["a", "b"] as side (side)}
                     <article class="min-w-0 rounded-lg border bg-muted/25 p-3">

@@ -14,7 +14,9 @@ from test_workflow_costs import reconcile
 from test_workspaces import login
 
 from faraday_compute.api import create_app
+from faraday_compute.environment_demo import example
 from faraday_compute.environment_models import EnvironmentBenchmark
+from faraday_compute.source_data import jsonl
 from faraday_compute.trace_models import TraceRevocation
 from faraday_compute.traces import TraceService
 
@@ -275,3 +277,98 @@ def test_concurrent_tabs_get_one_pair_and_only_one_decision(settings, wire):
     with service.store.connection() as db:
         assert db.execute("SELECT count(*) FROM environment_reply_reviews").fetchone()[0] == 1
     assert len(wire["requests"]) == 2
+
+
+@pytest.mark.parametrize("private", [False, True])
+def test_tool_results_in_review_match_the_shared_replay_and_do_not_expose_inputs(
+    settings, wire, private
+):
+    service, _ = setup_orders(settings, wire, paired=True)
+    spec, _ = example(service.tenant)
+    result = (
+        {"status": "packed", "contact": "dispatch@example.org"} if private else {"status": "packed"}
+    )
+    calls = [
+        {
+            "name": "warehouse.check",
+            "arguments": {"id": "internal-id"},
+            "description": "Private call description",
+            "result": result,
+        },
+        {
+            "name": "shipment.date",
+            "arguments": {"id": "internal-id"},
+            "description": "Private call description",
+            "result": {"eta": "Friday"},
+        },
+    ]
+    content = jsonl(
+        [
+            {
+                "id": f"task-{i}",
+                "group": f"shipment-{i}",
+                "input": f"Can we expect delivery this week for shipment {i}?",
+                "expected": "Hidden reference",
+                "calls": calls,
+                "approved": True,
+                "review_ref": "Internal review",
+            }
+            for i in range(70)
+        ]
+    ).decode()
+    env = service.create(spec, content)["id"]
+
+    def reply(body):
+        step = len(body["messages"]) // 2
+        if step < len(calls):
+            message = {"tool": calls[step]["name"], "arguments": calls[step]["arguments"]}
+        else:
+            message = {"final": "On Monday." if body["model"] == "second" else "On Friday."}
+        return {
+            "choices": [{"message": {"content": json.dumps(message)}, "finish_reason": "stop"}],
+            "usage": wire["usage"],
+        }
+
+    wire["responder"] = reply
+    try:
+        run = service.run(
+            env,
+            EnvironmentBenchmark(
+                models=MODELS, protocol="json_actions", split="dev", max_cases=1, max_requests=6
+            ),
+        )
+        assert service.inference.traces.client.flush(5)
+    finally:
+        service.inference.close()
+    path = f"/v1/environments/reports/{run['id']}/reply-review"
+    with client_for(settings) as api:
+        response = review(api, path).raise_for_status()
+        for hidden in (
+            "Hidden reference",
+            "Internal review",
+            "internal-id",
+            "Private call description",
+            "dispatch@example.org",
+        ):
+            assert hidden not in response.text
+        card = response.json()
+        if private:
+            assert card["total"] == 0 and card["excluded"] == 1 and "pair" not in card
+        else:
+            pair = card["pair"]
+            assert {pair["a"], pair["b"]} == {"On Friday.", "On Monday."}
+            assert pair["observations"] == [
+                {"tool": "warehouse.check", "result": '{"status":"packed"}'},
+                {"tool": "shipment.date", "result": '{"eta":"Friday"}'},
+            ]
+            observations = [
+                f"Recorded tool result: {row['result']}" for row in pair["observations"]
+            ]
+            finals = [
+                req["messages"] for _, req, _ in wire["requests"] if len(req["messages"]) == 5
+            ]
+            assert len(finals) == 2
+            assert all(
+                [m["content"] for m in messages[2::2]] == observations for messages in finals
+            )
+    assert len(wire["requests"]) == 6

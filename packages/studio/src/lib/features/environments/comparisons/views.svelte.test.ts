@@ -1240,3 +1240,34 @@ it("chooses a pair from larger runs and clears an expired reply before retry", a
         { models: ["candidate", "third"] },
     ]);
 });
+
+it("shows recorded results as plain text before the two anonymous replies", async () => {
+    const { h } = await setup();
+    const original = reviewed();
+    const observations = [
+        { tool: "warehouse.check", result: '{"status":"packed"}' },
+        { tool: "shipment.date", result: "<strong>Friday</strong>" },
+    ];
+    h.route = async (path) => {
+        if (path === reportPath(runId)) return h.response(200, original);
+        if (path.endsWith("/reply-review"))
+            return h.response(200, {
+                ...firstPair,
+                pair: { ...firstPair.pair, observations },
+            });
+        return h.normal(path);
+    };
+    openEnvironmentReport(h.studio, runId);
+    await reviewButton("Review replies").click();
+    await expect
+        .element(dialog().getByText("Recorded tool results"))
+        .toBeVisible();
+    await expect
+        .element(dialog().getByText("1. warehouse.check"))
+        .toBeVisible();
+    await expect
+        .element(dialog().getByText(observations[1].result))
+        .toBeVisible();
+    await expect.element(dialog().getByText(firstPair.pair.a)).toBeVisible();
+    expect(writes(h)).toHaveLength(1);
+});

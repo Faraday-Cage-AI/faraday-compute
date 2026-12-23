@@ -37,7 +37,11 @@ Start with a completed development comparison on fixed prompts using
 `direct_answer` or `json_actions`. Existing tasks still require references.
 Both models need approved output capture for evaluation. Only matched
 measured trials with two pending, unredacted, unexpired final replies
-qualify. The review checks eligibility on every request. It excludes
+qualify. For recorded workflows you see the tool results in the order both
+models received them. The review omits arguments, reference answers and
+tool descriptions. If a request, reply or result trips the private-data
+checks, the entire pair is excluded. The review checks eligibility on every
+request. It excludes
 one-sided trials and keeps frozen assessments, prompt searches and final
 tests out. Losing either source removes the pair from results. Withdrawing,
 purging, redacting or changing a source's pending status also deletes its
