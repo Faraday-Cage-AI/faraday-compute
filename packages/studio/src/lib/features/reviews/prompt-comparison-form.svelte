@@ -5,6 +5,7 @@
     import { Progress } from "#lib/components/ui/progress/index.js";
     import { useStudio } from "#lib/state/context.ts";
     import { ApiError } from "#lib/api/errors.ts";
+    import MatchContext from "../data/match-context.svelte";
     import { usd } from "../chat/format.ts";
     import { startInferenceSetup } from "../inference/setup/setup.ts";
     import { modelLabels } from "../inference/model-labels.ts";
@@ -32,8 +33,19 @@
     );
     const label = $derived(modelLabels(studio));
     let kind = $state<Kind>("customer");
+    // The sample selects its own data permissions. Drop that default as
+    // soon as an operator supplies text, preserving explicit selections.
+    let sampleDefault = false;
+    function useOwnData() {
+        if (!sampleDefault) return;
+        sampleDefault = false;
+        kind = "customer";
+        left = "";
+        right = "";
+    }
     let raw = $state("");
     let source = $state.raw<PromptFile | null>(null);
+    let matching = $state(false);
     let instructions = $state("");
     function replaceDraft(next: PromptFile) {
         source = next;
@@ -113,7 +125,10 @@
             if (input.size > 1048576)
                 throw new Error("Choose a file up to 1 MiB.");
             const imported = promptsFromFile(await input.text(), input.name);
-            if (current()) replaceDraft(imported);
+            if (current()) {
+                useOwnData();
+                replaceDraft(imported);
+            }
         } catch (error) {
             if (current())
                 notice =
@@ -257,6 +272,23 @@
 <section aria-label="Compare prompts" class="min-w-0 space-y-4 text-sm">
     {#if restricted}
         <p>Use a workspace that allows prompt uploads.</p>
+    {:else if matching && source?.lookup}
+        <MatchContext
+            lookup={source.lookup}
+            evaluation
+            finish={(result) => {
+                matching = false;
+                notice = "";
+                if (result && source?.lookup) {
+                    const combined = result.rows.map((r) => r.prompt);
+                    notice = checkPrompts(combined);
+                    if (!notice) {
+                        raw = combined.join("\n");
+                        source = { ...source, withContext: raw };
+                    }
+                }
+            }}
+        />
     {:else if busy === "run"}
         <p role="status">
             Comparing replies · {progress} of {total} requests complete
@@ -340,6 +372,7 @@
                     bind:value={kind}
                     disabled={!!busy}
                     onchange={() => {
+                        sampleDefault = false;
                         left = "";
                         right = "";
                         notice = "";
@@ -361,6 +394,7 @@
                         size="sm"
                         disabled={!!busy}
                         onclick={() => {
+                            sampleDefault = true;
                             kind = "synthetic";
                             replaceDraft(samplePrompts);
                             left = "";
@@ -370,7 +404,19 @@
                         Use sample
                     </Button>
                 {/if}
-                {#if source?.withContext}
+                {#if source?.lookup && !source.withContext}
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={!!busy}
+                        onclick={() => {
+                            matching = true;
+                            notice = "";
+                        }}
+                    >
+                        Match a second file
+                    </Button>
+                {:else if source?.withContext}
                     <Button
                         variant="outline"
                         size="sm"
@@ -381,6 +427,8 @@
                                 raw === source.plain
                                     ? source.withContext
                                     : source.plain;
+                            if (source.lookup && raw === source.plain)
+                                source = { plain: raw, lookup: source.lookup };
                             notice = "";
                         }}
                     >
@@ -414,6 +462,7 @@
                 bind:value={raw}
                 oninput={(event) => {
                     // Once rows are edited, never attach the original context by position.
+                    useOwnData();
                     source = null;
                     notice = "";
                     if (!event.currentTarget.value.trim()) instructions = "";
@@ -460,7 +509,10 @@
                     disabled={!!busy}
                     placeholder="Add to every prompt, e.g. Reply in two sentences."
                     bind:value={instructions}
-                    oninput={() => (notice = "")}
+                    oninput={() => {
+                        useOwnData();
+                        notice = "";
+                    }}
                 />
             {/if}
             {#if problem}<p class="text-destructive" role="alert">
@@ -531,7 +583,7 @@
         {/if}
     {/if}
     {#if notice}<p role="alert">{notice}</p>{/if}
-    {#if busy !== "run"}
+    {#if busy !== "run" && !matching}
         <Button
             size="sm"
             disabled={!!busy}

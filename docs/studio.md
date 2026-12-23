@@ -275,8 +275,9 @@ See [inference setup and data boundaries](inference.md) for Bedrock and private 
 
 ## Data workflow
 
-For requests without answers, open **Data → Upload and train**. Write
-replies or [request two drafts for review](company-data.md#draft-replies-for-review)
+For requests without answers, open **Data → Upload and train**.
+You can [match a second file](company-data.md#match-requests-to-a-second-file)
+to include the relevant facts for each request. Write replies or [request two drafts for review](company-data.md#draft-replies-for-review)
 before choosing supervised training or preference pairs.
 
 1. Open **Data → Load sample**, or **Import source** for an approved ERP export.

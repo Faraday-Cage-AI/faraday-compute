@@ -500,7 +500,7 @@ it("sends the exact context and reply instructions shown before approval", async
 });
 
 async function promptsFlow(
-    problem?: "stop" | "failed" | "permission" | "enrich",
+    problem?: "stop" | "failed" | "permission" | "enrich" | "match",
 ) {
     const h = show();
     const sent: string[] = [];
@@ -597,7 +597,51 @@ async function promptsFlow(
     const click = (name: string) =>
         panel().getByRole("button", { name, exact: true }).click();
     await click("Compare prompts");
-    await click("Use sample");
+    if (problem === "match") {
+        await page
+            .getByRole("combobox", { name: "Data", exact: true })
+            .selectOptions(
+                page.getByRole("option", { name: "Synthetic", exact: true }),
+            );
+        const ids = [1, 2, 3, 4, 5, 6];
+        await page
+            .getByLabelText("Prompt file")
+            .upload(
+                new File(
+                    [
+                        "ticket_id,prompt\n" +
+                            ids
+                                .map((i) => "private-" + i + ",Status?")
+                                .join("\n"),
+                    ],
+                    "requests.csv",
+                ),
+            );
+        await page.getByLabelText(/Reply instructions/).fill("Be brief");
+        await click("Match a second file");
+        await page.getByLabelText("Context file").upload(
+            new File(
+                [
+                    "ticket_id,context,answer\n" +
+                        ids
+                            .reverse()
+                            .map(
+                                (i) =>
+                                    "private-" +
+                                    i +
+                                    ",Ship on day " +
+                                    i +
+                                    ",canary",
+                            )
+                            .join("\n"),
+                ],
+                "context.csv",
+            ),
+        );
+        await click("Use matched context");
+        expect(sent).toHaveLength(0);
+        expect(document.body.innerText).not.toMatch(/private-1|canary/);
+    } else await click("Use sample");
     if (problem === "enrich") {
         await click("Add row context");
         await click("Use example instructions");
@@ -674,3 +718,82 @@ it("requires a fresh preview after the selected endpoints disappear", async () =
     const { sent } = await promptsFlow("permission");
     expect(sent).toHaveLength(0);
 });
+
+it("sends only the approved facts for each record to the same two models", async () => {
+    const { sent } = await promptsFlow("match");
+    await vi.waitFor(() => expect(sent).toHaveLength(12));
+    expect(sent).toEqual(
+        [1, 2, 3, 4, 5, 6].flatMap((i) =>
+            Array(2).fill("Status? Ship on day " + i + " Be brief"),
+        ),
+    );
+});
+
+it("detaches a second file when prompts change and prevents reuse of stale links", async () => {
+    show();
+    await tab("Replies").click();
+    const action = (name: string) =>
+        panel().getByRole("button", { name, exact: true });
+    await action("Compare prompts").click();
+    await page
+        .getByLabelText("Prompt file")
+        .upload(new File(["group,prompt\na,First\nb,Second"], "in.csv"));
+    await action("Match a second file").click();
+    await page
+        .getByLabelText("Context file")
+        .upload(
+            new File(["group,context\nb,Refunded\na,Dispatched"], "facts.csv"),
+        );
+    await action("Use matched context").click();
+    const draft = page.getByLabelText(/Prompts ·/);
+    await expect
+        .element(draft)
+        .toHaveValue("First Dispatched\nSecond Refunded");
+    await action("Remove row context").click();
+    await expect.element(draft).toHaveValue("First\nSecond");
+    await expect.element(action("Match a second file")).toBeVisible();
+    await draft.fill("Second\nFirst");
+    await expect.element(action("Match a second file")).not.toBeInTheDocument();
+    await expect.element(action("Add row context")).not.toBeInTheDocument();
+});
+
+it.each(["upload", "edit", "instructions"])(
+    "clears the sample's synthetic data setting on %s",
+    async (action) => {
+        show();
+        await tab("Replies").click();
+        await panel().getByRole("button", { name: "Compare prompts" }).click();
+        await panel().getByRole("button", { name: "Use sample" }).click();
+        const kind = panel().getByRole("combobox", {
+            name: "Data",
+            exact: true,
+        });
+        await expect.element(kind).toHaveValue("synthetic");
+        const file = page.getByLabelText("Prompt file");
+        if (action === "upload") {
+            await file.upload(
+                new File(["answer,other\nbad,wrong"], "wrong.csv"),
+            );
+            await expect
+                .element(panel().getByText(/Include a prompt/))
+                .toBeVisible();
+            await expect.element(kind).toHaveValue("synthetic");
+            await file.upload(
+                new File(
+                    ["question,group\nIs my order ready?,first"],
+                    "orders.csv",
+                ),
+            );
+            await expect
+                .element(page.getByLabelText(/Prompts ·/))
+                .toHaveValue("Is my order ready?");
+        } else if (action === "edit") {
+            await page.getByLabelText(/Prompts ·/).fill("An internal request");
+        } else {
+            await page
+                .getByLabelText(/Reply instructions/)
+                .fill("Company policy");
+        }
+        expect((kind.element() as HTMLSelectElement).value).toBe("customer");
+    },
+);

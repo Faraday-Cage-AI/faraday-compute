@@ -8,6 +8,7 @@ import {
 } from "../data/upload.ts";
 import { capacity } from "../data/reply-drafts.ts";
 import { isTextCell } from "../data/upload-json.ts";
+import { contextLookup, type ContextLookup } from "../data/record-context.ts";
 
 const sampleRows = [
     {
@@ -117,6 +118,7 @@ export function promptLines(text: string, instructions = "") {
 }
 
 export type PromptFile = {
+    lookup?: ContextLookup;
     plain: string;
     withContext?: string;
     warning?: string;
@@ -171,6 +173,16 @@ export function promptsFromFile(text: string, name: string): PromptFile {
         if (!invalid) return { plain, withContext: combined.join("\n") };
         if (problem) throw new Error(problem);
         return { plain, warning: "Context omitted. " + invalid };
+    }
+    if (!context && lines.length <= 25) {
+        const lookup = contextLookup(
+            data,
+            data.inputs.map(({ row }, i) => ({ row, prompt: lines[i] })),
+        );
+        // Repeated requests can have different answers in different records.
+        // The final prompt list must still be unique before any preview.
+        if (lookup && lines.every((line) => !checkPrompts([line])))
+            return { plain, lookup };
     }
     if (problem) throw new Error(problem);
     return { plain };

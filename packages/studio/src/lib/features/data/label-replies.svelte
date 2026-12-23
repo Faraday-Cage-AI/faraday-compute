@@ -9,6 +9,8 @@
         type Labels,
     } from "./upload-labels.ts";
     import { useStudio } from "#lib/state/context.ts";
+    import MatchContext from "./match-context.svelte";
+    import type { Matches } from "./record-context.ts";
     import DraftReplies from "./draft-replies.svelte";
     import {
         draftModels,
@@ -49,10 +51,22 @@
     let drafting = $state(false);
     let drafts = $state.raw<Drafts>({});
     let notice = $state("");
+    let matching = $state(false);
+    let matched = $state.raw<Matches>();
     const rows = $derived(
-        source.rows.map((r) =>
-            drafts[r.row] ? { ...r, replies: drafts[r.row]!.replies } : r,
-        ),
+        source.rows.map((r, i) => ({
+            ...r,
+            prompt: matched?.rows[i].prompt ?? r.prompt,
+            ...(drafts[r.row] ? { replies: drafts[r.row]!.replies } : {}),
+        })),
+    );
+    // Once even one request is drafted, its exact input must stay fixed.
+    const canMatch = $derived(
+        !index &&
+            !drafting &&
+            !written &&
+            !writing &&
+            !Object.keys(drafts).length,
     );
     const row = $derived(paused ? undefined : rows[index]);
     const pending = $derived(
@@ -138,10 +152,13 @@
             aria-live="polite"
         >
             {#if !source.rows.length}No usable requests
+            {:else if matching}Add facts to your requests
             {:else if !row}Review your choices
             {:else}Request {index + 1} of {source.rows.length} · Row {row.row}{/if}
         </h3>
-        <Button size="sm" variant="ghost" onclick={cancel}>Change file</Button>
+        <Button size="sm" variant="ghost" onclick={cancel}>
+            {matching ? "Change requests" : "Change file"}
+        </Button>
     </div>
     {#if source.omitted.length}
         <details class="text-xs text-muted-foreground">
@@ -163,7 +180,16 @@
             {notice}
         </p>
     {/if}
-    {#if drafting && allowDrafts && pending.length}
+    {#if matching && source.lookup && canMatch}
+        <MatchContext
+            lookup={source.lookup}
+            finish={(result) => {
+                matched = result;
+                matching = false;
+                void focusRow();
+            }}
+        />
+    {:else if drafting && allowDrafts && pending.length}
         <DraftReplies rows={pending} {profile} close={closeDrafts} />
     {:else if row}
         <Progress
@@ -177,17 +203,31 @@
         >
             {row.prompt}
         </p>
-        {#if pending.length && draftModels(studio.endpoints).length}
-            <Button
-                variant="outline"
-                onclick={() => {
-                    drafting = true;
-                    notice = "";
-                }}
-            >
-                Draft replies with a model
-            </Button>
-        {/if}
+        <div class="flex flex-wrap gap-2">
+            {#if canMatch && source.lookup}
+                <Button
+                    size="sm"
+                    variant="outline"
+                    onclick={() => {
+                        if (matched) matched = undefined;
+                        else matching = true;
+                    }}
+                >
+                    {matched ? "Remove row context" : "Match a second file"}
+                </Button>
+            {/if}
+            {#if pending.length && draftModels(studio.endpoints).length}
+                <Button
+                    variant="outline"
+                    onclick={() => {
+                        drafting = true;
+                        notice = "";
+                    }}
+                >
+                    Draft replies with a model
+                </Button>
+            {/if}
+        </div>
         {#if row.replies}
             {#if drafts[row.row]}
                 <p class="text-xs break-words text-muted-foreground">
@@ -358,7 +398,7 @@
                 : ""}
         </p>
     {/if}
-    {#if !drafting || !allowDrafts}
+    {#if !matching && (!drafting || !allowDrafts)}
         <div class="flex flex-wrap items-center gap-2 border-t pt-3">
             {#if paused}
                 <Button

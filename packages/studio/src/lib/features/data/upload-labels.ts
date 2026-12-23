@@ -5,6 +5,7 @@ import {
     suggest,
     type ParsedUpload,
 } from "./upload.ts";
+import { contextLookup, type ContextLookup } from "./record-context.ts";
 
 export type LabelRow = {
     prompt: string;
@@ -14,6 +15,7 @@ export type LabelRow = {
 };
 export type Labels = {
     paired: boolean;
+    lookup?: ContextLookup;
     rows: LabelRow[];
     omitted: number[];
     context?: { rows: LabelRow[] } | { blocked: number };
@@ -73,7 +75,13 @@ export function startLabels(source: ParsedUpload): Labels | null {
             paired: false,
             context: blocked === undefined ? { rows: enriched } : { blocked },
         };
-    if (!other.length) return { paired: false, rows, omitted };
+    if (!other.length)
+        return {
+            paired: false,
+            rows,
+            omitted,
+            lookup: contextLookup(source, rows),
+        };
     const names = other.map((c) => c.toLowerCase().replace(/[ _.-]/g, ""));
     if (
         other.length !== 2 ||
