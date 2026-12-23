@@ -546,6 +546,10 @@ def fund_recheck(
     identifier: UUID,
     serving_seconds: Annotated[int, typer.Option(min=60, max=86400)],
     expires_at: Annotated[int, typer.Option(help="UTC Unix seconds, at most one hour ahead.")],
+    source_profile_sha256: Annotated[
+        str | None,
+        typer.Option(help="Explicitly bind the original profile after an AWS pool change."),
+    ] = None,
     approve: Annotated[str | None, typer.Option(help="Exact reviewed approval SHA-256.")] = None,
 ):
     """Preview separate funding for one capacity recovery. Never start or release a hold."""
@@ -556,7 +560,17 @@ def fund_recheck(
         raise ValueError("Connect the original AWS compute profile")
     store = Store(settings, read_only=approve is None)
     journal = ManagedStore(store, profile.tenant, backfill_archives=False)
-    output(fund(journal, profile, identifier.hex, serving_seconds, expires_at, approve))
+    output(
+        fund(
+            journal,
+            profile,
+            identifier.hex,
+            serving_seconds,
+            expires_at,
+            approve,
+            source_pin=source_profile_sha256,
+        )
+    )
 
 
 @managed.command("review-charges")

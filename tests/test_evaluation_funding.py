@@ -161,3 +161,124 @@ def test_expiry_and_rollback(limited, monkeypatch):
     assert runs.journal.events(parent)[-1]["detail"]["approval_sha256"] == quote["approval_sha256"]
     assert review(runs, parent, "checkpoint").quote_sha256 == body.quote_sha256
     assert len(runs.list()["items"]) == 1 and not cloud.calls
+
+
+def replacement(aws_managed):
+    from uuid import uuid4
+
+    runs, backend, cloud, request = aws_managed
+    original = runs.profile_sha256()
+    # Register a second pool on the same worker with its own entirely committed cap.
+    runs.profile = runs.profile.model_copy(deep=True)
+    runs.profile.name = "second-pool"
+    runs.profile.max_reserved_usd = Decimal("4")
+    runs.profile.compute.aws.instance_types.append("ml.g5.2xlarge")
+    other = request.model_copy(update={"id": uuid4(), "name": "unrelated"})
+    failed_endpoint((runs, backend, cloud, other))
+    assert Decimal(runs.catalog()["compute_allowance"]["available_usd"]) == 0
+    return original
+
+
+def test_new_pool_requires_both_pins_for_one_automatic_stop(
+    limited, aws_managed, settings, monkeypatch
+):
+    runs, cloud, parent, expires = limited
+    before = runs.journal.get(parent)
+    pin = replacement(aws_managed)
+    saved = SavedServing(runs)
+    with pytest.raises(Conflict):
+        review(runs, parent, "checkpoint")
+    args = runs.journal, runs.profile, parent, 900, expires
+    with pytest.raises(Conflict):
+        funding.fund(*args)
+    with pytest.raises(Conflict):
+        funding.fund(*args, source_pin=runs.profile_sha256())
+    monkeypatch.setattr(managed_cli, "_operator_ledger", lambda: (runs.settings, runs.profile))
+    cli = CliRunner()
+    command = [
+        "fund-recheck",
+        parent,
+        "--serving-seconds",
+        "900",
+        "--expires-at",
+        str(expires),
+        "--source-profile-sha256",
+        pin,
+    ]
+    preview = cli.invoke(managed_cli.managed, command)
+    assert preview.exit_code == 0, preview.output
+    terms = json.loads(preview.stdout)
+    assert terms["source_profile_sha256"] == pin != terms["profile_sha256"]
+    assert terms["profile_sha256"] == runs.profile_sha256()
+    assert terms["instances"] == runs.profile.compute.aws.instance_types
+    assert terms["additional_usd"] == terms["hold_usd"]
+    assert (
+        cli.invoke(managed_cli.managed, command + ["--approve", terms["approval_sha256"]]).exit_code
+        == 0
+    )
+    with pytest.raises(Conflict):
+        saved.quote(parent, 900, 1)
+    with pytest.raises(Conflict):
+        saved.quote_evaluation(parent, "checkpoint", 899)
+    monkeypatch.setattr(api, "ManagedRuns", lambda *args: runs)
+    monkeypatch.setattr(api, "ManagedController", lambda *args: runs.controller)
+    monkeypatch.setattr(runs.controller, "start", lambda: None)
+    monkeypatch.setattr(runs.controller, "close", lambda: None)
+    with operator(settings) as http:
+
+        async def exercise():
+            async with stdio(http, settings, max_hold=terms["hold_usd"]) as client:
+                opts = dict(run_id=parent, target="checkpoint", serving_seconds=900)
+                await refused(client, "quote_recheck", **opts, expected_profile_sha256=pin)
+                q = await tool(
+                    client, "quote_recheck", **opts, expected_profile_sha256=runs.profile_sha256()
+                )
+                assert q["total_hold_usd"] == terms["hold_usd"]
+                assert q["serving_requests"] == 0 and q["action"] == "evaluate_only"
+                await refused(client, "start_recheck", **approval(q, approved=False))
+                assert not cloud.calls
+                return (await tool(client, "start_recheck", **approval(q)))["id"]
+
+        child = asyncio.run(exercise())
+    run = runs.journal.get(child)
+    assert run["profile_digest"] == terms["profile_sha256"]
+    assert run["evaluation_funding"]["source_profile_sha256"] == pin
+    with runs.store.connection() as db:
+        assert funding.consumed(db, before, run)
+        assert not funding.consumed(db, before, {**run, "id": parent})
+        assert not funding.consumed(db, before, {**run, "evaluation_funding": {}})
+    assert run["compute"][0]["held_usd"] == terms["hold_usd"]
+    # Queueing can take longer than the approval lifetime. Only the admitted child can stage.
+    monkeypatch.setattr(funding, "time", type("Clock", (), {"time": lambda: expires + 1}))
+    _, endpoint = evaluating(aws_managed, monkeypatch, prepared=(run, None))
+    runs.controller.tick(child)
+    runs.controller.tick(child)
+    cloud.objects.pop(endpoint)
+    for _ in range(5):
+        runs.controller.tick(child)
+    assert runs.get(child)["phase"] == "stopped"
+    assert runs.journal.get(parent) == before
+    assert not any(name == "create_training_job" for name, _ in cloud.calls)
+    with pytest.raises(Conflict):
+        review(runs, parent, "checkpoint")
+
+
+@pytest.mark.parametrize(
+    "field", ["project", "bucket", "inference_budget", "instance_types", "worker_image"]
+)
+def test_replacement_rejects_different_boundary(limited, field):
+    runs, cloud, parent, expires = limited
+    pin = runs.profile_sha256()
+    active = runs.profile.model_copy(deep=True)
+    active.name = "different"
+    if field in ("project", "inference_budget"):
+        setattr(active, field, "unrelated")
+    elif field == "bucket":
+        active.compute.aws.bucket = "unrelated"
+    elif field == "instance_types":
+        active.compute.aws.instance_types.pop()
+    else:
+        active.compute.worker_image = active.compute.worker_image[:-64] + "c" * 64
+    with pytest.raises(Conflict, match="matching AWS deployment"):
+        funding.fund(runs.journal, active, parent, 900, expires, source_pin=pin)
+    assert not cloud.calls

@@ -348,6 +348,10 @@ class ManagedStore:
             funded = evaluation_funding.matching(
                 db, profile, parent, capacity, request.serving_seconds, amount
             )
+            if parent["profile_digest"] != profile_digest:
+                evaluation_funding.check_rotation(
+                    self, db, parent, profile, (funded or {}).get("source_profile_sha256")
+                )
         if funded:
             for issue in self.allowance_blocks(capacity, profile, amount, funding=funded):
                 raise issue
@@ -387,6 +391,10 @@ class ManagedStore:
                 "approval_sha256": funded["approval_sha256"],
                 "additional_usd": funded["additional_usd"],
             }
+            if "source_profile_sha256" in funded:
+                body["evaluation_funding"]["source_profile_sha256"] = funded[
+                    "source_profile_sha256"
+                ]
         # Part of the immutable submission, never supplied by a run request.
         # Keep the project, LoRA rank and data origin in their bound records.
         if profile.customer_cloud:
