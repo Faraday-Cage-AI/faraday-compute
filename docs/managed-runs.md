@@ -732,6 +732,47 @@ empty until every stage is ready for human review. Preserve both files
 and verify the payer and filters separately. Neither command changes a
 balance. Keep resource IDs and payer files off Studio and MCP.
 
+### Review a final AWS billing export
+
+If Cost Explorer lacks resource detail, use the [AWS CUR 2.0 manifest](https://docs.aws.amazon.com/cur/latest/userguide/dataexports-manifest.html)
+and **every** original CSV gzip part from one closed billing month. Keep the
+files and invoice IDs on the private operator. Verify the exporting account,
+S3 object versions, resource filters, delivery and invoice in AWS before
+approval. The command cannot authenticate a downloaded file. It reads the
+files you name and never follows the S3 URLs in the manifest.
+
+```sh
+faraday managed settle-aws-export "$FIRST:training" "$FIRST:serving" \
+  --manifest billing-Manifest.json \
+  --part billing-00001.csv.gz --part billing-00002.csv.gz
+```
+
+Use a daily, resource-level export from the compute account, scoped to
+SageMaker on-demand usage in the profile region. Include these columns.
+
+```text
+bill_invoice_id bill_bill_type bill_billing_period_start_date bill_billing_period_end_date
+line_item_usage_account_id line_item_line_item_type line_item_usage_start_date
+line_item_usage_end_date line_item_product_code line_item_usage_type line_item_operation
+line_item_resource_id line_item_usage_amount line_item_currency_code line_item_unblended_cost
+pricing_unit product_region_code identity_line_item_id
+```
+
+This path accepts up to 32 parts, 8 MiB in total before and after
+decompression, and 10,000 rows. It checks the file list, headers, row count,
+distinct line IDs and one usage row per selected resource per day. Choose
+1–50 holds from one saved profile. Other resources in the same scoped
+delivery remain untouched. Missing or duplicate usage, an open month,
+[missing invoice IDs](https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-cur2-bill.html),
+a different GPU type, or a meter mismatch blocks the batch. Retain disputed
+holds for review.
+
+Compare the per-stage totals to the final payer record. To post approved
+charges, repeat the command with `--approve-final-charges` and the reviewed
+`approval_sha256`. The review binds the original manifest, the names and
+bytes of each part, the workspace and the current receipts. A changed file
+or hold requires a new review.
+
 ### Record approved AWS charges
 
 Per Datta in Roma FC-19 and FC-63 on Dec 22, 2026, keep the payer handoff
