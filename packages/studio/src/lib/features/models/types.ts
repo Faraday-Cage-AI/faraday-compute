@@ -86,6 +86,12 @@ export interface TrainedModel {
         learning_kind?: string;
     };
     evaluation?: ManagedEvaluationResult | null;
+    /** A fresh, gated session may retry an AWS provisioning failure. */
+    capacity_retry?: {
+        serving_seconds: number;
+        serving_requests: number;
+        idle_seconds: number;
+    };
     /** The active inference session serving these weights. */
     serving_session?: string;
     /** Set when this record is itself an inference session of another run. */

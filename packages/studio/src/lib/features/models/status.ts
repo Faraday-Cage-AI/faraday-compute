@@ -43,6 +43,28 @@ export function canReuseExport(
     );
 }
 
+export function canRetryCapacity(
+    model: TrainedModel,
+    catalog: ManagedCatalog | null,
+): boolean {
+    return Boolean(
+        model.capacity_retry &&
+        model.phase === "failed" &&
+        model.kind === "causal-lm" &&
+        model.method === "sft" &&
+        model.source.evidence_kind === "synthetic" &&
+        model.access.allowed &&
+        !model.evaluation &&
+        !model.serving_from &&
+        !model.serving_session &&
+        !model.serving.session_id &&
+        !model.serving.available &&
+        catalog?.execution === "aws-sagemaker" &&
+        !catalog.inference_budget_unavailable &&
+        supportsSavedServing(catalog),
+    );
+}
+
 export function canServeTrainedModel(
     model: TrainedModel,
     catalog: ManagedCatalog | null,

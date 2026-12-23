@@ -34,7 +34,7 @@
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { cn } from "#lib/utils.js";
-    import { canReuseExport } from "./status.ts";
+    import { canRetryCapacity, canReuseExport } from "./status.ts";
     import { modelName, creationTime } from "./identity.ts";
     import { validateInventoryModel } from "./inventory.ts";
     import { openModelComparison } from "./comparison.ts";
@@ -183,6 +183,10 @@
                 >
                     View session
                 </Button>
+            {:else if canRetryCapacity(m, catalog)}
+                <ActionButton action={() => openSavedServing(studio, m)}>
+                    Retry with saved weights
+                </ActionButton>
             {:else if canServe}
                 <ActionButton action={() => openSavedServing(studio, m)}>
                     Start inference

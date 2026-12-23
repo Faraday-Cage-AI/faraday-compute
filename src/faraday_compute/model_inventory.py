@@ -30,6 +30,7 @@ from .managed_serving import (
     idle_deadline,
     idle_limit,
     recorded_startup_ms,
+    retry_limits,
     serving_archive_receipt,
     warm_options,
 )
@@ -298,6 +299,7 @@ class ModelInventory:
                 evaluation = {k: v for k, v in evaluation.items() if k != "gate_passed"}
         else:
             evaluation = None
+        retry = retry_limits(run, db) if access["allowed"] else None
         session_id = active_session(db, run)
         active = self.runs.journal.get(session_id, db) if session_id else run
         if session_id and (
@@ -333,6 +335,7 @@ class ModelInventory:
             **({"storage": storage} if storage else {}),
             **({"metadata": metadata} if metadata and access["allowed"] else {}),
             "evaluation": evaluation,
+            **({"capacity_retry": retry} if retry and not session_id else {}),
             "original_startup_ms": recorded_startup_ms(run),
             "serving": self.serving(db, active, access["allowed"], funding),
             **({"serving_session": session_id} if session_id else {}),
