@@ -123,6 +123,35 @@ it.each([
     );
 });
 
+it.each([
+    ["orders.csv", "prompt,context\nFirst,Fact one\nSecond"],
+    ["orders.csv", "prompt;context\nFirst;Fact one\nSecond"],
+    ["orders.tsv", "prompt\tcontext\nFirst\tFact one\nSecond"],
+])(
+    "retains prompts when the trailing context field is omitted in %s",
+    (name, content) => {
+        const file = promptsFromFile(content, name);
+        expect(file.plain).toBe("First\nSecond");
+        expect(file.withContext).toBeUndefined();
+        expect(file.warning).toMatch(/Context omitted. Check row 3/);
+    },
+);
+
+it("never guesses a missing prompt or shifts other fields into context", () => {
+    expect(() =>
+        promptsFromFile("context\tprompt\nNo prompt", "q.tsv"),
+    ).toThrow(/row 2/);
+    expect(() =>
+        promptsFromFile("prompt\tcode\tcontext\nMissing two fields", "q.tsv"),
+    ).toThrow(/row 2/);
+    expect(() =>
+        promptsFromFile("prompt\tcontext\nToo\tmany\tfields", "q.tsv"),
+    ).toThrow(/row 2/);
+    expect(
+        parseUpload("prompt\tcontext\nOnly prompt", "q.tsv").inputs[0].data,
+    ).toBeNull();
+});
+
 it("only offers direct endpoints with funded evaluation capture matching the selected data type", () => {
     const e = endpoint(
         "writer",

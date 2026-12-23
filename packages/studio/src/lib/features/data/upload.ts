@@ -164,13 +164,19 @@ export function parseUpload(
             ...new Set(inputs.flatMap(({ data }) => Object.keys(data ?? {}))),
         ];
     } else if (/\.(?:csv|tsv)$/.test(file)) {
-        // A one-column CSV has no separator to detect. Keep strict quote
-        // and row-width checks rather than ignoring parser errors.
-        const singleHeader =
-            promptsOnly && !/[,\t;|]/.test(text.split(/[\r\n]/, 1)[0]);
+        // Prompt-only sheets can have one column or omit the final blank
+        // context cell. Use their header to detect the separator, then parse
+        // the entire file with strict quote and row-width checks.
+        const delimitersToGuess = [",", "\t", ";", "|"];
+        let delimiter = file.endsWith(".tsv") ? "\t" : "";
+        if (promptsOnly && !delimiter) {
+            const header = text.trimStart().split(/[\r\n]/, 1)[0];
+            delimiter = Papa.parse<string[]>(header, { delimitersToGuess }).meta
+                .delimiter;
+        }
         const rows = Papa.parse<string[]>(text, {
-            delimiter: file.endsWith(".tsv") ? "\t" : singleHeader ? "," : "",
-            delimitersToGuess: [",", "\t", ";", "|"],
+            delimiter,
+            delimitersToGuess,
             skipEmptyLines: "greedy",
         });
         if (rows.errors.length)
@@ -178,13 +184,21 @@ export function parseUpload(
                 "Check the delimiter and quotes in the file. Use comma, tab, semicolon or pipe separators.",
             );
         columns = (rows.data.shift() ?? []).map((s) => s.trim());
-        inputs = rows.data.map((values, i) => ({
-            row: i + 2,
-            data:
-                values.length === columns.length
-                    ? Object.fromEntries(columns.map((k, j) => [k, values[j]]))
-                    : null,
-        }));
+        const optionalLast =
+            promptsOnly && columns.at(-1)?.toLowerCase() === "context";
+        inputs = rows.data.map((values, i) => {
+            if (optionalLast && values.length === columns.length - 1)
+                values.push("");
+            return {
+                row: i + 2,
+                data:
+                    values.length === columns.length
+                        ? Object.fromEntries(
+                              columns.map((k, j) => [k, values[j]]),
+                          )
+                        : null,
+            };
+        });
     } else throw new Error("Choose CSV, TSV, JSON or JSONL.");
     if (
         !inputs.length ||
