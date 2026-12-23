@@ -40,6 +40,9 @@
         EvaluationReview & {
             customer_compute?: CustomerCompute;
             profile_sha256?: string;
+            source_profile_sha256?: string;
+            evaluation_floor_seconds?: number;
+            original_startup_ms?: number;
             execution?: string;
             run_id: string;
             target: Target;
@@ -125,6 +128,26 @@
             void review("checkpoint", undefined, handoff?.seconds);
     });
 
+    function shorterWindow(q: Quote) {
+        const floor = q.evaluation_floor_seconds;
+        const startup = q.original_startup_ms;
+        if (
+            !q.source_profile_sha256 ||
+            !floor ||
+            !Number.isSafeInteger(floor) ||
+            floor < 60 ||
+            !startup ||
+            !Number.isFinite(startup) ||
+            startup <= 0 ||
+            startup > floor * 1000
+        )
+            return;
+        // Let the operator price a smaller hold. Always request a fresh
+        // estimate and leave at least two minutes beyond the previous check.
+        const seconds = (Math.ceil(floor / 60) + 2) * 60;
+        if (seconds < q.serving_seconds) return seconds;
+    }
+
     async function review(
         target: Target,
         previous?: Quote,
@@ -163,6 +186,18 @@
                 (pin &&
                     (catalog?.customer_compute || q.gpu_rates) &&
                     pin !== q.profile_sha256) ||
+                (q.source_profile_sha256 !== undefined &&
+                    (!valid(q.source_profile_sha256) ||
+                        !pin ||
+                        !valid(pin) ||
+                        q.profile_sha256 !== pin ||
+                        q.source_profile_sha256 === pin ||
+                        q.customer_compute ||
+                        q.first_evaluation ||
+                        catalog?.execution !== "aws-sagemaker" ||
+                        model.source.evidence_kind !== "synthetic" ||
+                        model.phase !== "stopped" ||
+                        target !== "checkpoint")) ||
                 q.target !== target ||
                 q.serving_seconds !== seconds ||
                 q.serving_requests !== 0 ||
@@ -194,7 +229,9 @@
                 !Number.isSafeInteger(q.max_samples) ||
                 q.max_samples < 1 ||
                 (previous &&
-                    (previous.max_samples !== q.max_samples ||
+                    (previous.source_profile_sha256 !==
+                        q.source_profile_sha256 ||
+                        previous.max_samples !== q.max_samples ||
                         previous.metric !== q.metric)) ||
                 typeof q.max_serving_usd !== "string" ||
                 !/^[0-9]{1,12}(\.[0-9]{1,6})?$/.test(q.max_serving_usd) ||
@@ -376,6 +413,16 @@
             <p role="alert">Compute account changed. Reopen this model.</p>
         {:else if q.customer_compute}
             <p class="font-medium">{displayAccount(q.customer_compute)}</p>
+        {:else if q.source_profile_sha256}
+            <p>
+                Uses the current AWS profile. This check has its own hold.
+                {#if match}
+                    The score stays with this pair.
+                {:else}
+                    You can reuse the score in other comparisons with the same
+                    test settings.
+                {/if}
+            </p>
         {/if}
         {#if q.action !== "blocked" && sameAccount && !expired && sessionPrices(catalog, q) !== false}
             {@const title = match
@@ -424,6 +471,36 @@
                     )} for cleanup.
                 {/if}
             </p>
+        {/if}
+        {#if sameAccount && q.source_profile_sha256 && q.action !== "blocked" && !expired && sessionPrices(catalog, q) !== false && !handoff}
+            {@const shorter = shorterWindow(q)}
+            {#if shorter}
+                <div class="flex flex-wrap items-center gap-2">
+                    <p class="text-muted-foreground">
+                        Previous startup and grading took about {sessionDuration(
+                            q.evaluation_floor_seconds ?? 0,
+                        )}. A shorter limit can time out.
+                    </p>
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={busy}
+                        onclick={() => review(q.target, q, shorter)}
+                    >
+                        Review {shorter / 60} min limit
+                    </Button>
+                </div>
+            {:else if q.serving_seconds < defaultSeconds}
+                <Button
+                    variant="outline"
+                    size="sm"
+                    class="justify-self-start"
+                    disabled={busy}
+                    onclick={() => review(q.target, q, defaultSeconds)}
+                >
+                    Review default limit
+                </Button>
+            {/if}
         {/if}
         {#if sameAccount && (q.action !== "blocked" || expired || sessionPrices(catalog, q) === false)}
             <SessionPricing

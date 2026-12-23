@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, StrictBool, StrictInt, TypeAdapter, model_validator
 
-from . import matched_evaluation
+from . import matched_evaluation, saved_evaluation
 from .checkpoint_charges import ServingCharge, serving_charge
 from .customer_compute import CustomerCompute
 from .inference_economics import inference_economics
@@ -188,6 +188,8 @@ def latest_recheck(runs, db, parent, *, base=False):
         return None
     child = runs.journal.get(identifier, db)
     link = child["serving_from"]
+    if saved_evaluation.requires_review(parent, child):
+        saved_evaluation.verify_child(runs.journal, db, parent, child)
     artifact = base_identity(parent) if base else parent["result"]["artifact"]
     test = (parent["result"].get("evaluation") or {}).get("dataset_sha256")
     if not test and not base:

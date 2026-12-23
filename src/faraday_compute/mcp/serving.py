@@ -436,6 +436,21 @@ async def _recheck_plan(op, args):
         ),
         "total_hold_usd": dollars(hold),
     }
+    if "source_profile_sha256" in quote:
+        original = digest.validate_python(quote["source_profile_sha256"])
+        current = digest.validate_python(quote.get("profile_sha256"))
+        if (
+            original == current
+            or args.target != "checkpoint"
+            or "customer_compute" in quote
+            or quote.get("first_evaluation")
+        ):
+            raise Problem("Review the AWS profile for this private checkpoint evaluation.")
+        plan["source_profile_sha256"] = original
+        if minimum is not None:
+            if type(minimum) is not int or minimum < MIN_STAGE_SECONDS:
+                raise Problem("Check the previous evaluation time in Studio.")
+            plan["evaluation_floor_seconds"] = minimum
     if args.match_with:
         spec = MatchPlan.model_validate(quote.get("matched_test"))
         count = quote.get("remaining_checks")
