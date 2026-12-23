@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onDestroy } from "svelte";
+    import { onDestroy, untrack } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { Textarea } from "#lib/components/ui/textarea/index.js";
     import { Progress } from "#lib/components/ui/progress/index.js";
@@ -19,12 +19,21 @@
         promptsFromFile,
         promptPath,
         type Spec,
+        type Evaluation,
+        pendingQuote,
         type Kind,
         type Preview,
     } from "./prompt-comparisons.ts";
 
-    let { finish }: { finish: (spec?: Spec, notice?: string) => void } =
-        $props();
+    let {
+        finish,
+        resume = null,
+    }: {
+        finish: (spec?: Spec, notice?: string) => void;
+        resume?: Evaluation | null;
+    } = $props();
+    // The list mounts a fresh form for each run.
+    const initial = untrack(() => resume);
     const studio = useStudio();
     const profile = $derived(studio.managed.catalog?.compute?.profile_sha256);
     const restricted = $derived(
@@ -32,7 +41,7 @@
             studio.managed.catalog?.synthetic_only,
     );
     const label = $derived(modelLabels(studio));
-    let kind = $state<Kind>("customer");
+    let kind = $state<Kind>(initial?.evidence_kind ?? "customer");
     // The sample selects its own data permissions. Drop that default as
     // soon as an operator supplies text, preserving explicit selections.
     let sampleDefault = false;
@@ -55,14 +64,15 @@
     }
     let file = $state<HTMLInputElement>();
     let busy = $state<"read" | "preview" | "run" | null>(null);
-    let left = $state("");
-    let right = $state("");
+    let left = $state(initial?.models[0] ?? "");
+    let right = $state(initial?.models[1] ?? "");
     let notice = $state("");
     let stop = $state(false);
     let progress = $state(0);
     let quote = $state.raw<{
         spec: Spec;
         plan: Preview;
+        pending: ReturnType<typeof pendingQuote>;
         pin: string | undefined;
     } | null>(null);
     let consent = $state(false);
@@ -70,7 +80,13 @@
     onDestroy(() => {
         live = false;
     });
-    const models = $derived(studio.endpoints.filter((e) => candidate(e, kind)));
+    const models = $derived(
+        studio.endpoints.filter((e) => {
+            const lastReply =
+                resume && resume.completed === resume.prompts * 2 - 1;
+            return candidate(e, kind, !(lastReply && e.config.name === left));
+        }),
+    );
     const lines = $derived(promptLines(raw, instructions));
     const problem = $derived(
         instructions.trim() && checkPrompts([instructions.trim()])
@@ -150,7 +166,7 @@
         const current = context();
         if (!current()) return;
         const spec: Spec = {
-            run_id: crypto.randomUUID(),
+            run_id: resume?.id ?? crypto.randomUUID(),
             models: [left, right],
             prompts: [...lines],
             evidence_kind: kind,
@@ -159,25 +175,29 @@
         notice = "";
         consent = false;
         try {
-            const plan = await studio.api<Preview>(promptPath + "/preview", {
-                method: "POST",
-                headers: destination,
-                body: JSON.stringify(spec),
-            });
+            const plan = await studio.api<Preview>(
+                promptPath + (resume ? "/resume-preview" : "/preview"),
+                {
+                    method: "POST",
+                    headers: destination,
+                    body: JSON.stringify(spec),
+                },
+            );
             if (!current()) return;
-            if (
-                plan.id !== spec.run_id ||
-                plan.endpoints.length !== 2 ||
-                !plan.approval_digest
-            )
-                throw new Error();
-            quote = { spec, plan, pin: profile };
+            quote = {
+                spec,
+                plan,
+                pending: pendingQuote(plan, spec, resume),
+                pin: profile,
+            };
         } catch (error) {
             if (current())
                 notice =
                     error instanceof ApiError
                         ? error.message
-                        : "Couldn’t check the budget. Refresh and try again.";
+                        : resume
+                          ? "Refresh the comparison and check the remaining requests."
+                          : "Couldn’t check the budget. Refresh and try again.";
         } finally {
             busy = null;
         }
@@ -193,34 +213,36 @@
             return;
         const current = context();
         if (!current()) return;
-        const { spec, plan } = quote;
+        const { spec, plan, pending } = quote;
         const headers = destination;
         const approval_digest = plan.approval_digest;
         busy = "run";
         notice = "";
         stop = false;
-        progress = 0;
+        progress = pending.start;
         try {
-            const receipt = await studio.api<{
-                id: string;
-                approved_requests: number;
-                model_requests_made: number;
-            }>(promptPath, {
-                method: "POST",
-                headers,
-                body: JSON.stringify({
-                    ...spec,
-                    approval_digest,
-                    approve_evaluation_capture: true,
-                }),
-            });
-            if (
-                receipt.id !== spec.run_id ||
-                receipt.approved_requests !== total ||
-                receipt.model_requests_made !== 0
-            )
-                throw new Error();
-            for (let position = 0; position < total; position++) {
+            if (!resume) {
+                const receipt = await studio.api<{
+                    id: string;
+                    approved_requests: number;
+                    model_requests_made: number;
+                }>(promptPath, {
+                    method: "POST",
+                    headers,
+                    body: JSON.stringify({
+                        ...spec,
+                        approval_digest,
+                        approve_evaluation_capture: true,
+                    }),
+                });
+                if (
+                    receipt.id !== spec.run_id ||
+                    receipt.approved_requests !== total ||
+                    receipt.model_requests_made !== 0
+                )
+                    throw new Error();
+            }
+            for (let position = pending.start; position < total; position++) {
                 if (!current() || stop) break;
                 const result = await studio.api<{
                     id: string;
@@ -299,11 +321,17 @@
         </Button>
     {:else if quote}
         {@const plan = quote.plan}
+        {@const pending = quote.pending}
+        {@const firstPrompt = Math.floor(pending.start / 2)}
         <div class="flex flex-wrap items-center justify-between gap-2">
             <h3 class="font-medium">
-                {lines.length}
-                {kind === "customer" ? "company" : "synthetic"}
-                {lines.length === 1 ? "prompt" : "prompts"} · {total} requests
+                {#if resume}Resume comparison · {pending.count}
+                    {pending.count === 1 ? "request" : "requests"} left
+                {:else}
+                    {lines.length}
+                    {kind === "customer" ? "company" : "synthetic"}
+                    {lines.length === 1 ? "prompt" : "prompts"} · {total} requests
+                {/if}
             </h3>
             <button
                 class="text-primary hover:underline"
@@ -316,11 +344,20 @@
             </button>
         </div>
         <div class="grid gap-3 sm:grid-cols-2">
-            {#each plan.endpoints as p (p.name)}
+            {#each plan.endpoints as p, i (p.name)}
                 <article
                     class="min-w-0 rounded-lg border p-3 [overflow-wrap:anywhere]"
                 >
                     <strong class="font-medium">{label(p.name)}</strong>
+                    {#if resume}
+                        {@const remaining =
+                            lines.length -
+                            Math.floor((pending.start + 1 - i) / 2)}
+                        <p class="text-xs">
+                            {remaining}
+                            {remaining === 1 ? "request" : "requests"} left
+                        </p>
+                    {/if}
                     <p class="text-xs text-muted-foreground">
                         {p.model} · {p.revision}<br />{p.destination}
                     </p>
@@ -336,11 +373,18 @@
                 </article>
             {/each}
         </div>
+        {#if pending.start % 2}
+            <p>
+                Only {label(plan.endpoints[1].name)} will receive prompt {firstPrompt +
+                    1}.
+            </p>
+        {/if}
         <ol
+            start={firstPrompt + 1}
             class="list-inside list-decimal divide-y rounded-md border px-3"
             aria-label="Prompts to send"
         >
-            {#each quote.spec.prompts as line (line)}<li
+            {#each quote.spec.prompts.slice(firstPrompt) as line (line)}<li
                     dir="auto"
                     class="py-2 [overflow-wrap:anywhere] whitespace-pre-wrap"
                 >
@@ -348,7 +392,11 @@
                 </li>{/each}
         </ol>
         <p>
-            <strong>{usd(plan.hold_usd)} total hold</strong> · Up to {plan.max_tokens}
+            <strong>
+                {usd(pending.hold) +
+                    (resume ? " remaining hold" : " total hold")}
+            </strong>
+            · Up to {plan.max_tokens}
             output tokens per reply. Actual charges may differ.
         </p>
         {#if changed}<p role="alert">
@@ -356,21 +404,28 @@
             </p>{/if}
         <label class="flex items-start gap-2">
             <input type="checkbox" class="mt-1" bind:checked={consent} />I can
-            send these prompts to both models and retain the prompts and replies
+            send {resume
+                ? "the remaining requests"
+                : "these prompts to both models"} and retain the prompts and replies
             for evaluation only.
         </label>
         <Button disabled={changed || !consent} onclick={run}>
-            Approve and send {total} requests
+            Approve and send {pending.count}
+            {pending.count === 1 ? "request" : "requests"}
         </Button>
     {:else}
         <div class="flex flex-wrap items-center justify-between gap-2">
-            <h3 class="font-medium">Compare two models on the same prompts</h3>
+            <h3 class="font-medium">
+                {resume
+                    ? "Resume comparison"
+                    : "Compare two models on the same prompts"}
+            </h3>
             <label class="flex items-center gap-2 text-xs">
                 Data
                 <select
                     class="rounded-md border bg-background px-2 py-1"
                     bind:value={kind}
-                    disabled={!!busy}
+                    disabled={!!busy || !!resume}
                     onchange={() => {
                         sampleDefault = false;
                         left = "";
@@ -383,22 +438,34 @@
                 </select>
             </label>
         </div>
+        {#if resume}
+            <p>
+                {resume.completed} of {resume.prompts * 2} requests complete. Add
+                the original {resume.prompts === 1
+                    ? "prompt"
+                    : resume.prompts + " prompts in the same order"}, including
+                any context and reply instructions. Completed requests stay
+                saved.
+            </p>
+        {/if}
         <div class="space-y-2">
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <label for="requests-input" class="mr-auto">
                     Prompts · {lines.length} of 25
                 </label>
-                {#if !raw.trim()}
+                {#if !raw.trim() && (!resume || kind === "synthetic")}
                     <Button
                         variant="ghost"
                         size="sm"
                         disabled={!!busy}
                         onclick={() => {
-                            sampleDefault = true;
-                            kind = "synthetic";
+                            if (!resume) {
+                                sampleDefault = true;
+                                kind = "synthetic";
+                                left = "";
+                                right = "";
+                            }
                             replaceDraft(samplePrompts);
-                            left = "";
-                            right = "";
                         }}
                     >
                         Use sample
@@ -519,14 +586,19 @@
                     {problem}
                 </p>{/if}
         </div>
-        {#if models.length >= 2}
+        {#if resume && !selected}
+            <p role="alert">
+                Check access and funding for {label(left)} and {label(right)} before
+                resuming.
+            </p>
+        {:else if models.length >= 2}
             <div class="grid gap-3 sm:grid-cols-2">
                 {#each ["First model", "Second model"] as name, i (name)}
                     <label class="min-w-0 font-medium">
                         {name}
                         <select
                             class="mt-1 block w-full min-w-0 rounded-md border bg-background p-2"
-                            disabled={!!busy}
+                            disabled={!!busy || !!resume}
                             value={i ? right : left}
                             onchange={(e) => {
                                 if (i) right = e.currentTarget.value;

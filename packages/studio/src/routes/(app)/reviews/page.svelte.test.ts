@@ -500,7 +500,14 @@ it("sends the exact context and reply instructions shown before approval", async
 });
 
 async function promptsFlow(
-    problem?: "stop" | "failed" | "permission" | "enrich" | "match",
+    problem?:
+        | "stop"
+        | "failed"
+        | "permission"
+        | "enrich"
+        | "match"
+        | "stale"
+        | "last",
 ) {
     const h = show();
     const sent: string[] = [];
@@ -540,13 +547,43 @@ async function promptsFlow(
     let id = "";
     let release!: () => void;
     const waiting = new Promise<void>((resolve) => (release = resolve));
+    const pauseAt =
+        problem === "last"
+            ? 11
+            : problem === "stop" || problem === "stale"
+              ? 1
+              : 0;
+    let starts = 0;
     h.route = async (url, options) => {
-        if (url === path && options.method !== "POST")
-            return h.response(200, { items: [] });
+        if (url === path && options.method !== "POST") {
+            const completed = sent.length - (problem === "failed" ? 1 : 0);
+            return h.response(200, {
+                items: !id
+                    ? []
+                    : [
+                          {
+                              id,
+                              models,
+                              prompts: 6,
+                              completed,
+                              claimed: sent.length,
+                              created_at: "2026-07-30T10:00:00Z",
+                              prompt_set: "f".repeat(64),
+                              can_resume:
+                                  completed < 12 && completed === sent.length,
+                              evidence_kind: "synthetic",
+                          },
+                      ],
+            });
+        }
         if (!url.startsWith(path)) return current(url, options);
         const body = JSON.parse(String(options.body));
-        if (url === path + "/preview") {
-            id = body.run_id;
+        if (url === path + "/preview" || url === path + "/resume-preview") {
+            if (url.endsWith("/resume-preview")) {
+                expect(body.run_id).toBe(id);
+                expect(body.prompts).toEqual(approvedText);
+                expect(body.evidence_kind).toBe("synthetic");
+            } else id = body.run_id;
             expect(body.models).toEqual(models);
             expect(body.prompts).toHaveLength(6);
             approvedText = body.prompts;
@@ -560,6 +597,16 @@ async function promptsFlow(
                 approval_digest: "a",
                 id,
                 hold_usd: "0.12",
+                ...(sent.length
+                    ? {
+                          completed: problem === "stale" ? 2 : sent.length,
+                          remaining_requests: 12 - sent.length,
+                          remaining_hold_usd: (
+                              (12 - sent.length) *
+                              0.01
+                          ).toFixed(2),
+                      }
+                    : {}),
                 max_tokens: 64,
                 endpoints: models.map((name) => ({
                     name,
@@ -572,6 +619,7 @@ async function promptsFlow(
             });
         }
         if (url === path) {
+            expect(++starts).toBe(1);
             expect(body.approve_evaluation_capture).toBe(true);
             return h.response(201, {
                 id,
@@ -586,7 +634,7 @@ async function promptsFlow(
         expect(body.approve_one_request).toBe(true);
         if (problem === "failed" && sent.length === 3)
             return h.response(409, { detail: "canary-private" });
-        if (problem === "stop" && sent.length === 1) await waiting;
+        if (sent.length === pauseAt) await waiting;
         return h.response(200, {
             id,
             completed: sent.length,
@@ -681,7 +729,8 @@ async function promptsFlow(
         return { h, sent, id };
     }
     await approve.click();
-    if (problem === "stop") {
+    if (pauseAt) {
+        await vi.waitFor(() => expect(sent).toHaveLength(pauseAt));
         await click("Stop after this request");
         release();
     }
@@ -705,7 +754,55 @@ it("leaves the completed work available without retrying on a model failure", as
         .element(panel().getByText(/Comparison interrupted/))
         .toBeVisible();
     expect(sent).toHaveLength(3);
+    await expect
+        .element(panel().getByText(/A request is unconfirmed/))
+        .toBeVisible();
+    await expect
+        .element(panel().getByRole("button", { name: "Resume" }))
+        .not.toBeInTheDocument();
     expect(h.studio.detail).toBeFalsy();
+});
+it("refreshes resume eligibility when returning to Replies and keeps completed pairs available", async () => {
+    const h = show();
+    const current = h.route!;
+    let expired = false;
+    h.route = async (url, options) => {
+        if (url !== "/v1/data/prompt-comparisons") return current(url, options);
+        return h.response(200, {
+            items: [expired ? "missing_reply" : null, "operator"].map(
+                (resume_blocked, i) => ({
+                    id: "stopped-" + i,
+                    models: ["writer", "helper"],
+                    prompts: 3,
+                    claimed: 3,
+                    completed: 3,
+                    can_resume: resume_blocked === null,
+                    resume_blocked,
+                    created_at: "2026-07-30T10:00:00Z",
+                    prompt_set: "e".repeat(64),
+                    evidence_kind: "synthetic",
+                }),
+            ),
+        });
+    };
+    await tab("Replies").click();
+    await expect
+        .element(panel().getByRole("button", { name: "Resume" }))
+        .toBeVisible();
+    await tab("Corrections").click();
+    expired = true;
+    await tab("Replies").click();
+    await vi.waitFor(() => {
+        const text = document.body.innerText;
+        expect(text).toContain("unfinished pair is unavailable");
+        expect(text).toContain("Only the operator who started");
+    });
+    await expect
+        .element(panel().getByRole("button", { name: "Resume" }))
+        .not.toBeInTheDocument();
+    await expect
+        .element(panel().getByRole("button", { name: "Review pairs" }).first())
+        .toBeEnabled();
 });
 it("stops after an in-flight request", async () => {
     const { sent } = await promptsFlow("stop");
@@ -714,6 +811,64 @@ it("stops after an in-flight request", async () => {
         .toBeVisible();
     expect(sent).toHaveLength(1);
 });
+it.each(["stop", "last", "stale"] as const)(
+    "requires new approval and sends only unclaimed requests after %s",
+    async (mode) => {
+        const { h, sent } = await promptsFlow(mode);
+        const count = mode === "last" ? 11 : 1;
+        const button = (name: string) =>
+            panel().getByRole("button", { name, exact: true });
+        await button("Resume").click();
+        if (mode === "last") {
+            h.studio.endpoints[0].funded_requests = 0;
+            h.studio.endpoints[0].budget!.can_dispatch = false;
+        }
+        await expect.element(page.getByLabelText("First model")).toBeDisabled();
+        await expect
+            .element(page.getByLabelText("Second model"))
+            .toBeDisabled();
+        await button("Use sample").click();
+        await button("Check budget").click();
+        if (mode === "stale") {
+            await expect
+                .element(panel().getByText(/Refresh the comparison/))
+                .toBeVisible();
+            expect(sent).toHaveLength(1);
+            return;
+        }
+        const approve = button(
+            count === 1
+                ? "Approve and send 11 requests"
+                : "Approve and send 1 request",
+        );
+        await expect.element(approve).toBeDisabled();
+        await expect
+            .element(
+                panel().getByText(
+                    count === 1
+                        ? /\$0.11 remaining hold/
+                        : /\$0.01 remaining hold/,
+                ),
+            )
+            .toBeVisible();
+        await expect
+            .element(
+                panel().getByText(/Only second-writer will receive prompt/),
+            )
+            .toBeVisible();
+        expect(sent).toHaveLength(count);
+        await panel()
+            .getByRole("checkbox", { name: /I can send/ })
+            .click();
+        await approve.click();
+        await vi.waitFor(() => expect(sent).toHaveLength(12));
+        expect(sent.filter((_, i) => i % 2 === 0)).toEqual(
+            sent.filter((_, i) => i % 2 === 1),
+        );
+        expect(h.studio.detail?.params?.mode).toBe("prompts");
+    },
+);
+
 it("requires a fresh preview after the selected endpoints disappear", async () => {
     const { sent } = await promptsFlow("permission");
     expect(sent).toHaveLength(0);

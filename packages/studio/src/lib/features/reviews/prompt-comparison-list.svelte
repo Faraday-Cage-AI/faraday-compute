@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onMount, onDestroy } from "svelte";
+    import { untrack, onDestroy } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { useStudio } from "#lib/state/context.ts";
     import { modelLabels } from "../inference/model-labels.ts";
@@ -18,6 +18,7 @@
     let notice = $state("");
     let failed = $state(false);
     let adding = $state(false);
+    let resume = $state.raw<Evaluation | null>(null);
     let loading = $state(false);
     let live = true;
     let sequence = 0;
@@ -54,19 +55,22 @@
     }
     function finish(spec?: Spec, message = "") {
         adding = false;
+        resume = null;
         notice = message;
         void refresh();
         if (spec) openComparison(studio, spec.run_id, spec.models);
     }
-    onMount(() => {
-        void refresh();
+    $effect(() => {
+        if (studio.connected && studio.reviewTab === "replies") {
+            untrack(() => void refresh());
+        }
     });
     onDestroy(() => (live = false));
 </script>
 
 <div class="space-y-3 rounded-xl border bg-card p-4 text-sm">
     {#if adding}
-        <Form {finish} />
+        <Form {finish} {resume} />
     {:else}
         <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -116,10 +120,33 @@
                             {:else}
                                 <p class="text-xs">
                                     {run.completed} of {run.prompts * 2} requests
-                                    confirmed. Check usage before sending more.
+                                    confirmed.
+                                    {#if run.claimed !== run.completed}
+                                        A request is unconfirmed. Refresh and
+                                        check usage before sending more.
+                                    {:else if run.resume_blocked === "missing_reply"}
+                                        The first reply in the unfinished pair
+                                        is unavailable. This comparison cannot
+                                        resume.
+                                    {:else if run.resume_blocked === "operator"}
+                                        Only the operator who started this
+                                        comparison can resume it.
+                                    {/if}
                                 </p>
                             {/if}
                         </div>
+                        {#if run.can_resume && !run.resume_blocked && run.claimed === run.completed && run.completed < run.prompts * 2}
+                            <Button
+                                size="sm"
+                                onclick={() => {
+                                    resume = run;
+                                    notice = "";
+                                    adding = true;
+                                }}
+                            >
+                                Resume
+                            </Button>
+                        {/if}
                         <Button
                             size="sm"
                             variant="outline"

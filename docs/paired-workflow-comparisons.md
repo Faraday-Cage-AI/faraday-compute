@@ -48,8 +48,11 @@ a delivery date might be happy with several different replies.
    have permission to send and retain the prompts and responses.
 4. Keep the tab open while requests run. **Stop after this request** finishes
    the current request. Changing views or losing the connection can leave
-   a partial run. Check the request history for charges before starting again.
-   The service never retries a claimed position.
+   a partial run. To continue, the original operator can select **Resume**.
+   Reimport the same prompts in order, including context and reply instructions.
+   Check the remaining hold and approve only those requests. If one model
+   already answered a prompt, only the second receives it. If a request is
+   unconfirmed, refresh and check usage. Studio never retries that request.
 5. Choose **Review pairs** to reopen a run. Reviewers can prefer either
    reply, accept both or reject both. Only completed pairs with two eligible
    captures enter the acceptance and latency figures. Cost per accepted
@@ -127,10 +130,24 @@ and so on. Even positions go to the first endpoint. Require the returned
 `completed` count to equal the position plus one. Stop on any error
 or uncertain result. Use the same operator identity throughout dispatch.
 
+To continue a run with `can_resume: true`, post the original preview body
+including its UUID to `/v1/data/prompt-comparisons/resume-preview`. Keep the
+same operator, workspace, compute profile, models, permissions and budget.
+The server checks the original fingerprints and current funds. It returns
+the original plan and approval digest along with `completed`,
+`remaining_requests` and `remaining_hold_usd`. The original `hold_usd`
+covers the full run. For example, after one of twelve calls at $0.01 each,
+the remaining hold is $0.11. Holds are allowances. Actual charges can differ.
+
+Check progress against the saved run before approving. Continue with
+`position` equal to `completed` on the same request route. Do not start
+another run. A changed prompt, missing first reply for an unfinished pair,
+unconfirmed request or stale position blocks continuation.
+
 Use `POST /v1/data/prompt-comparisons/{run_id}/reply-review` with the
 two original model names in `models` and the optional `vote` described
-below. Opening a pair, resuming, voting and refreshing results make
-no model calls.
+below. Checking the remaining hold, opening a pair, voting and refreshing
+results make no model calls.
 
 ## Review replies without a single right answer
 
