@@ -130,28 +130,43 @@ export function pendingQuote(
     return { start, count, hold };
 }
 
+/** The first unmet requirement. A quote still checks both endpoints together. */
+export function endpointIssue(
+    endpoint: InferenceEndpoint,
+    kind: Kind,
+    needsFunds = true,
+) {
+    if (!endpoint.enabled) return "Paused";
+    if (endpoint.alias) return "Use a direct endpoint";
+    if (!endpoint.digest || !endpoint.budget?.digest)
+        return "Missing endpoint or budget details";
+    if (needsFunds) {
+        if (endpoint.requests_remaining === 0) return "Request limit reached";
+        if (endpoint.budget.enabled === false) return "Budget paused";
+        if (!endpoint.budget.can_dispatch || !(capacity(endpoint) > 0))
+            return "No request funding available";
+    }
+    if (endpoint.credential_configured === false) return "Missing credentials";
+    const trace = endpoint.config.trace;
+    const consent = trace?.consent;
+    const uses = consent?.policy?.allowed_uses;
+    if (
+        !consent?.fields?.includes("input") ||
+        !consent.fields.includes("output") ||
+        !Array.isArray(uses) ||
+        !uses.includes("evaluation")
+    )
+        return "Prompt and reply capture unavailable for evaluation";
+    if (trace?.evidence_kind !== kind) return "Different data origin";
+    return "";
+}
+
 export function candidate(
     endpoint: InferenceEndpoint,
     kind: Kind,
     needsFunds = true,
 ) {
-    const trace = endpoint.config.trace;
-    const consent = trace?.consent;
-    const uses = consent?.policy.allowed_uses;
-    return Boolean(
-        endpoint.enabled &&
-        !endpoint.alias &&
-        endpoint.digest &&
-        endpoint.budget?.digest &&
-        (!needsFunds ||
-            (endpoint.budget.can_dispatch && capacity(endpoint) > 0)) &&
-        endpoint.credential_configured !== false &&
-        trace?.evidence_kind === kind &&
-        consent?.fields?.includes("input") &&
-        consent.fields.includes("output") &&
-        Array.isArray(uses) &&
-        uses.includes("evaluation"),
-    );
+    return !endpointIssue(endpoint, kind, needsFunds);
 }
 
 export function promptLines(text: string, instructions = "") {
