@@ -14,7 +14,13 @@ def main():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from deploy.qualification.modal_job import receive
 
-    runpy.run_path("deploy/qualification/replica_modal.py", run_name="drill_contract")
+    # Exercise the same import path as the unpacked, network-isolated worker.
+    sys.path.insert(0, str(Path("deploy/qualification").resolve()))
+    try:
+        job = runpy.run_path("deploy/qualification/order_fit_modal.py", run_name="order_contract")
+        assert callable(job["evaluate"].remote_gen)
+    finally:
+        sys.path.pop(0)
     digest = hashlib.sha256(b"checkpoint").digest()
     assert receive(iter([digest, b"check", b"point"])) == b"checkpoint"
     for parts in ([digest, b"check"], [digest, b"point", b"check"], [digest, b"x" * 262145]):

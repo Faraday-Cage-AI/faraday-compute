@@ -19,7 +19,7 @@ app = modal.App("faraday-orders-training")
     min_containers=0,
     timeout=750,
     scaledown_window=2,
-    retries=0,
+    # Modal generator functions reject even an explicit zero retry count.
     block_network=True,
     serialized=True,
 )
