@@ -118,6 +118,21 @@ async function review(
 const check = () => page.getByRole("button", { name: "Review run" });
 const start = () => page.getByRole("button", { name: /Start run/ });
 
+it.each([
+    [10, "10 of 10 test cases"],
+    [125, "96 of 125 test cases"],
+    [undefined, "Up to 96 test cases"],
+] as const)(
+    "distinguishes the available test cases from the limit for %s",
+    async (test, text) => {
+        await review(test === undefined ? {} : { counts: { test } }, true);
+        await check().click();
+        await expect
+            .element(page.getByText(text, { exact: false }))
+            .toBeVisible();
+    },
+);
+
 it("displays and preserves the private retry ceiling in an MCP handoff", async () => {
     const { h } = await review({}, true);
     await check().click();

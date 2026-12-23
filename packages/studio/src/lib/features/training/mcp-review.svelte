@@ -39,6 +39,7 @@
         reserved: boolean;
         saved_model?: unknown;
         data_origin?: string;
+        counts?: { test?: number };
         profile_sha256: string;
         workflow: ManagedWorkflow;
         raw_order_review?: { min_score: number | null };
@@ -209,9 +210,13 @@
                 · LoRA rank {quote.request.recipe.lora_rank} · {quote.request
                     .recipe.max_steps} steps
             </p>
+            {@const max = quote.request.evaluation.max_samples}
+            {@const total = quote.counts?.test}
             <p>
-                {quote.request.evaluation.max_samples} test cases · {quote
-                    .request.serving_requests} inference requests
+                {total === undefined
+                    ? `Up to ${max} test cases`
+                    : `${Math.min(total, max)} of ${total} test cases`}
+                · {quote.request.serving_requests} inference requests
                 {#if quote.request.recipe.order_balance}
                     · Stock balance included{/if}
             </p>
