@@ -64,6 +64,30 @@ The workspace stores prompt fingerprints and request IDs in the journal.
 The original text stays in the consented traces. Withdrawing or redacting
 either source removes the linked decisions. Expired pairs are unavailable.
 
+### Add facts to each request
+
+Try [six synthetic requests with records](../examples/datasets/requests-with-context.csv)
+or **Use sample**. Supply a single line of approved facts per row in a column
+named `context`. Check the source before adding it. Exclude answers, grades
+and any data you cannot share with the endpoints.
+
+- Studio starts with the prompt alone. **Add row context** appends the facts
+  from the same row. **Remove row context** undoes that step. After manual
+  edits the text stands on its own. Import the file again to restore the links.
+- A missing, non-text, multiline or flagged context cell disables the entire
+  column. Studio explains which row to check. A repeated prompt needs distinct
+  context or a manual edit before comparison.
+- **Reply instructions** adds the same optional text to the end of every prompt.
+  For example, ask for one customer-facing sentence. **Use example instructions**
+  fills in a suggested format for the sample. A successful import resets these
+  instructions. Check the full messages and the budget before sending.
+
+The API still receives one user message per task. Studio joins the prompt,
+any selected context and any instructions with single spaces before the preview.
+Each complete message must fit the 4,000 character limit. The same approved
+message goes to each endpoint. To study the effect of context alone, keep
+the model settings, requests and reply instructions fixed between comparisons.
+
 ### Prompt comparison API
 
 The operator can list the last 100 runs with `GET /v1/data/prompt-comparisons`.

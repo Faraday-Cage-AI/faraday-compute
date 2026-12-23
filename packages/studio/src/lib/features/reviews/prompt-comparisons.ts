@@ -3,14 +3,45 @@ import type { Studio } from "#lib/state/studio.svelte.ts";
 import { editableCell, parseUpload, suggest } from "../data/upload.ts";
 import { capacity } from "../data/reply-drafts.ts";
 
-export const samplePrompts = [
-    "Reply to someone whose replacement is late.",
-    "Reply when an invoice arrived twice.",
-    "Reply to a customer who needs a different delivery date.",
-    "Tell someone their requested color is unavailable.",
-    "Explain a delivery fee to a new customer.",
-    "Write a short thank-you for a bug report.",
-].join("\n");
+const sampleRows = [
+    {
+        prompt: "Reply to someone whose replacement is late.",
+        context:
+            "Support record. The replacement is past its promised date. No tracking update is available. The order number is missing. Our team can look up the shipment using that number.",
+    },
+    {
+        prompt: "Reply when an invoice arrived twice.",
+        context:
+            "Billing record. A customer has received two copies of invoice INV-804. One charge is recorded. There is no second balance. The billing team can check a second charge if the customer sees one.",
+    },
+    {
+        prompt: "Reply to a customer who needs a different delivery date.",
+        context:
+            "Dispatch record. The order has not shipped. Delivery changes depend on availability. The customer has not given a new date. Check the requested date before confirming any change.",
+    },
+    {
+        prompt: "Tell someone their requested color is unavailable.",
+        context:
+            "Stock record. The requested navy bag is sold out. Black and olive are available at the same price. No restock date is known.",
+    },
+    {
+        prompt: "Explain a delivery fee to a new customer.",
+        context:
+            "Pricing record. Standard delivery costs $6 per order and covers packing and transport. Pickup at the store is free. There is no minimum order.",
+    },
+    {
+        prompt: "Write a short thank-you for a bug report.",
+        context:
+            "Support record. A tester reported that the export button disappears after filtering. Their steps were received. The issue has not been reproduced and there is no fix date.",
+    },
+];
+
+export const samplePrompts: PromptFile = {
+    plain: sampleRows.map((r) => r.prompt).join("\n"),
+    withContext: sampleRows.map((r) => r.prompt + " " + r.context).join("\n"),
+};
+export const sampleInstructions =
+    "Write only the message the customer should receive. Use one or two sentences. Use only the supplied facts. No placeholders or signature.";
 
 export const promptPath = "/v1/data/prompt-comparisons";
 export type Kind = "synthetic" | "customer";
@@ -70,29 +101,34 @@ export function candidate(endpoint: InferenceEndpoint, kind: Kind) {
     );
 }
 
-export function promptLines(text: string) {
+export function promptLines(text: string, instructions = "") {
+    const suffix = instructions.trim().replace(/\s*[\r\n]+\s*/g, " ");
     return text
         .split(/\r\n?|\n/)
         .map((line) => line.trim())
-        .filter(Boolean);
+        .filter(Boolean)
+        .map((line) => (suffix ? line + " " + suffix : line));
 }
 
-export function promptsFromFile(text: string, name: string) {
+export type PromptFile = {
+    plain: string;
+    withContext?: string;
+    warning?: string;
+};
+
+export function promptsFromFile(text: string, name: string): PromptFile {
     if (!text.trim() || text.includes("\uFFFD"))
         throw new Error("Choose a nonempty UTF-8 export.");
-    const lines = name.toLowerCase().endsWith(".txt")
-        ? promptLines(text)
-        : readPromptColumn(text, name);
-    const problem = checkPrompts(lines);
-    if (problem) throw new Error(problem);
-    return lines.join("\n");
-}
-
-function readPromptColumn(text: string, name: string) {
+    if (name.toLowerCase().endsWith(".txt")) {
+        const lines = promptLines(text);
+        const problem = checkPrompts(lines);
+        if (problem) throw new Error(problem);
+        return { plain: lines.join("\n") };
+    }
     const data = parseUpload(text, name, "prompts");
     const column = suggest(data.columns).prompt;
     if (!column) throw new Error("Include a prompt, question or input column.");
-    return data.inputs.map((row) => {
+    const lines = data.inputs.map((row) => {
         const value = editableCell(row, column).trim();
         if (
             !value ||
@@ -106,6 +142,40 @@ function readPromptColumn(text: string, name: string) {
             );
         return value;
     });
+    const plain = lines.join("\n");
+    const context = data.columns.find(
+        (v) => v.trim().toLowerCase() === "context",
+    );
+    const problem = checkPrompts(lines);
+    if (context && lines.length <= 25) {
+        // Prepare a complete alternative locally. Never guess at other fields
+        // or attach a partial set of records to an edited list of prompts.
+        const combined: string[] = [];
+        for (const [i, row] of data.inputs.entries()) {
+            const facts = editableCell(row, context);
+            if (
+                !facts ||
+                typeof row.data?.[context] !== "string" ||
+                /[\r\n]/.test(facts)
+            ) {
+                if (problem) throw new Error(problem);
+                return {
+                    plain,
+                    warning:
+                        "Context omitted. Check row " +
+                        row.row +
+                        " for missing text, private details or line breaks.",
+                };
+            }
+            combined.push(lines[i] + " " + facts);
+        }
+        const invalid = checkPrompts(combined);
+        if (!invalid) return { plain, withContext: combined.join("\n") };
+        if (problem) throw new Error(problem);
+        return { plain, warning: "Context omitted. " + invalid };
+    }
+    if (problem) throw new Error(problem);
+    return { plain };
 }
 
 export function checkPrompts(lines: string[]) {

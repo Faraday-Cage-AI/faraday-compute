@@ -1,0 +1,7 @@
+prompt,context
+Reply to someone whose replacement is late.,Support record. The replacement is past its promised date. No tracking update is available. The order number is missing. Our team can look up the shipment using that number.
+Reply when an invoice arrived twice.,Billing record. A customer has received two copies of invoice INV-804. One charge is recorded. There is no second balance. The billing team can check a second charge if the customer sees one.
+Reply to a customer who needs a different delivery date.,Dispatch record. The order has not shipped. Delivery changes depend on availability. The customer has not given a new date. Check the requested date before confirming any change.
+Tell someone their requested color is unavailable.,Stock record. The requested navy bag is sold out. Black and olive are available at the same price. No restock date is known.
+Explain a delivery fee to a new customer.,Pricing record. Standard delivery costs $6 per order and covers packing and transport. Pickup at the store is free. There is no minimum order.
+Write a short thank-you for a bug report.,Support record. A tester reported that the export button disappears after filtering. Their steps were received. The issue has not been reproduced and there is no fix date.
