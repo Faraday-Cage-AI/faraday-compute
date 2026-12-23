@@ -3,6 +3,7 @@ import {
     candidate,
     checkPrompts,
     promptsFromFile,
+    promptLines,
 } from "./prompt-comparisons.ts";
 import { parseUpload } from "../data/upload.ts";
 import { endpoint } from "../environments/comparisons/testing/fixtures.ts";
@@ -12,13 +13,13 @@ it("projects only prompts from a file, never reference answers or group IDs", ()
         promptsFromFile(
             'group,prompt,expected\nx,"Check a shipment, please.",canary\ny,Second question,secret',
             "source.csv",
-        ),
+        ).plain,
     ).toBe("Check a shipment, please.\nSecond question");
     expect(
         promptsFromFile(
             '{"question":"Move this order","name":"A"}',
             "service.jsonl",
-        ),
+        ).plain,
     ).toBe("Move this order");
     expect(() => promptsFromFile("answer,name\nhello,yes", "x.csv")).toThrow(
         /prompt/,
@@ -45,7 +46,9 @@ it.each([
     ],
     ["prompts.txt", "Next, please\r\nCan you help?\r\n"],
 ])("accepts an unlabeled prompt list from %s", (name, content) => {
-    expect(promptsFromFile(content, name)).toBe("Next, please\nCan you help?");
+    expect(promptsFromFile(content, name).plain).toBe(
+        "Next, please\nCan you help?",
+    );
 });
 
 it("accepts prompt-only files just for comparison and rejects invalid replacements", () => {
@@ -62,6 +65,61 @@ it("accepts prompt-only files just for comparison and rejects invalid replacemen
     );
     expect(() => promptsFromFile("prompt\none\none", "a.csv")).toThrow(
         /duplicate/,
+    );
+});
+
+it("keeps context opt-in and assembles one complete prompt per source row", () => {
+    const data = promptsFromFile(
+        "prompt,context,approved answer,group,private_note\nOrder?,Pickup ready,canary,team1,secret\nOrder?,On hold,canary,team2,secret",
+        "orders.csv",
+    );
+    expect(data).toEqual({
+        plain: "Order?\nOrder?",
+        withContext: "Order? Pickup ready\nOrder? On hold",
+    });
+    expect(checkPrompts(promptLines(data.plain))).toMatch(/duplicate/);
+    const rows = promptLines(data.withContext!, "  Reply directly.  ");
+    expect(rows).toEqual([
+        "Order? Pickup ready Reply directly.",
+        "Order? On hold Reply directly.",
+    ]);
+    expect(checkPrompts(rows)).toBe("");
+    expect(promptLines("Request", "Write one.\r\n  No signature.")).toEqual([
+        "Request Write one. No signature.",
+    ]);
+    expect(checkPrompts(promptLines("hello", "x".repeat(4000)))).toMatch(
+        /row 1/,
+    );
+    expect(
+        promptsFromFile(
+            '{"input":"Question","Context":"Fact","answer":"No"}',
+            "a.jsonl",
+        ),
+    ).toEqual({ plain: "Question", withContext: "Question Fact" });
+    expect(
+        promptsFromFile(
+            "prompt,context_id,notes\nrequest,secret,private",
+            "x.csv",
+        ),
+    ).toEqual({ plain: "request" });
+});
+
+it.each([
+    "someone@example.org",
+    "Bearer private_key",
+    "",
+    '"two\nlines"',
+    "x".repeat(4000),
+])("omits the entire context column when one record is unusable", (invalid) => {
+    const loaded = promptsFromFile(
+        "prompt,context\none,hidden\ntwo," + invalid,
+        "test.csv",
+    );
+    expect(loaded.plain).toBe("one\ntwo");
+    expect(loaded.withContext).toBeUndefined();
+    expect(loaded.warning).toMatch(/Context omitted/);
+    expect(JSON.stringify(loaded)).not.toMatch(
+        /hidden|private_key|example.org/,
     );
 });
 

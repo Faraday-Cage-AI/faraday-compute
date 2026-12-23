@@ -11,6 +11,8 @@
     import {
         candidate,
         samplePrompts,
+        sampleInstructions,
+        type PromptFile,
         checkPrompts,
         promptLines,
         promptsFromFile,
@@ -31,6 +33,14 @@
     const label = $derived(modelLabels(studio));
     let kind = $state<Kind>("customer");
     let raw = $state("");
+    let source = $state.raw<PromptFile | null>(null);
+    let instructions = $state("");
+    function replaceDraft(next: PromptFile) {
+        source = next;
+        raw = next.plain;
+        instructions = "";
+        notice = "";
+    }
     let file = $state<HTMLInputElement>();
     let busy = $state<"read" | "preview" | "run" | null>(null);
     let left = $state("");
@@ -49,8 +59,12 @@
         live = false;
     });
     const models = $derived(studio.endpoints.filter((e) => candidate(e, kind)));
-    const lines = $derived(promptLines(raw));
-    const problem = $derived(checkPrompts(lines));
+    const lines = $derived(promptLines(raw, instructions));
+    const problem = $derived(
+        instructions.trim() && checkPrompts([instructions.trim()])
+            ? "Remove private details from the reply instructions."
+            : checkPrompts(lines),
+    );
     const selected = $derived(
         [left, right].every((n) => models.some((e) => e.config.name === n)) &&
             left !== right,
@@ -98,8 +112,8 @@
         try {
             if (input.size > 1048576)
                 throw new Error("Choose a file up to 1 MiB.");
-            const text = promptsFromFile(await input.text(), input.name);
-            if (current()) raw = text;
+            const imported = promptsFromFile(await input.text(), input.name);
+            if (current()) replaceDraft(imported);
         } catch (error) {
             if (current())
                 notice =
@@ -348,13 +362,31 @@
                         disabled={!!busy}
                         onclick={() => {
                             kind = "synthetic";
-                            raw = samplePrompts;
+                            replaceDraft(samplePrompts);
                             left = "";
                             right = "";
-                            notice = "";
                         }}
                     >
                         Use sample
+                    </Button>
+                {/if}
+                {#if source?.withContext}
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={!!busy}
+                        onclick={() => {
+                            if (!source?.withContext) return;
+                            raw =
+                                raw === source.plain
+                                    ? source.withContext
+                                    : source.plain;
+                            notice = "";
+                        }}
+                    >
+                        {raw === source.plain
+                            ? "Add row context"
+                            : "Remove row context"}
                     </Button>
                 {/if}
                 <input
@@ -376,12 +408,61 @@
             </div>
             <Textarea
                 id="requests-input"
-                class="min-h-32"
+                class="max-h-[50vh] min-h-32"
                 placeholder="Paste one prompt per line, or import a CSV, TSV or JSON file with a prompt column."
                 disabled={!!busy}
                 bind:value={raw}
-                oninput={() => (notice = "")}
+                oninput={(event) => {
+                    // Once rows are edited, never attach the original context by position.
+                    source = null;
+                    notice = "";
+                    if (!event.currentTarget.value.trim()) instructions = "";
+                }}
             />
+            {#if source?.warning}
+                <p role="status" class="text-muted-foreground">
+                    {source.warning}
+                </p>
+            {:else if source?.withContext && raw === source.plain}
+                <p class="text-xs text-muted-foreground">
+                    The context column stays out until you add it. Add it before
+                    editing prompts.
+                </p>
+            {/if}
+            {#if raw.trim()}
+                <div class="flex flex-wrap items-center justify-between gap-1">
+                    <label for="reply-instructions" class="font-medium">
+                        Reply instructions <span
+                            class="font-normal text-muted-foreground"
+                        >
+                            (optional)
+                        </span>
+                    </label>
+                    {#if source === samplePrompts && !instructions}
+                        <button
+                            class="text-primary hover:underline"
+                            disabled={!!busy}
+                            onclick={() => {
+                                instructions = sampleInstructions;
+                                notice = "";
+                            }}
+                        >
+                            Use example instructions
+                        </button>
+                    {/if}
+                </div>
+                <Textarea
+                    id="reply-instructions"
+                    rows={2}
+                    class="max-h-44 min-h-14"
+                    autocomplete="off"
+                    maxlength={1000}
+                    disabled={!!busy}
+                    placeholder="Add to every prompt, e.g. Reply in two sentences."
+                    bind:value={instructions}
+                    oninput={() => (notice = "")}
+                />
+            {/if}
             {#if problem}<p class="text-destructive" role="alert">
                     {problem}
                 </p>{/if}

@@ -451,7 +451,57 @@ it("keeps typed prompts on a failed import and replaces them only after a valid 
         .not.toBeInTheDocument();
 });
 
-async function promptsFlow(problem?: "stop" | "failed" | "permission") {
+it("attaches context only on request and never joins it to reordered prompts", async () => {
+    show();
+    await tab("Replies").click();
+    const action = (name: string) =>
+        panel().getByRole("button", { name, exact: true });
+    await action("Compare prompts").click();
+    const file = page.getByLabelText("Prompt file");
+    const draft = page.getByLabelText(/Prompts ·/);
+    await file.upload(
+        new File(
+            [
+                "prompt,context,expected\nOne,Fact 1,answer A\nTwo,Fact 2,answer B",
+            ],
+            "facts.csv",
+        ),
+    );
+    await expect.element(draft).toHaveValue("One\nTwo");
+    await action("Add row context").click();
+    await expect.element(draft).toHaveValue("One Fact 1\nTwo Fact 2");
+    await action("Remove row context").click();
+    await expect.element(draft).toHaveValue("One\nTwo");
+    await page.getByLabelText(/Reply instructions/).fill("Use one sentence");
+    await draft.fill("Two\nOne");
+    await expect.element(action("Add row context")).not.toBeInTheDocument();
+    await file.upload(
+        new File(["prompt,context\nThird,private@example.org"], "third.csv"),
+    );
+    await expect.element(panel().getByText(/Context omitted/)).toBeVisible();
+    await expect.element(draft).toHaveValue("Third");
+    await expect.element(action("Add row context")).not.toBeInTheDocument();
+    await expect
+        .element(page.getByLabelText(/Reply instructions/))
+        .toHaveValue("");
+    await expect
+        .element(panel().getByText(/private@example/))
+        .not.toBeInTheDocument();
+});
+
+it("sends the exact context and reply instructions shown before approval", async () => {
+    const { sent } = await promptsFlow("enrich");
+    await vi.waitFor(() => expect(sent).toHaveLength(12));
+    expect(sent[0]).toContain("Support record.");
+    expect(sent[0]).toContain("No placeholders or signature.");
+    expect(sent[0]).toBe(sent[1]);
+    expect(sent[2]).toContain("Billing record.");
+    expect(sent[2]).not.toContain("Support record.");
+});
+
+async function promptsFlow(
+    problem?: "stop" | "failed" | "permission" | "enrich",
+) {
     const h = show();
     const sent: string[] = [];
     const models = ["first-writer", "second-writer"];
@@ -486,6 +536,7 @@ async function promptsFlow(problem?: "stop" | "failed" | "permission") {
     );
     const current = h.route!;
     const path = "/v1/data/prompt-comparisons";
+    let approvedText: string[] = [];
     let id = "";
     let release!: () => void;
     const waiting = new Promise<void>((resolve) => (release = resolve));
@@ -498,6 +549,7 @@ async function promptsFlow(problem?: "stop" | "failed" | "permission") {
             id = body.run_id;
             expect(body.models).toEqual(models);
             expect(body.prompts).toHaveLength(6);
+            approvedText = body.prompts;
             expect(Object.keys(body).sort()).toEqual([
                 "evidence_kind",
                 "models",
@@ -528,6 +580,7 @@ async function promptsFlow(problem?: "stop" | "failed" | "permission") {
             });
         }
         expect(url).toBe(path + "/" + id + "/requests");
+        expect(body.prompt).toBe(approvedText[Math.floor(sent.length / 2)]);
         sent.push(body.prompt);
         expect(body.position).toBe(sent.length - 1);
         expect(body.approve_one_request).toBe(true);
@@ -545,6 +598,10 @@ async function promptsFlow(problem?: "stop" | "failed" | "permission") {
         panel().getByRole("button", { name, exact: true }).click();
     await click("Compare prompts");
     await click("Use sample");
+    if (problem === "enrich") {
+        await click("Add row context");
+        await click("Use example instructions");
+    }
     await page
         .getByLabelText("First model")
         .selectOptions(
@@ -556,6 +613,15 @@ async function promptsFlow(problem?: "stop" | "failed" | "permission") {
             page.getByRole("option", { name: "second-writer" }).last(),
         );
     await click("Check budget");
+    if (problem === "enrich") {
+        await expect
+            .element(
+                panel().getByText(
+                    /replacement is late.*Support record.*No placeholders/,
+                ),
+            )
+            .toBeVisible();
+    }
     const approve = panel().getByRole("button", {
         name: "Approve and send 12 requests",
     });
