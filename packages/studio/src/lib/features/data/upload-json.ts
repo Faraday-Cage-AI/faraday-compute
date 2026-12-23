@@ -15,13 +15,31 @@ function checkKeys(text: string) {
     }
 }
 
+// Keep the original type alongside any number converted to its source
+// spelling. A symbol survives a row spread without becoming a column or
+// entering JSON requests, even when a file uses the same field name.
+const numericFields = Symbol("numeric fields");
+type Row = Record<string, unknown> & { [numericFields]?: Set<string> };
+export function isTextCell(row: Row | null, column: string) {
+    return (
+        typeof row?.[column] === "string" && !row[numericFields]?.has(column)
+    );
+}
+
 // Preserve numeric IDs and answers exactly as exported. On older browsers
 // without reviver source text, skip unsafe numbers instead of rounding them.
 export function parseRecord(text: string): unknown {
     const parsed: unknown = JSON.parse(
         text,
-        (_key, value: unknown, context?: { source?: string }) => {
+        function (
+            this: Row,
+            key: string,
+            value: unknown,
+            context?: { source?: string },
+        ) {
             if (typeof value !== "number") return value;
+            if (!Array.isArray(this))
+                (this[numericFields] ??= new Set()).add(key);
             return (
                 context?.source ??
                 (Number.isSafeInteger(value) ? String(value) : null)
@@ -69,7 +87,6 @@ export function sameJsonAnswer(left: string, right: string) {
     }
 }
 
-type Row = Record<string, unknown>;
 function record(value: unknown): Row | null {
     return value !== null && typeof value === "object" && !Array.isArray(value)
         ? (value as Row)

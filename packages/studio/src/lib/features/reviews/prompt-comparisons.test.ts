@@ -187,3 +187,25 @@ it("only offers direct endpoints with funded evaluation capture matching the sel
     e.config.trace!.consent!.fields = ["output"];
     expect(candidate(e, "customer")).toBe(false);
 });
+
+it("withholds a JSON number in the context column and accepts explicit text", () => {
+    const read = (v: string) =>
+        promptsFromFile(
+            '{"prompt":"One","context":"Record one"}\n{"prompt":"Two","context":' +
+                v +
+                "}",
+            "rows.jsonl",
+        );
+    const invalid = read("3");
+    expect(invalid.warning).toMatch(/Context omitted. Check row 2/);
+    expect(invalid.withContext).toBeUndefined();
+    expect(invalid.plain).toBe("One\nTwo");
+    expect(read('"3"').withContext).toBe("One Record one\nTwo 3");
+});
+
+it("never infers a question from a numeric JSON prompt", () => {
+    expect(() => promptsFromFile('[{"prompt":12}]', "rows.json")).toThrow(
+        /row 1/,
+    );
+    expect(promptsFromFile('[{"prompt":"12"}]', "rows.json").plain).toBe("12");
+});

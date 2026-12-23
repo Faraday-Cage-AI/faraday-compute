@@ -1,6 +1,11 @@
 import Papa from "papaparse";
 import { caseFold } from "unicode-case-folding";
-import { parseRecord, sameJsonAnswer, trainingRecord } from "./upload-json.ts";
+import {
+    isTextCell,
+    parseRecord,
+    sameJsonAnswer,
+    trainingRecord,
+} from "./upload-json.ts";
 
 export const independent = "__faraday_independent_questions__";
 export const roles = ["prompt", "answer", "group"] as const;
@@ -310,11 +315,7 @@ export function promptWithContext(
     column: string,
 ) {
     const facts = editableCell(row, column);
-    if (
-        typeof row.data?.[column] !== "string" ||
-        missing(facts) ||
-        /[\r\n]/.test(facts)
-    )
+    if (!isTextCell(row.data, column) || missing(facts) || /[\r\n]/.test(facts))
         return "";
     const combined = prompt + " " + facts;
     if (combined.length > 4000) return "";

@@ -187,17 +187,15 @@ it.each([
         );
     },
 );
-it("checks the assembled text and keeps missing and structured fields out of JSON requests", () => {
-    for (const context of [
-        undefined,
-        { a: "one" },
-        ["two"],
-        false,
-        3,
-        "only-part",
-    ]) {
+it("checks the assembled text for private details spanning two columns", () => {
+    const source = parse(["prompt,group,context", "Bearer,first,only-part"]);
+    expect(source?.context).toEqual({ blocked: 2 });
+});
+
+it("keeps missing and non-text fields out of JSON requests", () => {
+    for (const context of [undefined, { a: "one" }, ["two"], false, 3]) {
         const file = JSON.stringify([
-            { prompt: "Bearer", group: "first", context },
+            { prompt: "What is the status?", group: "first", context },
             { prompt: "Two", group: "second", context: "safe" },
         ]);
         expect(startLabels(parseUpload(file, "facts.json"))?.context).toEqual({
@@ -239,3 +237,27 @@ it("never pads an answer, group or unknown column", () => {
         ).toBeNull();
     }
 });
+
+it.each([".json", ".jsonl"])(
+    "distinguishes a numeric fact from text in %s without rounding the group",
+    (ext) => {
+        const read = (value: string) => {
+            const record =
+                '{"prompt":"How many?","group":9007199254740993,"Context":' +
+                value +
+                "}";
+            return startLabels(
+                parseUpload(
+                    ext === ".json" ? "[" + record + "]" : record,
+                    "draft" + ext,
+                ),
+            );
+        };
+        expect(read("3")?.context).toEqual({ blocked: 1 });
+        expect(read('"3"')?.context).toEqual({
+            rows: [
+                { row: 1, prompt: "How many? 3", group: "9007199254740993" },
+            ],
+        });
+    },
+);

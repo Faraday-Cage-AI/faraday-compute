@@ -7,6 +7,7 @@ import {
     suggest,
 } from "../data/upload.ts";
 import { capacity } from "../data/reply-drafts.ts";
+import { isTextCell } from "../data/upload-json.ts";
 
 const sampleRows = [
     {
@@ -135,11 +136,7 @@ export function promptsFromFile(text: string, name: string): PromptFile {
     if (!column) throw new Error("Include a prompt, question or input column.");
     const lines = data.inputs.map((row) => {
         const value = editableCell(row, column).trim();
-        if (
-            !value ||
-            /[\r\n]/.test(value) ||
-            typeof row.data?.[column] !== "string"
-        )
+        if (!value || /[\r\n]/.test(value) || !isTextCell(row.data, column))
             throw new Error(
                 "Check row " +
                     row.row +
