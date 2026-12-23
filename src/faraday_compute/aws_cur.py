@@ -11,11 +11,11 @@ import re
 import zlib
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from pathlib import Path
 
 from .connectors import strict_json
-from .managed_aws_billing import DAY, _period, _positive, _query, _stage_report, _window
+from .managed_aws_billing import DAY, _period, _query, _stage_report, _window
 from .managed_files import read_file
 from .source_data import encode, sha
 from .store import Conflict
@@ -34,6 +34,18 @@ INVALID = "Check the complete final AWS export and matched resource usage. Keep 
 def _require(condition):
     if not condition:
         raise ValueError("Invalid private export")
+
+
+def _amount(metric, unit):
+    """CUR exports doubles, including scientific notation. Keep exact decimal digits."""
+    text = metric["Amount"]
+    _require(
+        metric["Unit"] == unit
+        and re.fullmatch(r"[0-9]{1,24}(?:\.[0-9]{1,36})?(?:[eE][+-]?[0-9]{1,3})?", text)
+    )
+    amount = Decimal(text)
+    _require(Decimal("1e-30") <= amount < 100_000_000)
+    return amount
 
 
 def _stamp(value):
@@ -55,7 +67,9 @@ class Invoice:
 
     def report(self, scopes, today):
         try:
-            return self._report(scopes, today)
+            with localcontext() as ctx:
+                ctx.prec = 80
+                return self._report(scopes, today)
         except (ValueError, TypeError, KeyError, AttributeError, OverflowError, ArithmeticError):
             raise Conflict(INVALID) from None
 
@@ -95,8 +109,8 @@ class Invoice:
             )
             cost = {"Amount": row["line_item_unblended_cost"], "Unit": "USD"}
             usage = {"Amount": row["line_item_usage_amount"], "Unit": "Hrs"}
-            _positive(cost, "USD")
-            _positive(usage, "Hrs")
+            _amount(cost, "USD")
+            _amount(usage, "Hrs")
             # A resource-filtered delivery may include other completed or settled runs.
             if arn not in selected:
                 continue
@@ -110,7 +124,10 @@ class Invoice:
         # Reuse the same exact SKU, training seconds, and serving window checks
         # as the resource-level Cost Explorer path, using final invoice rows.
         days = [{"Estimated": False} for _ in range((end - start).days)]
-        items = [_stage_report(s, by_resource[s.arn], days, start, today) for s in scopes]
+        items = [
+            _stage_report(s, by_resource[s.arn], days, start, today, amount_reader=_amount)
+            for s in scopes
+        ]
         _require(all(i["status"] == "review" for i in items))
         return dict(
             status="review",
@@ -147,7 +164,11 @@ def _load(raw, parts):
         # No paths or URLs from the manifest are ever opened.
         folder, _, filename = uri.rpartition("/")
         match = re.fullmatch(
-            r"s3://[a-z0-9.-]+/[A-Za-z0-9_./-]+/data/BILLING_PERIOD=(\d{4}-\d{2})", folder
+            r"s3://[a-z0-9.-]+/[A-Za-z0-9_./-]+/data/BILLING_PERIOD=(\d{4}-\d{2})"
+            + r"(?:/[0-9][0-9TtZz:.+-]{6,44}-"
+            + re.escape(m["executionId"])
+            + r")?",
+            folder,
         )
         _require(match and location in (None, folder) and filename.endswith(".csv.gz"))
         location = folder

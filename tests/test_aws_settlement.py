@@ -491,3 +491,23 @@ def test_cur_refuses_unverified_rows_without_moving_money(bill, export_files):
     with pytest.raises(Conflict):
         settle_export(runs.settings, entries, *write())
     assert ledger(runs, entries) == before and not cloud.calls
+
+
+def test_export_new_delivery_and_decimal_precision(bill, export_files):
+    runs, entries, _, _, _, _ = bill
+    rows, meta, write = export_files
+    prefix = "20261212T050000Z-" + meta["executionId"]
+    meta["dataFiles"] = [
+        f"{name.rpartition('/')[0]}/{prefix}/{name.rpartition('/')[2]}"
+        for name in meta["dataFiles"]
+    ]
+    for row in rows:
+        if ":training-job/" in row["line_item_resource_id"]:
+            row["line_item_usage_amount"] = "1.0000000000000000E-1"
+        row["line_item_unblended_cost"] = "1.6666666666666666E-2"
+    plan = settle_export(runs.settings, entries, *write())
+    assert plan["charge_usd"] == "0.050001"
+    assert Decimal(plan["unblended_usage_usd"]) == Decimal("0.049999999999999998")
+    meta["executionId"] = "unrelated"
+    with pytest.raises(Conflict):
+        settle_export(runs.settings, entries, *write())
