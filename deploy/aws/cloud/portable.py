@@ -18,7 +18,13 @@ TERMINAL = {"completed", "failed", "stopped"}
 
 
 def prepare(work, ticket, options, runtime, left, job_id):
-    deadline = work["deadline_s"]
+    # Historical inference studies may omit a deadline. Use the longest
+    # individually approved worker lifetime unless the release pins a window.
+    deadline = ticket.get(
+        "deadline_s", work.get("deadline_s", max(r["runtime_s"] for r in runtime.values()))
+    )
+    if "deadline_s" in work and deadline > work["deadline_s"]:
+        raise ValueError("Cannot extend an approved workload deadline")
     if type(deadline) is not int or not 60 <= deadline <= 3600:
         raise ValueError("Invalid failover window")
     ordered = []
@@ -118,6 +124,8 @@ def _worker(job, route):
 
 def _record(job, state, stage, now, handle=None):
     attempts = job["attempts"][:-1] + [dict(job["attempts"][-1], stage=stage, state=state)]
+    if state == "unavailable":
+        attempts[-1].update(allocated=False)
     status = "running" if state == "unavailable" else state
     if state == "unavailable" and len(attempts) == len(job["routes"]):
         status, stage = "failed", "All approved routes unavailable"

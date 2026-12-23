@@ -276,14 +276,36 @@ def advance(job, stop=False):
         route = job["routes"][len(attempts)]
         p = route["provider"]
         if (
-            job["stop_at"] - now < route["runtime_s"]
-            or now >= job.get("launch_until", job["stop_at"])
+            now >= job.get("launch_until", job["stop_at"])
             or job["policy"] != os.environ["POLICY_SHA"]
             or (not attempts and now >= job["dispatch_before"])
         ):
             return ledger.transition(
                 job["job_id"], job, state="failed", stage="Launch window closed", updated=now
             )
+        # CodeBuild needs the runtime plus its pre-launch safety window.
+        # A shorter approved worker may still fit after an earlier refusal.
+        needed = route["runtime_s"] + (0 if p == "aws" else 45)
+        if job["stop_at"] - now < needed:
+            attempts.append(
+                dict(
+                    provider=p,
+                    sku=route["sku"],
+                    started=now,
+                    state="unavailable",
+                    stage="Insufficient time before shutdown",
+                    allocated=False,
+                )
+            )
+            saved = ledger.transition(
+                job["job_id"],
+                job,
+                attempts=attempts,
+                state=next_state(job, attempts, False),
+                stage="Insufficient time before shutdown",
+                updated=now,
+            )
+            return continue_if_unavailable(saved, attempts)
         attempts.append(
             dict(
                 provider=p,
@@ -335,6 +357,8 @@ def advance(job, stop=False):
             or result["p95_ms"] > job["max_p95_ms"]
         ):
             state, detail = "failed", dict(detail, stage="Evaluation missed the release threshold")
+    if state == "unavailable":
+        detail = dict(detail, allocated=False)
     attempts[-1].update(state=state, **detail)
     final = next_state(job, attempts, cancel)
     good = next((a for a in attempts if a["state"] == "completed"), None)
@@ -346,14 +370,17 @@ def advance(job, stop=False):
     if final == "completed":
         change["stage"] = "Checkpoint verified"
     saved = ledger.transition(job["job_id"], job, **change)
-    # There is at most one AWS route. Avoid another scheduler interval without
-    # bypassing the conditional claim or starting a second rental on a timeout.
+    return continue_if_unavailable(saved, attempts)
+
+
+def continue_if_unavailable(saved, attempts):
+    """Advance without another poll. Each step consumes one of at most three providers."""
     if (
-        p == "aws"
-        and state == "unavailable"
+        attempts[-1]["state"] == "unavailable"
         and saved["state"] == "running"
         and not saved.get("cancel")
         and saved["attempts"] == attempts
+        and len(attempts) < len(saved["routes"])
     ):
         return advance(saved)
     return saved

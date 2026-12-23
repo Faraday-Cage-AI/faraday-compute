@@ -442,3 +442,12 @@ The routed LoRA recipe uses its separate checkpoint and release checks.
 Review the ordered attempts and reconcile every hold against provider evidence.
 A Shadeform rental status alone does not verify model output. This route accepts
 only the reviewed synthetic image and never receives Studio customer records.
+
+After a successful switch, the original hold stays in place until an operator
+verifies the entire chain. For offline reconciliation add `attempt_evidence` to
+the adjustment, one entry per attempt in order. Each entry needs the matching
+`provider`, a distinct `evidence_sha256` for the reviewed record, and integer
+`metered_cents`. Verify zero charges for each confirmed non-allocation and the
+actual charge on the final provider. If any skipped attempt incurred charges
+or its cost is uncertain, retain the hold for manual review. The status page,
+scheduler and provider probes cannot post these adjustments.

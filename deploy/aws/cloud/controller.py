@@ -90,7 +90,8 @@ class Dispatch:
     def check_window(self, seconds):
         if self.cancelled():
             raise Cancelled
-        if time.time() + seconds + 45 > self.deadline:
+        now = time.time()
+        if now >= self.job.get("launch_until", self.deadline) or now + seconds + 45 > self.deadline:
             raise Unavailable
 
     def authorize(self):

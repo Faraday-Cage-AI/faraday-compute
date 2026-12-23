@@ -869,8 +869,9 @@ def test_fleet_unavailable_then_confirmed_success_stops(routed, monkeypatch):
         return "completed", dict(stage="OK", result=dict(correct=92, false_ship=0, p95_ms=30))
 
     monkeypatch.setattr(r.fleet, "external", external)
-    assert r.get()["attempts"][0]["state"] == "unavailable"
-    assert r.get()["state"] == "running"
+    moved = r.get()
+    assert moved["attempts"][0]["state"] == "unavailable"
+    assert moved["state"] == "running" and r.calls == ["shadeform", "modal"]
     receipt = r.get()
     assert receipt["state"] == "completed" and receipt["selected_provider"] == "modal"
     assert r.get() == receipt and r.calls == ["shadeform", "modal"]
@@ -1057,8 +1058,8 @@ def test_routed_receipt_matches_active_and_selected_route(routed, monkeypatch):
     r = routed
     r.submit(r.preview())
     monkeypatch.setattr(r.fleet, "external", lambda *_: ("unavailable", dict(stage="No GPU")))
-    assert r.get()["attempts"][0]["state"] == "unavailable"
     active = r.get()
+    assert active["attempts"][0]["state"] == "unavailable"
     assert "modal · L4 · running" in views.job_line(active)
     receipt = dict(active, state="completed", selected_provider="modal", selected_sku="L4")
     receipt["attempts"].append(dict(provider="aws", sku="ml.g5.4xlarge", stage="Done"))
@@ -1360,3 +1361,110 @@ def test_fleet_aws_accepted_then_failed(routed, case, monkeypatch):
     else:
         assert r.calls == ["aws"] and receipt["state"] != "completed"
     assert r.call("list_jobs")["held_cents"] == 330
+
+
+def test_delayed_capacity_failure_skips_long_worker_and_keeps_deadline(routed, monkeypatch):
+    r = routed
+    r.cfg["study"]["options"][0]["hourly_usd"] = 0.7
+    r.cfg["study"]["options"][1]["hourly_usd"] = 0.85
+    q = r.preview()
+    assert [a["provider"] for a in q["routes"]] == ["aws", "modal", "shadeform"]
+    r.submit(q)
+    j = r.e.ledger.load()[0][r.id]
+    r.rows.append(dict(r.lora.spec(r.fleet.aws_child(j, j["routes"][0])), **refusal()))
+    monkeypatch.setattr(r.fleet, "time", SimpleNamespace(time=lambda: j["created"] + 120))
+    checked = r.get()
+    assert [a["state"] for a in checked["attempts"]] == ["unavailable", "unavailable", "running"]
+    assert r.calls == ["aws", "shadeform"] and j["stop_at"] == checked["stop_at"]
+
+
+def test_decline_and_cancel_during_preflight_never_launch(portable, monkeypatch):
+    r = portable
+
+    def changed(item, binding, cache):
+        if r.calls:
+            r.call("stop_job", job_id=r.id)
+        return {}
+
+    monkeypatch.setattr(r.p, "preflight", changed)
+    assert r.submit(r.preview())["job"]["state"] == "stopped"
+    assert r.calls == ["aws"]
+
+
+def test_capacity_cancel_during_provider_reply_never_switches(portable, monkeypatch):
+    r = portable
+
+    def start(job):
+        r.calls.append(job["provider"])
+        r.call("stop_job", job_id=r.id)
+        raise ClientError({"Error": {"Code": "InsufficientInstanceCapacity"}}, "CreateTrainingJob")
+
+    monkeypatch.setattr(r.p, "start", start)
+    r.submit(r.preview())
+    j = r.poll()
+    assert j["cancel"] and j["state"] in {"stopping", "stopped"}
+    assert r.calls == ["aws"]
+
+
+def test_capacity_inference_worker_window_and_racing_poll(portable, monkeypatch):
+    r = portable
+    r.work.pop("deadline_s")
+    r.work["options"].pop(0)
+
+    def start(job):
+        r.calls.append(job["provider"])
+        assert r.poll()["state"] == "unconfirmed"
+        return "test-handle"
+
+    monkeypatch.setattr(r.p, "start", start)
+    q = r.preview()
+    assert q["runtime_s"] == 180
+    r.submit(q)
+
+    def inspect(job, stop):
+        assert job["handle"] == "test-handle" and not stop
+        return "running"
+
+    monkeypatch.setattr(r.p, "inspect", inspect)
+    assert r.poll()["state"] == "running" and r.calls == ["shadeform"]
+
+
+def test_capacity_alternatives_need_review_for_every_attempt(routed, monkeypatch):
+    r = routed
+
+    def external(job, route):
+        if route["provider"] == "shadeform":
+            return "unavailable", dict(stage="No GPU")
+        return "completed", dict(stage="OK", result=dict(correct=92, false_ship=0, p95_ms=30))
+
+    monkeypatch.setattr(r.fleet, "external", external)
+    r.submit(r.preview())
+    r.get()
+    assert r.get()["state"] == "completed"
+    ledger = r.e.ledger
+    jobs, _ = ledger.load()
+    evidence = [
+        dict(provider="shadeform", evidence_sha256="1" * 64, metered_cents=0),
+        dict(provider="modal", evidence_sha256="2" * 64, metered_cents=8),
+    ]
+    row = dict(
+        original_sha256=ledger.receipt_hash(jobs[r.id]),
+        evidence_sha256="3" * 64,
+        metered_cents=8,
+        buffer_cents=1,
+    )
+    assert ledger.committed(jobs) == 330
+    for entries in (
+        None,
+        evidence[1:],
+        evidence[::-1],
+        [dict(evidence[0], metered_cents=1), evidence[1]],
+        [dict(evidence[0], evidence_sha256="2" * 64), evidence[1]],
+        [evidence[0], dict(evidence[1], metered_cents=2)],
+    ):
+        with pytest.raises(ValueError):
+            ledger.reconcile(jobs, {r.id: dict(row, attempt_evidence=entries)})
+    change = {r.id: dict(row, attempt_evidence=evidence)}
+    after = ledger.reconcile(jobs, change)
+    assert ledger.committed(after) == 9 and ledger.committed(jobs) == 330
+    assert ledger.reconcile(after, change) == after
