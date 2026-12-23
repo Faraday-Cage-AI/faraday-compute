@@ -46,6 +46,14 @@ interface Metrics {
     estimated_usd_per_correct_with_startup?: string | null;
     recorded_usd_per_correct?: string | null;
 }
+export interface EvaluationSettings {
+    metric: "exact_match" | "json_match" | "contains";
+    min_score: number;
+    max_tokens: number;
+    max_samples: number;
+    request_timeout_seconds: number;
+}
+
 export interface Observation {
     run_id: string;
     customer_compute?: CustomerCompute | null;
@@ -54,6 +62,8 @@ export interface Observation {
     test_sha256: string | null;
     grader_sha256: string | null;
     settings_sha256: string;
+    settings?: EvaluationSettings | null;
+    raw_order_minimum?: number | null;
     metric: string;
     has_recheck: boolean;
     latency_unit: "case" | "model_request";
@@ -258,6 +268,49 @@ function duration(value: number | null) {
     );
 }
 
+export const settingLabels = {
+    metric: "Grading rule",
+    min_score: "Requested score",
+    max_tokens: "Output token limit",
+    max_samples: "Evaluation limit",
+    request_timeout_seconds: "Request timeout",
+} satisfies Record<keyof EvaluationSettings, string>;
+
+export function differentSettings(a: Observation, b: Observation) {
+    const keys = Object.keys(settingLabels) as (keyof EvaluationSettings)[];
+    return a.settings && b.settings
+        ? keys.filter(
+              (k) =>
+                  a.settings![k] !== b.settings![k] ||
+                  (k === "max_samples" && a.latency_unit !== b.latency_unit) ||
+                  (k === "min_score" &&
+                      (a.raw_order_minimum ?? null) !==
+                          (b.raw_order_minimum ?? null)),
+          )
+        : [];
+}
+
+function validSettings(side: Observation) {
+    const s = side.settings;
+    if (s == null) return side.raw_order_minimum == null;
+    const bounded = (n: number, limit: number) =>
+        Number.isSafeInteger(n) && n >= 1 && n <= limit;
+    return (
+        (side.raw_order_minimum == null ||
+            (Number.isFinite(side.raw_order_minimum) &&
+                side.raw_order_minimum >= s.min_score &&
+                side.raw_order_minimum <= 1)) &&
+        s.metric === side.metric &&
+        ["exact_match", "contains", "json_match"].includes(s.metric) &&
+        Number.isFinite(s.min_score) &&
+        s.min_score >= 0 &&
+        s.min_score <= 1 &&
+        bounded(s.max_samples, 1000) &&
+        bounded(s.max_tokens, 8192) &&
+        bounded(s.request_timeout_seconds, 120)
+    );
+}
+
 function validateSide(
     side: Observation,
     model: TrainedModel,
@@ -267,6 +320,7 @@ function validateSide(
     const s = side?.scores;
     return (
         side?.run_id === model.id &&
+        validSettings(side) &&
         (side.customer_compute == null ||
             (validAccount(side.customer_compute) &&
                 side.customer_compute.workspace === workspace)) &&
@@ -368,7 +422,7 @@ export async function readComparison(
     latest: boolean,
 ) {
     const result = (await studio.api(
-        `/v1/trained-models/${a.id}/compare/${b.id}?latest=${latest}&include_compute=true&include_charges=true`,
+        `/v1/trained-models/${a.id}/compare/${b.id}?latest=${latest}&include_compute=true&include_charges=true&include_settings=true`,
     )) as Comparison;
     return checkedComparison(result, a, b, latest, studio.workspaceId);
 }
@@ -386,6 +440,10 @@ function checkedComparison(
         !Array.isArray(result.reasons) ||
         !validateSide(result.baseline, a, latest, workspace) ||
         !validateSide(result.candidate, b, latest, workspace) ||
+        (differentSettings(result.baseline, result.candidate).length > 0 &&
+            (!result.reasons.includes("different_settings") ||
+                result.baseline.settings_sha256 ===
+                    result.candidate.settings_sha256)) ||
         (result.reasons.length
             ? result.difference !== null
             : !verifiedChange(result))
@@ -410,6 +468,7 @@ export async function readTable(
     query.set("latest", String(latest));
     query.set("include_compute", "true");
     query.set("include_charges", "true");
+    query.set("include_settings", "true");
     const ids = new Set([baseline.id, ...candidates.map((m) => m.id)]);
     if (
         ids.size !== candidates.length + 1 ||
@@ -479,7 +538,7 @@ export async function readBase(
         latest: boolean;
         comparison: Comparison | null;
     }>(
-        `/v1/trained-models/${model.id}/compare/base?latest=${latest}&include_compute=true&include_charges=true`,
+        `/v1/trained-models/${model.id}/compare/base?latest=${latest}&include_compute=true&include_charges=true&include_settings=true`,
     );
     if (
         reply?.run_id !== model.id ||

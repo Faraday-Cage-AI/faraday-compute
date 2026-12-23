@@ -913,6 +913,15 @@ The client offers to stop the session. If interrupted, check the printed run ID 
 Studio and stop it there. Quitting the client leaves the operator in control of the lease.
 Use a single frozen test comparison to report quality on unseen cases.
 
+When `compare_models` reports `different_settings`, check `baseline.settings`
+and each candidate's `settings`. Compare the requested grading rule, minimum
+score, output token limit, evaluation limit and request timeout. For raw orders,
+`raw_order_minimum` includes the workspace policy. For Harbor, `max_samples`
+limits model requests across the workflow. A recheck preserves the original request. The serving worker, batching and execution contract
+can also prevent a match. Only a returned `difference` supports a ranking.
+REST clients can request the same fields with `include_settings=true` on
+the pair, multi-model and base comparison routes.
+
 For a saved model, call `compare_base` with its training `run_id`. Use
 `latest=true` to include a newer checkpoint score. If evidence is missing,
 `quote_recheck` takes that training ID, `target` (`base` or `checkpoint`) and

@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onMount, untrack } from "svelte";
+    import EvaluationDifferences from "./evaluation-differences.svelte";
     import { displayAccount } from "#lib/features/training/customer-compute.ts";
     import { ApiError } from "#lib/api/errors.ts";
     import { useStudio } from "#lib/state/context.ts";
@@ -310,6 +311,12 @@
                         <p class="text-muted-foreground">
                             {row.reasons.map(reasonText).join(" ")}
                         </p>
+                        {#if row.reasons.includes("different_settings")}
+                            <EvaluationDifferences
+                                {baseline}
+                                candidate={row.candidate}
+                            />
+                        {/if}
                         {@render inspect(row.candidate)}
                     </div>
                 {/each}

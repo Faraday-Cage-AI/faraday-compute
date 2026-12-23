@@ -768,7 +768,9 @@ def test_comparison_uses_only_the_approved_evaluation_ledger(approved, settings)
             checkpoint, "serving", Decimal("0.020001"), "synthetic-billing-canary", 1, "reviewer"
         )
         balance = workspace_budget.read(runs.store)
-        response = api.get(path + "&include_compute=true&include_charges=true")
+        response = api.get(
+            path + "&include_compute=true&include_charges=true&include_settings=true"
+        )
         assert response.status_code == 200 and "canary" not in response.text
         new = response.json()["comparison"]
         row = new["candidate"]["scores"]
