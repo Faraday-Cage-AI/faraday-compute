@@ -25,6 +25,7 @@ from .environment_models import DatasetBenchmark
 from .environment_reply_review import ReplyReview
 from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
+from .follow_ups import FollowUpApproval, FollowUpRequest, follow_ups
 from .learning_models import Actor, Contract, Digest, Name
 from .managed_api import profile_header, workspace_policy
 from .prompt_comparisons import PromptSet, SendPrompt, StartComparison
@@ -131,7 +132,7 @@ def data_router(
 
     async def approved_rows(request: Request, model=ReviewedUpload):
         unreviewed_account = False
-        if model in (ReviewedUpload, EvalSuiteUpload):
+        if model in (ReviewedUpload, EvalSuiteUpload, FollowUpRequest, FollowUpApproval):
             # Reject a changed operator profile before consuming any approved rows.
             managed = request.app.state.managed_runs
             pin = profile_header(request)
@@ -165,7 +166,7 @@ def data_router(
         # A valid file pin alone cannot prove the workload identity still has the
         # reviewed bucket. Cluster uploads check the namespace and PVC in save_reviewed.
         if (
-            model in (ReviewedUpload, EvalSuiteUpload)
+            model in (ReviewedUpload, EvalSuiteUpload, FollowUpRequest, FollowUpApproval)
             and body.evidence_kind == "customer"
             and managed.profile
             and managed.profile.reviewed_sft_only
@@ -485,6 +486,45 @@ def data_router(
             body,
             synthetic_only=request.app.state.synthetic_only,
         )
+        return {"dataset": describe(dataset)}
+
+    async def reviewed_follow_ups(identifier: str, request: Request, model):
+        if getattr(request.state, "workspace_role", "admin") == "viewer":
+            raise HTTPException(403, "An operator must review training follow-ups")
+        eligibility.require(store.metadata("datasets", identifier))
+        body = await approved_rows(request, model)
+        return await run_in_threadpool(
+            follow_ups,
+            store,
+            identifier,
+            settings,
+            request.app.state.managed_runs.profile,
+            body,
+            synthetic_only=request.app.state.synthetic_only,
+        )
+
+    @router.post(
+        "/datasets/{identifier}/follow-ups/preview",
+        summary="Preview unanswered follow-ups from SFT training rows without model calls",
+        openapi_extra=upload_request(
+            FollowUpRequest,
+            description="Preview new situations for review. The original answers stay out.",
+        ),
+    )
+    async def preview_follow_ups(identifier: str, request: Request):
+        return await reviewed_follow_ups(identifier, request, FollowUpRequest)
+
+    @router.post(
+        "/datasets/{identifier}/follow-ups",
+        status_code=201,
+        summary="Add explicitly answered follow-ups to training while keeping both holdouts fixed",
+        openapi_extra=upload_request(
+            FollowUpApproval,
+            description="Save only the approved replies in a new version. No jobs start.",
+        ),
+    )
+    async def save_follow_ups(identifier: str, request: Request):
+        dataset = await reviewed_follow_ups(identifier, request, FollowUpApproval)
         return {"dataset": describe(dataset)}
 
     @router.get("/workspace")

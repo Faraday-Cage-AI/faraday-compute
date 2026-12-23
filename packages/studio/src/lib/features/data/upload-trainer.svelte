@@ -2808,6 +2808,7 @@
                     busy ||
                     permission ||
                     !!studio.managed.pending}
+                {allowDrafts}
                 bind:reviewing={reviewingVariants}
                 useDataset={useVariants}
             />

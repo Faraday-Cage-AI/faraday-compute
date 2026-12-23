@@ -3,6 +3,7 @@
     import { onDestroy, untrack } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { useStudio } from "#lib/state/context.ts";
+    import FollowUps from "./follow-ups.svelte";
     import RecordFields from "./record-fields.svelte";
     import type { DataArtifact } from "./types.ts";
 
@@ -34,12 +35,14 @@
         reviewer,
         disabled,
         reviewing = $bindable(),
+        allowDrafts = false,
         useDataset,
     }: {
         source: DataArtifact;
         reviewer: string;
         disabled: boolean;
         reviewing: boolean;
+        allowDrafts?: boolean;
         useDataset: (dataset: DataArtifact) => Promise<void>;
     } = $props();
     const studio = useStudio();
@@ -47,6 +50,7 @@
         if (reviewing) return untrack(() => studio.trackForm());
     });
     const pageSize = 4;
+    let followUps = $state(false);
     let pending = $state(false);
     let showInput = $state(false);
     let error = $state("");
@@ -208,7 +212,20 @@
     }
 </script>
 
-<div class="mt-4 min-w-0 rounded-lg border p-3 text-sm">
+{#if followUps}
+    <FollowUps
+        {source}
+        {reviewer}
+        {disabled}
+        {allowDrafts}
+        {useDataset}
+        close={() => {
+            followUps = false;
+            reviewing = false;
+        }}
+    />
+{/if}
+<div hidden={followUps} class="mt-4 min-w-0 rounded-lg border p-3 text-sm">
     <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
             {#if !reviewing}<h3 class="font-medium">
@@ -249,6 +266,19 @@
             >
                 Preview examples
             </Button>
+            {#if source.reviewed_upload && source.metric === "exact_match" && source.counts?.train && (source.evidence_kind === "customer" || source.evidence_kind === "synthetic")}
+                <Button
+                    size="sm"
+                    variant="outline"
+                    {disabled}
+                    onclick={() => {
+                        reviewing = true;
+                        followUps = true;
+                    }}
+                >
+                    Add follow-ups
+                </Button>
+            {/if}
         {:else}
             <Button
                 size="sm"
@@ -265,7 +295,7 @@
             </Button>
         {/if}
     </div>
-    {#if reviewing}
+    {#if reviewing && !followUps}
         <div class="mt-3 flex flex-wrap items-center gap-2">
             <label class="flex flex-wrap items-center gap-2">
                 Change

@@ -242,10 +242,21 @@
             {#if !blocked && manifest.reviewed_upload && !manifest.training_variants && !manifest.files["train.dpo.jsonl"] && !manifest.trace_source && studio.workspace?.workspace_role !== "viewer"}
                 {#key manifest.id}
                     <TrainingVariants
-                        source={{ ...manifest, project: policy?.project }}
+                        source={{
+                            ...manifest,
+                            project: policy?.project,
+                            metric: manifest.spec?.metric ?? manifest.metric,
+                        }}
                         reviewer={studio.session?.email || "operator-token"}
                         disabled={blocked}
                         bind:reviewing
+                        allowDrafts={studio.connected &&
+                            !studio.workspace?.synthetic_only &&
+                            !studio.managed.error &&
+                            !studio.managed.catalog?.synthetic_only &&
+                            (studio.managed.catalog?.customer_uploads ===
+                                true ||
+                                !studio.managed.catalog?.project)}
                         useDataset={async (d) => {
                             if (!current()) return;
                             await studio.refresh();

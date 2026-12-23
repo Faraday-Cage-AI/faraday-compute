@@ -169,40 +169,54 @@ def _choose(recipe, train, groups):
     return "format-v1", None
 
 
+def training_partition(store, identifier, settings, profile, synthetic_only):
+    """Check immutable files, split membership and overlap before deriving new rows."""
+    parent, files = _read(store, identifier, settings, profile, synthetic_only)
+    lineage = _rows(files["lineage.jsonl"])
+    spec = DatasetSpec.model_validate(parent["spec"])
+    by_split = {split: [] for split in ("train", "dev", "test")}
+    for row in lineage:
+        if store._split(row["group"], spec) != row["split"]:
+            raise Conflict("Invalid saved partition")
+        by_split[row["split"]].append(row)
+    train = _rows(files["train.sft.jsonl"])
+    seen = {_input_key(r["prompt"]) for r in train}
+    if len(train) != len(by_split["train"]):
+        raise Conflict("Invalid training partition")
+    for split in ("dev", "test"):
+        rows = _rows(files[f"{split}.eval.jsonl"])
+        if len(rows) != len(by_split[split]) or any(
+            record["id"] != source["id"]
+            for record, source in zip(rows, by_split[split], strict=True)
+        ):
+            raise Conflict("Invalid evaluation partition")
+        seen.update(_input_key(item["input"]) for item in rows)
+    if len(seen) != len(lineage) or any(len(v) != parent["counts"][k] for k, v in by_split.items()):
+        raise Conflict("Check the saved upload for overlap")
+    return parent, files, by_split, train, seen
+
+
 def generate(
     store, identifier, settings, profile, request: VariantRequest, *, synthetic_only=False
 ):
     """Preview without writes, or re-derive the exact variants the reviewer selected."""
-    parent, files = _read(store, identifier, settings, profile, synthetic_only)
-    lineage = _rows(files["lineage.jsonl"])
-    spec = DatasetSpec.model_validate(parent["spec"])
-    by_split = {}
-    for row in lineage:
-        if store._split(row["group"], spec) != row["split"]:
-            raise Conflict("Invalid saved partition")
-        by_split.setdefault(row["split"], []).append(row)
-    train = _rows(files["train.sft.jsonl"])
-
+    parent, files, by_split, train, seen = training_partition(
+        store, identifier, settings, profile, synthetic_only
+    )
+    capacity = 1000 - len(seen)
     recipe, boundary = _choose(request.recipe, train, by_split["train"])
-
-    # Holdout prompts are only used for collision checks. Their answers never
-    # participate in generation, prioritization, or the preview response.
-    seen = {_input_key(r["prompt"]) for r in train}
     withheld = set()
-    for split in ("dev", "test"):
-        for item in _rows(files[f"{split}.eval.jsonl"]):
-            seen.add(_input_key(item["input"]))
-            if recipe == "reservation-v1" and (order := parse_order(item["input"])):
-                withheld.add(order.order)
-    if len(seen) != len(lineage) or len(train) != parent["counts"]["train"]:
-        raise Conflict("Check the saved upload for overlap")
+    if recipe == "reservation-v1":
+        for split in ("dev", "test"):
+            for item in _rows(files[f"{split}.eval.jsonl"]):
+                if order := parse_order(item["input"]):
+                    withheld.add(order.order)
     frequency = Counter(r["completion"] for r in train)
     # Avoid reintroducing an existing decision under another field order.
     existing_orders = set()
     if recipe == "reservation-v1":
         existing_orders = {parse_order(row["prompt"]) for row in train}
     candidates = {}
-    capacity = 1000 - len(lineage)
     for seed, source in zip(train, by_split["train"], strict=True):
         prompt, answer = seed["prompt"], seed["completion"]
         if recipe == "boundary-v1":
@@ -286,6 +300,15 @@ def generate(
                 "recipe": recipe,
             }
         )
+    return save_augmented(
+        store, parent, files, by_split, train, synthetic, recipe, request.approved_by, **rule
+    )
+
+
+def save_augmented(store, parent, files, by_split, train, synthetic, recipe, approved_by, **rule):
+    """Write a new dataset version. Only training rows and lineage change."""
+    if not synthetic or len(train) != len(by_split["train"]) + len(synthetic):
+        raise Conflict("Check the reviewed training additions")
     files["train.sft.jsonl"] = jsonl(train)
     files["train.rl.jsonl"] = jsonl([{"prompt": r["prompt"]} for r in train])
     files["lineage.jsonl"] = jsonl(
@@ -295,9 +318,9 @@ def generate(
     metadata["counts"] = {**parent["counts"], "train": len(train)}
     metadata["training_variants"] = {
         **rule,
-        "source_dataset": identifier,
+        "source_dataset": parent["id"],
         "recipe": recipe,
         "added": len(synthetic),
-        "approved_by": request.approved_by,
+        "approved_by": approved_by,
     }
     return store._write("datasets", metadata, files)

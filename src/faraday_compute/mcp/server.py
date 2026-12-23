@@ -26,6 +26,7 @@ from . import (
     data,
     drafts,
     economics,
+    follow_ups,
     guide,
     improvement,
     inference,
@@ -101,6 +102,8 @@ async def capabilities(op, args):
                 "check_dataset",
                 "preview_training_variants",
                 "save_training_variants",
+                "preview_follow_ups",
+                "save_follow_ups",
                 "train_cpu_trial",
                 "preview_cpu_revision",
                 "save_cpu_revision",
@@ -259,6 +262,7 @@ READS = {
     "review_data": (data.Review, data.review_data),
     "check_dataset": (data.Dataset, data.check_dataset),
     "preview_training_variants": (variants.Preview, variants.preview_training_variants),
+    "preview_follow_ups": (follow_ups.Preview, follow_ups.preview_follow_ups),
     "preview_improvement_draft": (drafts.Preview, drafts.preview_improvement_draft),
     "improvement_drafts": (improvement.DraftQuery, improvement.improvement_drafts),
     "preview_improvement": (improvement.Request, improvement.preview_improvement),
@@ -304,6 +308,7 @@ WRITES = {
     "start_inference": (Start, inference.start_inference),
     "save_data": (data.Save, data.save_data),
     "save_training_variants": (variants.Approval, variants.save_training_variants),
+    "save_follow_ups": (follow_ups.Approval, follow_ups.save_follow_ups),
     "train_cpu_trial": (data.CpuTrial, data.train_cpu_trial),
     "preview_cpu_revision": (revisions.Preview, revisions.preview_cpu_revision),
     "save_cpu_revision": (revisions.Approval, revisions.save_cpu_revision),
@@ -490,7 +495,8 @@ def create_server(op):
             + (
                 ""
                 if op.private_studio
-                else "For eligible SFT datasets, offer preview_training_variants. "
+                else "For eligible SFT datasets, offer preview_training_variants or "
+                "preview_follow_ups for open-ended replies. "
             )
             + "Keep compute_target fixed throughout a workflow. "
             "Never supply credentials. Show the exact preview and get user approval before "

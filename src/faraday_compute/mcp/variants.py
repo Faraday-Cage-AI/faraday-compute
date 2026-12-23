@@ -111,6 +111,12 @@ async def save_training_variants(op, args):
     source = summary["dataset"]
     op.pending.pop(args.preview_id)
     data = await op.request(f"data/datasets/{source}/training-variants", body.model_dump())
+    return saved_version(data, summary, body.recipe, len(body.selected))
+
+
+def saved_version(data, summary, recipe, added):
+    """Verify the saved revision before exposing its ID to any downstream tool."""
+    source = summary["dataset"]
     dataset = data["dataset"]
     identifier = TypeAdapter(Digest).validate_python(dataset["id"])
     counts = dataset["counts"]
@@ -118,10 +124,10 @@ async def save_training_variants(op, args):
         identifier == source
         or dataset["evidence_kind"] != summary["evidence_kind"]
         or dataset["training_variants"]
-        != {"source_dataset": source, "added": len(body.selected), "recipe": body.recipe}
-        or counts["train"] != summary["training_rows"] + len(body.selected)
+        != {"source_dataset": source, "added": added, "recipe": recipe}
+        or counts["train"] != summary["training_rows"] + added
         or counts["train"] + counts["dev"] + counts["test"]
-        != 1000 - summary["max_additions"] + len(body.selected)
+        != 1000 - summary["max_additions"] + added
         or any(
             dataset["files"][f"{split}.eval.jsonl"] != digest
             for split, digest in summary["holdout_sha256"].items()

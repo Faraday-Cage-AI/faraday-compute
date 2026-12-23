@@ -28,6 +28,7 @@
         profile,
         finish,
         mapColumns,
+        supplemental = false,
         cancel,
     }: {
         source: Labels;
@@ -41,6 +42,7 @@
             assisted: Set<number>,
         ) => void;
         mapColumns?: () => void;
+        supplemental?: boolean;
         cancel: () => void;
     } = $props();
     let history = $state.raw<Decision[]>([]);
@@ -173,11 +175,15 @@
                 </Button>
             {/if}
             <Button size="sm" variant="ghost" onclick={cancel}>
-                {matching ? "Change requests" : "Change file"}
+                {supplemental
+                    ? "Back to situations"
+                    : matching
+                      ? "Change requests"
+                      : "Change file"}
             </Button>
         </div>
     </div>
-    {#if row && !matching && groups < 3}
+    {#if row && !matching && !supplemental && groups < 3}
         <p role="status" class="rounded-lg bg-muted p-3 text-sm">
             {groups === 1 ? "1 group" : groups + " groups"}. Saving a dataset
             needs at least 3.
@@ -415,7 +421,7 @@
             {#if answers}
                 <Button
                     variant={pairs ? "outline" : "default"}
-                    disabled={answers.review.groups < 3}
+                    disabled={answers.review.groups < (supplemental ? 1 : 3)}
                     onclick={() => {
                         if (answers) review(answers.parsed, false);
                     }}
@@ -426,9 +432,12 @@
             {/if}
         </div>
         <p class="text-xs text-muted-foreground">
-            Each dataset needs at least three distinct groups. {pairs && answers
-                ? "Written replies are available for supervised training only."
-                : ""}
+            {#if supplemental}Only answered follow-ups will be added to
+                training.{:else}
+                Each dataset needs at least three distinct groups. {pairs &&
+                answers
+                    ? "Written replies are available for supervised training only."
+                    : ""}{/if}
         </p>
     {/if}
     {#if !matching && (!drafting || !allowDrafts)}
@@ -444,7 +453,7 @@
                 >
                     Continue reviewing
                 </Button>
-            {:else if row && index >= 3 && !written.trim() && !writing}
+            {:else if row && index >= (supplemental ? 1 : 3) && !written.trim() && !writing}
                 <Button
                     variant="outline"
                     size="sm"
