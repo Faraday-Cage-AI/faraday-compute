@@ -128,7 +128,7 @@ rows before saving. For other numeric tasks, choose **Generate data** or
 **Other numeric task** to [write a rule](synthetic-data.md). For other workflows,
 use **Preview training and evals** with the approved traces and appropriate rights.
 
-For **Stock and QA decisions**, choose **Preview 480 examples**. Studio suggests
+For **Order fulfillment**, choose **Preview 480 examples**. Studio suggests
 this task only for a unique, permitted mistake on the built-in order worksheet
 when the reviewed exact answer agrees with its stated rule. A reordered copy
 counts as a duplicate. An order without the rule is never enough to infer

@@ -570,7 +570,16 @@ it("builds the synthetic order fixture in the active project without requesting 
         models: [],
         training_options: [{ method: "sft_env", models: ["tiny"] }],
     };
-    await page.getByRole("button", { name: "Use sample orders" }).click();
+    await expect
+        .element(page.getByText("Train an order lookup model"))
+        .not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Import", exact: true }).click();
+    expect(requested(h, "/v1/environments/imports", "POST")).toBe(false);
+    await page
+        .getByRole("menuitem", {
+            name: "Import example · 160 synthetic orders",
+        })
+        .click();
     await expect.poll(() => h.studio.detail?.params?.id).toBe("1mp0rted0001");
     const imports = h.calls.filter(
         (c) => c.path === "/v1/environments/imports",
