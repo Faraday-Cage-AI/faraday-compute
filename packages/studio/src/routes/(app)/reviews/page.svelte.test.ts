@@ -398,3 +398,31 @@ it("builds a draft lesson set from approved corrections only", async () => {
     });
     expect(h.studio.notice.message).toBe("Draft lesson set created.");
 });
+
+it("lists only completed development comparisons with two captured replies", async () => {
+    const h = show();
+    const run = (id: string, split: string, mode = "content") => ({
+        id,
+        status: "completed",
+        plan: {
+            spec: { models: ["one", id], protocol: "direct_answer", split },
+            capture_contracts: {
+                one: { mode: "content", fields: ["output"] },
+                [id]: { mode, fields: ["output"] },
+            },
+        },
+    });
+    h.studio.environmentReports = [
+        run("eligible", "dev"),
+        run("holdout", "test"),
+        run("excluded", "dev", "metadata"),
+        { ...run("pending", "dev"), status: "running" },
+    ];
+    await tab("Replies").click();
+    await expect.element(panel().getByText("one · eligible")).toBeVisible();
+    await expect
+        .element(panel())
+        .not.toHaveTextContent(/holdout|excluded|pending/);
+    await panel().getByRole("button", { name: "Review replies" }).click();
+    expect(h.studio.detail?.key).toBe("reply-review:eligible");
+});

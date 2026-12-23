@@ -175,7 +175,8 @@ def test_missing_environment_and_unavailable_collection_are_distinct(environment
     with pytest.raises(FileNotFoundError):
         activity.get("a" * 64)
     with service.store.connection() as db:
-        db.execute("DROP TABLE environment_benchmarks")
+        # Simulate a missing collection while preserving foreign keys from saved reviews.
+        db.execute("ALTER TABLE environment_benchmarks RENAME TO unavailable_benchmarks")
     result = activity.get(manifest["id"])
     assert result["comparisons"]["unavailable"]
     assert not result["drafts"].get("unavailable")

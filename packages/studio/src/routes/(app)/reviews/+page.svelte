@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { startModelComparison } from "#lib/features/environments/comparisons/actions.ts";
     import PlusIcon from "@lucide/svelte/icons/plus";
     import EmptyState from "#lib/components/studio/empty-state.svelte";
     import FilterInput from "#lib/components/studio/filter-input.svelte";
@@ -21,10 +22,33 @@
         openCapability,
         openCorrection,
     } from "#lib/features/reviews/open.ts";
-    import { date, filtered, short } from "#lib/format/index.ts";
+    import { date, filtered, short, timestamp } from "#lib/format/index.ts";
+    import {
+        openReplyReview,
+        reviewModels,
+    } from "#lib/features/environments/comparisons/reply-review.ts";
+    import type { ComparisonReport } from "#lib/features/environments/comparisons/types.ts";
+    import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import { useStudio } from "#lib/state/context.ts";
 
     const studio = useStudio();
+    const modelLabel = $derived(modelLabels(studio));
+    const readingReplies = $derived(studio.reviewTab === "replies");
+    const viewer = $derived(studio.workspace?.workspace_role === "viewer");
+    const reports = $derived(
+        filtered(
+            (studio.environmentReports as ComparisonReport[]).filter(
+                (r) => reviewModels(r).length >= 2,
+            ),
+            (r) =>
+                [
+                    r.id,
+                    r.plan?.environment_id,
+                    ...reviewModels(r).map((name) => modelLabel(name)),
+                ].join(" "),
+            studio.filter,
+        ),
+    );
 
     const corrections = $derived(
         filtered(studio.corrections, correctionFilterText, studio.filter),
@@ -35,19 +59,27 @@
 </script>
 
 {#snippet actions()}
-    <Button variant="outline" onclick={() => buildCapability(studio)}>
-        Build lesson set
-    </Button>
-    <Button onclick={() => newCorrection(studio)}>
-        <PlusIcon data-icon="inline-start" />
-        Record correction
-    </Button>
+    {#if readingReplies}
+        {#if !viewer}<Button onclick={() => startModelComparison(studio)}>
+                <PlusIcon data-icon="inline-start" />Compare models
+            </Button>{/if}
+    {:else}
+        <Button variant="outline" onclick={() => buildCapability(studio)}>
+            Build lesson set
+        </Button>
+        <Button onclick={() => newCorrection(studio)}>
+            <PlusIcon data-icon="inline-start" />
+            Record correction
+        </Button>
+    {/if}
 {/snippet}
 
 <div class="flex flex-col gap-4">
     <PageHeading
         title="Reviews"
-        description="Review corrections and manage versioned lesson sets."
+        description={readingReplies
+            ? "Choose the better reply without seeing which model wrote it."
+            : "Review corrections and manage versioned lesson sets."}
         {actions}
     />
     <Tabs.Root bind:value={studio.reviewTab} class="gap-3">
@@ -57,21 +89,87 @@
             <Tabs.List variant="line" aria-label="Review view">
                 <Tabs.Trigger value="corrections">
                     Corrections
-                    <Badge variant="secondary">
+                    <Badge variant="secondary" class="max-[380px]:sr-only">
                         {studio.corrections.length}
                     </Badge>
                 </Tabs.Trigger>
                 <Tabs.Trigger value="capabilities">
                     Lesson sets
-                    <Badge variant="secondary">
+                    <Badge variant="secondary" class="max-[380px]:sr-only">
                         {studio.capabilities.length}
                     </Badge>
                 </Tabs.Trigger>
+                <Tabs.Trigger value="replies">Replies</Tabs.Trigger>
             </Tabs.List>
             <div class="w-full sm:w-72">
-                <FilterInput placeholder="Filter by name, workflow or ID" />
+                <FilterInput
+                    placeholder={readingReplies
+                        ? "Filter by model or run ID"
+                        : "Filter by name, workflow or ID"}
+                />
             </div>
         </div>
+        <Tabs.Content value="replies">
+            {#if viewer}
+                <EmptyState
+                    title="Operator access required"
+                    description="Ask a workspace administrator for review access."
+                />
+            {:else}
+                <Card.Root size="sm">
+                    <Card.Content>
+                        {#if reports.length}
+                            <ul class="divide-y">
+                                {#each reports as report (report.id)}
+                                    <li
+                                        class="flex flex-wrap items-center justify-between gap-3 py-3"
+                                    >
+                                        <div
+                                            class="flex min-w-0 flex-1 basis-48 flex-col items-start gap-1"
+                                        >
+                                            <p
+                                                class="font-medium [overflow-wrap:anywhere]"
+                                            >
+                                                {reviewModels(report)
+                                                    .map((name) =>
+                                                        modelLabel(name),
+                                                    )
+                                                    .join(" · ")}
+                                            </p>
+                                            <p
+                                                class="text-xs text-muted-foreground"
+                                            >
+                                                {timestamp(report.created_at)} · Run
+                                                {short(report.id)} · {report
+                                                    .plan?.evidence_kind ??
+                                                    "Development"}
+                                            </p>
+                                        </div>
+                                        <Button
+                                            size="sm"
+                                            variant="outline"
+                                            onclick={() =>
+                                                openReplyReview(studio, report)}
+                                        >
+                                            Review replies
+                                        </Button>
+                                    </li>
+                                {/each}
+                            </ul>
+                        {:else}
+                            <EmptyState
+                                title={studio.filter
+                                    ? "No matching comparisons"
+                                    : "No reply pairs yet"}
+                                description={studio.filter
+                                    ? "Try a different model or run ID."
+                                    : "Compare two models on the development split with a fixed prompt. Enable output capture with evaluation permission on both endpoints before running."}
+                            />
+                        {/if}
+                    </Card.Content>
+                </Card.Root>
+            {/if}
+        </Tabs.Content>
         <Tabs.Content value="corrections">
             <Card.Root size="sm">
                 <Card.Content>
@@ -250,7 +348,12 @@
         </Tabs.Content>
     </Tabs.Root>
     <p class="text-xs text-muted-foreground">
-        Showing up to 200 corrections and 200 lesson sets. Reviewer identities
-        are operator declarations.
+        {#if readingReplies}
+            From the latest 100 runs. Each signed-in account votes once per
+            pair. A shared operator token counts as one reviewer.
+        {:else}
+            Showing up to 200 corrections and 200 lesson sets. Reviewer
+            identities are operator declarations.
+        {/if}
     </p>
 </div>

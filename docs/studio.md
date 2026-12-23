@@ -217,7 +217,9 @@ to preserve their live source-permission link.
   **Advanced serving plans** creates serving plans and shows the intended model endpoint.
 - **Reviews:** record corrections, compare original/corrected answers, approve or reject the exact
   digest, build lesson-set versions, preview scope, export bundles, activate qualified versions and
-  withdraw active guidance with a reason.
+  withdraw active guidance with a reason. Open **Replies** to
+  [compare saved replies blind](paired-workflow-comparisons.md#review-replies-without-a-single-right-answer)
+  and see reviewer agreement, latency and cost per accepted reply.
 - **Deployment:** save reusable compute profiles, check cluster pools/storage and render private
   storage preparation. Open a plan for live status, audit events, manifests, approval and submission.
 - **Developer tools:** local connector, dataset-check, comparison, runtime and API commands.

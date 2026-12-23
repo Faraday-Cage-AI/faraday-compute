@@ -27,6 +27,7 @@ from .environment_models import (
     EnvironmentSubmission,
 )
 from .environment_regrade import Grader, SaveRegrade, regrade, regrade_capture
+from .environment_reply_review import ReplyReview, review_replies
 from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
 from .inference_api import RUN_KEY_HEADERS, read_personal_key
@@ -101,6 +102,18 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
     def save_regrade(run_id: UUID, body: SaveRegrade):
         """Save an approved development scorecard without changing the original grades."""
         return regrade(service, str(run_id), body.grader, save=body)
+
+    @router.post("/reports/{run_id}/reply-review")
+    def reply_review(run_id: UUID, body: ReplyReview, request: Request):
+        """Open or resume a blind comparison. Save at most one decision per pair and reviewer."""
+        principal = request.state.principal
+        if principal["method"] == "operator_token":
+            reviewer = "operator-token"
+        elif principal["method"] == "cloudflare_access" and principal.get("email"):
+            reviewer = principal["email"]
+        else:
+            raise HTTPException(403, "Sign in as a workspace operator to review replies.")
+        return review_replies(service, str(run_id), reviewer, body)
 
     @router.get("/reports/{run_id}/paired-comparison")
     def paired_comparison(run_id: UUID, baseline: Name | None = None):

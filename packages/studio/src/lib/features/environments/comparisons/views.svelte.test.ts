@@ -1068,3 +1068,206 @@ it("explains why old scores cannot be regraded without running anything", async 
     expect(h.calls.some((c) => c.path.includes("/regrades"))).toBe(false);
     expect(writes(h)).toEqual([]);
 });
+
+const reviewed = (names = ["baseline", "candidate"]) =>
+    report("completed", 6, {
+        plan: plan({
+            capture_contracts: Object.fromEntries(
+                names.map((name) => [
+                    name,
+                    { mode: "content", fields: ["output"] },
+                ]),
+            ),
+            spec: { models: names, protocol: "direct_answer", split: "dev" },
+        }),
+    });
+const baseCard = {
+    run_id: runId,
+    total: 1,
+    reviewed: 0,
+    excluded: 1,
+    model_requests_made: 0,
+};
+const firstPair = {
+    ...baseCard,
+    pair: {
+        id: "1".repeat(32),
+        prompt: "A customer needs help",
+        a: "I can help",
+        b: "Please wait",
+    },
+};
+const reviewButton = (name: string) =>
+    dialog().getByRole("button", { name, exact: true });
+
+it("keeps model names hidden until voting and sends only the vote and pair reference", async () => {
+    const { h } = await setup();
+    const original = reviewed();
+    const url = reportPath(runId) + "/reply-review";
+    const model = {
+        wins: 0,
+        accepted: 0,
+        recorded_usd: null,
+        usd_per_accepted: null,
+        p50_ms: 75,
+        p95_ms: 126,
+    };
+    const revision = "Please let me check that for you.";
+    h.route = async (path, options) => {
+        if (path === reportPath(runId)) return h.response(200, original);
+        if (path === url) {
+            const payload = JSON.parse(String(options.body));
+            return h.response(
+                200,
+                payload.vote
+                    ? {
+                          ...baseCard,
+                          reviewed: 1,
+                          summary: {
+                              models: [
+                                  { ...model, model: "baseline" },
+                                  { ...model, model: "candidate" },
+                              ],
+                              ties: 0,
+                              neither: 1,
+                              revisions: [
+                                  {
+                                      task_id: "task",
+                                      request: firstPair.pair.prompt,
+                                      repetition: 1,
+                                      revision,
+                                  },
+                              ],
+                              agreement: { matches: 1, comparisons: 2 },
+                          },
+                      }
+                    : firstPair,
+            );
+        }
+        return h.normal(path);
+    };
+    openEnvironmentReport(h.studio, runId);
+    await reviewButton("Review replies").click();
+    await expect.element(dialog().getByText("I can help")).toBeVisible();
+    await expect.element(dialog()).not.toHaveTextContent(/baseline|candidate/);
+    await expect.element(reviewButton("Save and see results")).toBeDisabled();
+    await reviewButton("Neither works").click();
+    await dialog().getByRole("textbox").fill(revision);
+    await reviewButton("Save and see results").click();
+    await expect
+        .element(dialog().getByText(/1 of 2 overlapping votes/))
+        .toBeVisible();
+    await expect.element(dialog().getByText("baseline")).toBeVisible();
+    await dialog()
+        .getByText(/Your suggested replies/)
+        .click();
+    await expect.element(dialog().getByText(revision)).toBeVisible();
+    expect(writes(h).map((c) => c.path)).toEqual([url, url]);
+    expect(writes(h).map((c) => JSON.parse(String(c.options.body)))).toEqual([
+        { models: ["baseline", "candidate"] },
+        {
+            models: ["baseline", "candidate"],
+            vote: { id: firstPair.pair.id, choice: "neither", revision },
+        },
+    ]);
+});
+
+it("keeps an invalid suggestion editable without advancing to another pair", async () => {
+    const { h } = await setup();
+    const original = reviewed();
+    h.route = async (path, options) => {
+        if (path === reportPath(runId)) return h.response(200, original);
+        if (path.endsWith("/reply-review"))
+            return JSON.parse(String(options.body)).vote
+                ? h.response(422, { detail: "Choose different wording." })
+                : h.response(200, firstPair);
+        return h.normal(path);
+    };
+    openEnvironmentReport(h.studio, runId);
+    await reviewButton("Review replies").click();
+    await reviewButton("Neither works").click();
+    await dialog().getByRole("textbox").fill(firstPair.pair.a);
+    await reviewButton("Save and see results").click();
+    await expect
+        .element(dialog().getByText(/Use your own wording/))
+        .toBeVisible();
+    await expect
+        .element(dialog().getByRole("textbox"))
+        .toHaveValue(firstPair.pair.a);
+    await expect.element(reviewButton("Save and see results")).toBeEnabled();
+    expect(writes(h)).toHaveLength(2);
+});
+
+it("chooses a pair from larger runs and clears an expired reply before retry", async () => {
+    const { h } = await setup();
+    const original = reviewed(["baseline", "candidate", "third"]);
+    let calls = 0;
+    h.route = async (path) => {
+        if (path === reportPath(runId)) return h.response(200, original);
+        if (path.endsWith("/reply-review")) {
+            calls++;
+            if (calls === 1)
+                return h.response(200, {
+                    ...firstPair,
+                    pair: { ...firstPair.pair, b: firstPair.pair.a },
+                });
+            if (calls === 2) return h.response(409, { detail: "Unavailable" });
+            return h.response(200, { ...baseCard, total: 0 });
+        }
+        return h.normal(path);
+    };
+    openEnvironmentReport(h.studio, runId);
+    await reviewButton("Review replies").click();
+    await expect.element(reviewButton("candidate vs third")).toBeVisible();
+    expect(calls).toBe(0);
+    await reviewButton("candidate vs third").click();
+    await expect.element(dialog().getByText(/The replies match/)).toBeVisible();
+    await expect.element(reviewButton("Prefer A")).not.toBeInTheDocument();
+    await reviewButton("Both work").click();
+    await reviewButton("Save and see results").click();
+    await expect.element(reviewButton("Resume review")).toBeVisible();
+    await expect.element(dialog()).not.toHaveTextContent(/I can help/);
+    await reviewButton("Resume review").click();
+    await expect
+        .element(dialog().getByText("No matching replies left"))
+        .toBeVisible();
+    expect(writes(h).map((c) => JSON.parse(String(c.options.body)))).toEqual([
+        { models: ["candidate", "third"] },
+        {
+            models: ["candidate", "third"],
+            vote: { id: firstPair.pair.id, choice: "tie" },
+        },
+        { models: ["candidate", "third"] },
+    ]);
+});
+
+it("shows recorded results as plain text before the two anonymous replies", async () => {
+    const { h } = await setup();
+    const original = reviewed();
+    const observations = [
+        { tool: "warehouse.check", result: '{"status":"packed"}' },
+        { tool: "shipment.date", result: "<strong>Friday</strong>" },
+    ];
+    h.route = async (path) => {
+        if (path === reportPath(runId)) return h.response(200, original);
+        if (path.endsWith("/reply-review"))
+            return h.response(200, {
+                ...firstPair,
+                pair: { ...firstPair.pair, observations },
+            });
+        return h.normal(path);
+    };
+    openEnvironmentReport(h.studio, runId);
+    await reviewButton("Review replies").click();
+    await expect
+        .element(dialog().getByText("Recorded tool results"))
+        .toBeVisible();
+    await expect
+        .element(dialog().getByText("1. warehouse.check"))
+        .toBeVisible();
+    await expect
+        .element(dialog().getByText(observations[1].result))
+        .toBeVisible();
+    await expect.element(dialog().getByText(firstPair.pair.a)).toBeVisible();
+    expect(writes(h)).toHaveLength(1);
+});

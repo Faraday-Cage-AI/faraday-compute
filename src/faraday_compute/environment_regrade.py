@@ -128,7 +128,8 @@ def _answer(db, report, manifest, case, entry):
     return (answer, record["digest"]) if isinstance(answer, str) and answer.strip() else None
 
 
-def _scores(service, db, run_id, grader):
+def verified_development_replies(service, db, run_id):
+    """Resolve retained finals inside this transaction. Never serialize the records directly."""
     report = service.report(run_id, db)
     plan, spec = report["plan"], report["plan"]["spec"]
     if (
@@ -159,7 +160,7 @@ def _scores(service, db, run_id, grader):
             if key in replies:
                 raise Conflict("Duplicate response evidence.")
             replies[key] = entry
-    rows, sources, skipped = [], [], Counter()
+    verified, skipped = [], Counter()
     unavailable = Counter()
     capture = regrade_capture(plan)
     for case in report["cases"]:
@@ -199,6 +200,19 @@ def _scores(service, db, run_id, grader):
         original = "json-v1" if task["metric"] == "json_match" else "text-v1"
         if grade(answer, reference, original) != case["passed"]:
             raise Conflict("Retained evidence disagrees with the saved grade.")
+        verified.append((task, case, entry, answer, digest))
+    skipped["missing"] += len(trials)
+    return report, manifest, verified, +skipped, unavailable
+
+
+def _scores(service, db, run_id, grader):
+    report, manifest, verified, skipped, unavailable = verified_development_replies(
+        service, db, run_id
+    )
+    plan, rows, sources = report["plan"], [], []
+    spec = plan["spec"]
+    for task, case, entry, answer, digest in verified:
+        model, reference = case["model"], task["expected"]
         if grader == "json-v1" and not grade(reference, reference, grader):
             raise Conflict("JSON grading requires valid JSON reference answers.")
         sources.append([entry["id"], digest])
@@ -216,7 +230,6 @@ def _scores(service, db, run_id, grader):
                 else None,
             }
         )
-    skipped["missing"] += len(trials)
 
     def totals(selected):
         return {
