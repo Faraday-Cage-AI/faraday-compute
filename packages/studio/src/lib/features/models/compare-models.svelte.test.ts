@@ -27,7 +27,7 @@ const c = { ...trainedModel("c"), model_sha256: "e".repeat(64) };
 const choose = page.getByRole("combobox", { name: "Candidate" });
 const root = "/v1/trained-models";
 const prefix = `${root}/${a.id}/compare/`;
-const bPath = `${prefix}${b.id}?latest=false&include_compute=true&include_charges=true`;
+const bPath = `${prefix}${b.id}?latest=false&include_compute=true&include_charges=true&include_settings=true`;
 function report(verified = true): Comparison {
     const side = (m: typeof a) => ({
         run_id: m.id,
@@ -106,7 +106,7 @@ it("compares saved scores, keeps unknown cost distinct from zero, and swaps dire
         url === bPath
             ? response(200, first)
             : url ===
-                `${root}/${b.id}/compare/${a.id}?latest=false&include_compute=true&include_charges=true`
+                `${root}/${b.id}/compare/${a.id}?latest=false&include_compute=true&include_charges=true&include_settings=true`
               ? response(200, reverse)
               : undefined,
     );
@@ -132,6 +132,70 @@ it("compares saved scores, keeps unknown cost distinct from zero, and swaps dire
     await expect.element(page.getByText("+25 pp")).toBeVisible();
     expect(writesOf(h.calls)).toHaveLength(0);
 });
+
+const limits: NonNullable<Comparison["baseline"]["settings"]> = {
+    metric: "exact_match",
+    min_score: 0.9,
+    max_tokens: 256,
+    max_samples: 14,
+    request_timeout_seconds: 30,
+};
+const stricter = { ...limits, max_tokens: 32, min_score: 1 };
+const mismatch = () =>
+    page.getByRole("table", { name: "Different evaluation settings" });
+
+it("explains why rechecking the unscored pair cannot align their limits", async () => {
+    const data = report();
+    data.baseline.settings = limits;
+    data.candidate.settings = stricter;
+    data.candidate.settings_sha256 = "8".repeat(64);
+    data.baseline.scores = data.candidate.scores = null;
+    data.baseline.gate_passed = data.candidate.gate_passed = null;
+    data.baseline.receipt_verified = data.candidate.receipt_verified = false;
+    data.reasons = [
+        "missing_scores",
+        "different_settings",
+        "unverified_receipt",
+    ];
+    data.difference = null;
+    const h = show((url) => (url === bPath ? response(200, data) : undefined));
+    await choose.selectOptions(b.id);
+    await expect.element(mismatch()).toBeVisible();
+    const rows = mismatch().getByRole("row");
+    await expect
+        .element(rows.nth(1))
+        .toHaveTextContent(/Required score.*90%.*100%/);
+    await expect
+        .element(rows.nth(2))
+        .toHaveTextContent(/Output token limit.*256.*32/);
+    expect(rows.elements()).toHaveLength(3);
+    await expect
+        .element(page.getByText(/Rechecks keep these settings/))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it.each([
+    stricter,
+    { ...limits, max_samples: 0 },
+    { ...limits, min_score: 1.2 },
+])(
+    "rejects a claimed ranking with inconsistent settings %o",
+    async (settings) => {
+        const data = report();
+        data.baseline.settings = limits;
+        data.candidate.settings = settings;
+        const h = show((url) =>
+            url === bPath ? response(200, data) : undefined,
+        );
+        await choose.selectOptions(b.id);
+        await expect
+            .element(page.getByText(/saved results couldn’t be verified/))
+            .toBeVisible();
+        await expect.element(page.getByText("-25 pp")).not.toBeInTheDocument();
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);
 
 function record(side: Comparison["candidate"], total: string, unit: string) {
     side.scores!.serving_charge = {
@@ -356,7 +420,7 @@ const checkpoint = {
     base_sha256: b.model_sha256,
     evaluation: { ...a.evaluation!, dataset_sha256: "7".repeat(64) },
 };
-const basePath = `${prefix}base?latest=true&include_compute=true&include_charges=true`;
+const basePath = `${prefix}base?latest=true&include_compute=true&include_charges=true&include_settings=true`;
 const checkPath = `/v1/managed-runs/${a.id}/recheck`;
 const checkButton = page.getByRole("button", { name: "Review base check" });
 const startButton = page.getByRole("button", { name: "Start evaluation" });
@@ -646,7 +710,7 @@ it("keeps latest scores selected when changing the checkpoint against its base",
         name: c.name,
         model_sha256: c.model_sha256,
     };
-    const next = `${root}/${other.id}/compare/base?latest=true&include_compute=true&include_charges=true`;
+    const next = `${root}/${other.id}/compare/base?latest=true&include_compute=true&include_charges=true&include_settings=true`;
     const h = show((url) => {
         if (url === root + "?kind=causal-lm&limit=50")
             return response(200, {
@@ -765,7 +829,8 @@ it.each([
 
 it("reads the original base comparison for a single checkpoint without buying an evaluation", async () => {
     const path =
-        prefix + "base?latest=false&include_compute=true&include_charges=true";
+        prefix +
+        "base?latest=false&include_compute=true&include_charges=true&include_settings=true";
     const h = show((url) => {
         if (url === byDataset) return filtered([{ ...checkpoint, source }]);
         if (url === path)
@@ -778,7 +843,7 @@ it("reads the original base comparison for a single checkpoint without buying an
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 
-const multiPath = `${root}/${a.id}/comparisons?candidate=${c.id}&candidate=${b.id}&latest=false&include_compute=true&include_charges=true`;
+const multiPath = `${root}/${a.id}/comparisons?candidate=${c.id}&candidate=${b.id}&latest=false&include_compute=true&include_charges=true&include_settings=true`;
 function three(latest = false) {
     const first = report();
     first.baseline.has_recheck = true;
@@ -898,6 +963,37 @@ it.each(["recorded", "unknown", "legacy"])(
         expect(h.calls.map((x) => x.path)).toEqual([byDataset, multiPath]);
     },
 );
+
+it("identifies the changed limits for an excluded model on the dataset page", async () => {
+    const data = three();
+    data.baseline.settings = limits;
+    data.rows[1].candidate.settings = limits;
+    const other = data.rows[0];
+    other.candidate.settings = {
+        ...limits,
+        max_samples: 7,
+        request_timeout_seconds: 60,
+    };
+    other.candidate.settings_sha256 = "8".repeat(64);
+    other.reasons = ["different_settings"];
+    other.difference = null;
+    const h = show(
+        (url) =>
+            url === byDataset
+                ? group()
+                : url === multiPath
+                  ? response(200, data)
+                  : undefined,
+        dataset,
+    );
+    await expect.element(mismatch()).toBeVisible();
+    await expect
+        .element(mismatch())
+        .toHaveTextContent(
+            /Test case limit.*14.*7.*Request timeout.*30 s.*60 s/,
+        );
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
 
 it("keeps unverifiable rows out of the table and clears the whole list on withdrawal", async () => {
     const data = three(),
@@ -1026,7 +1122,7 @@ it("changing the reference cancels a stale response even while rechecking", asyn
     waiting.resolve(response(200, three()));
     await expect.element(button("Retry comparison")).toBeVisible();
     expect(h.calls.at(-1)?.path).toBe(
-        `${root}/${c.id}/comparisons?candidate=${a.id}&candidate=${b.id}&latest=false&include_compute=true&include_charges=true`,
+        `${root}/${c.id}/comparisons?candidate=${a.id}&candidate=${b.id}&latest=false&include_compute=true&include_charges=true&include_settings=true`,
     );
     await expect.element(page.getByRole("table")).not.toBeInTheDocument();
 });

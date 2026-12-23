@@ -69,12 +69,15 @@ class Observation(Contract):
     metric: str
     latency_unit: Literal["case", "model_request"]
     settings_sha256: Digest
+    settings: ManagedEvaluation | None = None
     receipt_verified: StrictBool
     scores: Scores | None
     customer_compute: CustomerCompute | None = None
 
     @model_validator(mode="after")
-    def charge_matches(self):
+    def metadata_matches(self):
+        if self.settings and self.settings.metric != self.metric:
+            raise ValueError("Evaluation metric does not match its recorded settings")
         charge = self.scores and self.scores.serving_charge
         if charge and (charge.run_id != self.evaluation_run_id or not self.receipt_verified):
             raise ValueError("Serving charge does not match the verified evaluation")
@@ -102,6 +105,13 @@ class ComparisonRow(Contract):
             for side in (a, b)
         ):
             raise ValueError("Invalid evaluation selection")
+        if (
+            a.settings
+            and b.settings
+            and a.settings != b.settings
+            and a.settings_sha256 == b.settings_sha256
+        ):
+            raise ValueError("Different evaluation settings cannot have a matching receipt")
         reasons = list(_reasons(a, b))
         expected = None if reasons else _difference(a.scores, b.scores)
         if self.reasons != reasons or self.difference != expected:
@@ -401,6 +411,7 @@ def _observation(runs, db, run, profile, identifier, has_recheck, include_charge
         grader_sha256=plan.get("harness_sha256"),
         metric=config.metric,
         latency_unit="model_request" if harbor else "case",
+        settings=config,
         settings_sha256=sha(
             encode(
                 [
@@ -469,10 +480,12 @@ def _difference(a, b):
     )
 
 
-def _snapshot(result, include_compute, include_charges):
+def _snapshot(result, include_compute, include_charges, include_settings):
     """Older MCP clients validate a closed response schema, including nested rows."""
     price = set()
     side = {}
+    if not include_settings:
+        side["settings"] = True
     if not include_compute:
         price.add("estimated_usd_per_correct_with_startup")
         side["customer_compute"] = True
@@ -490,14 +503,21 @@ def _snapshot(result, include_compute, include_charges):
 
 
 def compare_models(
-    runs, baseline, candidate, latest=False, *, include_compute=True, include_charges=True
+    runs,
+    baseline,
+    candidate,
+    latest=False,
+    *,
+    include_compute=True,
+    include_charges=True,
+    include_settings=True,
 ):
     if baseline == candidate:
         raise ValueError("Choose two different saved models")
     with runs.store.connection() as db:
         db.execute("BEGIN")
         a, b = (_observe(runs, db, key, latest, include_charges) for key in (baseline, candidate))
-        return _snapshot(_compare(a, b, latest), include_compute, include_charges)
+        return _snapshot(_compare(a, b, latest), include_compute, include_charges, include_settings)
 
 
 def _row(a, b):
@@ -514,7 +534,14 @@ def _compare(a, b, latest):
 
 
 def compare_many(
-    runs, baseline, candidates, latest=False, *, include_compute=True, include_charges=True
+    runs,
+    baseline,
+    candidates,
+    latest=False,
+    *,
+    include_compute=True,
+    include_charges=True,
+    include_settings=True,
 ):
     """Resolve every authorized run once, in request order, in one database snapshot."""
     if not 2 <= len(candidates) <= MAX_CANDIDATES:
@@ -528,10 +555,18 @@ def compare_many(
             _row(original, _observe(runs, db, key, latest, include_charges)) for key in candidates
         ]
         table = ComparisonTable(baseline=original, rows=rows, latest=latest, checked_at=now())
-        return _snapshot(table, include_compute, include_charges)
+        return _snapshot(table, include_compute, include_charges, include_settings)
 
 
-def compare_base(runs, identifier, latest=False, *, include_compute=True, include_charges=True):
+def compare_base(
+    runs,
+    identifier,
+    latest=False,
+    *,
+    include_compute=True,
+    include_charges=True,
+    include_settings=True,
+):
     """Always use the most recently admitted graded base. Preserve the original checkpoint."""
     with runs.store.connection() as db:
         db.execute("BEGIN")
@@ -551,4 +586,4 @@ def compare_base(runs, identifier, latest=False, *, include_compute=True, includ
             latest=latest,
             comparison=comparison,
         )
-        return _snapshot(result, include_compute, include_charges)
+        return _snapshot(result, include_compute, include_charges, include_settings)

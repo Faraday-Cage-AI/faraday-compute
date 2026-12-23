@@ -496,6 +496,7 @@ def model_inventory_router(runs):
         latest: bool = False,
         include_compute: bool = False,
         include_charges: bool = False,
+        include_settings: bool = False,
     ):
         """Repeat candidate for each saved checkpoint. Reads all scores in one snapshot."""
         return read(
@@ -506,6 +507,7 @@ def model_inventory_router(runs):
             latest,
             include_compute=include_compute,
             include_charges=include_charges,
+            include_settings=include_settings,
         )
 
     @router.get(
@@ -516,6 +518,7 @@ def model_inventory_router(runs):
         latest: bool = False,
         include_compute: bool = False,
         include_charges: bool = False,
+        include_settings: bool = False,
     ):
         """Read the latest graded base and either the original or the rechecked policy."""
         return read(
@@ -525,6 +528,7 @@ def model_inventory_router(runs):
             latest,
             include_compute=include_compute,
             include_charges=include_charges,
+            include_settings=include_settings,
         )
 
     @router.get(
@@ -538,6 +542,7 @@ def model_inventory_router(runs):
         latest: bool = False,
         include_compute: bool = False,
         include_charges: bool = False,
+        include_settings: bool = False,
     ):
         """Read saved scores. Only matched evaluations have candidate-minus-baseline changes."""
         return read(
@@ -548,6 +553,7 @@ def model_inventory_router(runs):
             latest,
             include_compute=include_compute,
             include_charges=include_charges,
+            include_settings=include_settings,
         )
 
     return router

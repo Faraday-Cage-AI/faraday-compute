@@ -18,7 +18,7 @@ from test_managed_sagemaker import (
 )
 from test_workspace_mcp import operator, refused, stdio, tool
 
-from faraday_compute.checkpoint_comparison import compare_models
+from faraday_compute.checkpoint_comparison import Comparison, compare_models
 from faraday_compute.managed_serving import SavedServing
 from faraday_compute.store import Conflict
 
@@ -55,6 +55,7 @@ def test_two_receipts_on_same_tasks(aws_managed, stopped_model, monkeypatch, set
         assert api.get(path + uuid4().hex).status_code == 404
         legacy = api.get(path + candidate).json()
         assert "customer_compute" not in legacy["baseline"]
+        assert "settings" not in legacy["baseline"] and "settings" not in legacy["candidate"]
         assert "estimated_usd_per_correct_with_startup" not in legacy["candidate"]["scores"]
         assert "estimated_usd_per_correct_with_startup" not in legacy["difference"]
         actual = api.get(
@@ -62,6 +63,17 @@ def test_two_receipts_on_same_tasks(aws_managed, stopped_model, monkeypatch, set
         )
         assert actual.status_code == 200, actual.text
         assert actual.json()["difference"] == result["difference"]
+        assert "settings" not in actual.json()["candidate"]
+        details = api.get(path + candidate, params={"include_settings": True}).json()
+        assert details["candidate"]["settings"] == runs.get(candidate)["request"]["evaluation"]
+        assert "customer_compute" not in details["candidate"]
+        assert Comparison.model_validate(legacy).candidate.settings is None
+        details["candidate"]["settings"]["max_tokens"] += 1
+        with pytest.raises(ValueError, match="Different evaluation settings"):
+            Comparison.model_validate(details)
+        details["candidate"]["settings"]["metric"] = "contains"
+        with pytest.raises(ValueError, match="metric does not match"):
+            Comparison.model_validate(details)
 
         async def check():
             async with stdio(api, settings) as client:
@@ -269,6 +281,10 @@ def test_never_rank_duplicates_and_unmatched_runs(stopped_model, aws_managed, mo
     update_record(runs, b, edit)
     r = compare_models(runs, a, b)
     assert issue in r["reasons"] and r["difference"] is None
+    if issue == "different_settings":
+        assert (
+            r["candidate"]["settings"]["max_tokens"] == r["baseline"]["settings"]["max_tokens"] + 1
+        )
     assert not cloud.calls
 
 
@@ -441,6 +457,7 @@ def test_checkpoint_table(three_checkpoints, monkeypatch, settings):
                 "latest": True,
                 "include_compute": True,
                 "include_charges": True,
+                "include_settings": True,
             },
         )
         assert page.status_code == 200, page.text

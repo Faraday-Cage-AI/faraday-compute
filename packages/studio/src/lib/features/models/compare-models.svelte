@@ -13,6 +13,7 @@
     import { openManagedRun } from "#lib/features/training/open.ts";
     import { openSavedServing } from "#lib/features/training/serving.ts";
     import Recheck from "./recheck.svelte";
+    import EvaluationDifferences from "./evaluation-differences.svelte";
     import CheckpointTable from "./checkpoint-table.svelte";
     import { canServeTrainedModel } from "./status.ts";
     import {
@@ -474,6 +475,13 @@
                 <p class="text-muted-foreground">
                     {result.reasons.map(reasonText).join(" ")}
                 </p>
+                {#if result.reasons.includes("different_settings")}
+                    <EvaluationDifferences
+                        baseline={a}
+                        candidate={b}
+                        {labels}
+                    />
+                {/if}
             </div>
         {:else}
             <p class="text-sm" role="status">

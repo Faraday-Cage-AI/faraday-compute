@@ -177,6 +177,8 @@ async def compare_models(op, args):
     """Compare saved training runs without new compute. Set latest for graded rechecks.
     Add 1–8 additional_candidates for a table. Each row compares to the same baseline.
     Only report changes when difference is present. Timed costs are estimates.
+    For different_settings, compare each side's settings before proposing paid reruns.
+    A recheck keeps the original test limits. Worker and batching settings also affect matching.
     Recorded cost per correct requires a reconciled evaluation without serving traffic.
     The with_startup estimate adds measured startup once. Missing costs are unknown.
     """
@@ -187,7 +189,7 @@ async def compare_models(op, args):
         query = urlencode({"candidate": candidates, "latest": str(args.latest).lower()}, doseq=True)
         table = ComparisonTable.model_validate(
             await op.request(
-                f"trained-models/{args.baseline}/comparisons?{query}&include_compute=true&include_charges=true"
+                f"trained-models/{args.baseline}/comparisons?{query}&include_compute=true&include_charges=true&include_settings=true"
             )
         )
         if (
@@ -203,7 +205,7 @@ async def compare_models(op, args):
     response = Comparison.model_validate(
         await op.request(
             f"trained-models/{args.baseline}/compare/{args.candidate}?latest={str(args.latest).lower()}"
-            "&include_compute=true&include_charges=true"
+            "&include_compute=true&include_charges=true&include_settings=true"
         )
     )
     if (
@@ -226,7 +228,7 @@ async def compare_base(op, args):
     reply = BaseCheck.model_validate(
         await op.request(
             f"trained-models/{args.run_id}/compare/base?latest={str(args.latest).lower()}"
-            "&include_compute=true&include_charges=true"
+            "&include_compute=true&include_charges=true&include_settings=true"
         )
     )
     if reply.run_id != args.run_id.hex or reply.latest != args.latest:
