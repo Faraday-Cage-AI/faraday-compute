@@ -61,6 +61,7 @@ export interface ReviewResult {
             p95_ms: number | null;
         }[];
         ties: number;
+        exact_match_conflicts?: number;
         neither: number;
         agreement: { matches: number; comparisons: number };
         revisions: {

@@ -307,6 +307,11 @@ skip the request. Both options come from one model. This step supplies
 candidates only. It never grades the model or approves an upload. Measure
 performance on independently reviewed tasks.
 
+Supervised and preference runs using exact text grading can reject a
+useful paraphrase. For open-ended replies, also [compare two models in
+Reviews → Replies](paired-workflow-comparisons.md#check-whether-one-exact-answer-is-enough)
+on separate development requests. Keep final test cases out of this review.
+
 Drafting requires operator access, a workspace that accepts company
 uploads and a direct endpoint with available budget and no content
 capture. A private training account does not make another provider

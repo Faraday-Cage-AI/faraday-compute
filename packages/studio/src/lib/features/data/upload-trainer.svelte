@@ -3011,8 +3011,12 @@
                                 )}% with no test errors.
                             </p>
                         {/if}
-                        {#if quote.request.recipe.method === "dpo" && dataset.metric === "exact_match" && !quote.raw_order_review}
-                            <p>Exact match can fail a good paraphrase.</p>
+                        {#if (quote.request.recipe.method === "sft" || quote.request.recipe.method === "dpo") && dataset.metric === "exact_match" && !quote.raw_order_review}
+                            <p class="mt-2">
+                                Exact match can fail a good paraphrase. For
+                                open-ended replies, compare models on separate
+                                requests in Reviews → Replies.
+                            </p>
                         {/if}
                     </div>
                     <div>

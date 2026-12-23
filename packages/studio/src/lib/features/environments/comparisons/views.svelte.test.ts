@@ -1204,6 +1204,7 @@ it("rates criteria independently, clears them between pairs and reveals counts a
             summary: {
                 models: [score("baseline", 1), score("candidate", 0)],
                 ties: 2,
+                exact_match_conflicts: 2,
                 neither: 0,
                 revisions: [],
                 agreement: { matches: 0, comparisons: 0 },
@@ -1235,6 +1236,13 @@ it("rates criteria independently, clears them between pairs and reveals counts a
         .toBeVisible();
     await expect
         .element(dialog().getByText("0 / 1", { exact: true }))
+        .toBeVisible();
+    await expect
+        .element(
+            dialog().getByText(
+                "You accepted both replies in 2 pairs with different text.",
+            ),
+        )
         .toBeVisible();
     expect(
         writes(h).map((c) => JSON.parse(String(c.options.body)).vote),

@@ -232,6 +232,20 @@ all checks on the remaining eligible pairs. A retry must include the same
 overall choice, checks and suggested revision. Removing either source
 removes its ratings along with its vote.
 
+### Check whether one exact answer is enough
+
+For each pair you mark **Both work**, Studio compares the two replies
+using the text exact-match grader. The result counts pairs where one reply
+would fail if the other were the reference. For example, “Please send
+your order number” and “Could you share the order number?” can both be
+useful even though their wording differs.
+
+Both review APIs return this count as `summary.exact_match_conflicts`.
+Only your completed, eligible pairs count. Leading and trailing whitespace
+is ignored. A checklist tie alone does not count. This check uses no
+reference answers or additional model calls. It leaves the original
+grades and release requirements unchanged.
+
 ### Find the reply behind a missed check
 
 After voting on all available pairs, select **Review declined replies** on
