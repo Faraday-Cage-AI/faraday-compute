@@ -98,6 +98,15 @@ class TraceService:
 
     @staticmethod
     def _record(row, detail=True, *, db):
+        record = TraceService._verified_record(row, detail)
+        comparison = comparison_traces.inspect(db, record["body"])
+        if comparison:
+            record["comparison"] = comparison
+        return record
+
+    @staticmethod
+    def _verified_record(row, detail=True):
+        """Verify the stored trace and its review before attaching source information."""
         record = dict(row)
         try:
             record["body"] = json.loads(row["body"])
@@ -126,9 +135,6 @@ class TraceService:
                 if record["review"]
                 else None
             )
-        comparison = comparison_traces.inspect(db, record["body"])
-        if comparison:
-            record["comparison"] = comparison
         return record
 
     def record(self, capture: TraceCapture, actor="local-operator", credential_id=None):

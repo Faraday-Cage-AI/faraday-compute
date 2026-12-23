@@ -58,7 +58,7 @@ def approve(api, spec):
     response = api.post(PATH + "/preview", json=spec)
     assert response.status_code == 200, response.text
     plan = response.json()
-    assert plan["hold_usd"] == "0.040000"
+    assert plan["hold_usd"] == f"{len(spec['prompts']) * 0.02:.6f}"
     assert plan["max_tokens"] == 64
     digest = plan["approval_digest"]
     response = api.post(
@@ -360,6 +360,93 @@ def test_repeated_approval_and_interrupted_run_cannot_respend(settings, wire):
         assert result["total"] == 1 and result["excluded"] == 1
         assert result["pair"]["prompt"] == QUESTIONS[0]
         assert "Partial" not in json.dumps(result)
+
+
+def test_repeated_request_in_journal_cannot_resume_review_or_spend(settings, wire):
+    spec = setup(settings, wire)
+    with client(settings) as api:
+        digest = approve(api, spec)
+        send(api, spec, digest, 0).raise_for_status()
+        with TraceService(settings).store.connection() as db:
+            record = json.loads(db.execute("SELECT body FROM prompt_comparisons").fetchone()[0])
+            record["requests"][1] = record["requests"][0]
+            db.execute("UPDATE prompt_comparisons SET body=?", (json.dumps(record),))
+        assert not api.get(PATH).json()["items"][0]["can_resume"]
+        assert send(api, spec, digest, 1).status_code == 409
+        assert vote(api, spec).status_code == 409
+        assert len(wire["requests"]) == 1
+
+
+def test_full_review_fetches_current_evidence_together(settings, wire, monkeypatch):
+    from faraday_compute.db import Connection
+
+    spec = setup(settings, wire)
+    spec["prompts"] = [f"Can I move delivery to desk {n}?" for n in range(25)]
+    with client(settings) as api:
+        digest = approve(api, spec)
+        for n in range(50):
+            send(api, spec, digest, n).raise_for_status()
+        first = vote(api, spec).raise_for_status().json()
+        assert first["total"] == 25 and first["pair"]["prompt"] == spec["prompts"][0]
+        execute, reads = Connection.execute, []
+
+        def count(db, query, params=None):
+            if query.lstrip().upper().startswith(("SELECT", "WITH")):
+                reads.append(query)
+            return execute(db, query, params)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Connection, "execute", count)
+            choice = {"id": first["pair"]["id"], "choice": "tie"}
+            card = vote(api, spec, choice).raise_for_status().json()
+        # Journal, retained evidence including current charges, reviewer decisions.
+        assert len(reads) <= 3
+        assert card["total"] == 25 and card["reviewed"] == 1
+        assert card["pair"]["prompt"] == spec["prompts"][1]
+        assert card["model_requests_made"] == 0 and len(wire["requests"]) == 50
+
+
+@pytest.mark.parametrize("loss", ["ambiguous", "bad-source", "wrong-receipt", "unconfirmed"])
+def test_review_rechecks_both_captures_after_opening(settings, wire, loss):
+    spec = setup(settings, wire)
+    traces = TraceService(settings)
+    with client(settings) as api:
+        digest = approve(api, spec)
+        for n in range(4):
+            send(api, spec, digest, n).raise_for_status()
+        pair = vote(api, spec).raise_for_status().json()["pair"]
+        with traces.store.connection() as db:
+            rid = db.execute(
+                "SELECT trace_id FROM traces ORDER BY rowid LIMIT 1 OFFSET 1"
+            ).fetchone()[0]
+            if loss == "ambiguous":
+                # Even an ineligible second host capture makes the request ambiguous.
+                db.execute(
+                    """INSERT INTO traces
+                    (id,project,trace_id,digest,status,created_at,expires_at,body,redactions)
+                    SELECT 'extra','other',trace_id,digest,'revoked',created_at,expires_at,'{}',0
+                    FROM traces WHERE trace_id=?""",
+                    (rid,),
+                )
+                traces._event(db, "extra", "captured", "host-inference")
+            elif loss == "bad-source":
+                db.execute(
+                    "UPDATE comparison_trace_sources SET digest='bad' WHERE request_id=?", (rid,)
+                )
+            elif loss == "wrong-receipt":
+                db.execute(
+                    "UPDATE inference_requests SET body=(body::jsonb - 'id')::text WHERE id=?",
+                    (rid,),
+                )
+            else:
+                db.execute("UPDATE inference_requests SET status='pending' WHERE id=?", (rid,))
+
+        assert vote(api, spec, {"id": pair["id"], "choice": "a"}).status_code == 409
+        card = vote(api, spec).raise_for_status().json()
+        assert card["total"] == 1 and card["excluded"] == 1 and card["reviewed"] == 0
+        assert card["pair"]["prompt"] == QUESTIONS[1]
+        assert QUESTIONS[0] not in json.dumps(card)
+        assert len(wire["requests"]) == 4
 
 
 def test_missing_provenance_disables_both_training_and_review(settings, wire):

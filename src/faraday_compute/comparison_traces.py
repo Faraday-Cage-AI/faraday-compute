@@ -102,6 +102,14 @@ def backfill(db):
                 ) from None
 
 
+def verified_source(identifier, body, digest):
+    """Validate an indexed source and its binding to this request."""
+    source = SOURCE.validate_json(body).model_dump(mode="json")
+    if content_digest({"request_id": identifier, **source}) != digest:
+        raise ValueError("Invalid comparison source")
+    return source
+
+
 def inspect(db, body):
     """Look up known request identities; clients cannot submit or erase this provenance."""
     sources = []
@@ -147,10 +155,7 @@ def inspect(db, body):
                             )
                             break
                 continue
-            source = SOURCE.validate_json(row["body"]).model_dump(mode="json")
-            if content_digest({"request_id": identifier, **source}) != row["digest"]:
-                raise ValueError()
-            sources.append(source)
+            sources.append(verified_source(identifier, row["body"], row["digest"]))
         if not sources:
             return None
         if any(source != sources[0] for source in sources):
