@@ -712,8 +712,10 @@ def recover_upload_command(
     artifact_sha256: Annotated[str, typer.Option()],
     hold_usd: Annotated[str, typer.Option()],
     confirm_evaluation: Annotated[bool, typer.Option("--confirm-evaluation")] = False,
+    confirm_serving_requests: Annotated[int, typer.Option(min=0)] = 0,
+    confirm_request_hold_usd: Annotated[str, typer.Option()] = "0",
 ):
-    """Verify a late AWS export and continue only its originally reserved evaluation."""
+    """Verify an AWS export and resume evaluation. Serving requires both original limits."""
     from .managed_controller import ManagedController
     from .managed_upload import recover_upload
     from .store import Conflict
@@ -725,6 +727,7 @@ def recover_upload_command(
     ManagedController(service)
     try:
         cap = Decimal(hold_usd)
+        request_cap = Decimal(confirm_request_hold_usd)
     except InvalidOperation as exc:
         raise Conflict("Expected the original USD hold") from exc
     recovered = recover_upload(
@@ -734,5 +737,7 @@ def recover_upload_command(
         artifact_sha256=artifact_sha256,
         cap=cap,
         confirm_evaluation=confirm_evaluation,
+        confirm_serving_requests=confirm_serving_requests,
+        confirm_request_hold_usd=request_cap,
     )
     output(service.public(recovered))

@@ -3579,9 +3579,14 @@ def test_wrong_gpu_cannot_publish_training_artifacts(aws_managed):
     assert not any(name == "create_endpoint" for name, _ in cloud.calls)
 
 
-def late_upload(fixture, monkeypatch):
+def late_upload(fixture, monkeypatch, *, serving_requests=0):
     runs, backend, cloud, request = fixture
-    fixture = (runs, backend, cloud, request.model_copy(update={"serving_requests": 0}))
+    fixture = (
+        runs,
+        backend,
+        cloud,
+        request.model_copy(update={"serving_requests": serving_requests}),
+    )
     run, job, key = direct_output(fixture, monkeypatch)
     ident = run["id"]
     deadline = run["result"]["training_deadline"]
@@ -3967,3 +3972,103 @@ def test_mcp_explicitly_checks_training_usage_through_api(aws_managed, settings,
 
         asyncio.run(exercise())
     assert runs.journal.get(run["id"]) == run
+
+
+@pytest.mark.parametrize("passes", [True, False])
+def test_late_upload_reconfirms_original_session_after_evaluation(aws_managed, monkeypatch, passes):
+    from faraday_compute.managed_upload import recover_upload
+
+    runs, _, cloud, _ = aws_managed
+    failed, job, _, options = late_upload(aws_managed, monkeypatch, serving_requests=4)
+    ident = failed["id"]
+    options.update(confirm_serving_requests=4, confirm_request_hold_usd=Decimal("0.04"))
+    now = recover_upload(runs, ident, **options)
+    assert now["request"] == failed["request"] and now["workflow"] == failed["workflow"]
+    review = now["result"]["upload_recovery"]
+    assert review["serving_requests"] == 4 and review["request_hold_usd"] == "0.040000"
+    _, key = evaluating(aws_managed, monkeypatch, pass_gate=passes, prepared=(now, job))
+    runs.controller.tick(ident)
+    current = runs.journal.get(ident)
+    if passes:
+        assert current["phase"] == "serving"
+        assert current["result"]["endpoint"]["model"]
+        runs.controller.stopping(ident, "Session finished")
+    else:
+        assert "endpoint" not in current["result"]
+    for _ in range(4):
+        runs.controller.tick(ident)
+    assert cloud.objects[key]["EndpointStatus"] == "Deleting"
+    cloud.objects.pop(key)
+    for _ in range(6):
+        runs.controller.tick(ident)
+    latest = runs.journal.get(ident)
+    assert latest["result"]["cleanup_complete"] and latest["compute"] == failed["compute"]
+    assert latest["result"]["evaluation"]["gate_passed"] is passes
+    assert sum(name == "create_training_job" for name, _ in cloud.calls) == 1
+    assert sum(name == "create_endpoint" for name, _ in cloud.calls) == 1
+    with pytest.raises(Conflict):
+        recover_upload(runs, ident, **options)
+
+
+def test_late_upload_requires_exact_live_request_budget(aws_managed, monkeypatch):
+    from faraday_compute.managed_upload import recover_upload
+
+    runs, _, cloud, _ = aws_managed
+    failed, _, _, options = late_upload(aws_managed, monkeypatch, serving_requests=4)
+    ident = failed["id"]
+    with pytest.raises(Conflict):
+        recover_upload(runs, ident, **options)
+    for count, cap in [
+        (0, "0.04"),
+        (4, "0"),
+        (3, "0.03"),
+        (5, "0.05"),
+        (4, "0.05"),
+        (4, "NaN"),
+        (True, "0.01"),
+    ]:
+        with pytest.raises(Conflict):
+            recover_upload(
+                runs,
+                ident,
+                **options,
+                confirm_serving_requests=count,
+                confirm_request_hold_usd=Decimal(cap),
+            )
+    assert runs.journal.get(ident) == failed
+    assert not any(n == "create_endpoint" for n, _ in cloud.calls)
+
+
+@pytest.mark.parametrize("change", ["funds", "rate"])
+def test_late_upload_rechecks_live_funding_after_aws_read(aws_managed, monkeypatch, change):
+    from faraday_compute.managed_upload import recover_upload
+
+    runs, backend, cloud, _ = aws_managed
+    failed, _, _, options = late_upload(aws_managed, monkeypatch, serving_requests=4)
+    observe = backend.observe
+    original_budget = runs.require_inference_budget
+
+    def changed_budget(db):
+        budget = original_budget(db)
+        if change == "rate":
+            budget["config"]["reserve_per_request_usd"] = "0.02"
+        else:
+            budget["available_usd"] = "0.03"
+        return budget
+
+    def read(*args):
+        observation = observe(*args)
+        monkeypatch.setattr(runs, "require_inference_budget", changed_budget)
+        return observation
+
+    monkeypatch.setattr(backend, "observe", read)
+    with pytest.raises(Conflict, match="request"):
+        recover_upload(
+            runs,
+            failed["id"],
+            **options,
+            confirm_serving_requests=4,
+            confirm_request_hold_usd=Decimal("0.04"),
+        )
+    assert runs.journal.get(failed["id"]) == failed
+    assert not any(n == "create_endpoint" for n, _ in cloud.calls)
