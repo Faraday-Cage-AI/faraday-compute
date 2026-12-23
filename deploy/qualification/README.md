@@ -208,3 +208,23 @@ claim whenever a termination is unconfirmed.
 This exercises already-running alternatives under a customer-style scope
 using public inputs. It cannot certify a provider's hardware tenancy, allow
 private data transfers, or enable a managed Studio launch.
+
+### Fresh orders after checkpoint recovery
+
+A private operator can compare the original rank-8 adapter, its four-step
+AWS update, and both independently recovered eight-step updates. Before
+using `recovered_modal.py`, read the three committed records from one
+completed drill, check each receipt digest and call `outage.verify_step`
+against the original AWS parent. Provide the records under `aws`, `modal`
+and `shadeform` on standard input. Package the fixed adapter, the replica
+modules, the matching worker policy and `recovered_orders.py` together.
+Only the public synthetic qualification artifacts belong in this job.
+
+The runner scores 1,024 new orders twice, with raw fields and with an
+explicit balance. Both views use the same orders. Raw performance must be
+reported separately. Results include false shipments, false holds and
+16-order batch latency. Only the two verified FP32 projection matrices
+change between variants. Original weights are restored and checked on
+exit. A second run with this seed repeats the same test. Treat the set
+as spent when choosing another checkpoint. No score promotes a model,
+changes an allowance or authorizes a production data transfer.
