@@ -22,7 +22,7 @@ from ..source_data import encode, sha
 from ..trace_redaction import redact
 from ..workspaces import AccessChange, Invitation, NewWorkspace, Role
 from . import budget_controls, compute, server
-from .company_oauth import StudioOAuth
+from .company_oauth import SessionCheckRequired, StudioOAuth
 from .operator import Operator, Page, Problem, fields, money
 
 Space = Annotated[str, Field(pattern=r"^(home|ws-[0-9a-f]{16})$")]
@@ -454,7 +454,7 @@ class Account(StudioScope):
 
 
 class CompanyConnection(StudioScope):
-    """Read the host login on discovery of workspaces. Never replay an RPC."""
+    """Discover the host login first. Renew idle OAuth reads without replaying any RPC."""
 
     def __init__(
         self, origin, email, binary, *, max_hold, read_only, admin, budgets=False, oauth=None
@@ -493,13 +493,48 @@ class CompanyConnection(StudioScope):
             return server.failure("Unknown or disabled tool. Check list_workspaces.")
         async with self.lock:
             if self.needs_login and name != "list_workspaces":
-                return server.failure("Call list_workspaces to check your Studio sign-in first.")
-            if name == "list_workspaces":
-                if self.active:
-                    return server.failure("Let current calls finish, then call list_workspaces.")
-                self.needs_login = True
+                return server.failure(
+                    "Call list_workspaces to check your Studio sign-in first. No action started."
+                )
+            discovery = name == "list_workspaces"
+            if discovery and self.active:
+                return server.failure("Let current calls finish, then call list_workspaces.")
+            if discovery or self.oauth is not None:
+                # Once a session change has been observed, even restoring the
+                # original token must not revive its pending approvals.
+                reset = self.needs_login and self.oauth is not None
                 try:
-                    token = await asyncio.to_thread(self._cached_token)
+                    if discovery:
+                        self.needs_login = True
+                        token = await asyncio.to_thread(self._cached_token)
+                    else:
+                        # Check before contacting Studio. Do not rotate underneath
+                        # another call or carry an approval into a new session.
+                        can_renew = name in server.READS or name in {
+                            "list_workspace_members",
+                            "preview_workspace_budget",
+                            "preview_workspace_change",
+                        }
+                        token = await asyncio.to_thread(
+                            self.oauth.token,
+                            current=self.account.home._credential,
+                            allow_refresh=can_renew and not self.active,
+                        )
+                except SessionCheckRequired:
+                    self.needs_login = True
+                    if self.active:
+                        return server.failure(
+                            "Let current calls finish. Call list_workspaces. No action started."
+                        )
+                    return server.failure(
+                        "Studio sign-in changed or needs renewal. Call list_workspaces and "
+                        "review a fresh preview before making changes. No action started."
+                    )
+                except BlockingIOError:
+                    return server.failure(
+                        "Studio sign-in is busy. Call list_workspaces after it finishes. "
+                        "No Studio request was made."
+                    )
                 except (
                     OSError,
                     ValueError,
@@ -509,6 +544,7 @@ class CompanyConnection(StudioScope):
                     subprocess.SubprocessError,
                 ):
                     if self.oauth is not None:
+                        self.needs_login = True
                         return server.failure(
                             "No usable Studio OAuth session. Run faraday-studio-login on the "
                             "host, then call list_workspaces. Never paste tokens in chat."
@@ -518,8 +554,10 @@ class CompanyConnection(StudioScope):
                         'login --quiet --app "$FARADAY_URL", then call list_workspaces. '
                         "No Studio request was made. Never paste tokens in chat."
                     )
-                if self.account is None or not secrets.compare_digest(
-                    self.account.home._credential, token
+                if (
+                    reset
+                    or self.account is None
+                    or not secrets.compare_digest(self.account.home._credential, token)
                 ):
                     # Never carry pending approvals, cached identities or projections
                     # from one login to the next, even for the same company email.
