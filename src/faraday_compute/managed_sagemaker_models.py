@@ -12,8 +12,17 @@ from pydantic import Field, StrictBool, model_serializer, model_validator
 from .inference_capacity import MAX_BATCH_SIZE, batch_width
 from .models import Image, StrictModel
 
-SageMakerInstance = Literal["ml.g6.xlarge", "ml.g6.2xlarge", "ml.g5.xlarge", "ml.g5.2xlarge"]
-L4_TYPES = frozenset({"ml.g6.xlarge", "ml.g6.2xlarge"})
+SageMakerInstance = Literal[
+    "ml.g6.xlarge",
+    "ml.g6.2xlarge",
+    "ml.g6.4xlarge",
+    "ml.g5.xlarge",
+    "ml.g5.2xlarge",
+    "ml.g5.4xlarge",
+]
+L4_TYPES = frozenset({"ml.g6.xlarge", "ml.g6.2xlarge", "ml.g6.4xlarge"})
+# SageMaker limits both training InstancePreferences and serving InstancePools.
+MAX_PLACEMENTS = 5
 
 
 class SessionDefaults(StrictModel):
@@ -35,7 +44,7 @@ class SageMakerCompute(StrictModel):
     bucket: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$")
     prefix: str = Field(pattern=r"^[a-z][a-z0-9-]{1,19}$")
     serving_image: Image
-    instance_types: list[SageMakerInstance] = Field(min_length=1, max_length=4)
+    instance_types: list[SageMakerInstance] = Field(min_length=1, max_length=MAX_PLACEMENTS)
     volume_gib: int = Field(default=30, strict=True, ge=30, le=500)
     pending_seconds: int = Field(default=1800, strict=True, ge=1800, le=3600)
     provision_seconds: int = Field(default=600, strict=True, ge=60, le=600)

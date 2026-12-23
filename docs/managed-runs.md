@@ -127,6 +127,13 @@ and subsequent serving of these weights to that type. If capacity is unavailable
 the run cannot switch to another type. The workspace deadline and cleanup reserve
 still use the operator's hourly ceiling.
 
+The operator may approve up to five single-GPU options across G5 (A10G)
+and G6 (L4). Both families support `xlarge`, `2xlarge` and `4xlarge` in
+Studio. A larger host in the same family still has one GPU. It can use a
+different capacity pool. Check both regional quotas, the workload policy,
+training and serving prices, and the reservation ceiling before enabling a
+new size. Existing profiles keep their current choices.
+
 For the API, read `compute_rate.instance_types` from
 `GET /v1/managed-runs/catalog` in the same workspace. Omit `instance_type`
 for automatic placement. If a listed type fits the model, include it in

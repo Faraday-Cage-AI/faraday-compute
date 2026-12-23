@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 from botocore.exceptions import BotoCoreError, ClientError
 from pydantic import Field
 
-from .managed_sagemaker_models import SageMakerInstance
+from .managed_sagemaker_models import MAX_PLACEMENTS, SageMakerInstance
 from .models import StrictModel
 
 # https://docs.aws.amazon.com/general/latest/gr/sagemaker.html
@@ -17,8 +17,10 @@ from .models import StrictModel
 _CODES: dict[SageMakerInstance, tuple[str, str]] = {
     "ml.g5.xlarge": ("L-B6D80D9C", "L-1928E07B"),
     "ml.g5.2xlarge": ("L-2D6DEB3C", "L-9614C779"),
+    "ml.g5.4xlarge": ("L-FE869B40", "L-C1B9A48D"),
     "ml.g6.xlarge": ("L-56AE9D73", "L-D470D954"),
     "ml.g6.2xlarge": ("L-A1025C0C", "L-98BDE811"),
+    "ml.g6.4xlarge": ("L-07B51BA0", "L-DFB10FDE"),
 }
 _MAX = 2**31 - 1
 Limit = Annotated[int, Field(strict=True, ge=0, le=_MAX)] | Literal["access_denied", "unavailable"]
@@ -32,7 +34,7 @@ class InstanceQuotas(StrictModel):
 
 class GPUQuotas(StrictModel):
     region: str = Field(pattern=r"^[a-z]{2}-[a-z]+-[0-9]$")
-    instances: list[InstanceQuotas] = Field(min_length=1, max_length=4)
+    instances: list[InstanceQuotas] = Field(min_length=1, max_length=MAX_PLACEMENTS)
 
 
 def _arn(aws, code):
