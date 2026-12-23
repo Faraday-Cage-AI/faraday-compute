@@ -4,6 +4,15 @@ import type { ComparisonReport } from "./types.ts";
 
 export type Choice = "a" | "b" | "tie" | "neither";
 
+export const criteria = [
+    { id: "grounding", label: "Sticks to the facts" },
+    { id: "relevance", label: "Answers the request" },
+    { id: "next_step", label: "Gives a clear next step" },
+    { id: "instructions", label: "Follows instructions" },
+    { id: "tone", label: "Uses the right tone" },
+] as const;
+export type Criterion = (typeof criteria)[number]["id"];
+
 export interface ReviewResult {
     run_id: string;
     total: number;
@@ -22,6 +31,9 @@ export interface ReviewResult {
             model: string;
             wins: number;
             accepted: number;
+            criteria?: Partial<
+                Record<Criterion, { met: number; rated: number }>
+            >;
             recorded_usd: number | null;
             usd_per_accepted: number | null;
             p50_ms: number | null;

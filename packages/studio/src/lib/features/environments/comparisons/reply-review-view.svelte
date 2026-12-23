@@ -8,7 +8,12 @@
     import type { DetailViewProps } from "#lib/shell/detail-views.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { openEnvironmentReport } from "../open.ts";
-    import type { Choice, ReviewResult } from "./reply-review.ts";
+    import {
+        criteria,
+        type Criterion,
+        type Choice,
+        type ReviewResult,
+    } from "./reply-review.ts";
     import { reportPath } from "./report-poll.svelte.ts";
     import Results from "./reply-results.svelte";
 
@@ -30,6 +35,8 @@
     let selected = $state<string[]>([]);
     let result = $state.raw<ReviewResult | null>(null);
     let choice = $state<Choice | null>(null);
+    let ratings = $state<Partial<Record<Criterion, Choice>>>({});
+    const rated = $derived(Object.keys(ratings).length);
     let revision = $state("");
     let error = $state("");
     let busy = $state(false);
@@ -53,6 +60,7 @@
                               vote: {
                                   id: pair?.id,
                                   choice,
+                                  ...(rated ? { criteria: ratings } : {}),
                                   ...(choice === "neither" && revision.trim()
                                       ? { revision: revision.trim() }
                                       : {}),
@@ -75,6 +83,7 @@
             }
             result = card;
             choice = null;
+            ratings = {};
             revision = "";
             await tick();
             if (current()) {
@@ -89,6 +98,7 @@
             } else {
                 result = null;
                 choice = null;
+                ratings = {};
                 revision = "";
                 error =
                     e instanceof ApiError && e.status === 409
@@ -202,6 +212,61 @@
                     </article>
                 {/each}
             </div>
+            <details class="min-w-0 rounded-lg border px-3 py-2">
+                <summary class="cursor-pointer text-sm font-medium">
+                    Review checklist
+                    <span
+                        class="ml-1 text-xs font-normal text-muted-foreground"
+                    >
+                        {rated ? rated + " rated" : "Optional"}
+                    </span>
+                </summary>
+                <p class="py-2 text-xs text-muted-foreground">
+                    Which replies meet each requirement? Skip any that don't
+                    apply. Select again to clear.
+                </p>
+                <div class="divide-y">
+                    {#each criteria as check (check.id)}
+                        <div
+                            role="group"
+                            aria-label={check.label}
+                            class="flex flex-wrap items-center justify-between gap-2 py-2"
+                        >
+                            <span class="text-sm">{check.label}</span>
+                            <div class="flex flex-wrap gap-1">
+                                {#each ["a", "b", "tie", "neither"] as const as option (option)}
+                                    {#if !identical || option === "tie" || option === "neither"}
+                                        <Button
+                                            size="sm"
+                                            class="min-w-9"
+                                            disabled={busy}
+                                            variant={ratings[check.id] ===
+                                            option
+                                                ? "default"
+                                                : "outline"}
+                                            aria-pressed={ratings[check.id] ===
+                                                option}
+                                            onclick={() => {
+                                                if (
+                                                    ratings[check.id] === option
+                                                )
+                                                    delete ratings[check.id];
+                                                else ratings[check.id] = option;
+                                            }}
+                                        >
+                                            {option === "tie"
+                                                ? "Both"
+                                                : option === "neither"
+                                                  ? "Neither"
+                                                  : option.toUpperCase()}
+                                        </Button>
+                                    {/if}
+                                {/each}
+                            </div>
+                        </div>
+                    {/each}
+                </div>
+            </details>
             <fieldset class="space-y-2" disabled={busy}>
                 <legend class="font-medium">
                     {identical
@@ -247,9 +312,11 @@
                     </p>
                 {/if}
             </fieldset>
-            <div class="flex flex-wrap items-center justify-between gap-2">
+            <div
+                class="sticky bottom-0 flex flex-wrap items-center justify-between gap-2 border-t bg-card pt-3 pb-1"
+            >
                 <p class="text-xs text-muted-foreground">
-                    Votes are final. You can pause between pairs.
+                    Votes are final. Pause after any pair.
                 </p>
                 <Button disabled={busy || !choice} onclick={() => load(true)}>
                     {busy

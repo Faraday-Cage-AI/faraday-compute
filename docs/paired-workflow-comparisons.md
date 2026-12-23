@@ -103,8 +103,10 @@ the model settings, requests and reply instructions fixed between comparisons.
 The operator can list the last 100 runs with `GET /v1/data/prompt-comparisons`.
 Use a fresh UUID for each run. Include the current `X-Faraday-Profile-SHA256`
 header on preview, start and dispatch for a connected customer compute account.
-Apply workspace migration `0005_prompt_comparisons` with `faraday db migrate`
-before upgrading existing installations.
+Run `faraday db migrate` before upgrading existing installations. Workspace
+migration `0005_prompt_comparisons` adds these runs. Migration
+`0006_reply_criteria` adds optional ratings to both kinds of reply review.
+Earlier votes remain final and have no ratings.
 
 Send the following body to `POST /v1/data/prompt-comparisons/preview` with
 your endpoint names.
@@ -160,6 +162,15 @@ If neither works, you can suggest a replacement of up to 1,000 characters.
 Leave out private details. Saving a decision is final. Return to the same
 comparison and model pair to continue.
 
+Open **Review checklist** to mark which replies meet specific requirements.
+For example, two replies may both stick to the facts about a late shipment,
+yet neither asks for the missing order number. Mark **Both** for facts and
+**Neither** for the next step. Skip irrelevant checks or select again to
+clear one. Save the overall choice with the checks. Each model's results
+show how often it met each requirement out of the pairs you rated for it.
+Skipped checks stay out of that count. The overall vote alone determines
+acceptance, cost per accepted reply and agreement. Only you see your ratings.
+
 For the saved benchmark path, start with a development comparison on fixed prompts using
 `direct_answer` or `json_actions`. These benchmark tasks still require references.
 Both models need approved output capture for evaluation. Only matched
@@ -195,6 +206,31 @@ revision. Identical replies allow only `tie` or `neither`. Repeating a saved
 vote is safe. A conflict means you should reopen the review. Invalid edits
 can be corrected and resubmitted. The response contains the next pair,
 a summary, or a zero count if no trials qualify.
+
+Both reply review endpoints accept an optional `criteria` object inside
+`vote`. Use the same choices for each check. The value `tie` means both
+replies meet that requirement. Identical replies allow only `tie` or
+`neither` on each check. Available keys are `grounding`, `relevance`,
+`next_step`, `instructions` and `tone`. For example, send this vote with
+the two original model names and the current pair ID.
+
+```json
+{
+  "models": ["baseline", "candidate"],
+  "vote": {
+    "id": "fae4014f0bb34f1b83802e00426ae15e",
+    "choice": "neither",
+    "criteria": {"grounding": "tie", "next_step": "neither"},
+    "revision": "Could you send your order number so we can look up the shipment?"
+  }
+}
+```
+
+On completion, `summary.models[].criteria` maps each rated check to
+`{"met": 2, "rated": 3}` for that model. The field is absent if you skipped
+all checks on the remaining eligible pairs. A retry must include the same
+overall choice, checks and suggested revision. Removing either source
+removes its ratings along with its vote.
 
 Operators upgrading an existing installation should run `faraday db migrate`
 for its workspaces before serving the new review route.

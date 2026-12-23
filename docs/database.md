@@ -62,9 +62,11 @@ advisory lock, so concurrent runs wait for each other. It records each version,
 refuses an edited, already-released workspace migration, and brings every
 workspace schema to the latest version.
 
-The server never migrates. It checks the schema version at startup and stops
-with `Run faraday db migrate first` when the database is behind. Run the
-migration with the owner role before starting a new release.
+The server checks the control version and required workspace migrations at
+startup. It checks home and every named workspace, including when the release
+only changes workspace tables. An interrupted upgrade stops startup with
+`Run faraday db migrate first`. Rerun the migration with the owner role
+before starting the new release. The server never applies migrations itself.
 
 ## Roles
 

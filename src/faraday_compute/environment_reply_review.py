@@ -23,9 +23,14 @@ def _private(text):
     return bool(CONTROL.search(text) or CONTACT.search(text) or MARKER in text or redact(text)[1])
 
 
+Choice = Literal["a", "b", "tie", "neither"]
+Criterion = Literal["grounding", "relevance", "next_step", "instructions", "tone"]
+
+
 class ReplyDecision(Contract):
     id: str = Field(pattern=r"^[a-f0-9]{32}$")
-    choice: Literal["a", "b", "tie", "neither"]
+    choice: Choice
+    criteria: dict[Criterion, Choice] = Field(default_factory=dict)
     revision: str | None = Field(default=None, min_length=1, max_length=1000)
 
     @model_validator(mode="after")
@@ -113,14 +118,12 @@ def _pairs(report, models, verified):
     return pairs
 
 
-def _decision(vote, review, replies):
-    if vote.choice in ("tie", "neither"):
-        if vote.revision and any(same_answer(vote.revision, r.answer) for r in replies):
-            raise ValueError("Choose the matching reply or suggest a different answer.")
-        return vote.choice
+def _decision(choice, swapped, replies):
+    if choice in ("tie", "neither"):
+        return choice
     if replies[0].answer == replies[1].answer:
         raise Conflict("Identical replies must be marked both or neither.")
-    return "first" if (vote.choice == "a") != review["swapped"] else "second"
+    return "first" if (choice == "a") != swapped else "second"
 
 
 def _record(db, table, mine, pairs, vote):
@@ -128,16 +131,26 @@ def _record(db, table, mine, pairs, vote):
     if key is None:
         raise Conflict("This pair is no longer available. Reopen the review.")
     review = mine[key]
-    decision = _decision(vote, review, pairs[key].replies)
+    replies = pairs[key].replies
+    if vote.revision and any(same_answer(vote.revision, r.answer) for r in replies):
+        raise ValueError("Choose the matching reply or suggest a different answer.")
+    decision = _decision(vote.choice, review["swapped"], replies)
+    # A and B are random per pair and reviewer. Store only model-relative choices.
+    criteria = {
+        name: _decision(choice, review["swapped"], replies)
+        for name, choice in vote.criteria.items()
+    } or None
+    saved = {"decision": decision, "revision": vote.revision, "criteria": criteria}
     if review["decision"]:
-        if (review["decision"], review["revision"]) != (decision, vote.revision):
+        if any(review[field] != value for field, value in saved.items()):
             raise Conflict("This decision is already saved. Reopen the review.")
         return
     db.execute(
-        f"UPDATE {table} SET decision=?,revision=?,reviewed_at=? WHERE id=? AND decision IS NULL",
-        (decision, vote.revision, now(), vote.id),
+        f"UPDATE {table} SET decision=?,revision=?,criteria=?::jsonb,reviewed_at=? "
+        "WHERE id=? AND decision IS NULL",
+        (decision, vote.revision, encode(criteria).decode() if criteria else None, now(), vote.id),
     )
-    mine[key] = {**review, "decision": decision, "revision": vote.revision}
+    mine[key] = {**review, **saved}
 
 
 def _next(db, table, run_id, reviewer, key, pair, review):
@@ -161,8 +174,9 @@ def _next(db, table, run_id, reviewer, key, pair, review):
     }
 
 
-def _model_result(model, index, pairs, counts, charges):
-    wins = counts["second" if index else "first"]
+def _model_result(model, index, pairs, counts, charges, criteria):
+    side = "second" if index else "first"
+    wins = counts[side]
     accepted = wins + counts["tie"]
     costs, times = [], []
     for pair in pairs.values():
@@ -181,7 +195,7 @@ def _model_result(model, index, pairs, counts, charges):
             return times[math.ceil(len(times) * fraction) - 1]
         return None
 
-    return {
+    result = {
         "model": model,
         "wins": wins,
         "accepted": accepted,
@@ -190,13 +204,24 @@ def _model_result(model, index, pairs, counts, charges):
         "p50_ms": percentile(0.5),
         "p95_ms": percentile(0.95),
     }
+    if criteria:
+        result["criteria"] = {
+            name: {"met": tally[side] + tally["tie"], "rated": tally.total()}
+            for name, tally in criteria.items()
+        }
+    return result
 
 
 def _summary(charges, models, pairs, mine, others):
     counts = Counter(r["decision"] for r in mine.values())
+    criteria = defaultdict(Counter)
+    for row in mine.values():
+        for name, decision in (row["criteria"] or {}).items():
+            criteria[name][decision] += 1
     return {
         "models": [
-            _model_result(name, index, pairs, counts, charges) for index, name in enumerate(models)
+            _model_result(name, index, pairs, counts, charges, criteria)
+            for index, name in enumerate(models)
         ],
         "ties": counts["tie"],
         "neither": counts["neither"],
@@ -243,9 +268,10 @@ def review_pairs(db, run_id, reviewer, models, pairs, vote, *, expected, charges
     mine, others = {}, []
     for row in db.execute(
         "SELECT id,pair_digest,reviewer,swapped,decision, "
-        "CASE WHEN reviewer=? THEN revision END AS revision "
+        "CASE WHEN reviewer=? THEN revision END AS revision, "
+        "CASE WHEN reviewer=? THEN criteria END AS criteria "
         f"FROM {table} WHERE run_id=? ORDER BY rowid",
-        (reviewer, run_id),
+        (reviewer, reviewer, run_id),
     ):
         key = row["pair_digest"]
         if key in pairs:

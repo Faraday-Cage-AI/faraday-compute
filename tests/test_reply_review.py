@@ -138,12 +138,17 @@ def test_separate_reviewers_compare_decisions_with_opposite_sides(access, wire, 
             two = review(api, path, headers=second).raise_for_status().json()["pair"]
         assert one["id"] != two["id"] and one["a"] == two["b"] and one["b"] == two["a"]
         assert review(api, path, decide(two, "b"), headers=first).status_code == 409
-        saved = review(api, path, decide(one, "a"), headers=first).raise_for_status().json()
+        my_vote = decide(one, "a", criteria={"relevance": "b"})
+        saved = review(api, path, my_vote, headers=first).raise_for_status().json()
+        assert saved["summary"]["models"][1]["criteria"]["relevance"] == {"met": 1, "rated": 1}
         assert saved["summary"]["agreement"]["comparisons"] == 0
         assert "summary" not in review(api, path, headers=second).json()
         result = review(api, path, decide(two, "b"), headers=second).raise_for_status().json()
         assert result["summary"]["agreement"] == {"matches": 1, "comparisons": 1}
-        assert review(api, path, headers=first).json()["summary"] == result["summary"]
+        assert all("criteria" not in row for row in result["summary"]["models"])
+        refreshed = review(api, path, headers=first).json()["summary"]
+        assert refreshed["agreement"] == result["summary"]["agreement"]
+        assert refreshed["models"] == saved["summary"]["models"]
         assert "operator@example" not in json.dumps(result)
         assert result["summary"]["models"][1]["usd_per_accepted"] is None
 
@@ -211,6 +216,7 @@ def test_identical_replies_cannot_win_and_revisions_are_optional(settings, wire)
         pair = review(api, path).raise_for_status().json()["pair"]
         assert pair["a"] == pair["b"]
         assert review(api, path, decide(pair, "b")).status_code == 409
+        assert review(api, path, decide(pair, "tie", criteria={"tone": "a"})).status_code == 409
         assert review(api, path, decide(pair, "neither", revision=pair["a"])).status_code == 422
         assert review(api, path, decide(pair, "tie", revision="Try again")).status_code == 422
         secret = "contact@example.org"
