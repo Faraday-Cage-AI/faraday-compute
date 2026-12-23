@@ -146,7 +146,7 @@ test("import, build and download data", async ({ page }) => {
     ).toBeVisible();
 });
 
-test("stock preview keeps one set of headers and the complete model input", async ({
+test("multi-field preview keeps one set of headers and the complete model input", async ({
     page,
 }, info) => {
     await openConnected(page, "/data");
@@ -156,9 +156,9 @@ test("stock preview keeps one set of headers and the complete model input", asyn
     const flow = page.getByRole("region", { name: "Upload and train" });
     const button = (name: string) =>
         flow.getByRole("button", { name, exact: true });
-    await button("Try stock decisions").click();
+    await button("Try multiple fields").click();
     const table = flow.getByRole("table");
-    for (const name of ["Item", "Available", "Requested"]) {
+    for (const name of ["Item", "Score", "Minimum"]) {
         await expect(
             table.getByRole("columnheader", { name, exact: true }),
         ).toHaveCount(1);
@@ -173,16 +173,16 @@ test("stock preview keeps one set of headers and the complete model input", asyn
         }
     }
     await expect(flow).not.toContainText("0 unused columns");
-    await expect(table.getByText("Part 1", { exact: true })).toBeVisible();
+    await expect(table.getByText("Sample 1", { exact: true })).toBeVisible();
     await button("Show JSON").click();
-    await expect(table).toContainText('"Item":"Part 1"');
+    await expect(table).toContainText('"Item":"Sample 1"');
     await button("Show fields").click();
     await button("Next").click();
-    await expect(table.getByText("Part 5", { exact: true })).toBeVisible();
+    await expect(table.getByText("Sample 5", { exact: true })).toBeVisible();
     await button("Edit row 6").click();
     await expect(
         flow.getByRole("textbox", { name: "Item", exact: true }),
-    ).toHaveValue("Part 5");
+    ).toHaveValue("Sample 5");
     await button("Cancel edit").click();
     await expect(button("Edit row 6")).toBeEnabled();
 });

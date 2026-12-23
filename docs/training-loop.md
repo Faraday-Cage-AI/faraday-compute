@@ -146,12 +146,10 @@ recorded tools and final-test policies are excluded from prompt search.
 
 ## Clean a spreadsheet and review synthetic examples
 
-Try **Data → Upload and train → Try stock decisions** in a configured Studio.
-This synthetic file uses an item, available stock and requested quantity to
-predict **ship** or **hold**. Review the examples and save the dataset.
-Open **Preview examples → Decision boundaries**. A case with 7 in stock and
-8 requested might become 8 in stock and 8 requested. Check whether the
-suggested change from *hold* to *ship* matches your policy.
+Select **Data → Upload and train → Try multiple fields**. Each sample has an item,
+a score and a minimum. The label is **pass** when the score meets the minimum
+and **review** otherwise. Select **Show JSON** to see what the model receives.
+Use **Edit** to correct a field or **Exclude** to leave a row out.
 
 For your own export, select the primary input and use **Additional input
 fields** for the other columns the model can see at decision time. Exclude

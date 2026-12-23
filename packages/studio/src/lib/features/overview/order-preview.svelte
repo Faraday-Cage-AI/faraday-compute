@@ -232,14 +232,13 @@
                 </div>
                 <ActionButton
                     data-quick="orders"
-                    aria-label={"Review messy orders · Orders.csv · " +
+                    aria-label={"Clean a CSV · Orders.csv · " +
                         file.inputs.length +
                         " rows"}
                     class="h-10 rounded-full bg-foreground px-4 text-background hover:bg-foreground/85 @min-[50rem]:mt-2"
                     action={open}
                 >
-                    <span class="@max-[50rem]:hidden">Review messy orders</span>
-                    <span class="@min-[50rem]:hidden">Review</span>
+                    Clean a CSV
                     <ArrowRight data-icon="inline-end" />
                 </ActionButton>
             </div>

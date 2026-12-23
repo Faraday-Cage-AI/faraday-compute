@@ -4,15 +4,15 @@ Use this to check whether a small classifier can handle a repetitive task before
 paying for a GPU. The CPU belongs to the workspace operator. No model provider
 receives the examples.
 
-1. On **Overview**, choose **Stock decisions**. Review the synthetic stock
-   decisions, approve the dataset and evaluation copy, then select **Save and
+1. On **Overview**, choose **Classify by score**. Review the synthetic
+   labels, approve the dataset and evaluation copy, then select **Save and
    build evals**. You can also use **Upload and train** with approved labels.
 2. Choose **Train and compare** after the grader passes. Studio fits on training
    examples and scores both approaches on the same development cases.
 3. Open **Review errors** or **Review cases**. Check new mistakes even when
    the total score improves. **Edit and try this input** lets you change one
    case without updating the dataset or score.
-4. Under **Try an input**, enter 24 available and 25 requested. Try 25 of each.
+4. Under **Try an input**, set Score to 24 and Minimum to 25. Then raise Score to 25.
    Compare the predictions with the learned rule. Only use inputs permitted
    in the current workspace.
 5. To repeat the trial, open **Data → Datasets**, select the same dataset

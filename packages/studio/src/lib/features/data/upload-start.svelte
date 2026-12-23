@@ -11,7 +11,7 @@
     import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
     import {
         practiceOrders,
-        practiceStock,
+        practiceFields,
         practiceFeedback,
     } from "./upload.ts";
     let {
@@ -64,17 +64,17 @@
     const samples = [
         {
             label: "Try a messy sample",
-            detail: "65 orders with duplicates and missing answers",
+            detail: "Find duplicates, gaps and conflicting answers",
             icon: SheetIcon,
             file: "orders.csv",
             generate: practiceOrders,
         },
         {
-            label: "Try stock decisions",
-            detail: "Combine inventory fields into one input",
+            label: "Try multiple fields",
+            detail: "Combine several columns into one input",
             icon: BoxesIcon,
-            file: "stock.csv",
-            generate: practiceStock,
+            file: "fields.csv",
+            generate: practiceFields,
         },
         {
             label: "Try feedback pairs",
@@ -108,7 +108,7 @@
             class="mt-3 block w-full rounded-xl border bg-background p-4 font-mono text-sm leading-relaxed text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             bind:value={text}
             disabled={busy}
-            placeholder="ID,Question,Answer&#10;1,Status of order 42?,Ready"
+            placeholder="ID,Question,Answer&#10;1,Where do I see my invoices?,Billing"
         ></textarea>
     </label>
     <div class="mt-3 flex flex-wrap items-center justify-between gap-3">

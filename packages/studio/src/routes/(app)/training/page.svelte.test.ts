@@ -103,7 +103,7 @@ it("keeps local reports readable without offering viewers upload or training", a
         .element(page.getByText(/Train on 150 synthetic/))
         .toBeVisible();
     for (const name of [
-        "Try Orders.csv",
+        "Try a sample CSV",
         "Upload and train",
         "New run",
         "Train and compare",

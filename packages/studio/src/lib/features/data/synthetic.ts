@@ -39,12 +39,12 @@ function isPractice(recipe: Recipe | PracticeRecipe): recipe is PracticeRecipe {
 export function matchedOrders(recipe: Recipe | PracticeRecipe | undefined) {
     return recipe?.task === "order_release" && isPractice(recipe);
 }
-export const stockRecipe: Recipe = {
+export const thresholdRecipe: Recipe = {
     task: "compare",
-    left: "Available",
-    right: "Requested",
-    yes: "ship",
-    no: "hold",
+    left: "Score",
+    right: "Minimum",
+    yes: "pass",
+    no: "review",
     count: 60,
     seed: 42,
     edge_percent: 25,

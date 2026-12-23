@@ -691,18 +691,18 @@ export function practiceFeedback() {
 }
 
 // A flat file, with no hand-written question or synthetic answer at import time.
-export function practiceStock() {
-    const rows = ["Case ID,Item,Available,Requested,Decision"];
+export function practiceFields() {
+    const rows = ["Case ID,Item,Score,Minimum,Decision"];
     for (let n = 1; n <= 60; n++) {
-        const requested = 12 + n * 2;
-        const available = requested + [-4, 0, 5][n % 3];
+        const minimum = 12 + n * 2;
+        const score = minimum + [-4, 0, 5][n % 3];
         rows.push(
             [
                 n,
-                "Part " + n,
-                available,
-                requested,
-                available >= requested ? "ship" : "hold",
+                "Sample " + n,
+                score,
+                minimum,
+                score >= minimum ? "pass" : "review",
             ].join(","),
         );
     }

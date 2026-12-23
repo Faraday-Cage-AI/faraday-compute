@@ -5,7 +5,7 @@
     import Split from "@lucide/svelte/icons/split";
     import OrderPreview from "./order-preview.svelte";
     import ActionButton from "#lib/components/studio/action-button.svelte";
-    import { stockRecipe } from "#lib/features/data/synthetic.ts";
+    import { thresholdRecipe } from "#lib/features/data/synthetic.ts";
 
     let {
         edit,
@@ -25,23 +25,20 @@
         {
             id: "orders",
             icon: Sheet,
-            name: "Orders.csv",
+            name: "Clean a CSV",
             detail: "65 rows",
-            action: "Review messy orders",
         },
         {
             id: "sample",
             icon: Boxes,
-            name: "Stock decisions",
-            detail: stockRecipe.count + " examples",
-            action: "",
+            name: "Classify by score",
+            detail: thresholdRecipe.count + " examples",
         },
         {
             id: "generate",
             icon: Split,
             name: "Generate synthetic data",
             detail: "Custom rule",
-            action: "",
         },
     ] as const;
 </script>
@@ -76,9 +73,7 @@
                 <ActionButton
                     data-quick={sample.id}
                     action={() => edit(sample.id)}
-                    aria-label={[sample.action, sample.name, sample.detail]
-                        .filter(Boolean)
-                        .join(" · ")}
+                    aria-label={sample.name + " · " + sample.detail}
                     variant="ghost"
                     size="sm"
                     class="rounded-full px-2 text-muted-foreground max-sm:px-1"

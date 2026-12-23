@@ -11,7 +11,7 @@
     import {
         requestExamples,
         matchedOrders,
-        stockRecipe,
+        thresholdRecipe,
         type Generated,
         type Recipe,
         type PracticeRecipe,
@@ -178,7 +178,7 @@
         initialFolder,
         close,
         generate = false,
-        stock,
+        exampleBatch,
         practiceSet,
         initialFile,
         initialOrders = false,
@@ -189,7 +189,7 @@
         initialFolder?: FileSystemDirectoryEntry;
         close: () => void;
         generate?: boolean;
-        stock?: Generated;
+        exampleBatch?: Generated;
         practiceSet?: PracticeSet;
         initialFile?: File;
         initialOrders?: boolean;
@@ -974,10 +974,10 @@
                 withheld = fields.withheld;
                 checkFields = fields.incomplete;
             }
-            if (practice && file === "stock.csv") {
-                name = "stock-decisions";
+            if (practice && file === "fields.csv") {
+                name = "score-checks";
                 mapping.prompt = "Item";
-                extras = ["Available", "Requested"];
+                extras = ["Score", "Minimum"];
             }
             if (!acceptsPairs || draftTarget?.method === "sft")
                 mapping.rejected = "";
@@ -1625,12 +1625,12 @@
             name = matchedOrders(recipe)
                 ? "order-checks"
                 : "practice-" + recipe.task;
-        } else if (stock)
+        } else if (exampleBatch)
             load(
-                JSON.stringify(stock.rows),
-                "generated-compare-" + stockRecipe.seed + ".json",
+                JSON.stringify(exampleBatch.rows),
+                "generated-compare-" + thresholdRecipe.seed + ".json",
                 true,
-                { ...stockRecipe },
+                { ...thresholdRecipe },
             );
     });
 </script>
@@ -1740,7 +1740,7 @@
                 <p class="font-medium">
                     {syntheticOnly
                         ? "Only synthetic examples can be saved"
-                        : "Try 15 orders with four variations each"}
+                        : "Try a synthetic dataset"}
                 </p>
                 <p class="mt-1 text-muted-foreground">
                     {#if canRecheckFile}
@@ -1751,8 +1751,8 @@
                         Replace this preview with 60 generated examples. Your
                         file stays on your device.
                     {:else if syntheticOnly}
-                        Try 60 stock and quality decisions. Company files are
-                        preview only.
+                        Try 60 generated examples. Company files are preview
+                        only.
                     {:else}
                         Review 60 examples before saving. No files or model
                         calls needed.
@@ -1771,7 +1771,7 @@
                     </Button>
                 {/if}
                 <Button variant="outline" disabled={busy} onclick={demoOrders}>
-                    {busy ? "Preparing…" : "Use synthetic orders"}
+                    {busy ? "Preparing…" : "Try generated examples"}
                 </Button>
             </div>
         </div>

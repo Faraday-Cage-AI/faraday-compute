@@ -11,7 +11,7 @@
     import UploadTrainer from "#lib/features/data/upload-trainer.svelte";
     import {
         requestExamples,
-        stockRecipe,
+        thresholdRecipe,
         type Generated,
     } from "#lib/features/data/synthetic.ts";
     import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
@@ -63,9 +63,7 @@
     let previewChoice = $state<{ epoch: number; open: boolean }>();
     let excludedEpoch = $state<number>();
     const preview = $derived(
-        previewChoice?.epoch === studio.epoch
-            ? previewChoice.open
-            : emptyWorkspace,
+        previewChoice?.epoch === studio.epoch ? previewChoice.open : false,
     );
     function togglePreview() {
         previewChoice = { epoch: studio.epoch, open: !preview };
@@ -83,7 +81,7 @@
         start: Start;
         picker: boolean;
         epoch: number;
-        stock?: Generated;
+        exampleBatch?: Generated;
         file?: DropSource;
         repair?: number;
     } | null>(null);
@@ -136,13 +134,13 @@
     ) {
         const epoch = studio.epoch,
             token = ++revision;
-        const stock =
+        const exampleBatch =
             start === "sample"
-                ? await requestExamples(studio, stockRecipe)
+                ? await requestExamples(studio, thresholdRecipe)
                 : undefined;
         if (!studio.connected || epoch !== studio.epoch || token !== revision)
             return;
-        editor = { epoch, start, stock, file, picker, repair };
+        editor = { epoch, start, exampleBatch, file, picker, repair };
         await tick();
         if (repair !== undefined) {
             const fields = target?.querySelectorAll<HTMLTextAreaElement>(
@@ -249,13 +247,13 @@
         class="min-w-0 scroll-mt-4 outline-none"
     >
         <UploadTrainer
-            stock={editor.stock}
+            exampleBatch={editor.exampleBatch}
             initialFile={editor.file instanceof File ? editor.file : undefined}
             initialFolder={editor.file instanceof File
                 ? undefined
                 : editor.file}
             initialPaste={editor.start === "paste"}
-            generate={editor.start === "generate" || !!editor.stock}
+            generate={editor.start === "generate" || !!editor.exampleBatch}
             initialOrders={editor.start === "orders"}
             initialRepair={editor.repair}
             close={closeEditor}

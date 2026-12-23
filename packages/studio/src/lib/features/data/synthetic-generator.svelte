@@ -3,7 +3,7 @@
     import MoreExamples from "./more-examples.svelte";
     import {
         generationPath as api,
-        stockRecipe,
+        thresholdRecipe,
         orderPracticeCount,
         requestExamples,
         type Recipe,
@@ -56,15 +56,15 @@
     let model = $state("");
     const endpoint = $derived(endpoints.find((e) => e.config.name === model));
     let brief = $state("");
-    const { task, left, right, yes, no } = stockRecipe;
+    const { task, left, right, yes, no } = thresholdRecipe;
     let rule = $state<Rule>({ task, left, right, yes, no });
-    let singleCount = $state(stockRecipe.count);
+    let singleCount = $state(thresholdRecipe.count);
     let groupCount = $state(orderPracticeCount);
     let groupOrders = $state(false);
     let variedWording = $state(false);
-    let seed = $state(stockRecipe.seed);
-    let edge = $state(stockRecipe.edge_percent);
-    let pairs = $state(stockRecipe.pairs);
+    let seed = $state(thresholdRecipe.seed);
+    let edge = $state(thresholdRecipe.edge_percent);
+    let pairs = $state(thresholdRecipe.pairs);
     let extraTests = $state(0);
     const extra = $derived(rule.task === "compare" ? extraTests : 0);
     const stockRequests = $derived(
@@ -319,15 +319,17 @@
                         bind:value={rule.task}
                     >
                         <option value="compare">Compare two numbers</option>
-                        <option value="order_release">
-                            Release an order · stock and QA
-                        </option>
                         <option value="difference">
                             Subtract the second number from the first
                         </option>
                         <option value="extract">
                             Extract two numbers as JSON
                         </option>
+                        <optgroup label="Example templates">
+                            <option value="order_release">
+                                Order fulfillment
+                            </option>
+                        </optgroup>
                     </select>
                 </label>
                 {#if orderRelease}

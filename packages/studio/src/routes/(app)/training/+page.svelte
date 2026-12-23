@@ -386,7 +386,7 @@
                                 onclick={(event) =>
                                     void openUpload(event.currentTarget, true)}
                             >
-                                Try Orders.csv
+                                Try a sample CSV
                             </Button>
                         {/if}
                     </div>
@@ -418,7 +418,7 @@
                                 onclick={(event) =>
                                     void openUpload(event.currentTarget, true)}
                             >
-                                Try Orders.csv
+                                Try a sample CSV
                             </Button>
                         {/if}
                     </section>

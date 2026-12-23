@@ -1,7 +1,7 @@
 import { expect, test } from "./fixtures.ts";
 import { openConnected, uniqueName } from "./helpers.ts";
 
-test("a new workspace can train, inspect errors, and try either side of the stock boundary without a GPU", async ({
+test("a new workspace can train, inspect errors, and try either side of the score threshold without a GPU", async ({
     page,
 }) => {
     await openConnected(page, "/");
@@ -20,7 +20,7 @@ test("a new workspace can train, inspect errors, and try either side of the stoc
         if (request.method() === "POST")
             calls.push(new URL(request.url()).pathname);
     });
-    await button("Stock decisions · 60 examples").click();
+    await button("Classify by score · 60 examples").click();
     const flow = page.getByRole("region", { name: "Upload and train" });
     await flow.getByRole("checkbox", { name: /I reviewed/ }).check();
     await button("Save and build evals").click();
@@ -45,7 +45,7 @@ test("a new workspace can train, inspect errors, and try either side of the stoc
     expect(report.candidate.correct).toBe(report.dev);
     expect(report.fixed).toBeGreaterThan(0);
     expect(report.regressed).toBe(0);
-    await expect(panel).toContainText("Available ≥ Requested");
+    await expect(panel).toContainText("Score ≥ Minimum");
     await button("Review cases").click();
     await expect(
         panel.getByRole("region", { name: "Development cases" }),
@@ -54,13 +54,13 @@ test("a new workspace can train, inspect errors, and try either side of the stoc
     await expect(panel.getByLabel("New input")).not.toHaveValue("");
     await button("Enter quantities").click();
     const output = panel.getByRole("status");
-    await panel.getByLabel("Requested").fill("25");
+    await panel.getByLabel("Minimum").fill("25");
     await expect(button("Run prediction")).toBeDisabled();
     for (const [available, decision] of [
-        ["24", "hold"],
-        ["25", "ship"],
+        ["24", "review"],
+        ["25", "pass"],
     ]) {
-        await panel.getByLabel("Available").fill(available);
+        await panel.getByLabel("Score").fill(available);
         await expect(output).toHaveCount(0);
         await button("Run prediction").click();
         await expect(output.locator("code").last()).toHaveText(decision);
