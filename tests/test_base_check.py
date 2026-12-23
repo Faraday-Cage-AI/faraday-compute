@@ -67,8 +67,19 @@ def test_capacity_failure_only_allows_private_checkpoint_check(
     quote = saved.quote_evaluation(parent, "checkpoint", 900, include_blocked=True)
     assert quote["test_sha256"] == original["workflow"]["test_file_sha256"]
     assert quote["serving_requests"] == 0
+    inventory = ModelInventory(runs)
+    model = inventory.get(parent)
+    assert quote["first_evaluation"] is True
+    assert model["evaluation"] is None and "capacity_retry" not in model
+    assert model["first_evaluation"] == {
+        **{key: quote[key] for key in ("metric", "test_sha256", "max_samples")},
+        "min_score": original["request"]["evaluation"]["min_score"],
+        "held_out": runs.journal.get(parent)["source"]["counts"]["test"],
+    }
+    earlier = review(runs, parent, "checkpoint")
     assert not cloud.calls and runs.get(parent) == original
     child = start(runs, parent, "checkpoint")
+    assert "first_evaluation" not in inventory.get(parent)
     assert runs.get(child)["request"]["evaluation"] == original["request"]["evaluation"]
     _, endpoint = evaluating(
         aws_managed, monkeypatch, passes, prepared=(runs.journal.get(child), None)
@@ -89,6 +100,12 @@ def test_capacity_failure_only_allows_private_checkpoint_check(
         with pytest.raises(Conflict):
             saved.quote(run_id, 900, 1)
 
+    model = inventory.get(parent)
+    assert model["evaluation"] is None and model["evaluation_run_id"] == child
+    assert "first_evaluation" not in model
+    with pytest.raises(Conflict, match="Review the current"):
+        saved.submit(parent, earlier, "test")
+    assert "first_evaluation" not in saved.quote_evaluation(parent, "checkpoint", 900)
     # The original stays ungraded. Only an explicit latest selection may
     # display the new score, even if the child did not pass the gate.
     assert compare_base(runs, parent)["comparison"] is None
@@ -107,6 +124,8 @@ def test_capacity_failure_only_allows_private_checkpoint_check(
     update_record(runs, child, lambda r: r["result"]["evaluation"].update(dataset_sha256="a" * 64))
     with pytest.raises(Conflict, match="Recheck does not match"):
         compare_models(runs, parent, other, latest=True)
+    with pytest.raises(Conflict, match="Recheck does not match"):
+        inventory.get(parent)
 
 
 def test_capacity_recheck_quote_expires_on_grader_change(capacity_failure, monkeypatch):
@@ -153,12 +172,40 @@ def test_capacity_recheck_requires_fresh_mcp_approval(capacity_failure, settings
     with operator(settings) as http:
 
         async def exercise():
-            async with stdio(http, settings, max_hold="3") as client:
-                opts = dict(
-                    run_id=parent,
-                    target="checkpoint",
-                    expected_profile_sha256=runs.profile_sha256(),
+            from faraday_compute.source_data import encode, sha
+
+            opts = dict(
+                run_id=parent,
+                target="checkpoint",
+                expected_profile_sha256=runs.profile_sha256(),
+            )
+            async with stdio(http, settings, max_hold=None) as client:
+                info = await tool(client, "model_status", run_id=parent)
+                assert (
+                    info["first_evaluation"]["test_sha256"]
+                    == runs.get(parent)["workflow"]["test_file_sha256"]
                 )
+                offer = await tool(client, "quote_recheck", **opts)
+                digest = SavedServing(runs).quote_evaluation(parent, "checkpoint", 900)[
+                    "quote_sha256"
+                ]
+                fingerprint = sha(
+                    encode([runs.journal.get(parent)["tenant"], "home", parent, digest])
+                )
+                assert offer["next_action"] == "review_in_studio"
+                assert (
+                    offer["studio_path"]
+                    == f"/studio/models?workspace=home#review=checkpoint.{parent}.900.{fingerprint}"
+                )
+                assert offer["inspect_only"] and not offer["reserved"]
+                assert "approval_digest" not in offer and "quote_sha256" not in offer
+                assert len(runs.list()["items"]) == 1 and not cloud.calls
+            async with stdio(http, settings, max_hold="0.01") as client:
+                limited = await tool(client, "quote_recheck", **opts)
+                assert (
+                    limited["next_action"] == "review_host_limit" and "studio_path" not in limited
+                )
+            async with stdio(http, settings, max_hold="3") as client:
                 await refused(client, "quote_serving", run_id=parent)
                 await refused(client, "quote_recheck", run_id=parent, target="base")
                 plan = await tool(client, "quote_recheck", **opts)

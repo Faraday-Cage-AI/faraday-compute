@@ -18,7 +18,8 @@
     import SessionPricing from "#lib/features/training/session-pricing.svelte";
     import type { SessionCosts } from "#lib/features/training/types.ts";
     import { modelChoice } from "./identity.ts";
-    import { canServeTrainedModel } from "./status.ts";
+    import { canCheckPrivateExport, canServeTrainedModel } from "./status.ts";
+    import { sha256 } from "#lib/features/training/files.ts";
     import type { TrainedModel } from "./types.ts";
 
     import LaunchBlockers from "#lib/features/training/launch-blockers.svelte";
@@ -44,14 +45,17 @@
             cleanup_seconds: number;
             max_samples: number;
             metric?: string;
+            first_evaluation?: boolean;
         };
     let {
         model,
         scored,
+        handoff,
         pair,
     }: {
         model: TrainedModel;
         scored: boolean;
+        handoff?: { seconds: number; fingerprint: string; close: () => void };
         pair?: {
             qualifier?: string;
             side: "Baseline" | "Candidate";
@@ -73,6 +77,11 @@
     const catalog = $derived(studio.managed.catalog);
     const available = $derived(catalog?.evaluation_only);
     const session = $derived(model.serving_session ?? model.serving.session_id);
+    const first = $derived(
+        canCheckPrivateExport(model, catalog)
+            ? model.first_evaluation
+            : undefined,
+    );
     const path = $derived(`/v1/managed-runs/${model.id}/recheck`);
     let busy = $state(false);
     let error = $state("");
@@ -85,8 +94,12 @@
 
     onMount(() => {
         // The pair view mounts this panel only after a user selects one side.
-        if (pair && available?.checkpoint && !studio.managed.pending)
-            void review("checkpoint");
+        if (
+            (pair || (first && handoff)) &&
+            available?.checkpoint &&
+            !studio.managed.pending
+        )
+            void review("checkpoint", undefined, handoff?.seconds);
     });
 
     async function review(
@@ -95,6 +108,8 @@
         seconds = previous?.serving_seconds ?? defaultSeconds,
     ) {
         if (!current() || busy || (previous && previous !== quote)) return;
+        if (model.first_evaluation && (!first || target !== "checkpoint"))
+            return;
         if (previous && !sameServingOwner(catalog, previous)) {
             quote = null;
             error = "The compute account changed. Reopen this model.";
@@ -129,7 +144,14 @@
                 !valid(q.artifact_sha256) ||
                 q.artifact_sha256 !== model.artifact_sha256 ||
                 !valid(q.test_sha256) ||
-                q.test_sha256 !== model.evaluation?.dataset_sha256 ||
+                q.test_sha256 !==
+                    (first?.test_sha256 ?? model.evaluation?.dataset_sha256) ||
+                (first &&
+                    (target !== "checkpoint" ||
+                        (q.action !== "blocked" &&
+                            q.first_evaluation !== true) ||
+                        q.metric !== first.metric ||
+                        q.max_samples !== first.max_samples)) ||
                 !Number.isSafeInteger(q.cleanup_seconds) ||
                 q.cleanup_seconds < 0 ||
                 !Number.isSafeInteger(q.max_samples) ||
@@ -143,6 +165,32 @@
                 !validReview(q)
             )
                 throw new Error("The estimate changed. Reopen this model.");
+            if (handoff) {
+                const tenant = studio.workspace?.tenant;
+                if (
+                    !first ||
+                    !tenant ||
+                    q.action === "blocked" ||
+                    seconds !== handoff.seconds ||
+                    !pin ||
+                    pin !== q.profile_sha256 ||
+                    (await sha256(
+                        new Blob([
+                            JSON.stringify([
+                                tenant,
+                                studio.workspaceId,
+                                model.id,
+                                q.quote_sha256,
+                            ]),
+                        ]),
+                    )) !== handoff.fingerprint
+                )
+                    throw new Error(
+                        "The evaluation changed. Get a new quote in MCP.",
+                    );
+                if (!current() || pin !== catalog?.compute?.profile_sha256)
+                    return;
+            }
             quote = q;
         } catch (e) {
             if (current())
@@ -156,7 +204,16 @@
     }
 
     async function start(q: Quote) {
-        if (!current() || busy || quote !== q || !available?.[q.target]) return;
+        if (
+            !current() ||
+            busy ||
+            quote !== q ||
+            !available?.[q.target] ||
+            studio.managed.pending ||
+            studio.managed.refreshingProfile ||
+            (model.first_evaluation && (!first || q.target !== "checkpoint"))
+        )
+            return;
         if (
             q.action === "blocked" ||
             expired ||
@@ -196,7 +253,10 @@
                 );
                 return;
             }
-            if (current()) openManagedRun(studio, run);
+            if (current()) {
+                handoff?.close();
+                openManagedRun(studio, run);
+            }
         } catch (e) {
             if (current()) {
                 if (e instanceof ApiError && e.status === 409)
@@ -223,6 +283,14 @@
         <strong class="[overflow-wrap:anywhere]">
             {pair.side} · {modelChoice(model, pair.qualifier)}
         </strong>
+    {:else if first}
+        <strong>
+            {handoff ? modelChoice(model) : "Evaluate saved weights"}
+        </strong>
+        <p class="text-muted-foreground">
+            Training finished. AWS had no GPU available for evaluation. Check
+            the original test set without retraining. Inference stays off.
+        </p>
     {:else if !scored}
         <div class="flex flex-wrap items-baseline justify-between gap-1">
             <strong>No base score yet</strong>
@@ -246,12 +314,12 @@
         </Button>
     {:else if studio.managed.pending && !busy}
         <p role="status">Check the previous submission in Training first.</p>
-    {:else if !canServeTrainedModel(model, catalog) || !model.evaluation?.dataset_sha256}
+    {:else if !first && (!canServeTrainedModel(model, catalog) || !model.evaluation?.dataset_sha256)}
         <p>
             A new check needs a stopped, passing checkpoint with a recorded test
             file and connected compute.
         </p>
-    {:else if !available?.base && !scored}
+    {:else if !first && !available?.base && !scored}
         <p>
             This workspace needs an approved worker to evaluate the original
             base.
@@ -265,11 +333,19 @@
             <p class="font-medium">{displayAccount(q.customer_compute)}</p>
         {/if}
         {#if q.action !== "blocked" && sameAccount && !expired && sessionPrices(catalog, q) !== false}
-            <strong>
-                Check the {name(q.target)} · ${q.max_serving_usd} maximum hold
-            </strong>
+            {@const title = first
+                ? "Private evaluation"
+                : `Check the ${name(q.target)}`}
+            <strong>{title} · ${q.max_serving_usd} maximum hold</strong>
             <p class="text-muted-foreground">
-                {#if model.evaluation?.total && model.evaluation.total <= q.max_samples}
+                {#if first}
+                    {@const count = Math.min(first.held_out, q.max_samples)}
+                    {`${count} of ${first.held_out} test ${first.held_out === 1 ? "case" : "cases"}`}
+                    · {first.metric.replaceAll("_", " ")} · {first.min_score.toLocaleString(
+                        "en-US",
+                        { style: "percent", maximumFractionDigits: 6 },
+                    )} required.
+                {:else if model.evaluation?.total && model.evaluation.total <= q.max_samples}
                     {model.evaluation.total} held-out {model.evaluation
                         .total === 1
                         ? "case"
@@ -370,13 +446,33 @@
                 onclick={() => {
                     quote = null;
                     pair?.close();
+                    handoff?.close();
                 }}
             >
                 Cancel
             </Button>
         </div>
-    {:else if pair}
+    {:else if pair || handoff}
         {#if busy}<p role="status">Checking cost…</p>{/if}
+        {#if handoff && !busy}
+            <Button
+                class="justify-self-start"
+                size="sm"
+                variant="outline"
+                onclick={handoff.close}
+            >
+                Dismiss
+            </Button>
+        {/if}
+    {:else if first}
+        <Button
+            class="justify-self-start"
+            size="sm"
+            disabled={busy}
+            onclick={() => review("checkpoint")}
+        >
+            {busy ? "Checking cost…" : "Review evaluation"}
+        </Button>
     {:else if available?.base || available?.checkpoint}
         <p class="text-muted-foreground">
             Use the same held-out cases. Each check has its own cost limit and

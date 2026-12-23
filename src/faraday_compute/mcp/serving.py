@@ -126,6 +126,16 @@ def model_info(info):
         "source": fields(info["source"], "id kind name evidence_kind"),
         "training": fields(info["training"], "steps training_loss learning_kind"),
         "evaluation": evaluation_fields(info.get("evaluation") or {}),
+        **(
+            {
+                "first_evaluation": fields(
+                    info["first_evaluation"], "test_sha256 metric min_score held_out max_samples"
+                )
+            }
+            if info["access"].get("allowed") is True and info.get("first_evaluation")
+            else {}
+        ),
+        **(fields(info, "evaluation_run_id") if info["access"].get("allowed") is True else {}),
         "serving": fields(info["serving"], SESSION),
     }
 
@@ -160,7 +170,10 @@ async def list_models(op, args):
 
 
 async def model_status(op, args):
-    """Check a saved model's evaluation, eligibility, active session, idle limit and batch size."""
+    """Check a saved model's evaluation, eligibility, active session, idle limit and batch size.
+    For first_evaluation, quote_recheck with target=checkpoint. When evaluation_run_id
+    is present, read training_status with that ID for the independent result.
+    """
     result = await op.request(f"trained-models/{args.run_id}")
     if UUID(result["id"]) != args.run_id:
         raise Problem("Model ID mismatch. Check the workspace.")
@@ -410,14 +423,33 @@ async def _recheck_plan(op, args):
             args.serving_seconds, checks, minimum=minimum, host_cap=op.max_hold, **terms
         ):
             plan["evaluation_budget"] = fit
+    next_action = "recheck_capacity" if blocked else "review_host_limit"
     if any(b["reason"] != "active_runs" for b in checks):
         plan["studio_path"] = op.budget_path
+    elif (
+        not blocked
+        and op.max_hold is None
+        and op.tenant
+        and op.target == "default"
+        and args.target == "checkpoint"
+        and quote.get("first_evaluation") is True
+        and "customer_compute" not in quote
+    ):
+        # Bind the destination and every quoted term. Never put a start token in the URL.
+        identifier = args.run_id.hex
+        version = digest.validate_python(quote["quote_sha256"])
+        fingerprint = sha(encode([op.tenant, op.workspace, identifier, version]))
+        plan["studio_path"] = (
+            op.studio_path("models")
+            + f"#review=checkpoint.{identifier}.{args.serving_seconds}.{fingerprint}"
+        )
+        next_action = "review_in_studio"
     return {
         **plan,
         "inspect_only": True,
         "reserved": False,
         "host_limit": limit,
-        "next_action": "recheck_capacity" if blocked else "review_host_limit",
+        "next_action": next_action,
         "run_id": None,
     }
 
@@ -428,6 +460,7 @@ async def quote_recheck(op, args):
     session_pricing shows full-window estimates before credits. The first GPU can be unavailable.
     Inspect-only plans cannot start. If evaluation_budget offers serving_seconds, show the
     shorter deadline and timeout risk. Call quote_recheck again before seeking approval.
+    For review_in_studio, open studio_path on this operator to review the first evaluation.
     """
     plan = await _recheck_plan(op, args)
     return plan if plan.get("inspect_only") else _preview(op, "recheck", args, plan)

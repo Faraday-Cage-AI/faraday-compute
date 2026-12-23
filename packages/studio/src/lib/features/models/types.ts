@@ -86,6 +86,15 @@ export interface TrainedModel {
         learning_kind?: string;
     };
     evaluation?: ManagedEvaluationResult | null;
+    /** An ungraded private export can only check its original held-out split. */
+    first_evaluation?: {
+        test_sha256: string;
+        metric: string;
+        min_score: number;
+        held_out: number;
+        max_samples: number;
+    };
+    evaluation_run_id?: string;
     /** A fresh, gated session may retry an AWS provisioning failure. */
     capacity_retry?: {
         serving_seconds: number;

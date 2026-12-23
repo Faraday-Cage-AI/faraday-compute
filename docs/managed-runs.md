@@ -859,14 +859,19 @@ stage with [manual reconciliation](#find-outstanding-compute-reservations).
 
 If training finished but SageMaker reported `capacity_unavailable` before the
 first evaluation, wait for cleanup. For a synthetic SFT dataset run with no
-serving requests, use MCP `quote_recheck` with the original `run_id` and
+serving requests, open **Models**, select the saved model and choose
+**Review evaluation**. Check the maximum hold and time limit. **Start evaluation**
+creates a separate run. **View evaluation result** on the model opens its
+latest grade, including a failed one.
+
+In MCP, use `quote_recheck` with the original `run_id` and
 `target="checkpoint"`. The private evaluation uses the original weights, test
 file, metric and compute profile. The new quote pins the current grader.
 Customer compute, raw order safety checks,
 stopped requests and runs with existing scores are excluded from this recovery.
 
 The quote is read-only. A blocked quote cannot start a GPU. A new evaluation
-requires approval for its own hold and a separate `start_recheck` request.
+requires approval for its own hold in Studio or a separate `start_recheck` request in MCP.
 Check `training_status` on the new ID through cleanup. The original run and its
 reservations stay unchanged. The check never repeats training, publishes an
 endpoint or makes the original model eligible to serve.
