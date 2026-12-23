@@ -108,3 +108,14 @@ it("rejects stale, private and identical replies before labeling", () => {
             }),
         ).toThrow();
 });
+
+it("does not spend twice on requests the dataset will collapse together", () => {
+    const rows = ["Straße", "STRASSE", "  straße ", "Hello"].map(
+        (prompt, i) => ({ prompt, row: i + 1, group: null }),
+    );
+    expect(pendingPrompts(rows, 0).map((r) => r.prompt)).toEqual([
+        "Straße",
+        "Hello",
+    ]);
+    expect(pendingPrompts(rows, 1).map((r) => r.prompt)).toEqual(["Hello"]);
+});

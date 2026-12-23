@@ -27,6 +27,7 @@
     import { importErpDataset } from "./erp-import.ts";
     import UploadStart from "./upload-start.svelte";
     import LabelReplies from "./label-replies.svelte";
+    import RequestSetup from "./request-setup.svelte";
     import ContextOptions from "./context-options.svelte";
     import { startLabels, type Labels } from "./upload-labels.ts";
     import { loadArtifact } from "./artifact.ts";
@@ -196,6 +197,7 @@
     };
     let parsed = $state.raw<ParsedUpload | null>(null);
     let labeling = $state.raw<Labels | null>(null);
+    let rawRequests = $state(false);
     function cancelLabels() {
         labeling = null;
         parsed = null;
@@ -528,6 +530,24 @@
                 ((cluster || !!account) && catalog?.customer_uploads !== true)),
     );
     const viewer = $derived(studio.workspace?.workspace_role === "viewer");
+    // Only a fresh tabular export can start a review. Do not re-label
+    // generated examples, repair edits or an already reviewed projection.
+    const canLabel = $derived(
+        rawRequests &&
+            !viewer &&
+            epoch === studio.epoch &&
+            !edits.length &&
+            !editing &&
+            !excluded.size &&
+            !mask &&
+            !extras.length,
+    );
+    const creatingAnswers = $derived(
+        canLabel && !mapping.answer && !mapping.rejected,
+    );
+    const singleColumn = $derived(
+        creatingAnswers && parsed?.columns.length === 1,
+    );
     const allowDrafts = $derived(
         !draftTarget &&
             !viewer &&
@@ -866,9 +886,18 @@
                   ? "practice-reviewer"
                   : "");
         try {
+            rawRequests =
+                typeof content === "string" &&
+                !practice &&
+                !recipe &&
+                !needsPairs;
             const next =
                 typeof content === "string"
-                    ? parseUpload(content, file)
+                    ? parseUpload(
+                          content,
+                          file,
+                          rawRequests ? "guided" : "training",
+                      )
                     : content;
             mapping = suggest(next.columns);
             if (practice && file === "stock.csv") {
@@ -1815,6 +1844,7 @@
                 requirePairs={needsPairs}
                 {allowDrafts}
                 {profile}
+                mapColumns={canLabel ? () => (labeling = null) : undefined}
                 finish={(data, pairs, drafted) => {
                     if (
                         !busy &&
@@ -1822,6 +1852,8 @@
                         (!pairs || acceptsPairs)
                     ) {
                         load(data, fileName);
+                        if (!data.columns.includes("group"))
+                            mapping.group = independent;
                         assisted = drafted;
                     }
                 }}
@@ -1910,7 +1942,7 @@
                             disabled={busy}
                             class={[
                                 "grid min-w-0 grid-cols-2 items-end gap-x-3 gap-y-2 @min-[66rem]:!grid-cols-1 @min-[66rem]:gap-y-4 @min-[66rem]:[&_select]:bg-background",
-                                canReject
+                                canReject && !creatingAnswers
                                     ? "@min-[48rem]:grid-cols-4"
                                     : "@min-[36rem]:grid-cols-3",
                             ]}
@@ -1928,7 +1960,11 @@
                                             resetFields();
                                         }}
                                     >
-                                        <option value="">Select column</option>
+                                        <option value="">
+                                            {role === "answer" && canLabel
+                                                ? "No answers yet"
+                                                : "Select column"}
+                                        </option>
                                         {#if role === "group"}<option
                                                 value={independent}
                                             >
@@ -1943,7 +1979,7 @@
                                     </select>
                                 </label>
                             {/each}
-                            {#if canReject}
+                            {#if canReject && !creatingAnswers}
                                 <label class="min-w-0 text-sm font-medium">
                                     Rejected answer <span
                                         class="max-sm:sr-only"
@@ -2018,34 +2054,51 @@
                                 {/key}
                             {/key}
                         {/if}
-                        <InputColumns
-                            available={extraColumns(parsed, mapping)}
-                            selected={extras}
-                            disabled={busy || !!editing}
-                            change={(values) => {
-                                extras = values;
-                                invalidate();
-                            }}
-                        />
+                        {#if !creatingAnswers}
+                            <InputColumns
+                                available={extraColumns(parsed, mapping)}
+                                selected={extras}
+                                disabled={busy || !!editing}
+                                change={(values) => {
+                                    extras = values;
+                                    invalidate();
+                                }}
+                            />
+                        {/if}
                     {/if}
                 {/if}
             </div>
         {/snippet}
         <div
-            class={!generated
-                ? "mt-5 grid min-w-0 gap-6 @min-[66rem]:grid-cols-[minmax(0,1fr)_19.5rem] @min-[66rem]:items-start @min-[66rem]:gap-8"
-                : ""}
+            class={singleColumn
+                ? "mx-auto mt-5 max-w-2xl"
+                : !generated
+                  ? "mt-5 grid min-w-0 gap-6 @min-[66rem]:grid-cols-[minmax(0,1fr)_19.5rem] @min-[66rem]:items-start @min-[66rem]:gap-8"
+                  : ""}
         >
             {#if wording}
                 <p class="my-3 text-sm text-muted-foreground">
                     The last {wording.count} questions are for the final test only.
                     Generate a new set to change these examples.
                 </p>
-            {:else}
+            {:else if !singleColumn}
                 {@render sourceControls(parsed)}
             {/if}
             <div class="min-w-0">
-                {#if !review}<p class="mt-3 text-sm">
+                {#if creatingAnswers}
+                    {#key JSON.stringify( [fileName, mapping.prompt, mapping.group] )}
+                        <RequestSetup
+                            source={parsed}
+                            {mapping}
+                            disabled={busy}
+                            choose={(queue) => {
+                                if (!canLabel || busy) return;
+                                invalidate();
+                                labeling = queue;
+                            }}
+                        />
+                    {/key}
+                {:else if !review}<p class="mt-3 text-sm">
                         Use one ID per order, ticket or case. If each question
                         stands alone, select “Each question is independent”.
                     </p>

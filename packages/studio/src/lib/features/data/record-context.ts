@@ -35,8 +35,11 @@ function identifier(record: InputRow, column: string) {
 export function contextLookup(
     source: ParsedUpload,
     requests: Request[],
+    selectedKey?: string,
 ): ContextLookup | undefined {
-    const keys = source.columns.filter((name) => suggest([name]).group);
+    const keys = source.columns.filter((name) =>
+        selectedKey ? name === selectedKey : suggest([name]).group,
+    );
     if (keys.length !== 1 || !requests.length) return;
     const column = keys[0];
     const byRow = new Map(source.inputs.map((record) => [record.row, record]));
