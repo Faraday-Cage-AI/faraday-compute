@@ -8,7 +8,7 @@ import json
 import time
 from decimal import Decimal
 
-from . import archive_budget
+from . import archive_budget, evaluation_funding
 from .inference_budget import dollars, micro
 from .managed_compute_budget import minimum_text_compute
 from .managed_models import ManagedProfile
@@ -288,13 +288,14 @@ class ManagedStore:
             raise issue
 
     @staticmethod
-    def allowance_blocks(capacity, profile, amount):
+    def allowance_blocks(capacity, profile, amount, *, funding=None):
         if capacity["history_full"]:
             raise Conflict("Managed run history limit reached; operator maintenance is required")
         if capacity["active_runs"] >= profile.max_active_runs:
             yield CapacityBlocked("Managed compute is at its concurrent run limit", "active_runs")
         committed = Decimal(capacity["held_usd"]) + Decimal(capacity["recorded_charges_usd"])
-        if committed + amount > profile.max_reserved_usd:
+        limit = Decimal(funding["evaluation_limit_usd"]) if funding else profile.max_reserved_usd
+        if committed + amount > limit:
             yield CapacityBlocked(
                 "Compute budget has insufficient uncommitted funds. "
                 f"Available USD {capacity['available_usd']}, "
@@ -302,7 +303,7 @@ class ManagedStore:
                 "compute",
                 capacity["available_usd"],
                 amount,
-                over=max(Decimal(0), committed - profile.max_reserved_usd),
+                over=max(Decimal(0), committed - limit),
             )
 
     def insert(
@@ -331,7 +332,35 @@ class ManagedStore:
         profile_digest = self.profile(db, profile)
         amount = request.max_training_usd + request.max_serving_usd
         size = 0 if serving_from else archive_budget.ceiling(profile, request.recipe.method)
-        self.check_capacity(db, profile, amount, archive_bytes=size)
+        funded = None
+        if (
+            serving_from
+            and serving_from.get("evaluation_only") == "checkpoint"
+            and not request.serving_requests
+            and not request.max_training_usd
+            and "checkpoint_share" not in serving_from
+        ):
+            parent = self.get(serving_from["run_id"], db)
+            if parent["digest"] != serving_from["parent_digest"]:
+                raise Conflict("Source training run changed")
+            capacity = self.capacity(db, profile)
+            funded = evaluation_funding.matching(
+                db, profile, parent, capacity, request.serving_seconds, amount
+            )
+        if funded:
+            for issue in self.allowance_blocks(capacity, profile, amount, funding=funded):
+                raise issue
+            self.check_monthly(db, profile, amount, archive_bytes=size)
+            # Consumption and the ordinary full-price hold commit together.
+            self.event(
+                db,
+                parent["id"],
+                evaluation_funding.USED,
+                actor,
+                {"evaluation_id": identifier, "approval_sha256": funded["approval_sha256"]},
+            )
+        else:
+            self.check_capacity(db, profile, amount, archive_bytes=size)
         if not serving_from:
             archive_budget.record(db, identifier, profile.project, size)
         reserve = micro(amount)
