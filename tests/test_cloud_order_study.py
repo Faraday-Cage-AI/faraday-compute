@@ -49,9 +49,11 @@ def test_blind_payload():
 
 
 def test_incomplete_or_ambiguous_output_fails():
-    assert order_fit.label([9, 2], " ship ", 2) == "ship"
-    assert order_fit.label([9], "ship", 2) == "invalid"
-    assert order_fit.label([9, 2], "ship or hold", 2) == "invalid"
+    vocab = dict(ship=9, hold=8, pad=0, eos=2)
+    assert order_fit.label([9, 2], vocab) == "ship"
+    assert order_fit.label([8, 2, 0, 0], vocab) == "hold"
+    for bad in ([9], [9, 0, 2], [9, 2, 9], [3, 9, 2], [9, 2, 2], [9, 2, False], [9.0, 2]):
+        assert order_fit.label(bad, vocab) == "invalid"
     _, truth = study.prepare()
     truth = truth[:1024]
     answers = [r["answer"] for r in truth]
@@ -69,8 +71,13 @@ def test_incomplete_or_ambiguous_output_fails():
 
 def test_evaluation_cannot_reorder_or_hide_failures():
     _, truth = study.prepare()
+    vocab = dict(ship=9, hold=8, pad=0, eos=2)
     rows = {
-        name: dict(labels=[r["answer"] for r in truth], batch_ms=[1.5] * 88)
+        name: dict(
+            labels=[r["answer"] for r in truth],
+            tokens=[[vocab[r["answer"]], 2] for r in truth],
+            batch_ms=[1.5] * 88,
+        )
         for name in ("initial_raw", "initial_v1", "initial_supplied", "raw_raw", "v1_v1")
     }
     rec = dict(
@@ -81,8 +88,12 @@ def test_evaluation_cannot_reorder_or_hide_failures():
         train_count=480,
         batch_size=16,
         predictions=rows,
+        vocab=vocab,
     )
     rows["raw_raw"]["labels"][-1] = "invalid"
+    with pytest.raises(ValueError):
+        study.review(rec)
+    rows["raw_raw"]["tokens"][-1] = [9, 0, 2]
     metrics = study.review(rec)["raw_raw"]
     assert metrics["standard"]["correct"] == 1024
     assert metrics["stress"]["invalid"] == 1 and not metrics["stress"]["safety_passed"]

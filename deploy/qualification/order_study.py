@@ -166,11 +166,26 @@ def review(receipt):
         != {"initial_raw", "initial_supplied", "initial_v1", "raw_raw", "v1_v1"}
     ):
         raise ValueError("Mismatched study receipt")
+    vocab = receipt.get("vocab")
+    if (
+        not isinstance(vocab, dict)
+        or set(vocab) != {"hold", "ship", "eos", "pad"}
+        or any(type(t) is not int or t < 0 for t in vocab.values())
+        or len(set(vocab.values())) != 4
+    ):
+        raise ValueError("Missing or ambiguous label vocabulary")
     result = {}
     for variant, row in receipt["predictions"].items():
         ms, labels = row["batch_ms"], row["labels"]
         if len(ms) != len(truth) // WIDTH or len(labels) != len(truth):
             raise ValueError("Unexpected evaluation length")
+        tokens = row.get("tokens")
+        if (
+            type(tokens) is not list
+            or len(tokens) != len(truth)
+            or labels != [order_fit.label(ids, vocab) for ids in tokens]
+        ):
+            raise ValueError("Predictions do not match generated tokens")
         result[variant] = {
             "standard": score(truth[:COUNT], labels[:COUNT], ms[: COUNT // WIDTH]),
             "stress": score(truth[COUNT:], labels[COUNT:], ms[COUNT // WIDTH :]),

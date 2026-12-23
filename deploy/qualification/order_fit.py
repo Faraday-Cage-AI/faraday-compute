@@ -49,9 +49,19 @@ def read_input(data):
     return payload["train"], payload["test"]
 
 
-def label(ids, text, eos):
-    value = text.strip().lower()
-    return value if eos in ids and value in LABELS else "invalid"
+def label(ids, vocab):
+    """Accept one exact token, EOS, and only batch padding after EOS."""
+    if (
+        type(ids) is list
+        and 2 <= len(ids) <= 4
+        and all(type(t) is int for t in ids)
+        and ids[1] == vocab["eos"]
+        and all(t == vocab["pad"] for t in ids[2:])
+    ):
+        for value in LABELS:
+            if ids[0] == vocab[value]:
+                return value
+    return "invalid"
 
 
 def run(data):
@@ -90,6 +100,8 @@ def run(data):
     targets = [tok.encode(s, add_special_tokens=False) for s in LABELS]
     if any(len(a) != 1 for a in targets) or pad == eos:
         raise ValueError("Unexpected tokenizer")
+    vocab = dict(hold=targets[0][0], ship=targets[1][0], pad=pad, eos=eos)
+    result["vocab"] = vocab
     choices = torch.tensor([a[0] for a in targets], device="cuda")
 
     def now():
@@ -157,7 +169,7 @@ def run(data):
     @torch.inference_mode()
     def evaluate(model, view):
         model.eval()
-        rows = dict(labels=[], forced=[], batch_ms=[])
+        rows = dict(labels=[], forced=[], tokens=[], batch_ms=[])
         # Exclude one training-only warmup batch from the measured interval.
         for i in range(-WIDTH, len(test), WIDTH):
             block = train[:WIDTH] if i < 0 else test[i : i + WIDTH]
@@ -177,13 +189,13 @@ def run(data):
                 output_scores=True,
             )
             tokens = y.sequences[:, n:].tolist()
-            texts = tok.batch_decode(tokens, skip_special_tokens=True)
             scores = y.scores[0].index_select(1, choices)
             if not torch.isfinite(scores).all():
                 raise ValueError("Nonfinite logits")
             forced = [LABELS[k] for k in scores.argmax(dim=-1).tolist()]
-            answers = [label(b, s, eos) for b, s in zip(tokens, texts, strict=True)]
+            answers = [label(b, vocab) for b in tokens]
             if i >= 0:
+                rows["tokens"].extend(tokens)
                 rows["labels"].extend(answers)
                 rows["forced"].extend(forced)
                 rows["batch_ms"].append((now() - started) * 1000)
