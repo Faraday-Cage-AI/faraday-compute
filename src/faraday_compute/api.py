@@ -38,6 +38,7 @@ from .environment_checks import ComparisonBlocked
 from .environment_models import EnvironmentImport
 from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
+from .follow_ups import FollowUpApproval, FollowUpRequest
 from .improvement.api import improvement_router
 from .inference import InferenceError, InferenceService
 from .inference_api import inference_router
@@ -637,6 +638,8 @@ def create_app(
             EnvironmentImport,
             UploadSource,
             ReplyDraft,
+            FollowUpRequest,
+            FollowUpApproval,
             PromptSet,
             SendPrompt,
             StartComparison,

@@ -25,6 +25,7 @@ from .environment_models import DatasetBenchmark
 from .environment_reply_review import ReplyReview
 from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
+from .follow_ups import FollowUpApproval, FollowUpRequest, follow_up_options, follow_ups
 from .learning_models import Actor, Contract, Digest, Name
 from .managed_api import profile_header, workspace_policy
 from .prompt_comparisons import PromptSet, SendPrompt, StartComparison
@@ -51,18 +52,23 @@ class EvalSuiteUpload(ReviewedUpload):
     approve_retained_copy: StrictBool
 
 
+PROFILE_PARAMETERS = {
+    "parameters": [
+        {
+            "in": "header",
+            "name": "X-Faraday-Profile-SHA256",
+            "description": "Use compute.profile_sha256 from the reviewed managed run catalog. "
+            "Required for company data on a customer compute account.",
+            "schema": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        }
+    ]
+}
+
+
 def upload_request(model, *, description):
     return {
         **json_request(model, examples={}, limit=MAX_UPLOAD, description=description),
-        "parameters": [
-            {
-                "in": "header",
-                "name": "X-Faraday-Profile-SHA256",
-                "description": "Use compute.profile_sha256 from the reviewed managed run catalog. "
-                "Required for company data on a customer compute account.",
-                "schema": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
-            }
-        ],
+        **PROFILE_PARAMETERS,
     }
 
 
@@ -131,7 +137,7 @@ def data_router(
 
     async def approved_rows(request: Request, model=ReviewedUpload):
         unreviewed_account = False
-        if model in (ReviewedUpload, EvalSuiteUpload):
+        if model in (ReviewedUpload, EvalSuiteUpload, FollowUpRequest, FollowUpApproval):
             # Reject a changed operator profile before consuming any approved rows.
             managed = request.app.state.managed_runs
             pin = profile_header(request)
@@ -165,7 +171,7 @@ def data_router(
         # A valid file pin alone cannot prove the workload identity still has the
         # reviewed bucket. Cluster uploads check the namespace and PVC in save_reviewed.
         if (
-            model in (ReviewedUpload, EvalSuiteUpload)
+            model in (ReviewedUpload, EvalSuiteUpload, FollowUpRequest, FollowUpApproval)
             and body.evidence_kind == "customer"
             and managed.profile
             and managed.profile.reviewed_sft_only
@@ -355,7 +361,8 @@ def data_router(
             save_reviewed, body, managed.settings, managed.profile, store
         )
         await run_in_threadpool(eligibility.require, dataset)
-        return {"snapshot": describe(snapshot), "dataset": describe(dataset)}
+        options = await run_in_threadpool(follow_up_options, store, dataset)
+        return {"snapshot": describe(snapshot), "dataset": {**describe(dataset), **options}}
 
     @router.post(
         "/reviewed-uploads/practice",
@@ -455,36 +462,83 @@ def data_router(
         plan = environments.plan(result["environment_id"], body.benchmark)
         return {**result, "plan": {**plan, "worker": comparisons.status()}}
 
-    @router.post(
-        "/datasets/{identifier}/training-variants/preview",
-        summary="Preview synthetic inputs from approved SFT training rows without writing data",
-    )
-    def preview_variants(identifier: str, body: VariantRequest, request: Request):
-        eligibility.require(store.metadata("datasets", identifier))
+    def reviewed_variants(identifier, body, request):
+        if getattr(request.state, "workspace_role", "admin") == "viewer":
+            raise HTTPException(403, "An operator must review training examples")
+        parent = store.metadata("datasets", identifier)
+        eligibility.require(parent)
+        managed = request.app.state.managed_runs
+        profile = managed.profile
+        company = parent["evidence_kind"] == "customer"
+        pin = profile_header(request, required=bool(company and profile and profile.customer_cloud))
+        managed.check_profile(pin)
+        if company and profile and profile.reviewed_sft_only and profile.compute.aws:
+            managed.verify_customer_connection(pin, allow_setup=True)
         return generate(
             store,
             identifier,
-            settings,
-            request.app.state.managed_runs.profile,
+            managed.settings,
+            profile,
             body,
             synthetic_only=request.app.state.synthetic_only,
         )
 
     @router.post(
+        "/datasets/{identifier}/training-variants/preview",
+        openapi_extra=PROFILE_PARAMETERS,
+        summary="Preview synthetic inputs from approved SFT training rows without writing data",
+    )
+    def preview_variants(identifier: str, body: VariantRequest, request: Request):
+        return reviewed_variants(identifier, body, request)
+
+    @router.post(
         "/datasets/{identifier}/training-variants",
+        openapi_extra=PROFILE_PARAMETERS,
         status_code=201,
         summary="Save reviewed training variants in a new dataset with unchanged holdouts",
     )
     def apply_variants(identifier: str, body: VariantApproval, request: Request):
+        dataset = reviewed_variants(identifier, body, request)
+        return {"dataset": describe(dataset)}
+
+    async def reviewed_follow_ups(identifier: str, request: Request, model):
+        if getattr(request.state, "workspace_role", "admin") == "viewer":
+            raise HTTPException(403, "An operator must review training follow-ups")
         eligibility.require(store.metadata("datasets", identifier))
-        dataset = generate(
+        body = await approved_rows(request, model)
+        managed = request.app.state.managed_runs
+        return await run_in_threadpool(
+            follow_ups,
             store,
             identifier,
-            settings,
-            request.app.state.managed_runs.profile,
+            managed.settings,
+            managed.profile,
             body,
             synthetic_only=request.app.state.synthetic_only,
         )
+
+    @router.post(
+        "/datasets/{identifier}/follow-ups/preview",
+        summary="Preview unanswered follow-ups from SFT training rows without model calls",
+        openapi_extra=upload_request(
+            FollowUpRequest,
+            description="Preview new situations for review. The original answers stay out.",
+        ),
+    )
+    async def preview_follow_ups(identifier: str, request: Request):
+        return await reviewed_follow_ups(identifier, request, FollowUpRequest)
+
+    @router.post(
+        "/datasets/{identifier}/follow-ups",
+        status_code=201,
+        summary="Add explicitly answered follow-ups to training while keeping both holdouts fixed",
+        openapi_extra=upload_request(
+            FollowUpApproval,
+            description="Save only the approved replies in a new version. No jobs start.",
+        ),
+    )
+    async def save_follow_ups(identifier: str, request: Request):
+        dataset = await reviewed_follow_ups(identifier, request, FollowUpApproval)
         return {"dataset": describe(dataset)}
 
     @router.get("/workspace")
@@ -568,7 +622,11 @@ def data_router(
     def artifact(kind: str, identifier: str):
         try:
             manifest = store.load(kind, identifier)
-            flags = {"withdrawal_supported": True} if manifest.get("reviewed_upload") else {}
+            flags = (
+                {"withdrawal_supported": True, **follow_up_options(store, manifest)}
+                if manifest.get("reviewed_upload")
+                else {}
+            )
             return {**manifest, **flags, "source_eligibility": eligibility.inspect(manifest)}
         except FileNotFoundError as exc:
             raise HTTPException(404, "Artifact not found") from exc

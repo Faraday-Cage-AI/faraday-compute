@@ -43,6 +43,7 @@ interface TrainingVariants {
 
 /** A source snapshot or dataset as `GET /v1/data/workspace` lists it. */
 export interface DataArtifact {
+    follow_ups_available?: boolean;
     reviewed_upload?: boolean;
     training_review?: {
         version: number;
@@ -85,6 +86,7 @@ export interface ManifestSource {
 
 /** What `GET /v1/data/artifacts/{kind}/{id}` returns once the server verified it. */
 export interface ArtifactManifest {
+    follow_ups_available?: boolean;
     withdrawal_supported?: boolean;
     training_variants?: TrainingVariants;
     id: string;

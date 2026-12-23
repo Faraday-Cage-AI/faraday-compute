@@ -201,6 +201,9 @@ Preference pairs and already augmented datasets cannot be extended this way.
 With the operator client and the original supervised upload's dataset ID,
 request a preview. Review the returned `variants` and `max_additions` before
 selecting IDs. Send only explicit selections from that dataset and recipe.
+For customer compute set the reviewed `X-Faraday-Profile-SHA256` header on
+the client for both requests. A cluster's company upload policy and verified
+destination must still permit use of that source when saving.
 
 ```python
 base = f"/v1/data/datasets/{dataset_id}/training-variants"
@@ -228,6 +231,70 @@ new_dataset_id = response.json()["dataset"]["id"]
 
 Use `new_dataset_id` for the next training estimate. The server regenerates
 each selection and refuses stale or altered IDs.
+
+## Add follow-ups to free-text replies
+
+Use **Add follow-ups** on an original reviewed SFT upload. For example, if a
+customer asks about a replacement, choose **Decision needed today**. A reviewer
+can explain what shipping has confirmed and offer to check the date. A firm
+delivery promise would require evidence. Skip the case if the follow-up makes
+no sense for that request.
+
+Studio offers this action for free-text replies on eligible SageMaker,
+Kubernetes and evaluation-only workspaces. The check uses training targets
+only. To avoid treating short labels as replies, each target must contain text
+with at least three space-separated words and more than half the targets must
+be distinct. Structured answers are excluded. This conservative check can
+hide the action for terse replies or heavily reused templates.
+
+Studio selects up to 20 eligible training rows in order. **Mix of situations**
+rotates through urgency, written replies, missing references, a delegate and
+a failed attempt. **Write a follow-up** applies one message to each selected
+row. Keep that message free of answers, identifiers and private details.
+The preview appends the message to the original request and its included facts.
+It leaves the answer blank. Only an explicit draft request uses a model.
+
+After you review the replies, **Save training version** writes a new dataset.
+Each new row shares its source group. Both evaluation files keep their original
+contents. The 1,000-row total still applies. You can compare models on the
+same held-out requests, but this does not measure how well a model handles
+the new situations. For that, set aside independent examples of those situations
+before training and have reviewers compare the responses blind.
+
+### Preview and save with the API
+
+Use the reviewed dataset's actual `evidence_kind`. On customer compute, pin
+the reviewed profile with `X-Faraday-Profile-SHA256` on both requests.
+
+```python
+base = f"/v1/data/datasets/{dataset_id}/follow-ups"
+options = {"situation": "deadline", "limit": 5, "evidence_kind": "synthetic"}
+response = client.post(base + "/preview", json=options)
+response.raise_for_status()
+preview = response.json()
+for case in preview["cases"]:
+    print(case["id"], case["prompt"])
+```
+
+After approval, supply `reviewed_replies` as a list of objects with `id`,
+`answer` and a `model_assisted` boolean. Omit skipped cases. Submit only when
+at least one reply is ready. The server checks the original source, the
+preview digest and the selected cases before it saves.
+
+```python
+response = client.post(
+    base,
+    json={
+        **options,
+        "preview_digest": preview["preview_digest"],
+        "approved_by": reviewer,
+        "approved_for_training": True,
+        "replies": reviewed_replies,
+    },
+)
+response.raise_for_status()
+new_dataset_id = response.json()["dataset"]["id"]
+```
 
 ## Choose a method and review the quote
 

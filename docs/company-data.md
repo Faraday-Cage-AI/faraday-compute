@@ -247,6 +247,19 @@ inspection. You can review six preference pairs or seven supervised answers.
 If a model helped draft the uploaded pairs, mark that at review. Files remain
 in the browser until you approve the upload.
 
+### Practice a change in the customer's request
+
+Save the supervised answers from the example above and choose **Add follow-ups**.
+Try **Written replies only**. If the original case involved a callback, explain
+what you can do in writing. Skip any situation that does not fit. You can write
+an answer yourself or, where enabled, approve a request for two model drafts.
+Review your answers and choose **Save training version**. The new version keeps
+the original development and test files. Starting training is a separate step.
+
+[See how follow-ups are generated and reviewed](training-loop.md#add-follow-ups-to-free-text-replies).
+For open-ended answers, use blind human comparisons to check quality. A different
+wording can be just as useful even when an exact-match grader rejects it.
+
 ### Include the facts that a reply depends on
 
 Try [six fictional requests with facts](../examples/datasets/requests-to-enrich.csv).

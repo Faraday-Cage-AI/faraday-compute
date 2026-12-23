@@ -951,12 +951,33 @@ group identifier. Never use a unique row ID to split related conversations.
 
 In the full workspace MCP, after [review and save](#preview-review-and-save),
 call `preview_training_variants` with the saved SFT `dataset_id`, `recipe: "auto"`
-and `limit: 10` (1–20). Allow `include_customer_examples: true` only on a client
+and `limit: 10` (1–20). On customer compute, include the reviewed
+`profile_sha256` from `training_catalog`. Allow `include_customer_examples: true` only on a client
 approved to see those inputs and labels. Inspect each original and proposed
 answer. After approval, pass the returned `preview_id`, `selected` candidate
 IDs, `approved_by` and `approved_for_training: true` to `save_training_variants`.
 This creates a new dataset and verifies both development and test file hashes.
 Use the new ID when quoting training. Keep the original for comparison.
+
+### Review new situations for open-ended replies
+
+For a reviewed free-text SFT upload, use `preview_follow_ups` in the full
+workspace MCP. Pass `dataset_id`, the original `evidence_kind` and a `situation`.
+Try `mixed`, `deadline`, `no-phone`, `missing-id`, `delegate`, `retry` or
+`custom` with a `change` of up to 320 characters. The default limit is 10
+training cases and the maximum is 20. For company data, allow
+`include_customer_examples: true` only on an approved client. Pass the
+reviewed `profile_sha256` from `training_catalog` on customer compute.
+
+Show the prompts to the reviewer. Skip any that do not fit. After approval,
+call `save_follow_ups` once with `preview_id`, `approved_by`,
+`approved_for_training: true` and a list of `replies`. Each reply needs a
+case `id`, an `answer` and `model_assisted: true` if a model helped. For a
+custom message, repeat `change` exactly. The preview expires after 20 minutes.
+Both tools use zero model calls. Run `check_dataset` on the returned child ID
+before requesting a new training quote. See the
+[training guide](training-loop.md#add-follow-ups-to-free-text-replies) for
+the holdout rules and API example.
 
 ## Preview, review and save
 

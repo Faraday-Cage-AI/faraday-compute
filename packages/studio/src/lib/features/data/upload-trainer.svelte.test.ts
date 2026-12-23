@@ -61,6 +61,8 @@ function show(
         .spyOn(h.studio, "openDetail")
         .mockImplementation(() => {});
     const dataset = {
+        ...savedExamples(),
+        follow_ups_available: true,
         id: "d".repeat(64),
         project: "orders",
         kind: "datasets",
@@ -169,14 +171,44 @@ function show(
                 ],
             });
         }
-        if (url === "/v1/data/datasets/" + dataset.id + "/training-variants") {
+        if (url === "/v1/data/datasets/" + dataset.id + "/follow-ups/preview") {
+            const { change = "Could you check again?" } = JSON.parse(
+                String(options.body),
+            );
+            return h.response(200, {
+                dataset: dataset.id,
+                evidence_kind: dataset.evidence_kind,
+                model_requests: 0,
+                preview_digest: "7".repeat(64),
+                training_rows: dataset.counts.train,
+                holdout_sha256: {
+                    dev: dataset.files["dev.eval.jsonl"],
+                    test: dataset.files["test.eval.jsonl"],
+                },
+                cases: [
+                    {
+                        id: "8".repeat(64),
+                        source_row: 2,
+                        original: "When can I collect?",
+                        change,
+                        prompt: "When can I collect?\n\nFollow-up\n" + change,
+                    },
+                ],
+            });
+        }
+        if (
+            url === "/v1/data/datasets/" + dataset.id + "/training-variants" ||
+            url === "/v1/data/datasets/" + dataset.id + "/follow-ups"
+        ) {
             const child = {
                 ...dataset,
                 id: "f".repeat(64),
                 counts: { ...dataset.counts, train: 38 },
                 training_variants: {
                     source_dataset: dataset.id,
-                    recipe: JSON.parse(String(options.body)).recipe,
+                    recipe: url.endsWith("/follow-ups")
+                        ? "follow-up-v1"
+                        : JSON.parse(String(options.body)).recipe,
                     added: 1,
                 },
             };
@@ -343,6 +375,7 @@ function savedCluster(pairs = false, name = "company-examples", setup = false) {
     };
     const manifest = {
         ...row,
+        follow_ups_available: false,
         files: { ...row.files },
         spec: { name: row.name, metric: row.metric },
         policy,
@@ -2850,15 +2883,10 @@ it("handles unranked replies next to requests that need a written answer", async
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 
-async function drafting(
-    options: {
-        context?: "include" | "omit" | "match";
-        synthetic?: boolean;
-        onRequest?: (index: number) => Promise<boolean>;
-    } = {},
+function setupDraftModel(
+    h: ReturnType<typeof show>["h"],
+    onRequest?: (index: number) => Promise<boolean>,
 ) {
-    const { h } = show(options.synthetic);
-    h.studio.managed.catalog!.auto_recipe = true;
     const fixture = endpoint(
         "writer",
         {},
@@ -2883,7 +2911,7 @@ async function drafting(
             return route(url, optionsForRequest);
         const payload = JSON.parse(String(optionsForRequest.body));
         received.push(payload.prompt);
-        if (options.onRequest && !(await options.onRequest(received.length)))
+        if (onRequest && !(await onRequest(received.length)))
             return h.response(422, { detail: "bad-reply-canary" });
         return h.response(200, {
             request_id: payload.request_id,
@@ -2892,6 +2920,19 @@ async function drafting(
             replies: ["First " + payload.prompt, "Second " + payload.prompt],
         });
     };
+    return { received };
+}
+
+async function drafting(
+    options: {
+        context?: "include" | "omit" | "match";
+        synthetic?: boolean;
+        onRequest?: (index: number) => Promise<boolean>;
+    } = {},
+) {
+    const { h } = show(options.synthetic);
+    h.studio.managed.catalog!.auto_recipe = true;
+    const { received } = setupDraftModel(h, options.onRequest);
     await page
         .getByLabelText(/CSV, TSV/)
         .upload(
@@ -3502,3 +3543,232 @@ it.each(["dpo", "reward"] as const)(
         expect(writesOf(h.calls)).toHaveLength(0);
     },
 );
+
+async function startFollowUps() {
+    const { h } = show(true);
+    await button("Try a messy sample").click();
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await button("Add follow-ups").click();
+    await expect
+        .element(button("Start training on AWS"))
+        .not.toBeInTheDocument();
+    return h;
+}
+it("adds one reviewed custom follow-up to training and checks a new quote without sending the original file", async () => {
+    const h = await startFollowUps();
+    await page.getByLabelText("Situation").selectOptions("custom");
+    await page.getByLabelText("New message").fill("Call me at me@example.net");
+    await expect.element(button("Preview follow-ups")).toBeDisabled();
+    await page
+        .getByLabelText("New message")
+        .fill("Our receiving desk closes at noon.");
+    await page.getByLabelText("Max follow-ups").fill("1");
+    expect(writesOf(h.calls)).toHaveLength(3);
+    await button("Preview follow-ups").click();
+    await expect
+        .element(page.getByText(/Our receiving desk closes at noon/))
+        .toBeVisible();
+    await expect
+        .element(button("Draft replies with a model"))
+        .not.toBeInTheDocument();
+    await page
+        .getByLabelText("Your answer")
+        .fill("I will check the delivery window.");
+    await button("Use answer").click();
+    await button("Review 1 answer").click();
+    const save = button("Save training version");
+    await expect.element(save).toBeDisabled();
+    await page
+        .getByRole("checkbox", { name: /I reviewed these replies/ })
+        .click();
+    await button("Back to review").click();
+    await button("Review 1 answer").click();
+    await expect.element(save).toBeDisabled();
+    expect(writesOf(h.calls)).toHaveLength(4);
+    await page
+        .getByRole("checkbox", { name: /I reviewed these replies/ })
+        .click();
+    await save.click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const posts = writesOf(h.calls).slice(3);
+    expect(posts.map((p) => p.path)).toEqual([
+        "/v1/data/datasets/" + "d".repeat(64) + "/follow-ups/preview",
+        "/v1/data/datasets/" + "d".repeat(64) + "/follow-ups",
+        "/v1/data/datasets/" + "f".repeat(64) + "/eval-check",
+        "/v1/managed-runs/prepare?include_blocked=true",
+    ]);
+    const spec = {
+        situation: "custom",
+        change: "Our receiving desk closes at noon.",
+        limit: 1,
+        evidence_kind: "synthetic",
+    };
+    expect(JSON.parse(String(posts[0].options.body))).toEqual(spec);
+    expect(JSON.parse(String(posts[1].options.body))).toEqual({
+        ...spec,
+        preview_digest: "7".repeat(64),
+        approved_by: expect.any(String),
+        approved_for_training: true,
+        replies: [
+            {
+                id: "8".repeat(64),
+                answer: "I will check the delivery window.",
+                model_assisted: false,
+            },
+        ],
+    });
+});
+it("discards an unfinished follow-up on a workspace change", async () => {
+    const h = await startFollowUps();
+    await button("Preview follow-ups").click();
+    await page.getByLabelText("Your answer").fill("A confidential note");
+    h.studio.epoch++;
+    await expect
+        .element(page.getByLabelText("Your answer"))
+        .not.toBeInTheDocument();
+    await expect
+        .element(button("Save training version"))
+        .not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(4);
+});
+it("refuses a preview with a different final-test fingerprint", async () => {
+    const h = await startFollowUps();
+    const route = h.route!;
+    h.route = async (url, options) => {
+        const r = await route(url, options);
+        if (!url.endsWith("/follow-ups/preview")) return r;
+        const result = await r.json();
+        result.holdout_sha256.test = "a".repeat(64);
+        return h.response(200, result);
+    };
+    await button("Preview follow-ups").click();
+    await expect
+        .element(page.getByText(/does not match the selected dataset/))
+        .toBeVisible();
+    await expect
+        .element(page.getByLabelText("Your answer"))
+        .not.toBeInTheDocument();
+    await button("Keep original dataset").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    expect(writesOf(h.calls)).toHaveLength(4);
+});
+
+it("drafts only the approved follow-up and preserves the edit and model credit through save", async () => {
+    const { h } = show();
+    h.studio.managed.catalog!.auto_recipe = true;
+    const { received } = setupDraftModel(h);
+    await pick();
+    await page.getByLabelText("Reviewer").fill("Reviewer");
+    await page.getByLabelText("Approval reference").fill("Approved policy");
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await button("Add follow-ups").click();
+    await page.getByLabelText("Situation").selectOptions("custom");
+    await page
+        .getByLabelText("New message")
+        .fill("I only have the morning free.");
+    await button("Preview follow-ups").click();
+    await button("Draft replies with a model").click();
+    await page
+        .getByLabelText("Draft with")
+        .selectOptions(page.getByRole("option", { name: "writer · fixture" }));
+    await page
+        .getByRole("checkbox", { name: /I only have the morning/ })
+        .click();
+    expect(received).toEqual([]);
+    await button("Approve and send 1 request").click();
+    await expect.element(button("Edit A")).toBeVisible();
+    expect(received).toEqual([
+        "When can I collect?\n\nFollow-up\nI only have the morning free.",
+    ]);
+    await button("Edit A").click();
+    const answer = "I can check which morning slots are open.";
+    await page.getByLabelText("Your answer").fill(answer);
+    await button("Use answer").click();
+    await button("Review 1 answer").click();
+    await expect
+        .element(page.getByText(/Row 2 · Model assisted/))
+        .toBeVisible();
+    await expect.element(button("Save training version")).toBeDisabled();
+    await page
+        .getByRole("checkbox", { name: /I reviewed these replies/ })
+        .click();
+    await button("Save training version").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const posts = writesOf(h.calls);
+    const saved = posts.find((p) => p.path.endsWith("/follow-ups"))!;
+    expect(JSON.parse(String(saved.options.body)).replies).toEqual([
+        { id: "8".repeat(64), answer, model_assisted: true },
+    ]);
+    for (const p of posts.filter(
+        (p) =>
+            p.path.includes("follow-ups") || p.path.endsWith("/reply-drafts"),
+    )) {
+        expect(
+            new Headers(p.options.headers).get("X-Faraday-Profile-SHA256"),
+        ).toBe("c".repeat(64));
+    }
+});
+
+it("hides follow-ups for exact-match labels when reopening a dataset", async () => {
+    const { h, pick, check } = savedCluster();
+    await pick();
+    await check.click();
+    await expect
+        .element(button("Start training on Google Cloud GKE"))
+        .toBeEnabled();
+    await expect.element(button("Add follow-ups")).not.toBeInTheDocument();
+    await button("Preview examples").click();
+    await page.getByRole("checkbox", { name: "Use variant of row 2" }).click();
+    await button("Approve 1 for training").click();
+    await expect
+        .element(button("Start training on Google Cloud GKE"))
+        .toBeEnabled();
+    const calls = writesOf(h.calls).filter((p) =>
+        p.path.includes("/training-variants"),
+    );
+    expect(calls).toHaveLength(2);
+    for (const p of calls)
+        expect(
+            new Headers(p.options.headers).get("X-Faraday-Profile-SHA256"),
+        ).toBe("c".repeat(64));
+});
+it("saves follow-ups after reopening a customer cluster upload with an operator token", async () => {
+    const { h, manifest, pick, check } = savedCluster();
+    manifest.follow_ups_available = true;
+    expect(h.studio.session?.email).toBeFalsy();
+    await pick();
+    await check.click();
+    await button("Add follow-ups").click();
+    await button("Preview follow-ups").click();
+    await page
+        .getByLabelText("Your answer")
+        .fill("I can check the available times again.");
+    await button("Use answer").click();
+    await button("Review 1 answer").click();
+    await page
+        .getByRole("checkbox", {
+            name: /I reviewed these replies.*operator-token/,
+        })
+        .click();
+    await button("Save training version").click();
+    await expect
+        .element(button("Start training on Google Cloud GKE"))
+        .toBeEnabled();
+    const posts = writesOf(h.calls);
+    const follow = posts.filter((p) => p.path.includes("/follow-ups"));
+    expect(follow).toHaveLength(2);
+    for (const p of follow)
+        expect(
+            new Headers(p.options.headers).get("X-Faraday-Profile-SHA256"),
+        ).toBe("c".repeat(64));
+    expect(JSON.parse(String(follow[1].options.body)).approved_by).toBe(
+        "operator-token",
+    );
+    expect(JSON.parse(String(posts.at(-1)?.options.body)).dataset).toBe(
+        "f".repeat(64),
+    );
+});
