@@ -2833,6 +2833,7 @@ it("handles unranked replies next to requests that need a written answer", async
 
 async function drafting(
     options: {
+        context?: "include" | "omit";
         synthetic?: boolean;
         onRequest?: (index: number) => Promise<boolean>;
     } = {},
@@ -2877,12 +2878,25 @@ async function drafting(
         .upload(
             new File(
                 [
-                    "group,prompt\nprivate1,Alpha\nprivate2,Beta\nprivate3,Gamma\nprivate4,Delta",
+                    options.context
+                        ? "group,prompt,context\nprivate1,Alpha,Ships today\nprivate2,Beta,On hold\nprivate3,Gamma,Already paid\nprivate4,Delta,Never share"
+                        : "group,prompt\nprivate1,Alpha\nprivate2,Beta\nprivate3,Gamma\nprivate4,Delta",
                 ],
                 "messages.csv",
             ),
         );
     const open = button("Draft replies with a model");
+    if (options.context) {
+        await expect.element(open).not.toBeInTheDocument();
+        await expect.element(page.getByText("Alpha Ships today")).toBeVisible();
+        await button("Next").click();
+        await expect.element(page.getByText("Beta On hold")).toBeVisible();
+        await button(
+            options.context === "include"
+                ? "Add row context"
+                : "Use prompts only",
+        ).click();
+    }
     if (!options.synthetic) {
         await open.click();
         await page
@@ -2901,6 +2915,65 @@ async function drafting(
     expect(writesOf(h.calls)).toHaveLength(0);
     return { h, received, open, send: button("Approve and send 3 requests") };
 }
+
+it.each(["include", "omit"] as const)(
+    "respects the local context decision (%s) in both drafting and saved examples",
+    async (context) => {
+        const { h, received, send } = await drafting({ context });
+        const expected =
+            context === "include"
+                ? ["Alpha Ships today", "Beta On hold", "Gamma Already paid"]
+                : ["Alpha", "Beta", "Gamma"];
+        await send.click();
+        await expect
+            .element(page.getByText(/Drafts ready for 3 requests/))
+            .toBeVisible();
+        expect(received).toEqual(expected);
+        await button("Choose A").click();
+        await button("Choose B").click();
+        await button("Choose A").click();
+        await button("Review so far").click();
+        await button("Review 3 answers").click();
+        expect(writesOf(h.calls)).toHaveLength(3);
+        await page.getByLabelText("Reviewer").fill("Reviewer");
+        await page
+            .getByLabelText("Approval reference")
+            .fill("Reviewed replies");
+        await page.getByRole("checkbox").click();
+        await button("Save and check evals").click();
+        await expect.element(button("Start training on AWS")).toBeEnabled();
+        const upload = JSON.parse(String(writesOf(h.calls)[3].options.body));
+        expect(upload.rows.map((r: { prompt: string }) => r.prompt)).toEqual(
+            expected,
+        );
+        expect(JSON.stringify(upload)).not.toMatch(/private|Never share|Delta/);
+    },
+);
+
+it("blocks a partial context column without losing manual reply entry or exposing sensitive cells", async () => {
+    const { h } = show();
+    await page
+        .getByLabelText(/CSV, TSV/)
+        .upload(
+            new File(
+                [
+                    "prompt,group,context\nChange date,a,Tomorrow\nOther,b,email@example.org",
+                ],
+                "rows.csv",
+            ),
+        );
+    await expect
+        .element(page.getByText(/Context omitted. Check row 3/))
+        .toBeVisible();
+    await expect.element(button("Add row context")).not.toBeInTheDocument();
+    expect(document.body.innerText).not.toMatch(/email@example|Tomorrow/);
+    await button("Use prompts only").click();
+    await expect.element(page.getByLabelText("Your answer")).toBeVisible();
+    await expect
+        .element(page.getByText("Change date", { exact: true }))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
 
 it("drafts only approved prompts and keeps the rank and upload approvals separate", async () => {
     const { h, received, send } = await drafting();

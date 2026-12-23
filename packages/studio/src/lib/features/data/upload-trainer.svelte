@@ -27,6 +27,7 @@
     import { importErpDataset } from "./erp-import.ts";
     import UploadStart from "./upload-start.svelte";
     import LabelReplies from "./label-replies.svelte";
+    import ContextOptions from "./context-options.svelte";
     import { startLabels, type Labels } from "./upload-labels.ts";
     import { loadArtifact } from "./artifact.ts";
     import {
@@ -195,6 +196,11 @@
     };
     let parsed = $state.raw<ParsedUpload | null>(null);
     let labeling = $state.raw<Labels | null>(null);
+    function cancelLabels() {
+        labeling = null;
+        parsed = null;
+        resetFields();
+    }
     let assisted = $state.raw(new Set<number>());
     let mapping = $state<Mapping>({ prompt: "", answer: "", group: "" });
     let excluded = $state.raw<Set<number>>(new Set());
@@ -1787,28 +1793,41 @@
             )}
         />
     {:else if parsed && labeling && !viewer && epoch === studio.epoch && !dataset}
-        <LabelReplies
-            source={labeling}
-            allowPairs={acceptsPairs && draftTarget?.method !== "sft"}
-            requirePairs={needsPairs}
-            {allowDrafts}
-            {profile}
-            finish={(data, pairs, drafted) => {
-                if (
-                    !busy &&
-                    epoch === studio.epoch &&
-                    (!pairs || acceptsPairs)
-                ) {
-                    load(data, fileName);
-                    assisted = drafted;
-                }
-            }}
-            cancel={() => {
-                labeling = null;
-                parsed = null;
-                resetFields();
-            }}
-        />
+        {#if labeling.context && labeling.rows.length}
+            <ContextOptions
+                source={labeling}
+                context={labeling.context}
+                choose={(rows) => {
+                    if (labeling)
+                        labeling = {
+                            rows,
+                            omitted: labeling.omitted,
+                            paired: false,
+                        };
+                }}
+                mapColumns={() => (labeling = null)}
+                cancel={cancelLabels}
+            />
+        {:else}
+            <LabelReplies
+                source={labeling}
+                allowPairs={acceptsPairs && draftTarget?.method !== "sft"}
+                requirePairs={needsPairs}
+                {allowDrafts}
+                {profile}
+                finish={(data, pairs, drafted) => {
+                    if (
+                        !busy &&
+                        epoch === studio.epoch &&
+                        (!pairs || acceptsPairs)
+                    ) {
+                        load(data, fileName);
+                        assisted = drafted;
+                    }
+                }}
+                cancel={cancelLabels}
+            />
+        {/if}
     {:else if parsed}
         <div class="mt-3 flex flex-wrap items-center gap-3 text-sm">
             <strong class="max-w-full truncate">{fileName}</strong><span>

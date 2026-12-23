@@ -1,6 +1,11 @@
 import type { InferenceEndpoint } from "../inference/types.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
-import { editableCell, parseUpload, suggest } from "../data/upload.ts";
+import {
+    editableCell,
+    parseUpload,
+    promptWithContext,
+    suggest,
+} from "../data/upload.ts";
 import { capacity } from "../data/reply-drafts.ts";
 
 const sampleRows = [
@@ -152,22 +157,18 @@ export function promptsFromFile(text: string, name: string): PromptFile {
         // or attach a partial set of records to an edited list of prompts.
         const combined: string[] = [];
         for (const [i, row] of data.inputs.entries()) {
-            const facts = editableCell(row, context);
-            if (
-                !facts ||
-                typeof row.data?.[context] !== "string" ||
-                /[\r\n]/.test(facts)
-            ) {
+            const message = promptWithContext(row, lines[i], context);
+            if (!message) {
                 if (problem) throw new Error(problem);
                 return {
                     plain,
                     warning:
                         "Context omitted. Check row " +
                         row.row +
-                        " for missing text, private details or line breaks.",
+                        " for missing text, private details, line breaks or length.",
                 };
             }
-            combined.push(lines[i] + " " + facts);
+            combined.push(message);
         }
         const invalid = checkPrompts(combined);
         if (!invalid) return { plain, withContext: combined.join("\n") };

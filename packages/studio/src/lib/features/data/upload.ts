@@ -184,8 +184,12 @@ export function parseUpload(
                 "Check the delimiter and quotes in the file. Use comma, tab, semicolon or pipe separators.",
             );
         columns = (rows.data.shift() ?? []).map((s) => s.trim());
+        // Only an unanswered request with an explicit group can omit
+        // trailing context during training import. Never pad labeled data.
+        const { prompt, group } = suggest(columns);
         const optionalLast =
-            promptsOnly && columns.at(-1)?.toLowerCase() === "context";
+            columns.at(-1)?.toLowerCase() === "context" &&
+            (promptsOnly || (columns.length === 3 && prompt && group));
         inputs = rows.data.map((values, i) => {
             if (optionalLast && values.length === columns.length - 1)
                 values.push("");
@@ -296,6 +300,25 @@ export function editableCell(row: InputRow, column: string) {
     return sensitive.test(value) || contact.test(value) || control.test(value)
         ? ""
         : value;
+}
+
+// Build the same single user message for drafting and blind comparisons.
+// Recheck the join in case the two individually safe cells form a secret.
+export function promptWithContext(
+    row: InputRow,
+    prompt: string,
+    column: string,
+) {
+    const facts = editableCell(row, column);
+    if (
+        typeof row.data?.[column] !== "string" ||
+        missing(facts) ||
+        /[\r\n]/.test(facts)
+    )
+        return "";
+    const combined = prompt + " " + facts;
+    if (combined.length > 4000) return "";
+    return editableCell({ row: row.row, data: { combined } }, "combined");
 }
 
 export const privateHeader = (name: string) =>
