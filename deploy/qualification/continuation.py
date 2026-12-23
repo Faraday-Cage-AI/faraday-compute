@@ -57,7 +57,7 @@ def validate(request):
         raise ValueError("Invalid training request")
 
 
-def advance(request, net, token, train, fixture, adapter, predict):
+def advance(request, net, token, train, fixture, adapter, predict, *, score_update=False):
     """Update the fixed projection. Always restore the serving parameters before returning."""
     import torch
 
@@ -171,7 +171,8 @@ def advance(request, net, token, train, fixture, adapter, predict):
         result = dict(
             restored=restored, before=before, after=after, losses=losses, checkpoint=state
         )
-        if recipe == EPOCH and start + steps == steps * SEGMENTS:
+        # Evaluate the actual checkpoint while both trained projections are still loaded.
+        if score_update or (recipe == EPOCH and start + steps == steps * SEGMENTS):
             result["held_out"] = [x for i in range(0, 96, 16) for x in predict(range(i, i + 16))[0]]
         return result
     finally:

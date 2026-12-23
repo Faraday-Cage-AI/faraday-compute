@@ -21,7 +21,11 @@ image = (
     )
     .add_local_file("continuation.py", "/opt/qual/continuation.py", copy=True)
     .add_local_file("replica.py", "/opt/qual/replica.py", copy=True)
+    .add_local_file("worker_egress.py", "/opt/qual/worker_egress.py", copy=True)
+    .add_local_file("worker_proof.py", "/opt/qual/worker_proof.py", copy=True)
     .add_local_dir("adapter", "/opt/qual/adapter", copy=True)
+    .run_commands("chmod -R a+rX /opt/qual")
+    .env({"FARADAY_QUALIFY_ISOLATION": "1"})
 )
 
 

@@ -28,11 +28,12 @@ from botocore.exceptions import (
     ReadTimeoutError,
 )
 
-from deploy.aws.cloud import controller, live
+from deploy.aws.cloud import controller, live, ownership
 from deploy.qualification import (
     blackout,
     continuation,
     interrupted,
+    isolated_switch,
     outage,
     replica,
     traffic,
@@ -188,7 +189,15 @@ def bootstrap(store, bucket, base, folder, expires):
     bits = package(
         {
             n: (folder / n).read_bytes()
-            for n in ("gpu.py", "continuation.py", "replica.py", verify.CONFIG, verify.WEIGHTS)
+            for n in (
+                "gpu.py",
+                "continuation.py",
+                "replica.py",
+                "worker_proof.py",
+                "worker_egress.py",
+                verify.CONFIG,
+                verify.WEIGHTS,
+            )
         }
     )
     store.put_object(
@@ -228,8 +237,30 @@ base64 -d <<'PACKAGE' | tar xzf -
     return base64.b64encode(script).decode()
 
 
+def shade_region(plan):
+    """A second location is opt-in only for the public fixture. Never change fleet policy."""
+    region = plan.get("qualification_region", "desmoines-usa-1")
+    if region == "desmoines-usa-1" or (
+        plan.get("exercise") == "isolated-switch" and region == "kansascity-usa-1"
+    ):
+        return region
+    raise ValueError("Unapproved qualification region")
+
+
 @contextmanager
-def shade(key, name, folder, bucket, base, summary, progress, cuts=None):
+def shade(
+    key,
+    name,
+    folder,
+    bucket,
+    base,
+    summary,
+    progress,
+    cuts=None,
+    *,
+    region="desmoines-usa-1",
+    on_boot=None,
+):
     import boto3
 
     s3 = boto3.client(
@@ -280,7 +311,8 @@ def shade(key, name, folder, bucket, base, summary, progress, cuts=None):
             time.sleep(0.022)
         raise TimeoutError("Shadeform reply overdue")
 
-    route = dict(sku="L40S", region="desmoines-usa-1", hourly_usd=0.98)
+    route = dict(sku="L40S", region=region, hourly_usd=0.98)
+    summary["shade_region"] = route["region"]
     if listed() or not controller.available(api("/types?available=true"), route):
         raise live.Unavailable("No exact capacity at approved price")
     stop = int(time.time()) + 1260
@@ -352,13 +384,19 @@ def shade(key, name, folder, bucket, base, summary, progress, cuts=None):
             ):
                 raise ValueError("Shadeform price or deadline changed")
             stage = read("progress")
-            progress("shadeform", phase=stage.get("step", "starting"), status=row["status"])
-            if stage.get("step") == "ready":
+            phase = stage.get("step", "starting")
+            progress("shadeform", phase=phase, status=row["status"], region=region)
+            if phase == "failed" or row["status"] in ("error", "deleting", "deleted"):
+                raise RuntimeError("Shadeform boot failed")
+            # An accepted rental can still fail before its bootstrap starts.
+            # Overlap startup only after the VM has reported a working mailbox.
+            if on_boot is not None and phase in ("install", "weights", "worker", "ready"):
+                on_boot()
+                on_boot = None
+            if phase == "ready":
                 summary.update(shade_ready=stage)
                 yield send
                 return
-            if stage.get("step") == "failed" or row["status"] in ("error", "deleting", "deleted"):
-                raise RuntimeError("Shadeform boot failed")
             time.sleep(6)
         raise TimeoutError("Shadeform missed readiness deadline")
     finally:
@@ -583,6 +621,12 @@ def provider_blackout(send, cuts, progress):
 def exercise(folder, plan, secret, progress, write):
     """The caller already holds the full ceiling and a unique, conditional run claim."""
     name = plan["name"]
+    # Pack the application worker policy from the checked-out revision, never
+    # the user input or a downloaded helper. The staged copy is also in the
+    # immutable AWS image. The other providers get these exact bytes.
+    policy = HERE.parents[1] / "src/faraday_compute/worker_egress.py"
+    if not (folder / "worker_egress.py").is_file():
+        (folder / "worker_egress.py").write_bytes(policy.read_bytes())
     summary = {}
     try:
         progress("dependencies")
@@ -590,15 +634,40 @@ def exercise(folder, plan, secret, progress, write):
         key = secret("shadeform")["key"]
         cuts = (
             {}
-            if plan.get("exercise") in ("allocation-loss", "training-loss", "provider-blackout")
+            if plan.get("exercise")
+            in ("allocation-loss", "training-loss", "provider-blackout", "isolated-switch")
             else None
         )
         with ExitStack() as stack:
             progress("armed")
-            ready = stack.enter_context(endpoint(name, plan["guard"], summary, progress, cuts))
+            region = shade_region(plan)
+            ready = None
+
+            def start_endpoint():
+                nonlocal ready
+                if ready is not None:
+                    raise RuntimeError("Duplicate primary")
+                ready = stack.enter_context(endpoint(name, plan["guard"], summary, progress, cuts))
+
+            delayed = plan.get("exercise") == "isolated-switch"
+            if not delayed:
+                start_endpoint()
             shade_send = stack.enter_context(
-                shade(key, name, folder, plan["bucket"], plan["prefix"], summary, progress, cuts)
+                shade(
+                    key,
+                    name,
+                    folder,
+                    plan["bucket"],
+                    plan["prefix"],
+                    summary,
+                    progress,
+                    cuts,
+                    region=region,
+                    on_boot=start_endpoint if delayed else None,
+                )
             )
+            if ready is None:
+                raise RuntimeError("No confirmed standby boot")
             aws_send = ready()
             progress("modal")
             modal_send = stack.enter_context(modal(folder, setup, summary, cuts))
@@ -663,7 +732,18 @@ def exercise(folder, plan, secret, progress, write):
                 def train(provider, query):
                     return call(provider, query, 50)
 
-                if plan.get("exercise") == "training-loss":
+                if plan.get("exercise") == "isolated-switch":
+                    claims = ownership.Registry(boto3.client("dynamodb"), plan["registry"])
+                    record = isolated_switch.run(
+                        name, summary, call, cuts, claims, persist, reload, progress, write
+                    )
+                    record["ranking"] = ["aws", *record["ranked"]]
+                    summary.update(
+                        result=record,
+                        ranking=record["ranking"],
+                        faults=["aws-worker", record["ranked"][0] + "-worker"],
+                    )
+                elif plan.get("exercise") == "training-loss":
                     record = interrupted.run(
                         train, destroy, persist, reload, plan["prices"], progress, write
                     )
