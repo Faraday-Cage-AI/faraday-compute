@@ -8,7 +8,7 @@ from .managed_sagemaker import SageMakerBackend
 from .store import Conflict
 
 
-def _review(runs, db, identifier, revision, cap):
+def _review(runs, db, identifier, revision, cap, count, request_cap):
     run = runs.journal.get(identifier, db)
     runs.profile_matches(run, db)
     request = ManagedRunCreate.model_validate(run["request"])
@@ -25,7 +25,7 @@ def _review(runs, db, identifier, revision, cap):
         or "learning_draft" in run
         or request.recipe.method != "sft"
         or request.source.kind != "datasets"
-        or request.serving_requests
+        or request.serving_requests != count
         or request.id.hex != identifier
         or run["source"].get("evidence_kind") != "synthetic"
         or run.get("gpu_rates") != runs.rates
@@ -46,7 +46,19 @@ def _review(runs, db, identifier, revision, cap):
     runs.current_source(run, db)
     if _approved_model(runs, request) != run["model"]:
         raise Conflict("Training model changed")
-    runs.require_inference_budget(db)
+    budget = runs.require_inference_budget(db)
+    if count:
+        # Compute remains held. Inference is reserved at dispatch, so recheck
+        # the entire request allowance under the final transaction lock too.
+        workflow = run["workflow"]
+        if (
+            workflow["serving_requests"] != count
+            or Decimal(workflow["limits_usd"]["requests"]) != request_cap
+            or Decimal(budget["config"]["reserve_per_request_usd"]) * count != request_cap
+        ):
+            raise Conflict("Confirm the original serving request allowance")
+        for issue in runs.funding_blocks(db, Decimal(0), budget, count):
+            raise issue
     runs.journal.check_capacity(db, runs.profile, Decimal(0))
     holds = {r["stage"]: r for r in run["compute"]}
     expected = runs._amounts(request.training_timeout_seconds, request.serving_seconds)
@@ -83,8 +95,28 @@ def _approved_model(runs, request):
     raise Conflict("Training model unavailable")
 
 
-def recover_upload(runs, identifier, *, revision, cap, artifact_sha256, confirm_evaluation):
-    """Continue only the unspent held-out stage. Never resubmit a job or release a hold."""
+def recover_upload(
+    runs,
+    identifier,
+    *,
+    revision,
+    cap,
+    artifact_sha256,
+    confirm_evaluation,
+    confirm_serving_requests=0,
+    confirm_request_hold_usd=Decimal(0),
+):
+    """Resume evaluation with optional, explicitly reconfirmed original serving limits."""
+    count, request_cap = confirm_serving_requests, confirm_request_hold_usd
+    if (
+        type(count) is not int
+        or count < 0
+        or not isinstance(request_cap, Decimal)
+        or not request_cap.is_finite()
+        or request_cap < 0
+        or bool(count) != bool(request_cap)
+    ):
+        raise Conflict("Confirm both the serving request count and its original USD allowance")
     backend = getattr(runs.controller, "backend", None)
     if (
         confirm_evaluation is not True
@@ -100,7 +132,7 @@ def recover_upload(runs, identifier, *, revision, cap, artifact_sha256, confirm_
         raise Conflict("Confirm evaluation on the original managed SageMaker operator")
     with runs.store.connection() as db:
         db.execute("BEGIN")
-        run, operation = _review(runs, db, identifier, revision, cap)
+        run, operation = _review(runs, db, identifier, revision, cap, count, request_cap)
     backend.preflight()
     receipt = operation["receipt"]
     job = backend.read(receipt)
@@ -138,7 +170,9 @@ def recover_upload(runs, identifier, *, revision, cap, artifact_sha256, confirm_
     )
     with runs.store.connection() as db:
         db.execute("BEGIN IMMEDIATE")
-        latest, current = _review(runs, db, identifier, revision, cap)
+        latest, current = _review(runs, db, identifier, revision, cap, count, request_cap)
         if latest != run or operation != current:
             raise Conflict("Run changed during archive verification")
-        return runs.journal._resume_verified_upload(db, latest, archive, usage)
+        return runs.journal._resume_verified_upload(
+            db, latest, archive, usage, serving_requests=count, request_cap=request_cap
+        )

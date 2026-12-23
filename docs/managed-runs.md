@@ -858,14 +858,22 @@ If a synthetic dataset SFT run reached its training deadline during upload, chec
 the original job before submitting again. An operator can recover a completed,
 network-isolated job on the configured SageMaker host. Confirm that the operator
 has permission to spend the remaining evaluation hold and check the exact
-artifact SHA-256 against the worker record. The original run must have requested
-zero serving calls and must still have both compute holds in full.
+artifact SHA-256 against the worker record. Both original compute holds must
+remain intact. For an evaluation with zero serving calls, run
 
 ```sh
 faraday managed recover-upload "$RUN_ID" --expected-revision "$REVISION" \
   --artifact-sha256 "$ARTIFACT_SHA256" --hold-usd "$ORIGINAL_TOTAL_HOLD" \
   --confirm-evaluation
 ```
+
+If the original plan also included live requests, append both
+`--confirm-serving-requests "$ORIGINAL_COUNT"` and
+`--confirm-request-hold-usd "$ORIGINAL_REQUEST_HOLD"`. Copy these limits from
+the approved workflow. Keep the request allowance separate from `--hold-usd`.
+Studio checks the rate, available request funds and monthly budget again before
+resuming. It records both limits and reserves each request when dispatched.
+Only a passing evaluation can open the original serving session.
 
 This command can start a billable evaluation endpoint. It verifies the AWS job,
 the full export and the dataset against the original request, then records

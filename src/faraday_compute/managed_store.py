@@ -467,7 +467,9 @@ class ManagedStore:
             raise Conflict("Managed run has a pending stop; no new work may be dispatched")
         return self._commit(db, body, target, actor, result, stop)
 
-    def _resume_verified_upload(self, db, current, archive, usage):
+    def _resume_verified_upload(
+        self, db, current, archive, usage, *, serving_requests=0, request_cap=Decimal(0)
+    ):
         """Commit the operator review without making generic terminal transitions legal."""
         identifier = current["id"]
         body, _ = self._row(db, identifier)
@@ -481,7 +483,9 @@ class ManagedStore:
             or previous.get("provider_status") != "saving_weights"
             or "upload_recovery" in previous
             or "candidate_operations" in previous
-            or body["request"]["serving_requests"]
+            or body["request"]["serving_requests"] != serving_requests
+            or body["workflow"]["serving_requests"] != serving_requests
+            or Decimal(body["workflow"]["limits_usd"]["requests"]) != request_cap
         ):
             raise Conflict("Ineligible upload recovery")
         review = {
@@ -491,6 +495,9 @@ class ManagedStore:
             "previous_reason": previous["reason"],
             "artifact_sha256": archive["artifact_sha256"],
         }
+        if serving_requests:
+            review["serving_requests"] = serving_requests
+            review["request_hold_usd"] = body["workflow"]["limits_usd"]["requests"]
         self.event(db, identifier, "upload_recovered", "local-operator", review)
         for key in ("final_phase", "cleanup_complete", "reason", "provider_status"):
             previous.pop(key, None)
