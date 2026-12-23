@@ -4,9 +4,17 @@ One EC2 instance runs Studio and the API in an existing VPC. PostgreSQL stores
 workspace records. Keep the artifact volume and database on the same recovery
 timeline. [SageMaker](managed-aws.md) handles managed training and inference.
 
-For a new installation, review the first-host plan below. To update a running
-installation, use [Release Studio](#release-an-existing-studio-installation-from-github).
-The first-host plan does not provision the production release workflow.
+## Choose the deployment path
+
+* **Private Studio on EC2 and RDS.** Follow the [private operator and database setup](../deploy/aws/studio/postgres.md).
+  Use a private subnet, `--studio-database-stack` and `--rds-ca-bundle`.
+  Follow its cutover checks before enabling the writer.
+* **Standalone host with public egress.** The [first-host plan below](#what-the-plan-creates)
+  needs a public IPv4 address and a route to an internet gateway. Use Session
+  Manager for access. Skip this plan for private subnets.
+* **Production release.** [Release Studio](#release-an-existing-studio-installation-from-github)
+  updates only the instance already enrolled in the production pipeline.
+  Neither installation path registers a new target with that pipeline.
 
 ## What the plan creates
 

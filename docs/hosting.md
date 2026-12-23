@@ -140,8 +140,9 @@ inference after restoring an older snapshot.
 
 ## AWS and Cloudflare
 
-The [AWS first-host launcher](aws-hosting.md) prepares a reviewed CloudFormation
-plan for an existing VPC, encrypted disks, private access and S3 backups.
+For a private Studio deployment, follow the [EC2 and RDS guide](../deploy/aws/studio/postgres.md).
+The [standalone EC2 plan](aws-hosting.md#what-the-plan-creates) uses public IPv4
+egress and Session Manager access.
 
 For AWS, use a small CPU host with encrypted EBS in the selected Region, no public
 application ingress, and a private TLS gateway. The full cost includes compute,
