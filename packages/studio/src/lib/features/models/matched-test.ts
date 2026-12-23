@@ -44,7 +44,10 @@ export function canMatch(
                     (m.phase === "failed" &&
                         (m.capacity_retry ||
                             m.first_evaluation ||
-                            m.evaluation_run_id))),
+                            m.evaluation_run_id ||
+                            // Inventory hides retry actions while a private check runs.
+                            (m.serving_session &&
+                                m.serving.evaluation_only === "checkpoint")))),
         ) &&
         result.baseline.metric === result.candidate.metric &&
         [result.baseline, result.candidate].every(

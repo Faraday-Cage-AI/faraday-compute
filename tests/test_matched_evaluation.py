@@ -268,3 +268,60 @@ def test_reuse_compatible_original_without_reserving_two_holds(aws_managed, monk
     q = saved.quote_evaluation(b, "checkpoint", 900, match_with=a)
     assert q["remaining_checks"] == 1 and q["remaining_hold_usd"] == q["max_serving_usd"]
     assert not cloud.calls
+
+
+def test_match_preference_training_against_a_branched_sft_checkpoint(aws_managed, monkeypatch):
+    from test_from_weights import launch, options
+    from test_managed_sagemaker import exported
+
+    from faraday_compute.managed_models import ManagedRunCreate
+
+    runs, backend, cloud, original = aws_managed
+    runs.profile.max_reserved_usd = Decimal("30")
+
+    def checkpoint(req, weights):
+        fixture = (runs, backend, cloud, req)
+        run, endpoint = evaluating(
+            fixture, monkeypatch, prepared=exported(fixture, weights=weights)
+        )
+        key = run["id"]
+        runs.controller.tick(key)
+        cloud.objects.pop(endpoint)
+        for _ in range(5):
+            runs.controller.tick(key)
+        assert runs.get(key)["phase"] == "stopped"
+        return key
+
+    seed = checkpoint(original.model_copy(update={"serving_requests": 0}), "original sft")
+    preview = runs.prepare(options(runs, seed))
+    launch(runs, preview)
+    a = checkpoint(ManagedRunCreate.model_validate(preview["request"]), "second sft")
+    dpo = original.model_copy(
+        update={
+            "id": uuid4(),
+            "serving_requests": 0,
+            "recipe": original.recipe.model_copy(update={"method": "dpo"}),
+            "evaluation": original.evaluation.model_copy(
+                update={"max_tokens": 32, "min_score": 1.0}
+            ),
+        }
+    )
+    b = checkpoint(dpo, "preference model")
+    cloud.calls.clear()
+    left, right = [runs.journal.get(k) for k in (a, b)]
+    assert left["source"]["file"] != right["source"]["file"]
+    assert left["source"]["sha256"] != right["source"]["sha256"]
+    assert left["source"]["id"] == right["source"]["id"]
+    assert left["request"]["weights_from"]["run_id"] == seed
+    review = compare_matched(runs, a, b)
+    assert review.matched_test.settings.max_tokens == 32
+    saved = SavedServing(runs)
+    for key, peer in [(a, b), (b, a)]:
+        if compare_matched(runs, key, peer).baseline.state == "graded":
+            continue
+        result = saved.submit(key, submission(saved, key, peer), "operator")
+        assert result["request"]["evaluation"]["max_tokens"] == 32
+        grade(aws_managed, monkeypatch, result["id"], True)
+    assert compare_matched(runs, a, b).comparison.difference.accuracy_points == 0
+    assert runs.journal.get(a)["request"] == left["request"]
+    assert runs.journal.get(b)["request"] == right["request"]

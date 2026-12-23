@@ -62,7 +62,9 @@ def plan(runs, db, a, b):
     for run in (a, b):
         runs.artifact_access(run, db=db)
     test = _test(a)
-    if a["id"] == b["id"] or a["source"] != b["source"] or _test(b) != test:
+    # artifact_access validated both sources against the current manifest.
+    # SFT and DPO use different training files on the same dataset version.
+    if a["id"] == b["id"] or a["source"]["id"] != b["source"]["id"] or _test(b) != test:
         raise Conflict("Choose different checkpoints from the same data version and test file")
     x, y = (ManagedEvaluation.model_validate(r["request"]["evaluation"]) for r in (a, b))
     count = a["source"]["counts"]["test"]
@@ -115,6 +117,8 @@ def verify(child, parent, peer_id, spec):
         or child["source"] != parent["source"]
         or child["model"] != parent["model"]
         or request["recipe"] != parent["request"]["recipe"]
+        or request.get("weights_from") != parent["request"].get("weights_from")
+        or request.get("instance_type") != parent["request"].get("instance_type")
         or request["serving_requests"]
         or request["evaluation"] != spec.settings.model_dump(mode="json")
         or child["workflow"]["test_file_sha256"] != spec.test_sha256

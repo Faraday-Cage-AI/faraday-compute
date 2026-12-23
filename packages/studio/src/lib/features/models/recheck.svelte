@@ -94,8 +94,12 @@
             role === "operator" ||
             (role === undefined && !model.first_evaluation && !studio.session),
     );
-    const session = $derived(model.serving_session ?? model.serving.session_id);
     const match = $derived(pair?.match);
+    // Pair progress is refreshed after cleanup. Inventory can still point at
+    // the previous attempt. A fresh quote checks the current session again.
+    const session = $derived(
+        match ? undefined : (model.serving_session ?? model.serving.session_id),
+    );
     const first = $derived(
         canCheckPrivateExport(model, catalog)
             ? model.first_evaluation

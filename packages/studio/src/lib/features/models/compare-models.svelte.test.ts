@@ -1366,16 +1366,30 @@ const sharedTest = {
 async function matchScreen(
     patch: Record<string, unknown> = {},
     role: "admin" | "viewer" = "admin",
+    resume = false,
 ) {
     const source = { ...a.source, kind: "datasets", id: "f".repeat(32) };
-    const left = { ...checkpoint, source };
+    let active: string | null = resume ? "e".repeat(32) : null;
+    const left = active
+        ? {
+              ...checkpoint,
+              source,
+              phase: "failed",
+              evaluation: null,
+              serving_session: active,
+              serving: {
+                  ...checkpoint.serving,
+                  evaluation_only: "checkpoint",
+                  session_id: active,
+              },
+          }
+        : { ...checkpoint, source };
     const data = report();
     data.baseline.settings = limits;
     data.candidate.settings = stricter;
     data.candidate.settings_sha256 = "8".repeat(64);
     data.difference = null;
     data.reasons = ["different_settings"];
-    let active: string | null = null;
     const h = show((url) => {
         if (url === root + "?kind=causal-lm&limit=50")
             return response(200, {
@@ -1386,12 +1400,14 @@ async function matchScreen(
             });
         if (url === root + "/" + a.id) return response(200, left);
         if (url === bPath) return response(200, data);
-        if (url === prefix + b.id + "/matched")
+        if (url === prefix + b.id + "/matched") {
+            const finished =
+                resume && h.calls.filter((x) => x.path === url).length > 1;
             return response(200, {
                 matched_test: sharedTest,
                 baseline: {
                     run_id: a.id,
-                    state: active ? "active" : "ready",
+                    state: finished ? "retry" : active ? "active" : "ready",
                     evaluation_run_id: active,
                 },
                 candidate: {
@@ -1401,6 +1417,7 @@ async function matchScreen(
                 },
                 comparison: null,
             });
+        }
         if (
             url ===
             checkPath +
@@ -1443,6 +1460,18 @@ async function matchScreen(
         .toBeVisible();
     return h;
 }
+
+it("reopens an active pair after reload and lets the operator review an ungraded retry after cleanup", async () => {
+    const h = await matchScreen({}, "admin", true);
+    await expect
+        .element(page.getByText("In progress", { exact: true }))
+        .toBeVisible();
+    expect(h.calls.some((x) => x.path.includes("/recheck"))).toBe(false);
+    await button("Refresh results").click();
+    await button("Review baseline cost").click();
+    await expect.element(startButton).toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
 
 it("shows both holds up front but submits only the approved checkpoint with its peer", async () => {
     const h = await matchScreen({ pair_fits_budget: false });
