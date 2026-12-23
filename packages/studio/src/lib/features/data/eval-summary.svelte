@@ -89,7 +89,12 @@
                 {c.constant_hits} of {c.checked} ({rate}%)
             </strong>
         </p>
-        {#if c.distinct_train_answers === 1 || c.distinct_dev_answers === 1}
+        {#if c.checked === 1}
+            <p class="font-medium text-amber-800 dark:text-amber-300">
+                One development example can only score 0% or 100%. Add more
+                independent groups before comparing models.
+            </p>
+        {:else if c.distinct_train_answers === 1 || c.distinct_dev_answers === 1}
             <p class="font-medium text-amber-800 dark:text-amber-300">
                 {c.distinct_train_answers === 1
                     ? "Every training answer is identical."
@@ -104,9 +109,10 @@
         {/if}
         {#if c.new_wording === 0}
             <p class="font-medium text-amber-800 dark:text-amber-300">
-                All {c.checked} development examples repeat training wording after
-                ignoring numbers, spaces and capitalization. Try different phrasing
-                before relying on the score.
+                {c.checked === 1
+                    ? "The development example repeats training wording."
+                    : `All ${c.checked} development examples repeat training wording.`}
+                Try different phrasing before relying on the score.
             </p>
         {:else if c.new_wording !== undefined}
             <p class="flex flex-wrap items-baseline justify-between gap-2">
@@ -116,7 +122,7 @@
                 </strong>
             </p>
         {/if}
-        {#if report.group_counts.dev < 10 || report.group_counts.test < 10}
+        {#if c.checked > 1 && (report.group_counts.dev < 10 || report.group_counts.test < 10)}
             <p class="text-muted-foreground">
                 Small sample. Add more independent groups before relying on this
                 score.
@@ -128,9 +134,14 @@
             </summary>
             <p class="mt-2">
                 We scored the single guess on development only. Groups stay
-                together and inputs are unique. The grader accepted all {c.checked}
-                approved development answers and rejected all {c.checked}
-                wrong answers.
+                together and inputs are unique.
+                {#if c.checked === 1}
+                    The grader accepted the approved answer and rejected a wrong
+                    answer.
+                {:else}
+                    The grader accepted all {c.checked} approved development answers
+                    and rejected all {c.checked} wrong answers.
+                {/if}
                 {#if c.new_wording !== undefined}
                     The wording check compares development prompts with training
                     prompts after ignoring numbers, spaces and capitalization.
