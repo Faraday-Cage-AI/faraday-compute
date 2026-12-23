@@ -826,6 +826,32 @@ Choose the latest evaluation to see the score in a comparison. The original
 run stays unscored. Studio checks the grader used for each score before
 reporting differences.
 
+#### Fund one private evaluation
+
+When only the compute profile is short, an operator can cover the gap for
+one checkpoint check. Use the original run ID and duration from the blocked
+`quote_recheck`. Set the expiry to a UTC Unix timestamp within the next hour.
+
+```sh
+expiry=$(($(date +%s) + 1800))
+faraday managed fund-recheck "$RUN" --serving-seconds 780 --expires-at "$expiry"
+```
+
+Check the dataset and checkpoint digests, available balance, additional USD,
+total hold and expiry. To approve funding, repeat the same command with
+`--approve` and the reviewed `approval_sha256`. The operator records the
+decision on the original run. No GPU starts and no funds are reserved yet.
+
+Get a fresh MCP quote for the same checkpoint and duration. Review the full
+hold and approve the evaluation separately. The ordinary workspace, project,
+host and concurrency limits still apply. A different duration, changed balance
+or expired approval requires a fresh review. A changed balance supersedes
+the earlier offer as soon as the operator approves the new terms.
+The start records the full hold and consumes the increase in a single
+transaction. The displayed limit covers only the extra amount still in use
+by the evaluation. Settlement and corrections recalculate that amount.
+Unused funding never increases the general allowance.
+
 ### Evaluate a late SageMaker upload
 
 If a synthetic dataset SFT run reached its training deadline during upload, check

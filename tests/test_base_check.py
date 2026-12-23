@@ -19,6 +19,10 @@ from faraday_compute.store import Conflict
 
 @pytest.fixture
 def capacity_failure(aws_managed):
+    return failed_endpoint(aws_managed)
+
+
+def failed_endpoint(aws_managed):
     runs, backend, cloud, request = aws_managed
     request = request.model_copy(update={"serving_requests": 0})
     run, _ = exported((runs, backend, cloud, request))

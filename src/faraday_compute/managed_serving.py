@@ -6,6 +6,7 @@ import time
 from datetime import datetime
 from decimal import Decimal
 
+from . import evaluation_funding
 from .managed_compute_budget import MIN_STAGE_SECONDS, evaluation_budget, session_pricing
 from .managed_files import require_model_files
 from .managed_models import EvaluateSavedModel, ManagedRunCreate, ServeSavedModel
@@ -258,13 +259,18 @@ class SavedServing:
             raise Conflict("The inference budget cannot cover this request count")
         rate = profile.compute.full_hourly_usd
         amount = runs._amounts(0, seconds, serving_from=True)["serving"]
+        capacity = runs.journal.capacity(db, profile)
+        funded = None
+        if target == "checkpoint" and parent["phase"] == "failed":
+            funded = evaluation_funding.matching(db, profile, parent, capacity, seconds, amount)
         # Check the full request allowance and GPU time against each monthly
         # limit once. Evaluation-only sessions still require compute.
         blocked = runs.review_capacity(
             runs.funding_blocks(db, amount, budget, requests),
-            runs.journal.capacity(db, profile),
+            capacity,
             amount,
             include_blocked,
+            evaluation=funded,
         )
         review = {
             "run_id": identifier,
@@ -335,11 +341,10 @@ class SavedServing:
             )
         # A new session runs the held-out check again, even with the same weights.
         gate = harness(runs.settings, request["recipe"]["method"], check is not None)
-        digest = sha(
-            encode(
-                [profile.model_dump(mode="json"), parent["digest"], budget["digest"], gate, review]
-            )
-        )
+        terms = [profile.model_dump(mode="json"), parent["digest"], budget["digest"], gate, review]
+        if funded:
+            terms.append(funded["approval_sha256"])
+        digest = sha(encode(terms))
         return parent, archive, {**review, "quote_sha256": digest}
 
     @staticmethod

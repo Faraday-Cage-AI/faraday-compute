@@ -540,6 +540,25 @@ def stop(identifier: UUID):
     output(ManagedRuns(_operator_ledger()[0]).stop(identifier.hex, "local-operator"))
 
 
+@managed.command("fund-recheck")
+@handled
+def fund_recheck(
+    identifier: UUID,
+    serving_seconds: Annotated[int, typer.Option(min=60, max=86400)],
+    expires_at: Annotated[int, typer.Option(help="UTC Unix seconds, at most one hour ahead.")],
+    approve: Annotated[str | None, typer.Option(help="Exact reviewed approval SHA-256.")] = None,
+):
+    """Preview separate funding for one capacity recovery. Never start or release a hold."""
+    from .evaluation_funding import fund
+
+    settings, profile = _operator_ledger()
+    if not profile:
+        raise ValueError("Connect the original AWS compute profile")
+    store = Store(settings, read_only=approve is None)
+    journal = ManagedStore(store, profile.tenant, backfill_archives=False)
+    output(fund(journal, profile, identifier.hex, serving_seconds, expires_at, approve))
+
+
 @managed.command("review-charges")
 @handled
 def review_charges(

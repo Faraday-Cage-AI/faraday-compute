@@ -790,11 +790,14 @@ class ManagedRuns:
             db, self.profile, amount, archive_bytes=archive_bytes
         )
 
-    def review_capacity(self, funding, compute, amount, include_blocked):
+    def review_capacity(self, funding, compute, amount, include_blocked, *, evaluation=None):
         blocked = {}
         # Keep the first failure for older clients. Only a read-only review
         # evaluates all checks on the same snapshot. Submission stays fail-fast.
-        for issue in chain(funding, self.journal.allowance_blocks(compute, self.profile, amount)):
+        for issue in chain(
+            funding,
+            self.journal.allowance_blocks(compute, self.profile, amount, funding=evaluation),
+        ):
             if not include_blocked:
                 raise issue
             if not blocked:
