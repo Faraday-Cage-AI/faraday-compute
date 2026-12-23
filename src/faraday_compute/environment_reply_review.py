@@ -229,17 +229,22 @@ def _model_result(model, index, pairs, counts, charges, criteria):
     return result
 
 
-def _summary(charges, models, pairs, mine, others):
+def model_results(charges, models, pairs, mine):
     counts = Counter(r["decision"] for r in mine.values())
     criteria = defaultdict(Counter)
     for row in mine.values():
         for name, decision in (row["criteria"] or {}).items():
             criteria[name][decision] += 1
+    return [
+        _model_result(name, index, pairs, counts, charges, criteria)
+        for index, name in enumerate(models)
+    ]
+
+
+def _summary(charges, models, pairs, mine, others):
+    counts = Counter(r["decision"] for r in mine.values())
     return {
-        "models": [
-            _model_result(name, index, pairs, counts, charges, criteria)
-            for index, name in enumerate(models)
-        ],
+        "models": model_results(charges, models, pairs, mine),
         "ties": counts["tie"],
         # Compare the two accepted texts to each other. Never open the test key.
         "exact_match_conflicts": sum(

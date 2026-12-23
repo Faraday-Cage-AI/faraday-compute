@@ -3,6 +3,8 @@
     import { useStudio } from "#lib/state/context.ts";
     import {
         criteria,
+        reviewUsd as usd,
+        reviewTime as time,
         type ReviewResult,
         type MissFilter,
     } from "./reply-review.ts";
@@ -27,19 +29,6 @@
             ),
         ),
     );
-
-    const usd = (n: number | null) =>
-        n === null
-            ? "—"
-            : n === 0
-              ? "$0"
-              : n < 0.00000001
-                ? "<$0.00000001"
-                : "$" + n.toLocaleString("en-US", { maximumFractionDigits: 8 });
-    const time = (n: number | null) =>
-        n === null
-            ? "—"
-            : n.toLocaleString(undefined, { maximumFractionDigits: 1 }) + " ms";
 </script>
 
 <div class="grid gap-3 sm:grid-cols-2">

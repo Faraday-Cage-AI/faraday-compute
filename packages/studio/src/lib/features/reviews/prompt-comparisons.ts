@@ -58,6 +58,7 @@ export type Evaluation = {
     models: string[];
     evidence_kind: Kind;
     prompt_set: string;
+    comparison_key?: string;
     created_at: string;
     completed: number;
     claimed: number;

@@ -1,5 +1,6 @@
 <script lang="ts">
     import { untrack, onDestroy } from "svelte";
+    import { SvelteMap } from "svelte/reactivity";
     import { Button } from "#lib/components/ui/button/index.js";
     import { useStudio } from "#lib/state/context.ts";
     import { modelLabels } from "../inference/model-labels.ts";
@@ -11,6 +12,7 @@
         type Spec,
     } from "./prompt-comparisons.ts";
     import Form from "./prompt-comparison-form.svelte";
+    import SavedResults from "./saved-results.svelte";
 
     const studio = useStudio();
     const labels = $derived(modelLabels(studio));
@@ -20,6 +22,22 @@
     let adding = $state(false);
     let resume = $state.raw<Evaluation | null>(null);
     let loading = $state(false);
+    let comparing = $state.raw<Evaluation[] | null>(null);
+    const groups = $derived.by(() => {
+        const byKey = new SvelteMap<string, Evaluation[]>();
+        for (const run of runs) {
+            if (
+                !run.comparison_key ||
+                run.completed !== run.prompts * 2 ||
+                run.completed !== run.claimed
+            )
+                continue;
+            const group = byKey.get(run.comparison_key) ?? [];
+            group.push(run);
+            byKey.set(run.comparison_key, group);
+        }
+        return byKey;
+    });
     let live = true;
     let sequence = 0;
     const visible = $derived(
@@ -36,6 +54,7 @@
     );
     async function refresh() {
         if (!studio.connected) return;
+        comparing = null;
         const token = ++sequence;
         const current = () => live && token === sequence;
         loading = true;
@@ -69,7 +88,9 @@
 </script>
 
 <div class="space-y-3 rounded-xl border bg-card p-4 text-sm">
-    {#if adding}
+    {#if comparing}
+        <SavedResults runs={comparing} back={() => (comparing = null)} />
+    {:else if adding}
         <Form {finish} {resume} />
     {:else}
         <div class="flex flex-wrap items-center justify-between gap-3">
@@ -95,6 +116,7 @@
         {#if visible.length}
             <ul class="divide-y border-t">
                 {#each visible as run (run.id)}
+                    {@const group = groups.get(run.comparison_key ?? "")}
                     <li
                         class="flex flex-wrap items-center justify-between gap-3 pt-3 pb-2"
                     >
@@ -145,6 +167,24 @@
                                 }}
                             >
                                 Resume
+                            </Button>
+                        {/if}
+                        {#if group && group.includes(run) && group.length > 1}
+                            <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={loading}
+                                aria-label={"Compare saved runs for " +
+                                    short(run.id)}
+                                onclick={() =>
+                                    (comparing = [
+                                        run,
+                                        ...group.filter(
+                                            (other) => other.id !== run.id,
+                                        ),
+                                    ])}
+                            >
+                                Compare runs
                             </Button>
                         {/if}
                         <Button

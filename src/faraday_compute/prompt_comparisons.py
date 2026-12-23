@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 from pydantic import Field, StrictBool, field_validator, model_validator
 
 from . import comparison_traces, workspace_budget
-from .environment_reply_review import Pair, Reply, ReplyReview, review_pairs
+from .environment_reply_review import Pair, Reply, ReplyReview, model_results, review_pairs
 from .inference_budget import dollars, micro
 from .inference_models import ChatRequest
 from .learning_models import Contract, Digest, Name
@@ -39,6 +39,17 @@ class PromptSet(Contract):
                 raise ValueError("Remove duplicate prompts")
             seen.add(key)
         return self
+
+
+class SavedReviews(Contract):
+    run_ids: list[UUID] = Field(min_length=2, max_length=5)
+
+    @field_validator("run_ids")
+    @classmethod
+    def distinct(cls, values):
+        if len(set(values)) != len(values):
+            raise ValueError("Choose different runs")
+        return values
 
 
 class StartComparison(PromptSet):
@@ -175,6 +186,21 @@ def _valid_requests(data, claimed):
     )
 
 
+def _comparison_key(plan):
+    # Prompts include any appended record context. Bind the exact order, environment,
+    # evidence type, permission policy and response limit, independently of the models.
+    return content_digest(
+        [
+            plan["workspace"],
+            plan["profile"],
+            plan["evidence_kind"],
+            plan["prompts"],
+            plan["max_tokens"],
+            [item["policy_digest"] for item in plan["endpoints"]],
+        ]
+    )
+
+
 def _describe(service, db, record, actor):
     data = json.loads(record["body"])
     plan = data["plan"]
@@ -198,6 +224,7 @@ def _describe(service, db, record, actor):
         "models": [p["name"] for p in plan["endpoints"]],
         "evidence_kind": plan["evidence_kind"],
         "prompt_set": content_digest(plan["prompts"]),
+        "comparison_key": _comparison_key(plan),
         "prompts": len(plan["prompts"]),
         "can_resume": paused and blocked is None,
         "resume_blocked": blocked,
@@ -443,6 +470,79 @@ def _reply(row, plan, position, prompt_set):
     return prompt, Reply(case, row["id"], row["digest"], answer), charge
 
 
+def _pairs(db, row, data, plan, models):
+    identifier = plan["id"]
+    pairs, charges = {}, {}
+    count = row["completed"] // 2
+    replies = _retained(db, data, range(2 * count))
+    for index in range(count):
+        entries = [replies.get(2 * index), replies.get(2 * index + 1)]
+        if not all(entries):
+            continue
+        (prompt, left, _), (other, right, _) = entries
+        if prompt != other:
+            raise Conflict("The prompts differ.")
+        key = content_digest([identifier, index, left.digest, right.digest])
+        task = {"input": prompt, "id": str(index + 1)}
+        pairs[key] = Pair(task, (left, right), [])
+        for name, (_, reply, charge) in zip(models, entries, strict=True):
+            charges[name, reply.case["batch_id"], task["id"]] = charge
+    return pairs, charges
+
+
+def _saved_result(service, db, row, data, plan, actor):
+    identifier = plan["id"]
+    count = len(plan["prompts"])
+    result = {"id": identifier, "created_at": row["created_at"]}
+    if row["completed"] != 2 * count or row["claimed"] != row["completed"]:
+        return {**result, "status": "incomplete"}
+    endpoints = plan["endpoints"]
+    names = [e["name"] for e in endpoints]
+    pairs, charges = _pairs(db, row, data, plan, names)
+    if len(pairs) != count:
+        return {**result, "status": "unavailable"}
+    # Never open a blind assignment, load another reviewer's votes or return text.
+    votes = {
+        vote["pair_digest"]: vote
+        for vote in db.execute(
+            "SELECT pair_digest,decision,criteria FROM prompt_reply_reviews "
+            "WHERE run_id=? AND reviewer=? AND decision IS NOT NULL",
+            (identifier, _actor(service, identifier, actor)),
+        )
+        if vote["pair_digest"] in pairs
+    }
+    if len(votes) != count:
+        return {**result, "status": "needs_review"}
+    scores = model_results(charges, names, pairs, votes)
+    return {
+        **result,
+        "status": "ready",
+        "models": [
+            {**score, "revision": endpoint["revision"], "endpoint_digest": endpoint["digest"]}
+            for score, endpoint in zip(scores, endpoints, strict=True)
+        ],
+    }
+
+
+def results(service, body: SavedReviews, actor):
+    """Read all selected runs from one snapshot. Never combine scores across opponents."""
+    store = service.store
+    with store.database.connect(store.schema, read_only=True) as db:
+        db.execute("BEGIN")
+        runs = [_load(db, str(identifier)) for identifier in body.run_ids]
+        if len({_comparison_key(plan) for _, _, plan in runs}) != 1:
+            raise Conflict("Choose runs with the same prompts, permissions and output limit.")
+        first = runs[0][2]
+        return {
+            "prompt_set": content_digest(first["prompts"]),
+            "prompts": len(first["prompts"]),
+            "max_tokens": first["max_tokens"],
+            "evidence_kind": first["evidence_kind"],
+            "items": [_saved_result(service, db, *run, actor) for run in runs],
+            "model_requests_made": 0,
+        }
+
+
 def review(service, identifier, actor, body: ReplyReview):
     with service.store.connection() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -450,21 +550,7 @@ def review(service, identifier, actor, body: ReplyReview):
         models = [e["name"] for e in plan["endpoints"]]
         if sorted(body.models) != sorted(models):
             raise Conflict("Choose the original model pair.")
-        pairs, charges = {}, {}
-        count = row["completed"] // 2
-        replies = _retained(db, data, range(2 * count))
-        for index in range(count):
-            entries = [replies.get(2 * index), replies.get(2 * index + 1)]
-            if not all(entries):
-                continue
-            (prompt, left, _), (other, right, _) = entries
-            if prompt != other:
-                raise Conflict("The prompts differ.")
-            key = content_digest([identifier, index, left.digest, right.digest])
-            task = {"input": prompt, "id": str(index + 1)}
-            pairs[key] = Pair(task, (left, right), [])
-            for name, (_, reply, charge) in zip(models, entries, strict=True):
-                charges[name, reply.case["batch_id"], task["id"]] = charge
+        pairs, charges = _pairs(db, row, data, plan, models)
         return review_pairs(
             db,
             identifier,
