@@ -91,6 +91,13 @@
     } from "#lib/features/training/request-fit.ts";
     import AfterEvaluation from "#lib/features/training/after-evaluation.svelte";
     import InputColumns from "./input-columns.svelte";
+    import UploadHealth from "./upload-health.svelte";
+    import MatchContext from "./match-context.svelte";
+    import {
+        prepareFields,
+        supportingFacts,
+        includeFacts,
+    } from "./preparation.ts";
     import ColumnAdvisor from "./column-advisor.svelte";
     import RowRepair from "./row-repair.svelte";
     import TrainingVariants from "./training-variants.svelte";
@@ -215,17 +222,34 @@
     let mapping = $state<Mapping>({ prompt: "", answer: "", group: "" });
     let excluded = $state.raw<Set<number>>(new Set());
     let extras = $state.raw<string[]>([]);
+    let withheld = $state.raw<string[]>([]);
+    let checkFields = $state.raw<string[]>([]);
+    let matching = $state(false);
+    let joined = $state.raw<ParsedUpload | null>(null);
+    const projected = $derived(joined ?? parsed);
+    const inputs = $derived(joined ? [...extras, "context"] : extras);
+    function resetJoin() {
+        joined = null;
+        matching = false;
+    }
     let mask = $state(false);
     let showInput = $state(false);
     let editing = $state.raw<InputRow | null>(null);
     let setup = $state<BenchmarkSetup | null>(null);
     let edits = $state.raw<InputRow[]>([]);
+    const lookup = $derived(
+        rawRequests && parsed && !joined && !edits.length && !mask
+            ? supportingFacts(parsed, mapping)
+            : undefined,
+    );
     let originalSample = $state.raw<{
         rights: string;
         approver: string;
         saveSample: boolean;
     }>();
     let reviewingVariants = $state(false);
+    let gapSource = $state("");
+    let checkGaps = $state(true);
     let erp = $state.raw<ErpDataset>();
     let exercise = $state<Exercise>("orders");
     let progress = $state.raw<ImportProgress>();
@@ -274,11 +298,14 @@
         fromSaved ? !!dataset?.files?.["train.dpo.jsonl"] : !!mapping.rejected,
     );
     const coverage = $derived(
-        parsed &&
+        projected &&
             allowPairs &&
             compatible("sft").length > 0 &&
             (compatible("dpo").length > 0 || compatible("reward").length > 0)
-            ? pairCoverage(parsed, mapping, excluded, { extras, mask })
+            ? pairCoverage(projected, mapping, excluded, {
+                  extras: inputs,
+                  mask,
+              })
             : null,
     );
     let choice = $state<"dpo" | "reward" | "sft" | "">("");
@@ -360,12 +387,13 @@
     const overrides = $derived(adjustable ? loraEdits : {});
     const settingsIssue = $derived(validateSettings(overrides));
     const review = $derived(
-        parsed && cleanUpload(parsed, mapping, excluded, { extras, mask }),
+        projected &&
+            cleanUpload(projected, mapping, excluded, { extras: inputs, mask }),
     );
     // cleanUpload constructs these JSON strings from the mapped inputs, after masking.
     // Only parse the current page. Never reach back into the unmasked source here.
     const previewColumns = $derived(
-        extras.length && !showInput ? [mapping.prompt, ...extras] : [],
+        inputs.length && !showInput ? [mapping.prompt, ...inputs] : [],
     );
     const usedColumns = $derived([
         mapping.prompt,
@@ -375,6 +403,9 @@
         ...(mapping.group === independent ? [] : [mapping.group]),
     ]);
     function resetFields() {
+        checkFields = [];
+        resetJoin();
+        withheld = [];
         balanceDataset = "";
         mask = false;
         showInput = false;
@@ -390,6 +421,8 @@
     }
     function applyEdit(patch: Record<string, string>) {
         if (!parsed || !editing || busy) return;
+        resetJoin();
+        withheld = [];
         // A reviewer can type company information into any sample. Never
         // retain synthetic approval or send these edits as temporary practice.
         if (origin === "synthetic") {
@@ -687,6 +720,7 @@
     );
     const canSave = $derived(
         !!review &&
+            !matching &&
             validTarget(setup) &&
             !editing &&
             review.groups >= 3 &&
@@ -905,6 +939,8 @@
                   : "");
         try {
             rawRequests = typeof content === "string" && !practice && !recipe;
+            checkGaps = true;
+            gapSource = "";
             const next =
                 typeof content === "string"
                     ? parseUpload(
@@ -914,6 +950,13 @@
                       )
                     : content;
             mapping = suggest(next.columns);
+            if (rawRequests) {
+                const fields = prepareFields(next);
+                mapping = fields.mapping;
+                extras = fields.extras;
+                withheld = fields.withheld;
+                checkFields = fields.incomplete;
+            }
             if (practice && file === "stock.csv") {
                 name = "stock-decisions";
                 mapping.prompt = "Item";
@@ -1180,8 +1223,17 @@
                     "Check Data for the saved dataset before trying again.",
                 );
             if (evalOnly) setup = { model: "", improve: false };
+            gapSource =
+                rawRequests &&
+                !paired &&
+                !draftTarget &&
+                checkGaps &&
+                review.rows.length >= 6
+                    ? d.id
+                    : "";
             dataset = d;
             parsed = null;
+            resetJoin();
             edits = [];
             studio.dataTab = "datasets";
             if (evalOnly && !result.evaluation)
@@ -2104,6 +2156,8 @@
                                         {excluded}
                                         {mask}
                                         apply={(next, fields) => {
+                                            resetJoin();
+                                            withheld = [];
                                             mapping = next;
                                             extras = fields;
                                             selected = "";
@@ -2122,6 +2176,7 @@
                                 disabled={busy || !!editing}
                                 change={(values) => {
                                     extras = values;
+                                    withheld = [];
                                     invalidate();
                                 }}
                             />
@@ -2164,6 +2219,86 @@
                         stands alone, select “Each question is independent”.
                     </p>
                 {:else}
+                    {#if rawRequests}
+                        {#if !paired && !draftTarget && !evalOnly && review.rows.length >= 6}
+                            <Button
+                                variant="link"
+                                size="sm"
+                                disabled={busy}
+                                aria-pressed={checkGaps}
+                                onclick={() => {
+                                    checkGaps = !checkGaps;
+                                    invalidate();
+                                }}
+                            >
+                                {checkGaps
+                                    ? "✓ Preview synthetic examples for gaps after save"
+                                    : "Preview synthetic examples for gaps after save"}
+                            </Button>
+                        {/if}
+                        <UploadHealth
+                            rows={review.rows}
+                            total={parsed.inputs.length}
+                            method={methodLabel[recommended]}
+                            extras={inputs}
+                            {withheld}
+                            incomplete={checkFields.filter(
+                                (k) => !inputs.includes(k),
+                            )}
+                            feedback={/^corrected[ ._-]?answer$/i.test(
+                                mapping.answer,
+                            )}
+                        />
+                        {#if joined}
+                            <Button
+                                size="sm"
+                                variant="link"
+                                disabled={busy}
+                                onclick={() => {
+                                    resetJoin();
+                                    invalidate();
+                                }}
+                            >
+                                Remove matched context
+                            </Button>
+                        {:else if lookup}
+                            {#if matching}
+                                {#key lookup}
+                                    <MatchContext
+                                        {lookup}
+                                        finish={(result) => {
+                                            matching = false;
+                                            if (
+                                                !result ||
+                                                !parsed ||
+                                                busy ||
+                                                epoch !== studio.epoch
+                                            )
+                                                return;
+                                            joined = includeFacts(
+                                                parsed,
+                                                mapping,
+                                                result,
+                                            );
+                                            invalidate();
+                                        }}
+                                    />
+                                {/key}
+                            {:else}
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={busy || !!editing}
+                                    onclick={() => {
+                                        matching = true;
+                                        invalidate();
+                                    }}
+                                >
+                                    Match a second file
+                                </Button>
+                            {/if}
+                        {/if}
+                    {/if}
                     {#if review.copies.length}
                         <div
                             class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm"
@@ -2181,6 +2316,7 @@
                                 onclick={() => {
                                     if (!review) return;
                                     const copied = review.copies;
+                                    if (copied.includes("context")) resetJoin();
                                     extras = extras.filter(
                                         (column) => !copied.includes(column),
                                     );
@@ -2194,7 +2330,7 @@
                     <div
                         class="flex flex-wrap items-baseline gap-x-4 gap-y-1 pb-1 text-sm tabular-nums"
                     >
-                        {#if extras.length}
+                        {#if inputs.length}
                             <Button
                                 size="sm"
                                 variant="link"
@@ -2244,6 +2380,7 @@
                                 disabled={busy || !!editing}
                                 onclick={() => {
                                     mask = !mask;
+                                    resetJoin();
                                     invalidate();
                                 }}
                             >
@@ -2320,7 +2457,7 @@
                                             {/each}
                                         {:else}
                                             <th>
-                                                {extras.length
+                                                {inputs.length
                                                     ? "Model input"
                                                     : "Question"}
                                             </th>{/if}<th
@@ -2818,6 +2955,9 @@
         {:else if !paired}
             <TrainingVariants
                 source={dataset}
+                autoPreview={!evalOnly &&
+                    gapSource === dataset.id &&
+                    report?.training_gaps === true}
                 reviewer={approver.trim()}
                 disabled={(blocked && !evalOnly) ||
                     busy ||

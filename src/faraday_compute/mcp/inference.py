@@ -1,6 +1,7 @@
 """Bounded text inference through registered, workspace-funded endpoints only."""
 
 import re
+import secrets
 from typing import Annotated, Literal
 from urllib.parse import urlencode
 from uuid import UUID, uuid4
@@ -46,6 +47,13 @@ class Endpoint(Contract):
 
 
 class MonitorQuery(Endpoint):
+    preview_practice: StrictBool = Field(
+        default=False,
+        description=(
+            "Preview fresh synthetic practice for the most frequent supported reviewed mistake. "
+            "No source text, writes or paid calls."
+        ),
+    )
     limit: int = Field(default=100, strict=True, ge=1, le=256)
     target_ms: int = Field(default=1000, strict=True, ge=1, le=600000)
 
@@ -56,7 +64,7 @@ async def monitor_inference(op, args):
     per preview_trace_environment call.
     Answer checks compare the current and prior windows. Flags and reported
     failures are review signals, never labels or permission to retrain.
-    Offer preview_record_practice for suggested practice_tasks with a fresh seed.
+    Use preview_practice=true for fresh practice based on the top reviewed task type.
     To practice a configured numeric rule, pass answer_checks.settings.rule.numeric to
     preview_synthetic with a fresh seed. Never copy a captured input or answer.
     """
@@ -74,7 +82,29 @@ async def monitor_inference(op, args):
         or result.requests > args.limit
     ):
         raise Problem("Unexpected endpoint metrics.")
-    return result.model_dump(mode="json")
+    report = result.model_dump(mode="json")
+    if args.preview_practice:
+        from .data import PracticePreview, preview_record_practice
+
+        tasks = [
+            task
+            for task, n in result.practice_tasks.items()
+            if 0 < n <= result.reviewed - result.correct
+        ]
+        if tasks:
+            task = min(tasks, key=lambda t: (-result.practice_tasks[t], t))
+            report["practice_preview"] = await preview_record_practice(
+                op,
+                PracticePreview(
+                    task=task,
+                    seed=secrets.randbelow(2**31),
+                    count=480 if task == "order_release" else 60,
+                    varied_wording=task == "order_release",
+                ),
+            )
+        else:
+            report["practice_preview"] = None
+    return report
 
 
 def allowance(budget):

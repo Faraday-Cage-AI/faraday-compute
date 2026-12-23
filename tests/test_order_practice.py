@@ -242,6 +242,13 @@ def test_monitor_to_fresh_grader_check_over_mcp(settings, wire):
             report = await tool(c, "monitor_inference", model="test-model")
             assert report["practice_tasks"] == {"order_release": 1}
             assert "Stock 97642" not in json.dumps(report)
+            targeted = await tool(c, "monitor_inference", model="test-model", preview_practice=True)
+            fresh = targeted["practice_preview"]
+            assert fresh["count"] == 480 and fresh["groups"] == 120
+            assert fresh["evidence_kind"] == "synthetic" and fresh["model_requests"] == 0
+            assert fresh["recipe"]["varied_wording"] and fresh["recipe"]["task"] == "order_release"
+            assert fresh["split_preview"]["warnings"] == []
+            assert "Stock 97642" not in json.dumps(fresh)
             await refused(c, "preview_record_practice", **SPEC, source=QUESTION)
             page = await tool(c, "preview_record_practice", **SPEC)
             assert page["groups"] == 120 and page["model_requests"] == 0

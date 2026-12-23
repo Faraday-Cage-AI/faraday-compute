@@ -31,7 +31,7 @@ FIELD = re.compile(r"[\w .-]{1,100}")
 
 
 VariantRecipe = Literal["format-v1", "reference-v1", "boundary-v1", "reservation-v1"]
-PreviewRecipe = Literal["auto", VariantRecipe]
+PreviewRecipe = Literal["auto", "gaps", VariantRecipe]
 
 
 class VariantRequest(Contract):
@@ -201,6 +201,35 @@ def training_partition(store, identifier, settings, profile, synthetic_only):
     return parent, files, by_split, train, seen
 
 
+def focus_candidates(candidates, recipe, frequency, train, groups):
+    """Keep boundary counterexamples or strengthen an observed minority.
+
+    Only training labels affect selection. Reformatting cannot introduce a new
+    class, prove an unseen rule, or fix a suspected bad singleton.
+    """
+    if recipe in {"reservation-v1", "boundary-v1"}:
+        return candidates, "decision_boundary"
+    if not 2 <= len(frequency) <= 12:
+        return {}, "none"
+    largest = max(frequency.values())
+    eligible = {}
+    for label, count in frequency.items():
+        if len(label) > 64 or count * 4 > largest:
+            continue
+        support = {
+            g["group"] for r, g in zip(train, groups, strict=True) if r["completion"] == label
+        }
+        if len(support) >= 2:
+            eligible[label] = largest - count
+    chosen = {}
+    for key, entry in candidates.items():
+        label = entry[0]["answer"]
+        if eligible.get(label, 0):
+            chosen[key] = entry
+            eligible[label] -= 1
+    return chosen, "rare_answer" if chosen else "none"
+
+
 def generate(
     store, identifier, settings, profile, request: VariantRequest, *, synthetic_only=False
 ):
@@ -209,7 +238,8 @@ def generate(
         store, identifier, settings, profile, synthetic_only
     )
     capacity = 1000 - len(seen)
-    recipe, boundary = _choose(request.recipe, train, by_split["train"])
+    focused = request.recipe == "gaps"
+    recipe, boundary = _choose("auto" if focused else request.recipe, train, by_split["train"])
     withheld = set()
     if recipe == "reservation-v1":
         for split in ("dev", "test"):
@@ -273,6 +303,13 @@ def generate(
     if request.limit is not None:
         candidates = dict(list(candidates.items())[: min(capacity, request.limit)])
     rule = {"rule": asdict(boundary)} if boundary else {}
+    if focused:
+        # Filter the bounded, ordered page. Saving with the same concrete recipe
+        # and limit can always reproduce all the selected IDs.
+        candidates, focus = focus_candidates(
+            candidates, recipe, frequency, train, by_split["train"]
+        )
+        rule["focus"] = focus if candidates else "none"
     if not isinstance(request, VariantApproval):
         return {
             **rule,

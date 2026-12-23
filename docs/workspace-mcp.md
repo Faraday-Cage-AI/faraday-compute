@@ -914,6 +914,38 @@ the flag for ordinary polling without extra AWS reads.
 
 ## Prepare an export with an agent
 
+For a reproducible exercise, use the [stock export](../examples/datasets/stock-cleanup.csv)
+as `content` with `evidence_kind="synthetic"`. In the workspace client, run
+`list_workspaces` first and keep the workspace and compute target fixed.
+
+1. Inspect, then preview with `clean=true`. Review `mapping.automatic_fields`,
+   `review_fields`, `quality`, exclusions and split warnings. Complete typed
+   business quantities and QA grades can be included automatically. An explicit
+   `extra_columns` list replaces those choices. Use an empty list to opt out.
+   Optional `context_content` accepts a second approved export with the same
+   group header and one `context` per group. A partial or ambiguous match fails.
+   Use `quarantine_sensitive=true` on both calls to exclude flagged selected
+   records by number. Sanitize before sending anything to an MCP client.
+2. On a configured company target, pass `use_workspace_policy=true` on
+   `preview_paste` and the verified profile digest for customer-owned compute.
+   SFT-only policy drops implicitly detected rejected replies and reports that
+   choice. Explicit pair requests still require compatible compute.
+3. Review all pages. After approval call `save_data` with the original preview
+   digest, the usual approval fields and `prepare_training=true`. For customer
+   data, add `include_customer_examples=true` only on an approved client that
+   may receive suggested examples. The receipt includes the development check
+   and arguments for `next_step`. If a check fails, use the saved ID to recheck.
+   Never repeat the save.
+4. Inspect `gap_preview` when present. The same operation is available via
+   `preview_training_variants(recipe="gaps")`. After approval for selected IDs,
+   call `save_training_variants` with `prepare_training=true` to get the new
+   evaluation and handoff. Continue with the selected version's `next_step`
+   arguments. Review the quote separately before authorizing a paid run.
+5. After use, `monitor_inference(preview_practice=true)` can return a fresh
+   synthetic preview for the most frequent supported, reviewed error. It
+   reuses no customer text. An empty preview means no supported errors were found.
+   A preview neither changes the live model nor schedules retraining.
+
 In Private Studio, `next_step` can suggest a synthetic preview in an empty
 workspace even when local training is disabled. With one saved dataset it
 suggests `check_dataset` to inspect the split. Neither action starts a GPU

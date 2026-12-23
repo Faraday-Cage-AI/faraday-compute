@@ -13,12 +13,25 @@ from ..reviewed_uploads import CONTACT, CONTROL, MARKER, Example, same_answer
 from ..source_data import normalize, sha
 from ..trace_redaction import KEY, redact
 from .operator import Problem
+from .preparation import enrich, match_context, primary, quality
 
 
 class Export(StrictModel):
     content: str = Field(min_length=1, max_length=1048576)
     format: Literal["auto", "csv", "tsv", "json", "jsonl", "ndjson"] = "auto"
     evidence_kind: Literal["synthetic", "customer"]
+    quarantine_sensitive: StrictBool = Field(
+        default=False,
+        description="With clean=true, exclude and report entire rows containing "
+        "detected contact details or secrets in selected fields. Never paste actual secrets.",
+    )
+    context_content: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=1048576,
+        description="Optional approved second export with the same group header and context. "
+        "Only include facts known at request time. Exact IDs, one context per group.",
+    )
 
 
 class Paste(Export):
@@ -33,7 +46,14 @@ class Paste(Export):
     rejected_column: str | None = Field(
         default=None, description="Omit to detect pairs during cleanup. Set null for answers only."
     )
-    extra_columns: list[str] = Field(default_factory=list, max_length=32)
+    extra_columns: list[str] = Field(
+        default_factory=list,
+        max_length=32,
+        description=(
+            "With clean=true, omit to include complete, typed business quantities and QA grades. "
+            "Pass [] to use only the primary input. Review fields before saving."
+        ),
+    )
     independent_questions: StrictBool = Field(
         default=False, description="Only for unrelated prompts with no shared entity or group ID."
     )
@@ -172,6 +192,9 @@ def _mapping(args, keys, records):
                 if matches:
                     name = matches[0]
                     break
+            else:
+                if role == "prompt" and "extra_columns" not in args.model_fields_set:
+                    name = primary(records, keys) or name
         if role == "rejected" and name is None:
             continue
         if name not in keys:
@@ -199,6 +222,10 @@ def _mapping(args, keys, records):
     return columns
 
 
+class SensitiveRow(Problem):
+    pass
+
+
 def _value(value, index, field):
     if value is None:
         return ""
@@ -211,7 +238,7 @@ def _value(value, index, field):
         .strip()
     )
     if CONTROL.search(text) or CONTACT.search(text) or MARKER in text or redact(text)[1]:
-        raise Problem(f"Check record {index} for private or unsupported content.")
+        raise SensitiveRow(f"Check record {index} for private or unsupported content.")
     return text
 
 
@@ -224,8 +251,14 @@ def _project(args, records, columns):
     excluded = {"incomplete": [], "duplicate": [], "conflicting": []}
     inputs = {}
     for index, record in enumerate(records, 1):
-        row = {field: _value(record.get(k), index, field) for field, k in columns.items()}
-        extra = {k: _value(record.get(k), index, "input") for k in args.extra_columns}
+        try:
+            row = {field: _value(record.get(k), index, field) for field, k in columns.items()}
+            extra = {k: _value(record.get(k), index, "input") for k in args.extra_columns}
+        except SensitiveRow:
+            if not args.clean or not args.quarantine_sensitive:
+                raise
+            excluded.setdefault("private_or_unsupported", []).append(index)
+            continue
         rejected = row.pop("rejected", None)
         if any(not v or (args.clean and _missing(v)) for v in (*row.values(), *extra.values())):
             if not args.clean:
@@ -313,6 +346,25 @@ def project(args):
 
 def _prepare(args, records, keys):
     columns = _mapping(args, keys, records)
+    info = {}
+    extras = args.extra_columns
+    if args.clean and "extra_columns" not in args.model_fields_set:
+        extras, copies, incomplete = enrich(records, keys, columns)
+        if incomplete:
+            info["review_fields"] = incomplete
+        if extras:
+            info["automatic_fields"] = extras
+        if copies:
+            info["withheld_copies"] = copies
+    if args.context_content:
+        if not args.clean or len(extras) >= 32:
+            raise Problem("Use clean=true and leave room for the context field.")
+        secondary = Paste(content=args.context_content, evidence_kind=args.evidence_kind)
+        facts, _ = _load(secondary)
+        records = match_context(records, facts, columns, keys)
+        extras = [*extras, "context"]
+        info["matched_records"] = len(records)
+    args = args.model_copy(update={"extra_columns": extras})
     rows, excluded = _project(args, records, columns)
     coverage = {}
     if "rejected" in columns and "rejected_column" not in args.model_fields_set:
@@ -332,6 +384,7 @@ def _prepare(args, records, keys):
             "columns": columns,
             "extra_columns": args.extra_columns,
             "independent_questions": args.independent_questions,
+            **info,
             **coverage,
         },
     )
@@ -374,6 +427,7 @@ async def inspect_data(op, args):
     return {
         **result,
         "mapping": mapping,
+        "quality": quality(rows, len(records)),
         "usable": len(rows),
         "groups": len({r.group for r in rows}),
         "excluded": {k: len(v) for k, v in excluded.items()},

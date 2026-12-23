@@ -11,6 +11,7 @@ from .dataset_environment import from_dataset
 from .db import scratch_schema
 from .environment_runtime import ReplaySession
 from .environment_service import EnvironmentService
+from .local_lora.orders import HEADER
 from .reviewed_uploads import ReviewedUpload, build_reviewed
 from .store import Conflict
 
@@ -50,6 +51,15 @@ def controls(training, dev):
     }
 
 
+def may_have_gaps(train):
+    """A cheap hint for clients. The variant endpoint checks the exact rule and group support."""
+    answers = Counter(t["expected"] for t in train)
+    if not 2 <= len(answers) <= 12:
+        return False
+    rare = any(2 <= count <= max(answers.values()) // 4 for count in answers.values())
+    return rare or (len(answers) == 2 and all(t["input"].startswith(("{", HEADER)) for t in train))
+
+
 def check_grader(scratch, package):
     identifier = package["id"]
     train = scratch.artifacts.tasks(identifier, "train")
@@ -77,6 +87,7 @@ def check_grader(scratch, package):
         "dev_sha256": package["files"]["dev.tasks.jsonl"],
         "split": "dev",
         "controls": result,
+        "training_gaps": may_have_gaps(train),
         "model_requests": 0,
         "engine": engine,
         "harbor": harbor,

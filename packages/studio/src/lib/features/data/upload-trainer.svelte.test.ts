@@ -144,9 +144,13 @@ function show(
             "/v1/data/datasets/" + dataset.id + "/training-variants/preview"
         ) {
             const { recipe: requested } = JSON.parse(String(options.body));
-            const recipe = requested === "auto" ? "format-v1" : requested;
+            const recipe =
+                requested === "auto" || requested === "gaps"
+                    ? "format-v1"
+                    : requested;
             return h.response(200, {
                 dataset: dataset.id,
+                ...(requested === "gaps" ? { focus: "rare_answer" } : {}),
                 recipe,
                 training_rows: 37,
                 max_additions: 941,
@@ -3879,4 +3883,77 @@ it("saves follow-ups after reopening a customer cluster upload with an operator 
     expect(JSON.parse(String(posts.at(-1)?.options.body)).dataset).toBe(
         "f".repeat(64),
     );
+});
+
+it("recovers distinct decisions, adds approved context and rechecks the augmented dataset before training", async () => {
+    const { h } = show();
+    const base = h.route;
+    h.route = async (url, options) => {
+        const response = await base(url, options);
+        if (url.endsWith("/eval-check")) {
+            return h.response(200, {
+                ...(await response.json()),
+                training_gaps: true,
+            });
+        }
+        return response;
+    };
+    const raw = [
+        "Case ID,Request,Stock,Reserved,QA,Corrected Answer,Notes",
+        "s1,Order 300,315,25,A,hold,private-canary",
+        "s2,Order 300,315,15,A,ship,private-canary",
+        "s3,Order 300,315,15,C,hold,private-canary",
+        "s4,Order 150,160,5,B,ship,private-canary",
+        "s5,Order 124,167,90,B,hold,private-canary",
+        "s6,Order 280,310,30,B,ship,private-canary",
+    ].join("\n");
+    await page.getByLabelText(/CSV, TSV/).upload(new File([raw], "orders.csv"));
+    await expect.element(page.getByText("6 ready")).toBeVisible();
+    await expect
+        .element(page.getByText(/Included with each request/))
+        .toBeVisible();
+    await button("Match a second file").click();
+    const context =
+        "Case ID,context,Notes\n" +
+        [6, 1, 3, 5, 4, 2]
+            .map((n) => "s" + n + ",Lead time " + n + " days,other-canary")
+            .join("\n");
+    await page
+        .getByLabelText("Context file")
+        .upload(new File([context], "facts.csv"));
+    await button("Use matched context").click();
+    await expect
+        .element(page.getByText("Lead time 1 days", { exact: true }))
+        .toBeVisible();
+    await page.getByLabelText("Reviewer").fill("Reviewer");
+    await page.getByLabelText("Approval reference").fill("Policy");
+    await page.getByRole("checkbox").click();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await button("Save and check evals").click();
+    const pick = page.getByRole("checkbox", { name: "Use variant of row 2" });
+    await expect.element(pick).toBeVisible();
+    await expect
+        .element(button("Start training on AWS"))
+        .not.toBeInTheDocument();
+    const sent = writesOf(h.calls);
+    const payload = JSON.parse(String(sent[0].options.body));
+    expect(JSON.stringify(payload)).not.toMatch(/canary|Notes/);
+    expect(JSON.parse(payload.rows[0].prompt)).toEqual({
+        Request: "Order 300",
+        Stock: "315",
+        Reserved: "25",
+        QA: "A",
+        context: "Lead time 1 days",
+    });
+    expect(JSON.parse(String(sent.at(-1)?.options.body))).toEqual({
+        recipe: "gaps",
+        limit: 10,
+    });
+    await pick.click();
+    await button("Approve 1 for training").click();
+    await expect.element(button("Start training on AWS")).toBeEnabled();
+    const requests = writesOf(h.calls);
+    expect(requests.at(-2)?.path).toContain("f".repeat(64) + "/eval-check");
+    expect(requests.at(-1)?.path).toContain("managed-runs/prepare");
+    expect(requests.some((c) => c.path === "/v1/managed-runs")).toBe(false);
 });

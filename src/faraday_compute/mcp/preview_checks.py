@@ -5,7 +5,7 @@ from collections import Counter
 from ..local_lora.orders import require_order
 from ..record_practice import RecordPractice, practice_examples
 from ..reviewed_uploads import partition_rows
-from ..source_data import SourceStore, encode, sha
+from ..source_data import SourceStore, encode, normalize, sha
 
 _PARTS = ("train", "dev", "test")
 _ORDER_CASES = ("approved_enough", "approved_short", "blocked_enough", "blocked_short")
@@ -43,6 +43,12 @@ def preview_split(preview):
         "group_counts": dict(Counter(by_group.values())),
         "warnings": warnings,
     }
+    if profile := preview.get("quality"):
+        warnings.extend(profile["warnings"])
+        if 2 <= profile["distinct_answers"] <= 12:
+            for part, items in parts.items():
+                if len({normalize(r.answer) for r in items}) < profile["distinct_answers"]:
+                    warnings.append(f"{part}_missing_answer")
     # Never summarize or emit free-form customer targets here. Only the known
     # synthetic generators below have a bounded, explicit answer vocabulary.
     recipe = preview.get("recipe", {})
