@@ -186,17 +186,20 @@ def test_clean_enrich_propose_and_recheck_frozen_evals(settings):
         asyncio.run(exercise())
 
 
-def test_customer_scoped_csv_to_managed_quote(settings, aws_managed, tmp_path, monkeypatch):
+@pytest.mark.parametrize("augment", [False, True])
+def test_customer_scoped_csv_to_managed_quote(
+    settings, aws_managed, tmp_path, monkeypatch, augment
+):
     from test_mcp_guide import follow
     from test_reviewed_uploads import configure
-    from test_workspace_mcp import managed_operator_settings
+    from test_workspace_mcp import approval, managed_operator_settings, refused
 
     runs, _, cloud, _ = aws_managed
     configure(runs, company=True)
     settings = managed_operator_settings(settings, aws_managed, tmp_path, monkeypatch)
 
     async def exercise():
-        async with stdio(api, settings) as mcp:
+        async with stdio(api, settings, max_hold="5.00") as mcp:
             fields = {"content": SAMPLE.read_text(), "evidence_kind": "customer"}
             profile = await tool(mcp, "training_catalog")
             project = profile["project"]
@@ -217,10 +220,32 @@ def test_customer_scoped_csv_to_managed_quote(settings, aws_managed, tmp_path, m
             preview = await tool(mcp, "preview_paste", **fields, clean=True)
             save = dict(REVIEW, project=project, approve_retained_copy=False)
             result = await tool(
-                mcp, "save_data", **save, preview_id=preview["preview_id"], prepare_training=True
+                mcp,
+                "save_data",
+                **save,
+                preview_id=preview["preview_id"],
+                prepare_training=True,
+                expected_preview_sha256=preview["preview_sha256"],
+                include_customer_examples=augment,
             )
-            assert result["preparation"] == "grader_checked_review_gaps_in_studio"
-            assert "gap_preview" not in result
+            if augment:
+                gap = result["gap_preview"]
+                original = result
+                result = await tool(
+                    mcp,
+                    "save_training_variants",
+                    preview_id=gap["preview_id"],
+                    selected=[v["id"] for v in gap["variants"]],
+                    approved_for_training=True,
+                    approved_by="reviewer",
+                    prepare_training=True,
+                )
+                assert result["dataset"]["id"] != original["dataset"]["id"]
+                assert result["evaluation"]["dev_sha256"] == original["evaluation"]["dev_sha256"]
+                assert result["holdout_sha256"] == gap["holdout_sha256"]
+            else:
+                assert result["preparation"] == "grader_checked_review_gaps_in_studio"
+                assert "gap_preview" not in result
             assert result["next_step"]["compute_target"] == result["compute_target"]
             assert result["next_step"]["expected_dev_sha256"] == result["evaluation"]["dev_sha256"]
             plan = await tool(mcp, "next_step", **result["next_step"])
@@ -228,6 +253,27 @@ def test_customer_scoped_csv_to_managed_quote(settings, aws_managed, tmp_path, m
             assert quote["request"]["recipe"]["method"] == "sft"
             assert quote["reserved"] is False and quote["inspect_only"]
             assert not (await tool(mcp, "list_runs", kind="training"))["items"]
+            if augment:
+                # Inert controller, disposable database. No actual worker or provider requests.
+                request = next(
+                    c["arguments"] for c in plan["calls"] if c["tool"] == "quote_training"
+                )
+                quote = await tool(mcp, "quote_training", **{**request, "inspect_only": False})
+                await refused(mcp, "start_training", **approval(quote, approved=False))
+                run = await tool(mcp, "start_training", **approval(quote))
+                await refused(mcp, "start_training", **approval(quote))
+                tracked = await tool(mcp, "training_status", run_id=run["id"])
+                records = api.get("/v1/managed-runs").json()["items"]
+                assert len(records) == 1 and records[0]["id"] == run["id"] == tracked["id"]
+                assert tracked["phase"] == "queued"
+                stopped = await tool(
+                    mcp,
+                    "stop_training",
+                    run_id=run["id"],
+                    approved=True,
+                    confirm_workspace="home",
+                )
+                assert stopped["id"] == run["id"] and stopped["stop_requested"]
 
     with operator(settings) as api:
         asyncio.run(exercise())

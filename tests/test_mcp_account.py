@@ -6,7 +6,7 @@ import sys
 import httpx
 from mcp import Client, StdioServerParameters
 from test_access import access as _access
-from test_workspace_mcp import operator
+from test_workspace_mcp import REVIEW, operator
 
 from faraday_compute.api import create_app
 from faraday_compute.mcp.account import Account
@@ -29,7 +29,7 @@ class Edge(httpx.ASGITransport):
         return await super().handle_async_request(request)
 
 
-async def read(client, name, **kwargs):
+async def read(client, name, /, **kwargs):
     reply = await client.call(name, kwargs)
     assert not reply.is_error, reply.content[0].text
     return reply.structured_content
@@ -90,6 +90,18 @@ def test_directory_and_roles(access):
             assert suggestion["arguments"]["workspace_id"] == space
             preview_result = await read(owner, suggestion["tool"], **suggestion["arguments"])
             assert preview_result["workspace_id"] == space
+            saved = await read(
+                owner,
+                "save_data",
+                **REVIEW,
+                workspace_id=space,
+                preview_id=preview_result["preview_id"],
+                expected_preview_sha256=preview_result["preview_sha256"],
+                prepare_training=True,
+            )
+            assert saved["next_step"]["workspace_id"] == space
+            assert saved["next_step"]["compute_target"] == saved["compute_target"]
+            assert saved["next_step"]["dataset_id"] == saved["dataset"]["id"]
             assert owner.clients[space].tenant == space
             assert owner.home.tenant == settings.tenant
             invite = await apply(owner, space, action="invite", email=GUEST, role="viewer")
