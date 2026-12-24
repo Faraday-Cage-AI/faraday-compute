@@ -2023,3 +2023,292 @@ def test_trace_review_writes(operator, settings, another_database):
         both("GET", f"/v1/traces/{approved[0]['id']}/impact", 200, extra={"checked_at"})
         both("POST", "/v1/traces/retention/check", 200)
         both("GET", f"/v1/traces/exports/{export_id}", 409)
+
+
+def import_body(content, **changes):
+    return {
+        "name": "orders",
+        "kind": "erp_jsonl",
+        "content": content,
+        "project": "claims",
+        "evidence_kind": "customer",
+        "principals": ["ops"],
+        "rights_ref": "contract-7",
+        "approved_by": "legal",
+        "approved_for_training_and_evaluation": True,
+        **changes,
+    }
+
+
+def anonymous(response, side):
+    """Paths in bodies name each side's own data directory."""
+    root = str(side.data_dir.resolve())
+    if isinstance(response["body"], dict):
+        text = json.dumps(response["body"]).replace(root, "<data>")
+        response = {**response, "body": json.loads(text)}
+    return response
+
+
+def test_data_artifacts(operator, settings, another_database):
+    """Imports, artifact reads, downloads and previews behave the same in Go."""
+    import shutil
+
+    python = replace(settings, data_dir=settings.data_dir / "python" / "artifacts")
+    go = replace(
+        settings, data_dir=settings.data_dir / "go" / "artifacts", database_url=another_database()
+    )
+    for side in (python, go):
+        side.data_dir.mkdir(parents=True)
+        db.database(side.database_url)
+    auth = {"Authorization": "Bearer " + settings.token}
+    # The two runs do not share a clock, so the validators that come from a
+    # file's modification time are compared only where the files are copies.
+    clock = {"etag", "last-modified"}
+    with (
+        TestClient(create_app(python)) as reference,
+        go_client(operator, go, False) as candidate,
+    ):
+
+        def both(method, path, status, *, keep_clock=False, headers=None, **kwargs):
+            sent = {**auth, **(headers or {})}
+            expected = observe(reference, python, method, path, headers=sent, **kwargs)
+            actual = observe(candidate, go, method, path, headers=sent, **kwargs)
+            if not keep_clock:
+                for response in (expected, actual):
+                    assert {k for k, _ in response["headers"]} >= (
+                        clock if status == 200 and "/files/" in path else set()
+                    )
+                    response["headers"] = [h for h in response["headers"] if h[0] not in clock]
+            expected = settle(anonymous(expected, python))
+            actual = settle(anonymous(actual, go))
+            assert expected["status"] == status, (method, path, str(kwargs)[:300], expected["body"])
+            compare(expected, actual)
+            return expected
+
+        def raw(content, status, **changes):
+            return both("POST", "/v1/data/imports", status, json=import_body(content, **changes))
+
+        jsonl = '{"id": "a", "question": "Can order 1 ship?", "answer": "yes"}\n'
+        jsonl += '{"id": "b", "question": "Can order 2 ship?", "answer": "no", "n": 2.50}\n'
+        created = raw(jsonl, 201)["body"]
+        snapshot_id = created["id"]
+        assert created["kind"] == "snapshots" and created["counts"] == {"records": 2}
+        # The same import again is the same snapshot and writes nothing.
+        again = raw(jsonl, 201)
+        assert again["body"]["id"] == snapshot_id and not again["added"]
+        raw(jsonl, 201, name="other", project="support", principals=["ops", "finance"])
+        raw(jsonl, 201, id_field="id", include_fields=["question", "answer"])
+        raw("id,question\n1,Can it ship?\n2,Is it paid?\n", 201, kind="erp_csv")
+        raw("\ufeff" + jsonl, 201)
+        raw('{"id": 1, "x": "é ünï ☃"}\r\n{"id": 2, "x": "b"}', 201)
+        raw('{"id": 5, "x": 1e2, "y": 1.0, "z": [1, 2.50, null, true]}', 201)
+
+        # Malformed text is reported as Python reports it.
+        for content in (
+            "",
+            "   \n",
+            "{oops",
+            '{"id": 1}\n{"id": 1}\n',
+            '{"id": 1}\n{"x": 2}\n',
+            '[{"id": 1}]',
+            '{"id": NaN}',
+            '{"id": 1, "id": 2}',
+            '{"id": 1}\n\n{"id": [1]}\n',
+            '{"id": 1} {"id": 2}',
+            '{"id": true}',
+            '{"id": "' + "x" * 1001 + '"}',
+        ):
+            raw(content, 422)
+        for content in (
+            "id\n",
+            "id,id\n1,2\n",
+            "id,\n1,2\n",
+            "id,q\n1\n",
+            "id,q\n1,2,3\n",
+            'id,q\n1,"unterminated\n',
+            "id,q\n\n\n",
+            'id,q\n1,"a"b\n',
+            "id,q\n" + "1," + "y" * 131073 + "\n",
+        ):
+            raw(content, 422, kind="erp_csv")
+        # Validation failures carry pydantic's details.
+        for change in (
+            {"name": "Bad Name"},
+            {"name": ""},
+            {"project": "A"},
+            {"kind": "git"},
+            {"evidence_kind": "other"},
+            {"principals": []},
+            {"principals": ["*"]},
+            {"principals": ["ops", "ops"]},
+            {"principals": [""]},
+            {"id_field": "a b"},
+            {"id_field": "x" * 200},
+            {"include_fields": ["a.b", "a"]},
+            {"include_fields": ["a", "a"]},
+            {"include_fields": ["bad field"]},
+            {"rights_ref": ""},
+            {"approved_by": "x" * 161},
+            {"approved_for_training_and_evaluation": False},
+            {"approved_for_training_and_evaluation": "true"},
+            {"approved_for_training_and_evaluation": 1},
+            {"extra": 1},
+            {"name": None},
+        ):
+            raw(jsonl, 422, **change)
+        body = import_body(jsonl)
+        both("POST", "/v1/data/imports", 422, json={k: v for k, v in body.items() if k != "name"})
+        both("POST", "/v1/data/imports", 422, json=[body])
+        for content in (
+            b"",
+            b"{",
+            b"null",
+            b"\xff\xfe",
+            b'{"a": 1} x',
+            json.dumps(body).encode()[:-2],
+        ):
+            both("POST", "/v1/data/imports", 422, content=content)
+        both(
+            "POST",
+            "/v1/data/imports",
+            422,
+            content='{"name": "a", "name": "b"}',
+            headers={"Content-Type": "application/json"},
+        )
+
+        # Size limits: the request, the content and the record count.
+        both("POST", "/v1/data/imports", 413, content=b" " * (2 * 1024 * 1024 + 1))
+        raw("x" * (1024 * 1024 + 1), 422)
+        many = "".join(f'{{"id": {n}}}\n' for n in range(1001))
+        raw(many, 422)
+        raw(many[: many.rindex('{"id": 1000}')], 201)
+        raw('{"id": 1, "v": "' + "a" * 262144 + '"}', 422)
+
+        # Reads.
+        artifact = f"/v1/data/artifacts/snapshots/{snapshot_id}"
+        assert both("GET", artifact, 200)["body"]["id"] == snapshot_id
+        both("GET", f"/v1/data/artifacts/snapshots/{'a' * 64}", 404)
+        both("GET", f"/v1/data/artifacts/datasets/{snapshot_id}", 404)
+        both("GET", f"/v1/data/artifacts/environments/{snapshot_id}", 404)
+        for kind, identifier in (
+            ("snapshots", "bad"),
+            ("snapshots", snapshot_id.upper()),
+            ("snapshots", snapshot_id[:63]),
+            ("other", snapshot_id),
+            ("Snapshots", snapshot_id),
+        ):
+            both("GET", f"/v1/data/artifacts/{kind}/{identifier}", 422)
+        both("GET", f"/v1/data/artifacts/snapshots/..%2f{snapshot_id}", 404)
+        both("GET", artifact + "/extra/x", 404)
+        both("GET", "/v1/data/artifacts/snapshots", 404)
+
+        # Downloads write an authorization row.
+        for name in ("manifest.json", "records.jsonl"):
+            both("GET", f"{artifact}/files/{name}", 200)
+        for name in ("lineage.jsonl", "nope", "records.jsonl.bak", "Records.jsonl"):
+            both("GET", f"{artifact}/files/{name}", 404)
+        both("GET", f"/v1/data/artifacts/snapshots/{'a' * 64}/files/manifest.json", 404)
+        both("GET", "/v1/data/artifacts/snapshots/bad/files/manifest.json", 422)
+        both("GET", f"{artifact}/files/records.jsonl", 206, headers={"Range": "bytes=0-9"})
+        both("GET", f"{artifact}/files/records.jsonl", 206, headers={"Range": "bytes=5-"})
+
+        # Previews.
+        both("GET", f"/v1/data/snapshots/{snapshot_id}/preview", 200)
+        both("GET", f"/v1/data/snapshots/{'a' * 64}/preview", 404)
+        both("GET", "/v1/data/snapshots/bad/preview", 422)
+        wide = {f"f{n}": n for n in range(120)} | {
+            "id": 1,
+            "a": {"b": {"c": {"d": {"e": {"f": 1}}}}},
+        }
+        wide["long"] = "é" * 700
+        wide["k.dot"] = 1
+        wide["json"] = '{"a": 1}'
+        wide_id = raw(json.dumps(wide), 201)["body"]["id"]
+        both("GET", f"/v1/data/snapshots/{wide_id}/preview", 200)
+        csv_id = raw("id,q,a\n1,x,2\n2,y,3\n", 201, kind="erp_csv", name="sheet")["body"]["id"]
+        both("GET", f"/v1/data/snapshots/{csv_id}/preview", 200)
+
+        # An artifact written by Python alone, copied to Go, reads the same,
+        # modification times included.
+        solo = import_body('{"id": "only", "q": "from python"}\n', name="solo")
+        written = reference.post("/v1/data/imports", json=solo, headers=auth)
+        assert written.status_code == 201, written.text
+        solo_id = written.json()["id"]
+        source = python.data_dir / settings.tenant / "sources"
+        target = go.data_dir / settings.tenant / "sources"
+        for folder in source.glob("*/*"):
+            destination = target / folder.relative_to(source)
+            if not destination.exists():
+                shutil.copytree(folder, destination, copy_function=shutil.copy2)
+        both("GET", f"/v1/data/artifacts/snapshots/{solo_id}", 200)
+        both(
+            "GET",
+            f"/v1/data/artifacts/snapshots/{solo_id}/files/records.jsonl",
+            200,
+            keep_clock=True,
+        )
+        both("GET", f"/v1/data/snapshots/{solo_id}/preview", 200)
+        # And Go can import what Python already stored.
+        again = both("POST", "/v1/data/imports", 201, json=solo)
+        assert again["body"]["id"] == solo_id and not again["added"]
+
+        # Damage found on read is refused, whatever kind it is.
+        def damage(change):
+            for side in (python, go):
+                change(side.data_dir / settings.tenant / "sources" / "snapshots" / snapshot_id)
+
+        def restore(folder_name, content):
+            for side in (python, go):
+                folder = side.data_dir / settings.tenant / "sources" / "snapshots" / folder_name
+                folder.joinpath("records.jsonl").write_bytes(content)
+
+        original = (
+            python.data_dir
+            / settings.tenant
+            / "sources"
+            / "snapshots"
+            / snapshot_id
+            / "records.jsonl"
+        ).read_bytes()
+        restore(snapshot_id, b"edited\n")
+        both("GET", artifact, 422)
+        both("GET", f"{artifact}/files/records.jsonl", 422)
+        both("GET", f"/v1/data/snapshots/{snapshot_id}/preview", 422)
+        restore(snapshot_id, original)
+        both("GET", artifact, 200)
+
+        def lose_manifest(folder):
+            (folder / "manifest.json").write_text("{", encoding="utf-8")
+
+        damage(lose_manifest)
+        both("GET", artifact, 422)
+        both("GET", f"/v1/data/snapshots/{snapshot_id}/preview", 422)
+        both("GET", f"{artifact}/files/manifest.json", 422)
+
+        def remove_files(folder):
+            (folder / "manifest.json").unlink()
+
+        damage(remove_files)
+        both("GET", artifact, 404)
+
+        # Credentials, methods and unknown routes.
+        for client, side in ((reference, python), (candidate, go)):
+            for method, path in (
+                ("GET", artifact),
+                ("POST", "/v1/data/imports"),
+                ("GET", f"{artifact}/files/records.jsonl"),
+                ("GET", f"/v1/data/snapshots/{snapshot_id}/preview"),
+            ):
+                for headers in (
+                    {},
+                    {"Authorization": "Bearer wrong"},
+                    {"Authorization": "Basic eA=="},
+                ):
+                    response = observe(client, side, method, path, headers=headers)
+                    assert response["status"] in {401, 403}, response
+                    assert not response["added"] and not response["removed"]
+        both("PUT", "/v1/data/imports", 405)
+        both("GET", "/v1/data/imports", 405)
+        both("DELETE", artifact, 405)
+        both("POST", artifact, 405)
+        both("GET", "/v1/data/nothing", 404)
