@@ -455,6 +455,14 @@ and two to nine other saved models. Use **Choose checkpoints** to narrow a
 larger selection and **Compare selected** to apply it. If you need an older
 model, use **Load more** first.
 
+The comparison identifies the training method, LoRA rank, completed steps
+and recorded token limit per training example when available. A sampling
+interval indicates how often development samples were requested. The
+training token limit is separate from the evaluation output limit. Two
+checkpoints called “SFT” and “LoRA” can both use LoRA for supervised
+fine-tuning. Use **Original base** to measure the change from the original
+model on the same test when a verified base grade is available.
+
 Studio keeps the baseline at the top. Sort the matched candidates by highest
 accuracy, lowest P50 or P95 latency, or lowest estimated cost per correct task.
 Choose **Lowest cost · eval only** or **Lowest cost · with startup**.

@@ -75,6 +75,15 @@ class CheckpointMetadata(Contract):
     starting_point: Literal["base", "checkpoint"]
 
 
+def training_limits(recipe):
+    """Expose only recorded limits, without applying today's defaults to older runs."""
+    return {
+        key: value
+        for key, low, high in (("max_length", 16, 32768), ("sample_every_steps", 1, 9999))
+        if type(value := recipe.get(key)) is int and low <= value <= high
+    }
+
+
 def _metadata(run, profile, member_id):
     # Only use the original admission. A retry, download or serving session
     # never transfers ownership. Historical actor strings are not identities.
@@ -369,9 +378,16 @@ class ModelInventory:
             "artifact_sha256": artifact["sha256"],
             "model_sha256": artifact["model_sha256"],
             "training": {
-                key: training[key]
-                for key in ("steps", "training_loss", "learning_kind")
-                if key in training
+                **{
+                    key: training[key]
+                    for key in ("steps", "training_loss", "learning_kind")
+                    if key in training
+                },
+                **(
+                    training_limits(run["request"]["recipe"])
+                    if metadata and access["allowed"]
+                    else {}
+                ),
             },
             "source": {key: run["source"][key] for key in ("id", "kind", "name", "evidence_kind")},
             **({"held_out_cases": held_out} if show_count else {}),

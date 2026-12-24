@@ -29,7 +29,7 @@ from ..managed_compute_budget import (
 from ..managed_models import EvaluateSavedModel, ServeSavedModel
 from ..managed_request_fit import serving_fit
 from ..matched_evaluation import MatchPlan
-from ..model_inventory import CheckpointMetadata, ModelFilters, matches_dataset
+from ..model_inventory import CheckpointMetadata, ModelFilters, matches_dataset, training_limits
 from ..source_data import encode, sha
 from ..store import Conflict
 from ..training_metrics import MetricsSnapshot
@@ -143,7 +143,10 @@ def model_info(info):
             else {}
         ),
         "source": fields(info["source"], "id kind name evidence_kind"),
-        "training": fields(info["training"], "steps training_loss learning_kind"),
+        "training": {
+            **fields(info["training"], "steps training_loss learning_kind"),
+            **(training_limits(info["training"]) if metadata else {}),
+        },
         "evaluation": evaluation_fields(info.get("evaluation") or {}),
         **(
             {
@@ -209,6 +212,8 @@ async def compare_models(op, args):
     """Compare saved training runs without new compute. Set latest for graded rechecks.
     Add 1–8 additional_candidates for a table. Each row compares to the same baseline.
     Only report changes when difference is present. Timed costs are estimates.
+    Compare list_models method, metadata.lora_rank, training.steps and training.max_length
+    to identify how each checkpoint was trained. Use compare_base to measure tuning gains.
     For different_settings, compare each side's settings before proposing paid reruns.
     For two text checkpoints, use matched=true alone to get the shared test and progress.
     Call quote_recheck with match_with set to the other ID for each missing side.

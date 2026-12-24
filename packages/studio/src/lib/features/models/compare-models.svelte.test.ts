@@ -1980,3 +1980,100 @@ it.each(["new price", "new grade"])(
         expect(writesOf(h.calls)).toHaveLength(0);
     },
 );
+
+function trainingComparison(legacy?: number) {
+    const examples = [checkpoint, b].map((m, index) =>
+        index === legacy
+            ? m
+            : {
+                  ...m,
+                  base_sha256: "1".repeat(64),
+                  name: index ? "stock-sft" : "stock-lora",
+                  metadata: {
+                      project: "orders",
+                      owner: "operator",
+                      lora_rank: 16,
+                      evidence_kind: "synthetic",
+                      starting_point: "base",
+                  },
+                  training: {
+                      steps: 64,
+                      max_length: index ? 512 : 2048,
+                      ...(index ? { sample_every_steps: 8 } : {}),
+                  },
+              },
+    );
+    return show((url) => {
+        if (url === root + "?kind=causal-lm&limit=50")
+            return response(200, {
+                items: examples,
+                errors: [],
+                filters: { kind: "causal-lm" },
+                next_cursor: null,
+            });
+        if (url === bPath) return response(200, report(false));
+    });
+}
+
+it.each([0, 1])(
+    "keeps the known settings when checkpoint %i has no metadata",
+    async (legacy) => {
+        const h = trainingComparison(legacy);
+        await choose.selectOptions(b.id);
+        const card = page.getByRole("region", { name: "Training settings" });
+        await expect
+            .element(card)
+            .toHaveTextContent(
+                legacy
+                    ? "Baseline · SFT · LoRA rank 16 · 64 steps · 2,048 tokens max per example"
+                    : "Candidate · SFT · LoRA rank 16 · 64 steps · 512 tokens max per example · sample every 8 steps",
+            );
+        await expect
+            .element(card)
+            .toHaveTextContent(
+                (legacy ? "Candidate" : "Baseline") + " · Settings unavailable",
+            );
+        await expect.element(card).not.toHaveTextContent("Both checkpoints");
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);
+
+it("shows the actual training method and limits before a matched evaluation", async () => {
+    await page.viewport(320, 780);
+    const h = trainingComparison();
+    h.studio.managed.catalog = sagemakerCatalog({
+        evaluation_only: { checkpoint: true, base: false },
+    });
+    await choose.selectOptions(b.id);
+    const card = page.getByRole("region", { name: "Training settings" });
+    await expect
+        .element(card)
+        .toHaveTextContent(
+            "Baseline · SFT · LoRA rank 16 · 64 steps · 2,048 tokens max per example",
+        );
+    await expect
+        .element(card)
+        .toHaveTextContent(
+            "Candidate · SFT · LoRA rank 16 · 64 steps · 512 tokens max per example · sample every 8 steps",
+        );
+    await expect
+        .element(card)
+        .toHaveTextContent("This pool can’t start a new base evaluation.");
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
+        innerWidth,
+    );
+    expect(h.calls.map((x) => x.path)).toEqual([
+        root + "?kind=causal-lm&limit=50",
+        bPath,
+    ]);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("keeps training notes out of old records with no training metadata", async () => {
+    show((url) => (url === bPath ? response(200, report()) : undefined));
+    await choose.selectOptions(b.id);
+    await expect.element(page.getByText("-25 pp")).toBeVisible();
+    await expect
+        .element(page.getByRole("region", { name: "Training settings" }))
+        .not.toBeInTheDocument();
+});

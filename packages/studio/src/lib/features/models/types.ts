@@ -81,6 +81,8 @@ export interface TrainedModel {
     artifact_sha256?: string;
     model_sha256?: string;
     training?: {
+        max_length?: number;
+        sample_every_steps?: number;
         steps?: number;
         training_loss?: number;
         learning_kind?: string;

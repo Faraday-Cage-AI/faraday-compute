@@ -921,6 +921,13 @@ The client offers to stop the session. If interrupted, check the printed run ID 
 Studio and stop it there. Quitting the client leaves the operator in control of the lease.
 Use a single frozen test comparison to report quality on unseen cases.
 
+Check the original training runs in `list_models` or `model_status` before
+interpreting a score difference. Use `method`, `metadata.lora_rank` and
+`training.steps`. The optional `training.max_length` limits tokens per
+training example. `training.sample_every_steps` is the requested sampling
+interval. A missing limit is unknown. Use `compare_base` to check improvement
+over the untuned model.
+
 When `compare_models` reports `different_settings`, check `baseline.settings`
 and each candidate's `settings`. Compare the requested grading rule, minimum
 score, output token limit, evaluation limit and request timeout. For raw orders,

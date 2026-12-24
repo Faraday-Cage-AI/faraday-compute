@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onMount, untrack } from "svelte";
+    import { checkpointTraining } from "./session.ts";
     import CheckpointPlan from "./checkpoint-plan.svelte";
     import EvaluationDifferences from "./evaluation-differences.svelte";
     import { displayAccount } from "#lib/features/training/customer-compute.ts";
@@ -48,6 +49,8 @@
     const labels = $derived(distinguish(choices, modelName));
     const name = (m: TrainedModel) => modelChoice(m, labels.get(m.id));
     const label = (id: string) => name(choices.find((m) => m.id === id)!);
+    const training = (id: string) =>
+        checkpointTraining(choices.find((m) => m.id === id));
     const first = untrack(
         () =>
             choices.find((m) => m.id === initial) ??
@@ -314,6 +317,11 @@
                         <p class="font-medium break-words">
                             {label(row.candidate.run_id)}
                         </p>
+                        {#if training(row.candidate.run_id)}
+                            <p class="text-xs text-muted-foreground">
+                                {training(row.candidate.run_id)}
+                            </p>
+                        {/if}
                         <p class="text-muted-foreground">
                             {row.reasons.map(reasonText).join(" ")}
                         </p>
@@ -359,6 +367,11 @@
                     Baseline
                 </span>{/if}
             <span class="block">{label(side.run_id)}</span>
+            {#if training(side.run_id)}
+                <span class="block text-xs font-normal text-muted-foreground">
+                    {training(side.run_id)}
+                </span>
+            {/if}
             {#if side.customer_compute}
                 <span class="block font-normal text-muted-foreground">
                     {displayAccount(side.customer_compute)}

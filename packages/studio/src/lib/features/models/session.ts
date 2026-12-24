@@ -188,6 +188,46 @@ export function modelMethodLabel(model: Pick<TrainedModel, "method">): string {
         : recipeLabel(method);
 }
 
+/** Read training facts from the original run. Display names are user-editable. */
+export function checkpointTraining(model?: TrainedModel) {
+    if (
+        !model?.metadata ||
+        !model.access.allowed ||
+        model.serving_from ||
+        !model.method
+    )
+        return "";
+    const rank = model.metadata.lora_rank;
+    const label = modelMethodLabel(model);
+    const method = rank
+        ? label.endsWith("LoRA")
+            ? label + " rank " + rank
+            : label + " · LoRA rank " + rank
+        : label;
+    const {
+        steps,
+        max_length: tokens,
+        sample_every_steps: sample,
+    } = model.training ?? {};
+    const valid = (n: unknown, min: number, max: number): n is number =>
+        typeof n === "number" &&
+        Number.isSafeInteger(n) &&
+        n >= min &&
+        n <= max;
+    return [
+        method,
+        valid(steps, 1, 10000) && (steps === 1 ? "1 step" : steps + " steps"),
+        valid(tokens, 16, 32768) &&
+            tokens.toLocaleString() + " tokens max per example",
+        valid(sample, 1, 9999) &&
+            (sample === 1
+                ? "sample every step"
+                : "sample every " + sample + " steps"),
+    ]
+        .filter(Boolean)
+        .join(" · ");
+}
+
 /** "4 / 4 passed" with its tone, or why there is no evaluation. */
 export function modelEvaluationLabel(
     model: Pick<TrainedModel, "evaluation" | "kind">,

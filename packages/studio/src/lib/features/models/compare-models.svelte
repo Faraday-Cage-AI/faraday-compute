@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { checkpointTraining } from "./session.ts";
     import { distinguish, modelChoice, modelName } from "./identity.ts";
     import { onMount, onDestroy, untrack } from "svelte";
     import { displayAccount } from "#lib/features/training/customer-compute.ts";
@@ -424,6 +425,42 @@
     {#if skipped}<p class="text-sm" role="alert">
             {skipped} model records couldn’t be verified.
         </p>{/if}
+    {#if result && !many && !pending && !error && !againstBase}
+        {@const left = find(baseline)}
+        {@const right = find(candidate)}
+        {@const first = checkpointTraining(left)}
+        {@const second = checkpointTraining(right)}
+        {#if first || second}
+            <section
+                aria-label="Training settings"
+                class="grid min-w-0 gap-1 text-xs text-muted-foreground"
+            >
+                {#if first === second}
+                    <p><strong>Both checkpoints</strong> · {first}</p>
+                {:else}
+                    <p>
+                        <strong>Baseline</strong> · {first ||
+                            "Settings unavailable"}
+                    </p>
+                    <p>
+                        <strong>Candidate</strong> · {second ||
+                            "Settings unavailable"}
+                    </p>
+                {/if}
+                {#if left?.base_sha256 && left.base_sha256 === right?.base_sha256 && left.metadata?.starting_point === "base" && right.metadata?.starting_point === "base"}
+                    <p>
+                        {#if studio.managed.catalog?.evaluation_only?.base === false}
+                            <strong>Original base</strong> shows saved scores. This
+                            pool can’t start a new base evaluation.
+                        {:else}
+                            Choose <strong>Original base</strong> to check the change
+                            from the untuned model.
+                        {/if}
+                    </p>
+                {/if}
+            </section>
+        {/if}
+    {/if}
     {#if pending}
         <p role="status" class="text-sm">Checking saved evaluations…</p>
     {:else if error}
