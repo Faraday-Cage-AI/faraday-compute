@@ -349,6 +349,12 @@ def test_private_checkpoint_suggests_only_a_pinned_quote_or_its_own_status(monke
     record["serving"]["evaluation_only"] = "checkpoint"
     check = [("training_status", {"run_id": str(child)})]
     assert suggested() == check
-    record["serving"] = {}
+    record["first_evaluation"] = first
+    assert suggested() == check
+    # During cleanup only the outer link remains. Never quote another job.
+    record["serving"] = {"state": "not_serving", "available": False}
+    assert suggested() == check
+    del record["first_evaluation"]
+    assert suggested() == check
     record["evaluation_run_id"] = record.pop("serving_session")
     assert suggested() == check

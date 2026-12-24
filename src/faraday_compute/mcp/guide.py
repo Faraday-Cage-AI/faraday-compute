@@ -503,15 +503,15 @@ def _private_evaluation(info, catalog, args, pin):
     child = info.get("evaluation_run_id")
     test = info.get("first_evaluation")
     if active or session.get("session_id"):
-        if (
-            not active
-            or active != session.get("session_id")
-            or session.get("evaluation_only") != "checkpoint"
-            or child
-            or test
-        ):
+        if not active or UUID(active) == args.run_id or child:
             return None
-        child = active
+        # The operator keeps the verified child link during cleanup, after
+        # removing the active GPU details. Only suggest a status read.
+        if not session.get("session_id"):
+            return inspect_run(UUID(active))
+        if active != session["session_id"] or session.get("evaluation_only") != "checkpoint":
+            return None
+        return inspect_run(UUID(active))
     if child:
         if test or UUID(child) == args.run_id:
             return None

@@ -88,6 +88,9 @@ def test_capacity_failure_only_allows_private_checkpoint_check(
     )
     runs.controller.tick(child)
     assert runs.get(child)["phase"] == "stopping"
+    closing = inventory.get(parent)
+    assert closing["serving_session"] == child and "session_id" not in closing["serving"]
+    assert "first_evaluation" not in closing
     runs.controller.tick(child)
     cloud.objects.pop(endpoint)
     for _ in range(5):
@@ -95,6 +98,9 @@ def test_capacity_failure_only_allows_private_checkpoint_check(
     result = runs.get(child)
     assert result["phase"] == ("stopped" if passes else "evaluation_failed")
     assert result["progress"]["evaluation"]["dataset_sha256"] == quote["test_sha256"]
+    assert len(result["evaluation_cases"]) == result["progress"]["evaluation"]["total"]
+    assert "synthetic_batches" not in result["progress"]["evaluation"]
+    assert "evaluation_cases" not in runs.get(parent)
     assert "endpoint" not in result["progress"] and "training" not in result["progress"]
     assert not any(name == "create_training_job" for name, _ in cloud.calls)
     assert runs.get(parent) == original
