@@ -1,4 +1,6 @@
 <script lang="ts">
+    import type { EvaluationSettings } from "./comparison.ts";
+    import type { CheckLimit } from "./checkpoint-plan.ts";
     import { onDestroy, onMount } from "svelte";
     import { Button } from "#lib/components/ui/button/index.js";
     import { useStudio } from "#lib/state/context.ts";
@@ -6,6 +8,7 @@
         submitManagedRun,
         sessionDuration,
         managedMoney,
+        managedMicros,
     } from "#lib/features/training/managed.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
     import {
@@ -55,6 +58,7 @@
             max_samples: number;
             metric?: string;
             first_evaluation?: boolean;
+            previous_grade?: string;
         };
     let {
         model,
@@ -68,6 +72,11 @@
         pair?: {
             qualifier?: string;
             side: "Baseline" | "Candidate";
+            plan?: CheckLimit & {
+                profile: string;
+                evaluation: string;
+                settings: EvaluationSettings;
+            };
             match?: {
                 peer: string;
                 test: MatchedTest;
@@ -125,7 +134,11 @@
             available?.checkpoint &&
             !studio.managed.pending
         )
-            void review("checkpoint", undefined, handoff?.seconds);
+            void review(
+                "checkpoint",
+                undefined,
+                pair?.plan?.seconds ?? handoff?.seconds,
+            );
     });
 
     function shorterWindow(q: Quote) {
@@ -239,6 +252,23 @@
                 !validReview(q)
             )
                 throw new Error("The estimate changed. Reopen this model.");
+            const plan = pair?.plan;
+            if (
+                plan &&
+                (target !== "checkpoint" ||
+                    q.first_evaluation ||
+                    q.profile_sha256 !== plan.profile ||
+                    pin !== plan.profile ||
+                    (q.previous_grade ?? model.id) !== plan.evaluation ||
+                    q.serving_seconds !== plan.seconds ||
+                    q.metric !== plan.settings.metric ||
+                    q.max_samples !== plan.settings.max_samples ||
+                    managedMicros(q.max_serving_usd) !==
+                        managedMicros(plan.hold_usd))
+            )
+                throw new Error(
+                    "The evaluation plan changed. Refresh results before starting.",
+                );
             if (handoff) {
                 const tenant = studio.workspace?.tenant;
                 if (
@@ -483,7 +513,7 @@
                 {/if}
             </p>
         {/if}
-        {#if sameAccount && q.source_profile_sha256 && q.action !== "blocked" && !expired && sessionPrices(catalog, q) !== false && !handoff}
+        {#if sameAccount && q.source_profile_sha256 && q.action !== "blocked" && !expired && sessionPrices(catalog, q) !== false && !handoff && !pair?.plan}
             {@const shorter = shorterWindow(q)}
             {#if shorter}
                 <div class="flex flex-wrap items-center gap-2">
@@ -521,7 +551,9 @@
             />
         {/if}
         {#if q.action === "blocked" && sameAccount && !expired && sessionPrices(catalog, q) !== false}
-            {@const fit = shorterEvaluation(q, catalog)}
+            {@const fit = pair?.plan
+                ? undefined
+                : shorterEvaluation(q, catalog)}
             <strong>
                 Check the {name(q.target)} · {sessionDuration(
                     q.serving_seconds,

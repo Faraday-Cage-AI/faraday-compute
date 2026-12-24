@@ -940,6 +940,18 @@ Each `start_recheck` needs separate approval of the current quote. Reopen
 `compare_models` with `matched=true` after cleanup. `comparison` is empty until
 both scores are verified. Use `comparison.difference` only when present.
 
+On managed AWS, use `compare_models` with `plan_checks=true`, `baseline`,
+`candidate` and optionally `additional_candidates` to price two to ten
+distinct synthetic checkpoints on one full test with identical settings.
+This reads latest ordinary grades automatically. Omit `matched`.
+Show the standard and optional shorter maximum holds, budget shortfall
+and timeout risk. No funds are reserved. Skip `graded` rows, including
+failed gates. For a chosen `needs_check` row, call `quote_recheck` with
+its `run_id`, `target="checkpoint"`, the selected limit's `seconds` as
+`serving_seconds` and the plan's `profile_sha256` as `expected_profile_sha256`.
+The host ceiling still applies to each start. Review each current quote
+separately and ask for approval before `start_recheck`. Refresh after cleanup.
+
 For a group using the same full test and settings, omit `match_with` to
 [reuse one ordinary check per checkpoint](model-inventory.md#reuse-a-check-across-several-pairs).
 Compare with `latest=true`. A `source_profile_sha256` in a private quote means

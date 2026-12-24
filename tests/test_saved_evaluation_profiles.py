@@ -10,6 +10,7 @@ from test_managed_sagemaker import evaluating, exported
 from test_matched_evaluation import grade
 
 from faraday_compute.checkpoint_comparison import compare_matched, compare_models
+from faraday_compute.checkpoint_plan import plan_checks
 from faraday_compute.managed_models import EvaluateSavedModel
 from faraday_compute.managed_serving import SavedServing
 from faraday_compute.model_inventory import ModelInventory
@@ -118,15 +119,31 @@ def test_reuse_across_ten_pairs(aws_managed, monkeypatch):
     with runs.store.connection() as db:
         before = runs.journal.capacity(db, old)
     change_pool(runs)
-    runs.profile.max_reserved_usd = Decimal("9")
     saved = SavedServing(runs)
+    # A 5 USD pool cannot cover the default holds. A shorter plan fits.
+    preview = plan_checks(saved, exports)
+    assert Decimal(preview["standard"]["shortfall_usd"]) > 0
+    assert preview["shorter"]["shortfall_usd"] == "0.000000"
+    assert len(preview["checks"]) == 5
+    assert not cloud.calls
+    runs.profile.max_reserved_usd = Decimal("9")
     checks = {}
     total = Decimal("0")
     for i, key in enumerate(exports):
         q = saved.quote_evaluation(key, "checkpoint", 900)
+        review = plan_checks(saved, exports)
+        assert Decimal(review["standard"]["hold_usd"]) == (5 - i) * Decimal(q["max_serving_usd"])
+        assert [c["state"] for c in review["checks"]] == ["graded"] * i + ["needs_check"] * (5 - i)
         total += Decimal(q["max_serving_usd"])
         checks[key] = saved.submit(key, request_for(q), "reviewer")["id"]
+        with pytest.raises(Conflict, match="active session"):
+            plan_checks(saved, exports)
         grade(aws_managed, monkeypatch, checks[key], i != 4)
+    # A low score still counts. Never offer a paid reroll based on the grade.
+    done = plan_checks(saved, exports)
+    assert done["standard"] == {"hold_usd": "0.000000", "shortfall_usd": "0.000000"}
+    assert done["shorter"] is None
+    assert [c["evaluation_run_id"] for c in done["checks"]] == list(checks.values())
     cloud.calls.clear()
     with runs.store.connection() as db:
         assert runs.journal.capacity(db, old) == before
@@ -281,3 +298,91 @@ def test_approval_pins_the_synthetic_export_and_current_profile(
                 assert updated["baseline"]["evaluation_run_id"] == launch["id"]
 
         asyncio.run(exercise())
+
+
+def test_plan_api_mcp(aws_managed, old_pair, monkeypatch, settings):
+    import asyncio
+
+    from test_workspace_mcp import operator, refused, stdio, tool
+
+    from faraday_compute import api
+
+    runs, _, cloud, _ = aws_managed
+    a, b = old_pair
+    monkeypatch.setattr(api, "ManagedRuns", lambda *args: runs)
+    monkeypatch.setattr(api, "ManagedController", lambda *args: runs.controller)
+    monkeypatch.setattr(runs.controller, "start", lambda: None)
+    monkeypatch.setattr(runs.controller, "close", lambda: None)
+    before = runs.list()
+    with operator(settings) as http:
+        path = f"/v1/managed-runs/{a}/recheck-plan?candidate="
+        pin = {"X-Faraday-Profile-SHA256": runs.profile_sha256()}
+        assert http.get(path + b).status_code == 409
+        assert http.get(path + a, headers=pin).status_code == 409
+        assert http.get(path + b, headers={"X-Faraday-Profile-SHA256": "1" * 64}).status_code == 409
+        response = http.get(path + b, headers=pin)
+        assert response.status_code == 200 and "no-store" in response.headers["Cache-Control"]
+        expected = response.json()
+        assert not expected["reserved"] and not expected["serving_requests"]
+        assert "quote_sha256" not in response.text and "approval_digest" not in response.text
+        for row in expected["checks"]:
+            assert row["state"] == "needs_check"
+            for opt in ("standard", "shorter"):
+                limit = row[opt]
+                quote = SavedServing(runs).quote_evaluation(
+                    row["run_id"], "checkpoint", limit["seconds"]
+                )
+                assert Decimal(limit["hold_usd"]) == Decimal(quote["max_serving_usd"])
+
+        async def exercise():
+            async with stdio(http, settings, max_hold="0.1") as client:
+                params = dict(baseline=a, candidate=b, plan_checks=True)
+                review = await tool(client, "compare_models", **params)
+                assert review == dict(expected, workspace_id="home", compute_target="default")
+                await refused(client, "compare_models", **params, matched=True)
+                await refused(client, "compare_models", **params, additional_candidates=[a])
+
+        asyncio.run(exercise())
+    assert not cloud.calls and before == runs.list()
+
+
+def test_changed_ordinary_grade_invalidates_an_open_quote(aws_managed, old_pair, monkeypatch):
+    runs, _, cloud, _ = aws_managed
+    a, b = old_pair
+    saved = SavedServing(runs)
+    q = saved.quote_evaluation(a, "checkpoint", 900)
+    stale = request_for(q)
+    check = saved.submit(a, request_for(q), "first-reviewer")
+    grade(aws_managed, monkeypatch, check["id"], False)
+    cloud.calls.clear()
+    before = runs.list()
+    with pytest.raises(Conflict, match="Review the current"):
+        saved.submit(a, stale, "second-reviewer")
+    assert plan_checks(saved, [a, b])["checks"][0]["state"] == "graded"
+    assert saved.quote_evaluation(a, "checkpoint", 900)["previous_grade"] == check["id"]
+    assert before == runs.list() and not cloud.calls
+
+
+@pytest.mark.parametrize("change", ["limits", "partial", "access", "weights"])
+def test_plan_requires_every_export_to_be_eligible(aws_managed, old_pair, monkeypatch, change):
+    runs, _, cloud, _ = aws_managed
+    a, b = old_pair
+    if change == "limits":
+        update_record(runs, b, lambda r: r["request"]["evaluation"].update(max_tokens=16))
+    elif change == "partial":
+        update_record(runs, b, lambda r: r["result"]["evaluation"].update(total=1, passed=1))
+    elif change == "weights":
+        digest = runs.journal.get(a)["result"]["artifact"]["model_sha256"]
+        update_record(runs, b, lambda r: r["result"]["artifact"].update(model_sha256=digest))
+    else:
+        original = runs.artifact_access
+
+        def deny(parent, **kwargs):
+            if parent["id"] == b:
+                raise Conflict("No longer available")
+            return original(parent, **kwargs)
+
+        monkeypatch.setattr(runs, "artifact_access", deny)
+    with pytest.raises(Conflict):
+        plan_checks(SavedServing(runs), [a, b])
+    assert not cloud.calls

@@ -107,7 +107,7 @@ export function reusableTest(
     );
 }
 
-function sameSettings(
+export function sameSettings(
     a: EvaluationSettings | undefined | null,
     b: EvaluationSettings,
 ) {

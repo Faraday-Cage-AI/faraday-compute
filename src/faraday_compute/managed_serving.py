@@ -606,6 +606,11 @@ class SavedServing:
             review["l4_only"] = True
         if idle:
             review["idle_seconds"] = idle
+        if target == "checkpoint" and not spec and not shared and parent["phase"] == "stopped":
+            # An ordinary quote opened from a comparison becomes stale as soon as
+            # another operator finishes a reusable grade, even at the same price.
+            if previous_grade := latest_evaluation_id(db, parent):
+                review["previous_grade"] = previous_grade
         if blocked:
             # A blocked preview never has the start token that submit requires.
             inference = per_request * requests
@@ -838,42 +843,55 @@ class SavedServing:
     ):
         with self.runs.store.connection() as db:
             db.execute("BEGIN")
-            parent, _, quote = self._review(
+            return self.review_evaluation(
                 db,
                 identifier,
+                target,
                 seconds,
-                0,
-                target=target,
                 include_blocked=include_blocked,
                 match_with=match_with,
             )
-            if not include_blocked:
-                return quote
-            # Advisory only. Submission still repeats the original price and admission checks.
-            # Do not recommend less time than the saved startup and grading measurements.
-            result = parent["result"]
-            startup = quote["original_startup_ms"] or 0
-            grading = result.get("evaluation", {}).get("evaluation_elapsed_ms") or 0
-            if any(
-                type(value) not in (int, float) or not math.isfinite(value) or value < 0
-                for value in (startup, grading)
-            ):
-                # Older records can lack usable timing. Preserve the limits without guessing.
-                return quote
-            minimum = max(MIN_STAGE_SECONDS, math.ceil((startup + grading) / 1000))
-            quote["evaluation_floor_seconds"] = minimum
-            if quote.get("action") == "blocked":
-                fit = evaluation_budget(
-                    seconds,
-                    quote["launch_blockers"],
-                    minimum=minimum,
-                    rate=self.runs.profile.compute.full_hourly_usd,
-                    overhead=self.runs.profile.compute.per_run_overhead_usd,
-                    cleanup=quote["cleanup_seconds"],
-                )
-                if fit:
-                    quote["evaluation_budget"] = fit
+
+    def review_evaluation(
+        self, db, identifier, target, seconds, *, include_blocked, match_with=None
+    ):
+        """Review inside the caller's transaction, including when pricing a whole dataset."""
+        parent, _, quote = self._review(
+            db,
+            identifier,
+            seconds,
+            0,
+            target=target,
+            include_blocked=include_blocked,
+            match_with=match_with,
+        )
+        if not include_blocked:
             return quote
+        # Advisory only. Submission still repeats the original price and admission checks.
+        # Do not recommend less time than the saved startup and grading measurements.
+        result = parent["result"]
+        startup = quote["original_startup_ms"] or 0
+        grading = result.get("evaluation", {}).get("evaluation_elapsed_ms") or 0
+        if any(
+            type(value) not in (int, float) or not math.isfinite(value) or value < 0
+            for value in (startup, grading)
+        ):
+            # Older records can lack usable timing. Preserve the limits without guessing.
+            return quote
+        minimum = max(MIN_STAGE_SECONDS, math.ceil((startup + grading) / 1000))
+        quote["evaluation_floor_seconds"] = minimum
+        if quote.get("action") == "blocked":
+            fit = evaluation_budget(
+                seconds,
+                quote["launch_blockers"],
+                minimum=minimum,
+                rate=self.runs.profile.compute.full_hourly_usd,
+                overhead=self.runs.profile.compute.per_run_overhead_usd,
+                cleanup=quote["cleanup_seconds"],
+            )
+            if fit:
+                quote["evaluation_budget"] = fit
+        return quote
 
     def submit(self, identifier, body: ServeSavedModel | EvaluateSavedModel, actor):
         self.runs.check_new_destination(body.id.hex)
