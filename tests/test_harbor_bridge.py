@@ -12,7 +12,30 @@ from test_traces import withdraw
 
 from faraday_compute.environment_demo import example
 from faraday_compute.environment_service import EnvironmentService
-from faraday_compute.harbor_bridge import HARBOR_VERSION, reference_check
+from faraday_compute.harbor_bridge import HARBOR_VERSION, reference_check, worker_environment
+
+
+@pytest.mark.parametrize("trust", [None, "", "/run/studio/rds-ca.pem"])
+def test_db_trust_survives_isolation_without_inheriting_credentials(
+    settings, tmp_path, monkeypatch, trust
+):
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    if trust is not None:
+        monkeypatch.setenv("SSL_CERT_FILE", trust)
+    private = (
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "AWS_SESSION_TOKEN",
+        "PGPASSWORD",
+        "SSLKEYLOGFILE",
+    )
+    for key in private:
+        monkeypatch.setenv(key, "parent-only")
+    env = worker_environment(tmp_path, settings)
+    assert env.get("SSL_CERT_FILE") == (trust or None)
+    assert env["FARADAY_DATABASE_URL"] == settings.database_url
+    assert env["FARADAY_DATABASE_SCHEMA"] == settings.database_schema
+    assert not set(private).intersection(env)
 
 
 @pytest.fixture
