@@ -308,6 +308,10 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run test:component
       - run: npm run test:e2e
+        env:
+          # Also starts the Go operator on the same database for the ingest-to-review test.
+          FARADAY_E2E_GO: "1"
+          GOTOOLCHAIN: go1.26.0
       - name: Upload Playwright reports
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

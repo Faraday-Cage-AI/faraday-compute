@@ -35,6 +35,25 @@ request ID returns 409. Home-only chat grants at `/v1/inference/credentials/memb
 bind to company identity and never return a secret.
 
 
+Review a trace at `/v1/traces/{id}/review`, withdraw it at `/revoke`, and
+check where it is used at `/impact`. `POST /v1/traces/exports` snapshots
+approved traces and `GET /v1/traces/exports/{id}` downloads the ZIP, recording the
+authorization in the same transaction. Both verify every trace again, so a
+withdrawn or expired trace blocks the download. `/v1/traces/retention` reports
+cleanup, `/retention/check` runs one batch, and a goroutine per workspace
+sweeps every 60 seconds (0.25 seconds while a backlog remains), like the Python
+worker. Request bodies are checked field by field and fail with the same 422
+responses as Python, which need `schema_fields.go` to name the fields FastAPI
+would report. Regenerate it from `docs/operator-inventory/openapi.json` when the
+Python schema gains a property name.
+
+The impact route reads the audit trail, exports, drafts, plans and download
+authorizations. Environment packages and managed runs live in artifact storage
+and the run journal, which Go does not read yet, so it adds the error
+"Environments and managed runs are not inspected by this operator yet." whenever
+either could hold work built from the trace. A `json_match` approval whose
+expected answer is not valid JSON returns 422 without Python's parser message.
+
 Authorization runs before dispatch. When adding handlers, check their own
 resource permissions and recheck grants in the transaction that consumes
 capacity. Model dispatch still runs in Python.
@@ -98,7 +117,26 @@ for exact values before comparison (Retry-After 5 and X-Faraday-Request-Accepted
 false).
 
 Coverage includes probes, operator sessions, signed company assertions,
-origin and role checks, scoped access, wrong workspaces and revocation.
+origin and role checks, scoped access, wrong workspaces and revocation. The trace
+review test copies traces made by Python into the Go database, then sends the
+same malformed, stale, approving, withdrawing, exporting, downloading, impact and
+retention requests to both. It compares responses, ZIP contents and stored rows
+with timestamps, and the digests that contain them, set aside.
+
+## Studio test across both operators
+
+`packages/studio/e2e/trace-review-go.e2e.ts` ingests a trace through Python, then
+drives Studio to review, export and withdraw it while the trace routes go to Go
+on the same database. Python reads back what Go wrote. Run it from
+`packages/studio` after `npm run build`, with a migrated database:
+
+```sh
+FARADAY_E2E_GO=1 FARADAY_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/postgres \
+  npx playwright test e2e/trace-review-go.e2e.ts
+```
+
+CI sets `FARADAY_E2E_GO` for the whole Studio suite. The test skips without
+`FARADAY_E2E_GO_URL`.
 Trace cases cover pagination, integrity failures, provenance, outcome and export
 lineage, expiration, and workspace isolation. Ingestion cases send the same
 requests to both servers and compare responses, stored rows and credential

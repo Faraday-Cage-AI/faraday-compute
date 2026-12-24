@@ -231,7 +231,7 @@ func (a *api) captureTrace(w http.ResponseWriter, r *http.Request, ws workspace,
 				return err
 			}
 		}
-		if err := expireTraces(ctx, q); err != nil {
+		if _, err := expireTraces(ctx, q, maxTraceRecords, "retention"); err != nil {
 			return err
 		}
 		existing, err := traceRows(ctx, q, "SELECT id,digest FROM traces WHERE project=$1 AND trace_id=$2", c.project, c.traceID)
@@ -377,7 +377,7 @@ func (a *api) recordOutcome(w http.ResponseWriter, r *http.Request, ws workspace
 		if err := claimTraceOwner(ctx, q, ws.tenant); err != nil {
 			return err
 		}
-		if err := expireTraces(ctx, q); err != nil {
+		if _, err := expireTraces(ctx, q, maxTraceRecords, "retention"); err != nil {
 			return err
 		}
 		parents, err := traceRows(ctx, q, "SELECT "+traceFields+" FROM traces WHERE project=$1 AND trace_id=$2", o.project, o.traceID)
