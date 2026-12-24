@@ -395,11 +395,18 @@ matched comparison again to get the results.
 
 ### Reuse a check across several pairs
 
-When the full test file, settings and grader agree, run one ordinary checkpoint
-evaluation per model. Select **Use latest rechecks**. Five such grades cover ten
-pairs. A test started through **Match test settings** stays with that pair.
-A failed grade counts. A missing receipt or different worker can still prevent
-ranking.
+In **Models → Compare**, select **Use latest rechecks** when available.
+For eligible synthetic checkpoints with the same full test file and request
+settings, choose **Review evaluation** beside each model that needs a grade.
+This option works even if the original workers differed. Review the hold
+before starting each check. Five compatible grades cover ten pairs.
+
+**View test for this pair** opens a separate comparison. When the original
+limits differ, use **Match test settings**. Checks started inside either
+pair view apply only to that pair. A failed grade counts. Ranking still
+requires verified receipts and matching tests, workers, settings and grader.
+A checkpoint left ungraded by a capacity failure may require its original
+compute profile for a paired check.
 
 For an older, passing synthetic text checkpoint, Studio can quote the current
 AWS profile. The workspace, project, account, region, roles, storage, model

@@ -1,6 +1,7 @@
 import { managedMicros } from "#lib/features/training/managed.ts";
 import {
     checkedComparison,
+    differentSettings,
     validSettings,
     type Comparison,
     type EvaluationSettings,
@@ -57,6 +58,48 @@ export function canMatch(
                 s.settings,
         ) &&
         !result.reasons.includes("different_tests")
+    );
+}
+
+// The execution digest also covers the worker and batch size. A changed
+// digest still blocks ranking, but these requests can be repeated once per
+// model on the current worker without creating a pair-specific evaluation.
+export function reusableTest(
+    a: TrainedModel | undefined,
+    b: TrainedModel | undefined,
+    result: Comparison,
+) {
+    const { baseline: x, candidate: y } = result;
+    return !!(
+        a &&
+        b &&
+        canMatch(a, b, result) &&
+        result.reasons.every((r) =>
+            [
+                "different_settings",
+                "missing_grader",
+                "different_graders",
+                "unverified_receipt",
+            ].includes(r),
+        ) &&
+        !differentSettings(x, y).length &&
+        x.test_sha256 &&
+        /^[a-f0-9]{64}$/.test(x.test_sha256) &&
+        x.test_sha256 === y.test_sha256 &&
+        [a, b].every((model, i) => {
+            const side = i === 0 ? x : y;
+            return (
+                model.phase === "stopped" &&
+                model.source.evidence_kind === "synthetic" &&
+                model.evaluation?.dataset_sha256 === x.test_sha256 &&
+                model.evaluation.total === side.settings?.max_samples &&
+                side.scores?.total === model.evaluation.total &&
+                !!model.base_sha256 &&
+                !model.serving_session &&
+                !model.serving.session_id &&
+                !model.serving.available
+            );
+        })
     );
 }
 
