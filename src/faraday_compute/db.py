@@ -463,11 +463,16 @@ def scratch_schema(url):
 
 def child_environment(settings) -> dict[str, str]:
     """What a worker subprocess needs to open the same workspace state."""
-    return {
+    environment = {
         "FARADAY_DATABASE_URL": settings.database_url,
         "FARADAY_DATABASE_URL_FILE": "",
         "FARADAY_DATABASE_SCHEMA": settings.database_schema,
     }
+    # With sslrootcert=system, libpq reads the operator's mounted CA bundle
+    # via OpenSSL. Preserve that trust path across the worker's clean env.
+    if cert_file := os.environ.get("SSL_CERT_FILE"):
+        environment["SSL_CERT_FILE"] = cert_file
+    return environment
 
 
 _databases: dict[str, Database] = {}
