@@ -25,6 +25,8 @@ type api struct {
 	mode                      string
 	retentionMu               sync.Mutex
 	retentions                map[string]*retention
+	dataDir                   string
+	stores                    sync.Map // artifact stores by directory
 }
 
 type workspace struct{ space, schema, tenant string }
@@ -82,7 +84,11 @@ func newAPI(db *database.DB) (*api, error) {
 	if strings.EqualFold(os.Getenv("FARADAY_APPLY_ENABLED"), "true") {
 		mode = "apply-enabled"
 	}
-	return &api{db: db, rootSchema: schema, token: token, tenant: tenant, company: c, mode: mode}, nil
+	dataDir := os.Getenv("FARADAY_DATA_DIR")
+	if dataDir == "" {
+		dataDir = ".faraday"
+	}
+	return &api{db: db, rootSchema: schema, token: token, tenant: tenant, company: c, mode: mode, dataDir: dataDir}, nil
 }
 
 func hash(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
@@ -180,6 +186,9 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if (path == "/v1/traces" || strings.HasPrefix(path, "/v1/traces/")) && a.traces(w, r, ws, p) {
+		return
+	}
+	if strings.HasPrefix(path, "/v1/data/") && a.data(w, r, ws, p) {
 		return
 	}
 	switch {

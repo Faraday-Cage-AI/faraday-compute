@@ -54,6 +54,36 @@ and the run journal, which Go does not read yet, so it adds the error
 either could hold work built from the trace. A `json_match` approval whose
 expected answer is not valid JSON returns 422 without Python's parser message.
 
+Artifact storage and dataset uploads live under `FARADAY_DATA_DIR` (default
+`.faraday`, like Python's `data_dir`). Go reads and writes the same
+content-addressed layout as `source_data.SourceStore`:
+`<data dir>/<tenant>/sources/<snapshots|datasets|environments>/<sha256>/` holds
+`manifest.json` and the files it lists, and a child workspace keeps its tenant
+under `<data dir>/workspaces/<id>`. Either operator can read what the other
+wrote; the same input gives the same identifier. Go serves
+`POST /v1/data/imports` (JSONL or CSV text, at most 2 MiB), `GET
+/v1/data/artifacts/{kind}/{id}`, `GET .../files/{name}` (which records the
+download authorization in the same transaction, and answers ranges and
+validators like Starlette's `FileResponse`) and `GET
+/v1/data/snapshots/{id}/preview`. Names are checked before any path is built,
+manifests and files are re-hashed on every read, and symbolic links and special
+files are refused. A write goes to a hidden `.pending-*` directory, with the
+manifest last, and is renamed into place, so a failed or interrupted upload
+leaves no artifact and removes its directory. A crash in the middle can still
+leave a `.pending-*` directory, as in Python; nothing sweeps them.
+
+Still on Python: `GET /v1/data/workspace`, dataset builds and reviewed uploads
+(`/v1/data/datasets`, `/reviewed-uploads` and their relatives, which need the
+managed profile and belong with dataset preparation), and the trace-aware part
+of source eligibility. Go fails closed there: an artifact derived from traces
+reports eligibility `unavailable`, so its download returns 409 until that route
+is served by Python. Known deviations: lone surrogates and floats that overflow
+in an uploaded record fail with a different 422 message, CPython's
+`RecursionError` on deeply nested JSON is not reproduced, and conditional or
+range requests with unusual headers follow `net/http`. JSON and CSV error text
+is checked against CPython with fixtures from
+`cmd/operator/testdata/gen_python_cases.py`.
+
 Authorization runs before dispatch. When adding handlers, check their own
 resource permissions and recheck grants in the transaction that consumes
 capacity. Model dispatch still runs in Python.
@@ -122,6 +152,11 @@ review test copies traces made by Python into the Go database, then sends the
 same malformed, stale, approving, withdrawing, exporting, downloading, impact and
 retention requests to both. It compares responses, ZIP contents and stored rows
 with timestamps, and the digests that contain them, set aside.
+The data test imports the same JSONL and CSV, malformed and oversized text to
+both, then reads, downloads, ranges and previews each artifact, copies one
+written by Python into the Go directory, damages artifacts on both sides, and
+compares responses, audit rows and the files added or removed. ETag and
+Last-Modified are compared only for files copied with their modification time.
 
 ## Studio test across both operators
 
