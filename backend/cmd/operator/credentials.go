@@ -36,7 +36,7 @@ func digest(value any) string {
 }
 
 type credential struct {
-	id, expires      string
+	id, expires, key string
 	policy           map[string]any
 	used, windowUsed int
 	window           string
@@ -75,6 +75,7 @@ func lookup(ctx context.Context, q database.Queries, ws workspace, inference boo
 	if err != nil {
 		return c, err
 	}
+	c.key = key
 	expiry, err := time.Parse(time.RFC3339Nano, c.expires)
 	if err != nil || !expiry.After(time.Now()) || !equal(key, binding) {
 		return c, invalid

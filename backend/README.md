@@ -2,8 +2,9 @@
 
 Run `go run ./cmd/operator` or `go test -race ./...` from this directory.
 Build with `docker build -t faraday-operator .`. The server exposes probes,
-sessions, workspace administration, trace list and detail, and trace and
-inference credential management. The Python operator still serves production traffic.
+sessions, workspace administration, trace ingestion (`POST /v1/traces`,
+`POST /v1/trace-outcomes`), trace list and detail, and trace and inference
+credential management. The Python operator still serves production traffic.
 
 - `PORT` defaults to 8080 and must be between 1 and 65535.
 - `FARADAY_DRAIN_DELAY` defaults to `5s` and can be zero.
@@ -36,10 +37,17 @@ bind to company identity and never return a secret.
 
 Authorization runs before dispatch. When adding handlers, check their own
 resource permissions and recheck grants in the transaction that consumes
-capacity. Trace ingestion and model dispatch still run in Python.
+capacity. Model dispatch still runs in Python.
 
-For Studio testing, route authenticated `GET /v1/traces` and
-`GET /v1/traces/{uuid}` to Go. Keep the other Studio reads, including
+For SDK and Studio testing, route `POST /v1/traces`, `POST /v1/trace-outcomes`,
+authenticated `GET /v1/traces` and `GET /v1/traces/{uuid}` to Go. Go reproduces
+Python's stored trace body byte for byte (ASCII-escaped `json.dumps`), its digests,
+redaction, 413/422/409/429 responses and credential accounting; a retry that
+replays a stored record returns the original receipt without charging the
+credential again. Go has no startup writer for the trace owner table, so it
+claims `trace_owner` on the first write and rejects a different tenant.
+Known deviations: JSON strings holding lone surrogates and non-finite numbers
+are rejected, and Unicode word boundaries in redaction follow Go's tables. Keep the other Studio reads, including
 `/v1/traces/retention`, on Python against the same database. Both trace
 reads run retention cleanup under the workspace writer lock.
 
@@ -92,5 +100,10 @@ false).
 Coverage includes probes, operator sessions, signed company assertions,
 origin and role checks, scoped access, wrong workspaces and revocation.
 Trace cases cover pagination, integrity failures, provenance, outcome and export
-lineage, expiration, and workspace isolation. The driver verifies that denials leave storage unchanged and repeated
+lineage, expiration, and workspace isolation. Ingestion cases send the same
+requests to both servers and compare responses, stored rows and credential
+counters: retries, duplicate IDs, conflicts, scoped credentials, concurrent
+replays, a field-by-field fuzz of malformed values, and the real Python
+`TraceClient` and Node `FaradaySpanExporter` through a proxy that injects 503s,
+lost replies and dropped connections. The driver verifies that denials leave storage unchanged and repeated
 revocation creates no duplicate audit event.

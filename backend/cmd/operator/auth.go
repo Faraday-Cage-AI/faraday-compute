@@ -179,6 +179,10 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "GET" && traceRoute.MatchString(path):
 		a.readTraces(w, r, ws)
+	case r.Method == "POST" && path == "/v1/traces":
+		a.captureTrace(w, r, ws, p)
+	case r.Method == "POST" && path == "/v1/trace-outcomes":
+		a.recordOutcome(w, r, ws, p)
 	case path == "/healthz":
 		respond(w, 200, map[string]string{"status": "ok", "mode": a.mode})
 	case path == "/livez":

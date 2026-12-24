@@ -2,21 +2,27 @@
 
 import hashlib
 import json
+import os
 import re
+import socket
 import subprocess
 import time
 import urllib.request
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock, Thread
 from unittest.mock import patch
+from uuid import uuid4
 
 import httpx
 import psycopg
 import pytest
+import uvicorn
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 from psycopg import sql
@@ -25,14 +31,16 @@ from test_inference import config
 from test_inference import wire as wire_fixture
 from test_inference_credentials import policy
 from test_trace_credentials import specification
-from test_trace_outcomes import observation
+from test_trace_outcomes import credential, observation
 from test_traces import capture, review, selection, withdraw
 
 from faraday_compute import comparison_traces, db
 from faraday_compute.api import create_app
 from faraday_compute.inference import InferenceService
 from faraday_compute.inference_credentials import InferenceCredentials, InferenceCredentialSpec
-from faraday_compute.trace_credentials import TraceCredentials
+from faraday_compute.telemetry import TraceClient
+from faraday_compute.trace_credentials import TraceCredentials, TraceCredentialSpec
+from faraday_compute.trace_models import TraceRevocation
 from faraday_compute.traces import TraceService
 from faraday_compute.workspaces import WorkspaceDirectory
 
@@ -562,3 +570,1143 @@ def test_trace_reads(operator, settings, another_database):
             assert record["events"][-1]["action"] == "expired"
             with psycopg.connect(side.database_url) as conn:
                 assert conn.execute("SELECT body FROM home.trace_outcomes").fetchone() == (None,)
+
+
+# --- Trace and outcome ingestion -------------------------------------------------
+
+STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?\+00:00")
+WINDOW = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d")
+OUTCOME_DIGEST = re.compile(r'("outcome_digest": ")[0-9a-f]{64}')
+
+
+def copy_tables(source, target, names):
+    with psycopg.connect(source) as src, psycopg.connect(target) as dst:
+        for name in names:
+            table = sql.Identifier("home", name)
+            with src.cursor().copy(sql.SQL("COPY {} TO STDOUT").format(table)) as out:
+                with dst.cursor().copy(sql.SQL("COPY {} FROM STDIN").format(table)) as into:
+                    for block in out:
+                        into.write(block)
+
+
+def trace_ids(settings):
+    """Number each side's records by insertion order; the UUIDs are generated per side."""
+    found = {}
+    with psycopg.connect(settings.database_url) as conn:
+        schemas = [
+            r[0] for r in conn.execute("SELECT schemaname FROM pg_tables WHERE tablename='traces'")
+        ]
+        for schema in sorted(schemas):
+            query = sql.SQL("SELECT id FROM {} ORDER BY rowid").format(
+                sql.Identifier(schema, "traces")
+            )
+            for number, (identifier,) in enumerate(conn.execute(query), 1):
+                found[identifier] = f"<{schema} trace {number}>"
+    return found
+
+
+def scrub(value, ids, key=None):
+    """Replace values each operator generates itself: record IDs and clock readings."""
+    if isinstance(value, str):
+        if value in ids:
+            return ids[value]
+        if STAMP.fullmatch(value):
+            return "<time>"
+        if key == "window" and WINDOW.fullmatch(value):
+            return "<window>"
+        for identifier, label in ids.items():
+            value = value.replace(identifier, label)
+        return OUTCOME_DIGEST.sub(r"\1<digest>", value)
+    if isinstance(value, list):
+        return [scrub(item, ids) for item in value]
+    if isinstance(value, dict):
+        # An outcome digest covers the generated record ID and creation time.
+        digest = "digest" in value and ("trace_record_id" in value or "supersedes" in value)
+        return {
+            k: "<digest>" if digest and k == "digest" else scrub(v, ids, k)
+            for k, v in value.items()
+        }
+    return value
+
+
+def scrubbed(result, ids):
+    rows = {}
+    for field in ("added", "removed"):
+        counted = Counter()
+        for (schema, table, raw), count in result[field].items():
+            counted[schema, table, json.dumps(scrub(json.loads(raw), ids), sort_keys=True)] += count
+        rows[field] = counted
+    return {**result, **rows, "body": scrub(result["body"], ids)}
+
+
+class Ingest:
+    """Send each request to the Python reference and to Go, then compare every effect."""
+
+    def __init__(self, reference, candidate, python, go):
+        self.reference, self.candidate, self.python, self.go = reference, candidate, python, go
+        self.python_token = python.token
+
+    def post(self, path, payload, token, status, *, raw=None, expect=None):
+        body = raw if raw is not None else json.dumps(payload).encode()
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        expected = observe(self.reference, self.python, "POST", path, content=body, headers=headers)
+        actual = observe(self.candidate, self.go, "POST", path, content=body, headers=headers)
+        assert expected["status"] == status, (path, expected["status"], expected["body"])
+        expected = scrubbed(expected, trace_ids(self.python))
+        actual = scrubbed(actual, trace_ids(self.go))
+        compare(expected, actual)
+        if expect:
+            for key, value in expect.items():
+                assert expected["body"].get(key) == value, (key, expected["body"])
+        return expected
+
+
+def fresh_pair(settings, another_database):
+    python = replace(settings, data_dir=settings.data_dir / "python" / "artifacts")
+    go = replace(
+        settings, data_dir=settings.data_dir / "go" / "artifacts", database_url=another_database()
+    )
+    for side in (python, go):
+        side.data_dir.mkdir(parents=True)
+        db.database(side.database_url)
+        # Python claims the trace state for its tenant at startup; Go claims it on first write.
+        TraceService(side)
+    return python, go
+
+
+def synced_credential(python, data, **limits):
+    return credential(TraceService(python), data, **limits)
+
+
+def sync_credentials(python, go):
+    copy_tables(
+        python.database_url, go.database_url, ["trace_credentials", "trace_credential_events"]
+    )
+    # COPY keeps identity values without advancing their sequences.
+    with psycopg.connect(go.database_url) as conn:
+        for column in ("seq", "rowid"):
+            conn.execute(
+                "SELECT setval(pg_get_serial_sequence('home.trace_credential_events', %s), "
+                "max(" + column + ")) FROM home.trace_credential_events",
+                (column,),
+            )
+
+
+def payload(data=None, **changes):
+    value = (data or capture()).model_dump(mode="json")
+    value["trace_id"] = str(uuid4())
+    value.update(changes)
+    return value
+
+
+def test_trace_ingest(operator, settings, another_database):
+    python, go = fresh_pair(settings, another_database)
+    admin = settings.token
+    with TestClient(create_app(python)) as reference, go_client(operator, go, False) as candidate:
+        ingest = Ingest(reference, candidate, python, go)
+
+        def post(body, status, token=admin, **kwargs):
+            return ingest.post("/v1/traces", body, token, status, **kwargs)
+
+        # Capture, byte-identical retries and conflicting reuse of a trace ID.
+        first = payload(capture(trace_id=uuid4()))
+        created = post(first, 201)
+        assert created["body"]["status"] == "pending" and not created["removed"]
+        retry = post(first, 201)
+        assert not retry["added"] and retry["body"] == created["body"]
+        post({**first, "content": {**first["content"], "output": "No"}}, 409)
+        post(payload(capture(), project="other", consent=None, content=None), 201)  # metadata only
+        for noisy in ({"workflow": "shipment-review"}, {"duration_ms": 1, "operation": "ship"}):
+            post(payload(**noisy), 201)
+
+        # Redaction, ASCII escaping, floats, and the exact stored body text.
+        rich = payload()
+        rich["content"] = {
+            "input": (
+                "  Ship to caf\u00e9 \U0001f600 \u2028 with token=abc123 and Bearer secret.value  "
+            ),
+            "output": "sk-" + "a" * 20 + "-",
+            "calls": [
+                {
+                    "name": "erp.order",
+                    "description": "Read",
+                    "arguments": {"password": "hunter2", "n": [1, 2.50, 1e20, 1e-7, True, None]},
+                    "result": {
+                        "\u00e9": {"deep": ["api_key: abcdef"]},
+                        "big": 12345678901234567890,
+                    },
+                }
+            ],
+        }
+        post(rich, 201)
+        post({**payload(), "client_redactions": 7}, 201)
+
+        # Distributed context: parents link, a reused span with another capture conflicts.
+        step = {"trace_id": "a" * 32, "span_id": "b" * 16, "parent_span_id": None, "sampled": True}
+        post(payload(context=step, operation="root"), 201)
+        post(payload(context={**step, "span_id": "c" * 16, "parent_span_id": "b" * 16}), 201)
+        post(payload(context=step), 409)
+
+        # Malformed requests are refused before any write.
+        good = payload()
+        text = json.dumps(good)
+        for raw in (
+            b"",
+            b"[]",
+            b"not json",
+            b"\xff\xfe",
+            text.replace("{", '{"project": "x", "project": "y",', 1).encode(),
+            text.replace('"duration_ms": null', '"duration_ms": NaN').encode(),
+            (text[:-1] + ', "extra": 1}').encode(),
+        ):
+            post(None, 422, raw=raw)
+        bad = [
+            {"project": "Upper"},
+            {"trace_id": "nope"},
+            {"trace_id": " " + good["trace_id"]},
+            {"evidence_kind": "real"},
+            {"source_kind": None},
+            {"outcome": " error"},
+            {"duration_ms": -1},
+            {"duration_ms": 5.5},
+            {"input_tokens": 10**12},
+            {"client_redactions": "x"},
+            {"source_ref": "   "},
+            {"context": {"trace_id": "0" * 32, "span_id": "b" * 16}},
+            {"context": {"trace_id": "a" * 32, "span_id": "b" * 16, "sampled": 1}},
+            {"context": {**step, "parent_span_id": step["span_id"]}},
+            {"content": {"input": "x"}, "consent": None},
+            {"content": {}},
+            {"content": {"calls": [{"name": "a", "description": "d", "arguments": {}}]}},
+            {"content": {"output": "y"}, "consent": {**good["consent"], "fields": ["input"]}},
+            {"consent": {**good["consent"], "fields": ["input", "input"]}},
+            {
+                "consent": {
+                    **good["consent"],
+                    "policy": {**good["consent"]["policy"], "project": "q"},
+                }
+            },
+            {
+                "consent": {
+                    **good["consent"],
+                    "policy": {**good["consent"]["policy"], "principals": ["*"]},
+                }
+            },
+            {"consent": {**good["consent"], "retention_days": 31}},
+            {"source_ref": "Bearer abcdefghijkl"},
+            {"consent": {**good["consent"], "redaction_ref": "password=hunter2"}},
+            {
+                "consent": {
+                    **good["consent"],
+                    "policy": {**good["consent"]["policy"], "tenant": "elsewhere"},
+                }
+            },
+        ]
+        for change in bad:
+            post(payload(**change), 422)
+        # The body is 64,000 bytes of UTF-8, but its stored ASCII-escaped form is far larger.
+        escaped = payload()
+        escaped["content"] = {"input": "é" * 16000, "output": "é" * 15900}
+        escaped["consent"]["fields"] = ["input", "output"]
+        raw = json.dumps(escaped, ensure_ascii=False).encode()
+        assert len(raw) < 65_536
+        post(None, 422, raw=raw)
+        post(None, 413, raw=b" " * 65_537)
+
+
+def authorized(token):
+    return {"Authorization": "Bearer " + token}
+
+
+def both(*sides, query, params=()):
+    for side in sides:
+        with psycopg.connect(side.database_url) as conn:
+            conn.execute(query, params)
+
+
+def outcome_payload(trace, **changes):
+    value = {
+        "outcome_id": str(uuid4()),
+        "project": trace["project"],
+        "trace_id": trace["trace_id"],
+        "signal": "shipment-held",
+        "value": "failure",
+        "basis": "system_record",
+        "observed_at": datetime.now(UTC).isoformat(),
+        "evidence_ref": "synthetic:erp-event-42",
+        "note": "Held for credit status.",
+    }
+    value.update(changes)
+    return value
+
+
+def test_scoped_ingest(operator, settings, another_database):
+    python, go = fresh_pair(settings, another_database)
+    data = capture()
+    data.consent.fields.append("outcomes")
+    data.consent.fields.sort()
+    key = synced_credential(python, data)
+    other_workload = synced_credential(python, capture(workflow="another-flow"))
+    limited = synced_credential(python, data, max_records=1)
+    slow = synced_credential(python, data, records_per_minute=1)
+    revoked = synced_credential(python, data)
+    expired = synced_credential(python, data)
+    damaged = synced_credential(python, data)
+    pinned = synced_credential(python, capture(model="approved", release="v1", code_revision="abc"))
+    sync_credentials(python, go)
+    both(
+        python,
+        go,
+        query=(
+            "UPDATE home.trace_credentials SET revoked_at='2026-01-01T00:00:00+00:00' WHERE id=%s"
+        ),
+        params=(revoked["id"],),
+    )
+    both(
+        python,
+        go,
+        query=(
+            "UPDATE home.trace_credentials SET expires_at='2000-01-01T00:00:00+00:00' WHERE id=%s"
+        ),
+        params=(expired["id"],),
+    )
+    both(
+        python,
+        go,
+        query="UPDATE home.trace_credentials SET spec='{}' WHERE id=%s",
+        params=(damaged["id"],),
+    )
+    with TestClient(create_app(python)) as reference, go_client(operator, go, False) as candidate:
+        ingest = Ingest(reference, candidate, python, go)
+
+        def post(token, body, status, path="/v1/traces", **kwargs):
+            return ingest.post(path, body, token, status, **kwargs)
+
+        base = data.model_dump(mode="json")
+        mine = {**base, "trace_id": str(uuid4())}
+        created = post(key["token"], mine, 201)
+        # An ingestion credential only learns the receipt, never the stored record.
+        assert set(created["body"]) == {"id", "trace_id", "status", "digest"}
+        retry = post(key["token"], mine, 201)
+        assert not retry["added"] and retry["body"] == created["body"]
+        post(key["token"], {**mine, "duration_ms": 9}, 409)
+        used = [r for r in created["added"] if r[1] == "trace_credentials"]
+        assert len(used) == 1
+
+        # The operator may repeat a credential's capture; another credential may not.
+        full = post(settings.token, mine, 201)
+        assert full["body"]["body"]["project"] == base["project"] and not full["added"]
+        post(other_workload["token"], mine, 403)
+        operator_trace = {**base, "trace_id": str(uuid4())}
+        post(settings.token, operator_trace, 201)
+        post(key["token"], operator_trace, 403)
+
+        # Scope: workload and the approved capture policy; unpinned provenance is open.
+        for change in (
+            {"workflow": "different-flow"},
+            {"evidence_kind": "customer"},
+            {"source_kind": "code"},
+            {"source_ref": "synthetic:elsewhere"},
+            {"consent": {**base["consent"], "retention_days": 1}},
+            {"consent": {**base["consent"], "fields": ["calls", "input", "output"]}},
+        ):
+            post(key["token"], {**base, "trace_id": str(uuid4()), **change}, 403)
+        post(key["token"], {**base, "trace_id": str(uuid4()), "model": "any", "release": "v9"}, 201)
+        post(
+            key["token"], {**base, "trace_id": str(uuid4()), "consent": None, "content": None}, 201
+        )
+        post(
+            key["token"],
+            {
+                **base,
+                "trace_id": str(uuid4()),
+                "project": "other",
+                "consent": None,
+                "content": None,
+            },
+            403,
+        )
+
+        # Pinned provenance must match exactly.
+        approved = capture(model="approved", release="v1", code_revision="abc").model_dump(
+            mode="json"
+        )
+        post(pinned["token"], {**approved, "trace_id": str(uuid4())}, 201)
+        for change in (
+            {"model": "other"},
+            {"release": "v2"},
+            {"code_revision": "def"},
+            {"model": None},
+        ):
+            post(pinned["token"], {**approved, "trace_id": str(uuid4()), **change}, 403)
+
+        # Capacity and rate are consumed once per new record, never by retries.
+        first = {**base, "trace_id": str(uuid4())}
+        post(limited["token"], first, 201)
+        post(limited["token"], first, 201)
+        post(limited["token"], {**base, "trace_id": str(uuid4())}, 409)
+        post(slow["token"], {**base, "trace_id": str(uuid4())}, 201)
+        limited_rate = post(slow["token"], {**base, "trace_id": str(uuid4())}, 429)
+        assert ("retry-after", "60") in limited_rate["headers"]
+
+        # Unusable credentials write nothing.
+        for dead in (revoked, expired, damaged):
+            denied = post(dead["token"], {**base, "trace_id": str(uuid4())}, 401)
+            assert not denied["added"] and not denied["removed"]
+        post("fct_" + "0" * 32 + "." + "A" * 43, {**base, "trace_id": str(uuid4())}, 401)
+        post("not-a-token", {**base, "trace_id": str(uuid4())}, 401)
+
+        # Revocation takes effect between requests and in later retries.
+        revoke = "/v1/trace-credentials/" + key["id"] + "/revoke"
+        post(settings.token, None, 200, path=revoke, raw=b"")
+        post(key["token"], mine, 401)
+
+        # A credential cannot use another route, and the operator route stays closed to it.
+        post(limited["token"], None, 403, path="/v1/traces/example", raw=b"{}")
+
+
+def test_outcome_ingest(operator, settings, another_database):
+    python, go = fresh_pair(settings, another_database)
+    data = capture()
+    data.consent.fields.append("outcomes")
+    data.consent.fields.sort()
+    key = synced_credential(python, data)
+    foreign = synced_credential(python, capture(workflow="another-flow"))
+    sync_credentials(python, go)
+    with TestClient(create_app(python)) as reference, go_client(operator, go, False) as candidate:
+        ingest = Ingest(reference, candidate, python, go)
+
+        def post(path, body, status, token=settings.token, **kwargs):
+            return ingest.post(path, body, token, status, **kwargs)
+
+        trace = payload(data)
+        post("/v1/traces", trace, 201)
+        plain = payload(capture(), consent=None, content=None)
+        post("/v1/traces", plain, 201)
+        denied = payload(capture(), trace_id=str(uuid4()))
+        post("/v1/traces", denied, 201)
+
+        outcome = outcome_payload(trace)
+        post("/v1/trace-outcomes", outcome_payload(trace, trace_id=str(uuid4())), 404)
+        receipt = post("/v1/trace-outcomes", outcome, 201)
+        assert set(receipt["body"]) == {
+            "id",
+            "trace_record_id",
+            "trace_digest",
+            "digest",
+            "created_at",
+        }
+        retried = post("/v1/trace-outcomes", outcome, 201)
+        assert not retried["added"] and retried["body"] == receipt["body"]
+        post("/v1/trace-outcomes", {**outcome, "value": "success"}, 409)
+        post("/v1/trace-outcomes", outcome_payload(denied), 403)  # consent omits outcomes
+        post("/v1/trace-outcomes", outcome_payload(plain), 403)
+
+        # Corrections replace one outcome once, for the same signal.
+        fix = outcome_payload(trace, value="success", supersedes=outcome["outcome_id"])
+        post("/v1/trace-outcomes", fix, 201)
+        post("/v1/trace-outcomes", outcome_payload(trace, supersedes=outcome["outcome_id"]), 409)
+        post(
+            "/v1/trace-outcomes",
+            outcome_payload(trace, signal="other-signal", supersedes=fix["outcome_id"]),
+            409,
+        )
+        post("/v1/trace-outcomes", outcome_payload(trace, supersedes=str(uuid4())), 409)
+
+        # Timestamps accept pydantic's forms and are normalized to UTC.
+        for observed in (
+            "2026-12-24T20:00:00Z",
+            "2026-12-24T22:00:00.5+02:00",
+            "2026-12-24 20:00:00.123456789z",
+            1766606400,
+            1766606400.5,
+            "1766606400",
+            "2026-12-24T20:00+0400",
+        ):
+            post("/v1/trace-outcomes", outcome_payload(trace, observed_at=observed), 201)
+        for observed in (
+            "2026-12-24T20:00:00",
+            "tomorrow",
+            None,
+            True,
+            "2099-01-01T00:00:00Z",
+            [1],
+        ):
+            post("/v1/trace-outcomes", outcome_payload(trace, observed_at=observed), 422)
+
+        # Malformed input never writes.
+        for raw in (b"", b"[]", b"{]", b'{"outcome_id": 1, "outcome_id": 2}'):
+            post("/v1/trace-outcomes", None, 422, raw=raw)
+        for change in (
+            {"value": "maybe"},
+            {"basis": "rumor"},
+            {"signal": "Bad Signal"},
+            {"outcome_id": "nope"},
+            {"project": trace["project"].upper()},
+            {"evidence_ref": ""},
+            {"note": ""},
+            {"note": 5},
+            {"client_redactions": -1},
+            {"extra": True},
+            {"evidence_ref": "api_key=abcdef0123456789"},
+        ):
+            post("/v1/trace-outcomes", outcome_payload(trace, **change), 422)
+        escaped = json.dumps(outcome_payload(trace, note="é" * 3900), ensure_ascii=False).encode()
+        assert len(escaped) < 16_384
+        post("/v1/trace-outcomes", None, 422, raw=escaped)
+        post("/v1/trace-outcomes", None, 413, raw=b" " * 16_385)
+
+        # A secret in the free-text note is redacted and counted, not rejected.
+        stored = post(
+            "/v1/trace-outcomes",
+            outcome_payload(
+                trace, note="Call with Bearer abcdef.ghi and password=hunter2", client_redactions=3
+            ),
+            201,
+        )
+        assert any("[REDACTED]" in row[2] for row in stored["added"])
+
+        # A credential matching the workload may link evidence; others may not.
+        by_key = outcome_payload(trace)
+        post("/v1/trace-outcomes", by_key, 201, token=key["token"])
+        post("/v1/trace-outcomes", by_key, 201, token=key["token"])
+        post("/v1/trace-outcomes", outcome_payload(trace), 403, token=foreign["token"])
+        post("/v1/trace-outcomes", outcome_payload(trace), 401, token="not-a-token")
+
+        # Each trace keeps at most sixteen outcomes.
+        full = payload(data)
+        post("/v1/traces", full, 201)
+        for _ in range(16):
+            post("/v1/trace-outcomes", outcome_payload(full), 201)
+        post("/v1/trace-outcomes", outcome_payload(full), 409)
+
+        # Expired and withdrawn traces stop accepting evidence.
+        for side in (python, go):
+            service = TraceService(side)
+            with psycopg.connect(side.database_url) as conn:
+                other = conn.execute(
+                    "SELECT id,digest FROM home.traces WHERE trace_id=%s", (trace["trace_id"],)
+                ).fetchone()
+            service.revoke(other[0], TraceRevocation(digest=other[1], reason="not_useful"))
+        post("/v1/trace-outcomes", outcome_payload(trace), 409)
+        both(
+            python,
+            go,
+            query="UPDATE home.traces SET expires_at='2000-01-01T00:00:00+00:00' WHERE trace_id=%s",
+            params=(full["trace_id"],),
+        )
+        post("/v1/trace-outcomes", outcome_payload(full), 409)
+
+        # Python reads what Go wrote: digests, history and events still verify.
+        service = TraceService(go)
+        with psycopg.connect(go.database_url) as conn:
+            records = [r[0] for r in conn.execute("SELECT id FROM home.traces")]
+        for identifier in records:
+            service.get(identifier)
+
+
+class Tee:
+    """Loopback proxy between an SDK and both operators.
+
+    Every request reaches Python and Go in the same order. Faults happen after
+    the operators have processed a request, as a real network would lose a reply.
+    """
+
+    def __init__(self, reference, candidate, faults=None):
+        self.targets = (reference, candidate)
+        self.faults = {path: list(actions) for path, actions in (faults or {}).items()}
+        self.lock = Lock()
+        self.exchanges = []
+        self.mismatches = []
+        tee = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                with tee.lock:
+                    queue = tee.faults.get(self.path, [])
+                    action = queue.pop(0) if queue else "ok"
+                    if action == "unavailable":
+                        tee.exchanges.append((self.path, action, None, None))
+                        self.send_response(503)
+                        self.send_header("Retry-After", "0")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    replies = [
+                        client.post(
+                            self.path,
+                            content=body,
+                            headers={
+                                "Authorization": self.headers["Authorization"],
+                                "Content-Type": self.headers.get("Content-Type", ""),
+                            },
+                        )
+                        for client in tee.targets
+                    ]
+                    tee.compare(self.path, replies)
+                    tee.exchanges.append(
+                        (self.path, action, replies[0].status_code, replies[1].status_code)
+                    )
+                    if action == "hangup":
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                        self.close_connection = True
+                        return
+                    reply = replies[0]
+                    self.send_response(503 if action == "lose" else reply.status_code)
+                    for name in ("Content-Type", "Retry-After"):
+                        if name in reply.headers and action != "lose":
+                            self.send_header(name, reply.headers[name])
+                    data = b"" if action == "lose" else reply.content
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = Thread(target=self.server.serve_forever, daemon=True)
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def compare(self, path, replies):
+        expected, actual = replies
+        issues = []
+        if expected.status_code != actual.status_code:
+            issues.append(("status", expected.status_code, actual.status_code))
+        for name in ("content-type", "retry-after"):
+            if expected.headers.get(name) != actual.headers.get(name):
+                issues.append((name, expected.headers.get(name), actual.headers.get(name)))
+        left, right = expected.json(), actual.json()
+        # Record IDs and creation times are each operator's own.
+        generated = (
+            {"id", "trace_record_id", "created_at", "digest"} if "outcomes" in path else {"id"}
+        )
+        for body in (left, right):
+            for name in generated:
+                body.pop(name, None)
+        if left != right:
+            issues.append(("body", left, right))
+        if issues:
+            self.mismatches.append((path, issues))
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@contextmanager
+def reference_server(settings):
+    """Serve the Python operator on a loopback port so real SDKs can reach it."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    server = uvicorn.Server(
+        uvicorn.Config(create_app(settings), host="127.0.0.1", port=port, log_level="error")
+    )
+    thread = Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 15
+    while not server.started:
+        if time.monotonic() > deadline:
+            pytest.fail("Python reference server did not start")
+        time.sleep(0.05)
+    try:
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False) as client:
+            yield client
+    finally:
+        server.should_exit = True
+        thread.join(10)
+
+
+# Python's startup and retention worker write these; Go has no equivalent yet.
+STARTUP_TABLES = {
+    ("control", "workspaces"),
+    ("home", "learning_owner"),
+    ("home", "trace_retention_state"),
+}
+
+
+def database_state(settings):
+    ids = trace_ids(settings)
+    rows = Counter()
+    for (schema, table, raw), count in snapshot(settings).items():
+        if schema != "file" and (schema, table) not in STARTUP_TABLES:
+            rows[schema, table, json.dumps(scrub(json.loads(raw), ids), sort_keys=True)] += count
+    return rows
+
+
+def workload(**changes):
+    policy = capture(**changes).model_dump(
+        mode="json",
+        include={
+            "project",
+            "workflow",
+            "evidence_kind",
+            "source_kind",
+            "source_ref",
+            "code_revision",
+            "model",
+            "release",
+            "consent",
+        },
+    )
+    policy["consent"]["fields"] = ["calls", "input", "output", "outcomes"]
+    return policy
+
+
+def issue(service, policy, **limits):
+    return service.credentials.issue(
+        TraceCredentialSpec(request_id=uuid4(), name="sdk-service", capture=policy, **limits),
+        "fixture",
+    )
+
+
+FAULTS = {
+    "/v1/traces": ["unavailable", "lose", "hangup", "ok", "lose", "unavailable"],
+    "/v1/trace-outcomes": ["lose", "unavailable"],
+}
+
+
+def test_sdk_ingest(operator, settings, another_database, monkeypatch):
+    python, go = fresh_pair(settings, another_database)
+    python_policy = workload()
+    node_policy = workload(
+        workflow="node-review", source_ref="synthetic:node-service", source_kind="code"
+    )
+    node_policy["code_revision"] = "fixture-revision"
+    node_policy["project"] = python_policy["project"]
+    service = TraceService(python)
+    python_key = issue(service, python_policy)
+    node_key = issue(service, node_policy)
+    sync_credentials(python, go)
+    monkeypatch.setenv("SDK_TRACE_TOKEN", python_key["token"])
+
+    with reference_server(python) as reference, go_client(operator, go, False) as candidate:
+        with Tee(reference, candidate, FAULTS) as tee:
+            client = TraceClient(
+                tee.url, token_env="SDK_TRACE_TOKEN", max_attempts=5, max_age_seconds=30
+            )
+            try:
+                work = client.workload(**python_policy)
+                recorded = []
+                for order in ("SO-1042", "SO-1043"):
+                    with work.trace() as scope:
+                        scope.input(f"Can {order} ship? Authorization: Bearer private-canary")
+                        scope.output("Yes, ship it")
+                        scope.tool(
+                            name="erp.get_order",
+                            description="Read a recorded order",
+                            arguments={"order_id": order, "price": 12.50},
+                            result={"inventory_ready": True, "credit_hold": order.endswith("3")},
+                        )
+                        scope.usage(input_tokens=11, output_tokens=7)
+                        recorded.append(scope.trace_id)
+                assert client.flush(10)
+                for number, trace_id in enumerate(recorded):
+                    assert work.outcome(
+                        trace_id=trace_id,
+                        outcome_id=uuid4(),
+                        signal="shipment-held",
+                        value="failure" if number else "success",
+                        basis="system_record",
+                        evidence_ref="synthetic:erp-event-" + str(number),
+                        note="Authorization: Bearer secret-note",
+                    )
+                # A correction supersedes one outcome; an outcome for an unseen trace is refused.
+                work.outcome(
+                    trace_id=recorded[0],
+                    outcome_id=uuid4(),
+                    signal="shipment-held",
+                    value="inconclusive",
+                    basis="human_feedback",
+                    evidence_ref="synthetic:review",
+                )
+                work.outcome(
+                    trace_id=uuid4(),
+                    outcome_id=uuid4(),
+                    signal="shipment-held",
+                    value="success",
+                    basis="system_record",
+                    evidence_ref="synthetic:unseen",
+                )
+                assert client.flush(10)
+            finally:
+                client.close(10)
+            stats = client.stats()
+
+            # The Node exporter: its own workload, then Python's credential on that workload.
+            def run_node(token, policy):
+                env = {
+                    **os.environ,
+                    "SDK_BASE_URL": tee.url,
+                    "SDK_TRACE_TOKEN": token,
+                    "SDK_CAPTURE": json.dumps(policy),
+                }
+                done = subprocess.run(
+                    ["node", "packages/telemetry-node/test/emit-spans.mjs"],
+                    cwd=Path(__file__).resolve().parents[1],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    check=True,
+                )
+                return json.loads(done.stdout.splitlines()[-1])
+
+            node_stats = run_node(node_key["token"], node_policy)
+            tee.faults["/v1/traces"] = ["lose", "hangup"]
+            second = run_node(node_key["token"], node_policy)
+            wrong = run_node(python_key["token"], node_policy)
+
+        assert not tee.mismatches, tee.mismatches
+        statuses = Counter((path, action, ref, cand) for path, action, ref, cand in tee.exchanges)
+        assert statuses[("/v1/traces", "lose", 201, 201)] >= 2, statuses
+        assert statuses[("/v1/trace-outcomes", "lose", 201, 201)] >= 1, statuses
+        assert statuses[("/v1/trace-outcomes", "ok", 404, 404)] >= 1, statuses
+        assert statuses[("/v1/traces", "ok", 403, 403)] >= 1, statuses
+        assert node_stats["delivered"] == 6 and stats["delivered"] >= 5, (node_stats, stats)
+        assert second["delivered"] == 6 and wrong["delivery_failed"] >= 1, (second, wrong)
+
+    expected, actual = database_state(python), database_state(go)
+    assert expected == actual, (expected - actual, actual - expected)
+
+    # Every credential was charged once per stored trace, not once per retry.
+    with psycopg.connect(go.database_url) as conn:
+        charged = dict(conn.execute("SELECT id, used FROM home.trace_credentials"))
+        stored = conn.execute("SELECT count(*) FROM home.traces").fetchone()[0]
+        outcomes = conn.execute("SELECT count(*) FROM home.trace_outcomes").fetchone()[0]
+    # Python: two traces and three outcomes. Node: two runs of six distinct spans.
+    assert charged[python_key["id"]] == 2 + 3 and charged[node_key["id"]] == 12, charged
+    assert stored == 14 and outcomes == 3
+    # The reference operator verifies every digest and link that Go wrote.
+    service = TraceService(go)
+    with psycopg.connect(go.database_url) as conn:
+        for (identifier,) in conn.execute("SELECT id FROM home.traces").fetchall():
+            record = service.get(identifier)
+            assert record["status"] in {"pending", "metadata_only"}
+    stored_text = "".join(row for _, _, row in actual)
+    assert "private-canary" not in stored_text and "secret-note" not in stored_text
+
+
+def test_concurrent_retries(operator, settings, another_database):
+    """Overlapping retries of one ID store once and charge once; a burst obeys the rate limit."""
+    python, go = fresh_pair(settings, another_database)
+    data = capture()
+    data.consent.fields.append("outcomes")
+    data.consent.fields.sort()
+    key = credential(TraceService(python), data)
+    burst = credential(TraceService(python), data, records_per_minute=5)
+    sync_credentials(python, go)
+    with go_client(operator, go, False) as candidate:
+        mine = payload(data)
+
+        def send(token, body, path="/v1/traces"):
+            return candidate.post(path, json=body, headers=authorized(token)).status_code
+
+        with ThreadPoolExecutor(12) as pool:
+            assert set(pool.map(lambda _: send(key["token"], mine), range(12))) == {201}
+            outcome = outcome_payload(mine)
+            assert set(
+                pool.map(lambda _: send(key["token"], outcome, "/v1/trace-outcomes"), range(12))
+            ) == {201}
+            fresh = [payload(data) for _ in range(20)]
+            codes = list(pool.map(lambda body: send(burst["token"], body), fresh))
+        assert Counter(codes) == {201: 5, 429: 15}, codes
+        with psycopg.connect(go.database_url) as conn:
+            used = dict(conn.execute("SELECT id, used FROM home.trace_credentials"))
+            assert conn.execute("SELECT count(*) FROM home.traces").fetchone()[0] == 6
+            assert conn.execute("SELECT count(*) FROM home.trace_outcomes").fetchone()[0] == 1
+            events = conn.execute(
+                "SELECT action, count(*) FROM home.trace_events GROUP BY action"
+            ).fetchall()
+        assert used[key["id"]] == 2 and used[burst["id"]] == 5, used
+        assert dict(events) == {"captured": 6, "outcome_recorded": 1}
+    service = TraceService(go)
+    with psycopg.connect(go.database_url) as conn:
+        for (identifier,) in conn.execute("SELECT id FROM home.traces").fetchall():
+            service.get(identifier)
+
+
+def test_workspace_ingest(operator, settings, another_database):
+    """A write lands in its own workspace only; a credential works only where it was issued."""
+    python, go = fresh_pair(settings, another_database)
+    space = WorkspaceDirectory(python).create(None, "Second")["id"]
+    with psycopg.connect(go.database_url) as dst:
+        dst.execute("INSERT INTO control.workspaces VALUES (%s,'Second','second')", (space,))
+        schema = space.replace("-", "_")
+        dst.execute("SELECT control.provision_workspace(%s)", (schema,))
+        # Python claims a workspace's trace state when it provisions the workspace.
+        dst.execute(
+            sql.SQL("INSERT INTO {}.trace_owner(tenant) VALUES (%s)").format(
+                sql.Identifier(schema)
+            ),
+            (space,),
+        )
+    key = credential(TraceService(python), capture())
+    sync_credentials(python, go)
+    with TestClient(create_app(python)) as reference, go_client(operator, go, False) as candidate:
+        ingest = Ingest(reference, candidate, python, go)
+        child = "/w/" + space
+        body = payload(capture(tenant=space))
+        stored = ingest.post(child + "/v1/traces", body, settings.token, 201)
+        assert {schema for schema, *_ in stored["added"]} == {space.replace("-", "_")}
+        ingest.post(child + "/v1/traces", payload(), settings.token, 422)  # another tenant's policy
+        ingest.post(child + "/v1/trace-outcomes", outcome_payload(body), settings.token, 403)
+        ingest.post(child + "/v1/trace-outcomes", outcome_payload(payload()), settings.token, 404)
+        ingest.post("/w/ws-0000000000000000/v1/traces", body, settings.token, 404)
+        ingest.post(child + "/v1/traces", payload(), key["token"], 401)
+        ingest.post("/v1/traces", body, settings.token, 422)
+        home = payload()
+        ingest.post("/v1/traces", home, settings.token, 201)
+        # The same trace ID may exist once in each workspace.
+        ingest.post(
+            child + "/v1/traces", {**body, "trace_id": home["trace_id"]}, settings.token, 201
+        )
+
+
+ODD = [
+    None,
+    "",
+    " ",
+    "x",
+    " x ",
+    "X",
+    "é",
+    "a\x7fb",
+    "5",
+    " 5 ",
+    "5.0",
+    "5_0",
+    "1e2",
+    "+5",
+    "-1",
+    "0",
+    0,
+    1,
+    -1,
+    5,
+    1.0,
+    1.5,
+    1e20,
+    2**63,
+    2**64,
+    10**30,
+    True,
+    False,
+    [],
+    {},
+    [1],
+    {"a": 1},
+    "y" * 17000,
+    "x" * 161,
+    "x" * 1001,
+    "\u2028x\u2028",
+    "\x1fx\x1f",
+    "\U0001f600",
+    "12345678123456781234567812345678",
+    "{12345678-1234-5678-1234-567812345678}",
+    "urn:uuid:12345678-1234-5678-1234-567812345678",
+    "12345678-1234-5678-1234-56781234567G",
+    "2026-12-24T20:00:00Z",
+    "2026-12-24T20:00:00",
+    1766606400,
+    "1766606400.5",
+    "token=abc12345",
+    "Bearer abcdef",
+    "sk-abcdefghijkl-",
+    "fct_" + "a" * 32 + "." + "b" * 43,
+]
+
+
+def walk(value, path=()):
+    yield path
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield from walk(item, (*path, key))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from walk(item, (*path, index))
+
+
+def mutate(value, path, replacement, missing=False):
+    value = json.loads(json.dumps(value))
+    if not path:
+        return replacement
+    target = value
+    for step in path[:-1]:
+        target = target[step]
+    if missing:
+        target.pop(path[-1])
+    else:
+        target[path[-1]] = replacement
+    return value
+
+
+def differences(left, right, path=()):
+    if isinstance(left, dict) and isinstance(right, dict):
+        for key in sorted(set(left) | set(right)):
+            yield from differences(
+                left.get(key, "<absent>"), right.get(key, "<absent>"), (*path, key)
+            )
+    elif left != right:
+        yield path, left, right
+
+
+def exchange(ingest, path, body, token):
+    raw = json.dumps(body).encode()
+    headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+    replies = [
+        client.post(path, content=raw, headers=headers)
+        for client in (ingest.reference, ingest.candidate)
+    ]
+    results = []
+    for reply in replies:
+        parsed = reply.json()
+        identifiers = {parsed["id"]: "<id>"} if reply.status_code == 201 and "id" in parsed else {}
+        if reply.status_code == 201 and "trace_record_id" in parsed:
+            identifiers[parsed["trace_record_id"]] = "<trace>"
+        results.append((reply.status_code, scrub(parsed, identifiers)))
+    return results
+
+
+def test_validation_parity(operator, settings, another_database):
+    python, go = fresh_pair(settings, another_database)
+    data = capture()
+    data.consent.fields.append("outcomes")
+    data.consent.fields.sort()
+    rich = payload(data)
+    rich["content"]["calls"][0]["arguments"] = {
+        "n": [1, 2.5],
+        "nested": {"k": None},
+        " padded key ": " x ",
+    }
+    rich["context"] = {
+        "trace_id": "a" * 32,
+        "span_id": "b" * 16,
+        "parent_span_id": "c" * 16,
+        "sampled": True,
+    }
+    rich.update(
+        operation="review", request_id=str(uuid4()), duration_ms=5, input_tokens=2, output_tokens=3
+    )
+    with TestClient(create_app(python)) as reference, go_client(operator, go, False) as candidate:
+        ingest = Ingest(reference, candidate, python, go)
+        post(ingest, rich, 201)
+        disagreements, accepted, total = [], 0, 0
+
+        def fresh(body, path):
+            body = json.loads(json.dumps(body))
+            if path[:1] != ("trace_id",):
+                body["trace_id"] = str(uuid4())
+            if isinstance(body.get("context"), dict) and path[:1] != ("context",):
+                body["context"]["span_id"] = uuid4().hex[:16]
+            return body
+
+        for path in walk(rich):
+            if not path:
+                continue
+            for replacement in [*ODD, "<missing>"]:
+                body = fresh(mutate(rich, path, replacement, replacement == "<missing>"), path)
+                try:
+                    expected, actual = exchange(ingest, "/v1/traces", body, settings.token)
+                except Exception as error:  # noqa: BLE001 - report which input broke which side
+                    disagreements.append((path, replacement, repr(error)))
+                    continue
+                total += 1
+                accepted += expected[0] == 201
+                if expected != actual:
+                    disagreements.append(
+                        (
+                            path,
+                            replacement,
+                            expected,
+                            actual,
+                            list(differences(expected[1], actual[1]))[:2],
+                        )
+                    )
+        for extra in (
+            {"extra": 1},
+            {"context": {"trace_id": "a" * 32, "span_id": "d" * 16, "extra": 1}},
+        ):
+            body = fresh({**rich, **extra}, ("extra",))
+            expected, actual = exchange(ingest, "/v1/traces", body, settings.token)
+            assert expected[0] == 422 and expected == actual
+
+        def settled():
+            """A new trace with outcome consent, so no case meets the 16-outcome limit."""
+            body = fresh(rich, ())
+            expected, actual = exchange(ingest, "/v1/traces", body, settings.token)
+            assert expected[0] == actual[0] == 201
+            return body
+
+        parent = settled()
+        outcome = outcome_payload(parent)
+        spellings = [
+            lambda text: text.replace("-", ""),
+            lambda text: "{" + text + "}",
+            lambda text: "urn:uuid:" + text,
+            lambda text: text.upper(),
+            lambda text: " " + text,
+        ]
+        cases = [
+            (path, replacement)
+            for path in walk(outcome)
+            if path
+            for replacement in [*ODD, "<missing>"]
+        ]
+        cases += [(("trace_id",), spell) for spell in spellings] + [
+            (("outcome_id",), spell) for spell in spellings
+        ]
+        for path, replacement in cases:
+            parent = settled()
+            outcome = outcome_payload(parent)
+            if callable(replacement):
+                replacement = replacement(outcome[path[0]])
+            body = mutate(outcome, path, replacement, replacement == "<missing>")
+            if path != ("outcome_id",):
+                body["outcome_id"] = str(uuid4())
+            expected, actual = exchange(ingest, "/v1/trace-outcomes", body, settings.token)
+            total += 1
+            accepted += expected[0] == 201
+            if expected != actual:
+                disagreements.append(
+                    (
+                        path,
+                        replacement,
+                        expected,
+                        actual,
+                        list(differences(expected[1], actual[1]))[:2],
+                    )
+                )
+    assert total > 1000 and accepted > 100, (total, accepted)
+    summary = [
+        (
+            d[0],
+            repr(d[1])[:24],
+            *(x[0] if isinstance(x, tuple) else x for x in d[2:]),
+            d[2][1].get("detail")
+            if isinstance(d[2], tuple) and isinstance(d[2][1], dict)
+            else None,
+            d[3][1].get("detail")
+            if len(d) > 3 and isinstance(d[3], tuple) and isinstance(d[3][1], dict)
+            else None,
+            d[4] if len(d) > 4 else None,
+        )
+        for d in disagreements
+    ]
+    assert not disagreements, "\n".join(map(str, summary[:60]))
+    assert database_state(python) == database_state(go)
+
+
+def post(ingest, body, status):
+    return ingest.post("/v1/traces", body, ingest.python_token, status)
