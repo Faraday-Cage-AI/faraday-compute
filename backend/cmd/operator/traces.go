@@ -250,21 +250,11 @@ func traceDetail(ctx context.Context, q database.Queries, id string) (object, er
 	}
 	items, refs := []object{}, []object{}
 	if !removed(row) {
-		items, err = traceRows(ctx, q, `SELECT id,trace_record_id,trace_digest,digest,created_at,actor,body,redactions,supersedes FROM trace_outcomes WHERE trace_record_id=$1 ORDER BY rowid`, id)
+		items, err = outcomeItems(ctx, q, row)
 		if err != nil {
 			return nil, err
 		}
 		for _, item := range items {
-			body := decodeObject(str(item["body"]))
-			item["body"] = body
-			envelope := maps.Clone(item)
-			delete(envelope, "digest")
-			if body == nil || digest(envelope) != item["digest"] {
-				return nil, traceConflict("Outcome integrity check failed")
-			}
-			if item["trace_digest"] != row["digest"] {
-				return nil, traceConflict("Outcome refers to a different trace digest")
-			}
 			refs = append(refs, object{"id": item["id"], "digest": item["digest"]})
 		}
 	}
