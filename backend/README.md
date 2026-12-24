@@ -23,12 +23,15 @@ to match the Python installation (default `demo`). For company sign-in, set
 `FARADAY_ACCESS_TEAM`, `FARADAY_ACCESS_AUDIENCE`, `FARADAY_ACCESS_EMAILS` and
 `FARADAY_STUDIO_ORIGIN` together. Startup initializes the home directory and configured administrators
 without restoring removed memberships. Manage workspaces and invitations at
-`/v1/workspaces`. Named workspace requests use `/w/ws-<id>/v1/...`.
+`/v1/workspaces`. Unprefixed credential routes use `FARADAY_DATABASE_SCHEMA`
+(default `home`). Named workspace requests use `/w/ws-<id>/v1/...` and resolve
+their schema independently through the directory.
 
 Issue, list, inspect and revoke credentials at `/v1/trace-credentials` and
 `/v1/inference/credentials`. Issuance returns a bearer secret once. Reusing the
 request ID returns 409. Home-only chat grants at `/v1/inference/credentials/members`
 bind to company identity and never return a secret.
+
 
 Authorization runs before dispatch. When adding handlers, check their own
 resource permissions and recheck grants in the transaction that consumes

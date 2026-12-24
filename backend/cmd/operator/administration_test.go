@@ -63,7 +63,7 @@ func TestStudioAdministration(t *testing.T) {
 	const guest = "guest@example.org"
 	c := &company{team: "test", audience: strings.Repeat("a", 64), origin: "https://studio.example.org", issuer: "https://test.cloudflareaccess.com", emails: []string{owner}, keys: map[string]*rsa.PublicKey{"test": &key.PublicKey}, refreshed: time.Now()}
 	c.realm = hash(strings.Join([]string{c.team, c.audience, c.origin}, "\x00"))
-	a := &api{db: db, tenant: "demo", token: randomID(32), company: c}
+	a := &api{db: db, rootSchema: "home", tenant: "demo", token: randomID(32), company: c}
 	must(a.bootstrap(ctx))
 	must(a.bootstrap(ctx))
 	session := func(email string) string {
