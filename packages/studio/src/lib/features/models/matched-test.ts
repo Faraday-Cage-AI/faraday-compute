@@ -6,6 +6,7 @@ import {
     type Comparison,
     type EvaluationSettings,
 } from "./comparison.ts";
+import { recoveredGrade } from "./session.ts";
 import type { TrainedModel } from "./types.ts";
 
 export interface MatchedTest {
@@ -45,7 +46,7 @@ export function canMatch(
                     (m.phase === "failed" &&
                         (m.capacity_retry ||
                             m.first_evaluation ||
-                            m.evaluation_run_id ||
+                            recoveredGrade(m) ||
                             // Inventory hides retry actions while a private check runs.
                             (m.serving_session &&
                                 m.serving.evaluation_only === "checkpoint")))),

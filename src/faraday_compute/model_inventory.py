@@ -273,17 +273,17 @@ class ModelInventory:
 
     def _private_check(self, run, db):
         """A link to an independent grade or its original test. Never qualify the export."""
-        if run["phase"] != "failed":
+        if (
+            run["phase"] != "failed"
+            or run["result"].get("provider_status") != "capacity_unavailable"
+        ):
             return {}
-        # An automatic order retry can have a verified grade even though the
-        # parent cannot be submitted for a new, independent evaluation.
-        digest = capacity_test_digest(run)
-        linked = (run["result"].get("capacity_retry") or {}).get("run_id")
-        if not digest and not linked:
-            return {}
+        # A separately approved serving retry has no automatic retry link on
+        # its parent. Use the same validated child as the comparison API.
         if child := latest_recheck(self.runs, db, run):
             self.runs.artifact_access(child, db=db)
             return {"evaluation_run_id": child["id"]}
+        digest = capacity_test_digest(run)
         if not digest:
             return {}
         options = run["request"]["evaluation"]

@@ -43,6 +43,7 @@
     import {
         modelEvaluationLabel,
         modelMethodLabel,
+        recoveredGrade,
         modelSessionAction,
         modelSessionRank,
         modelSessionStatus,
@@ -583,7 +584,23 @@
                                             {#if column === "Method"}
                                                 {modelMethodLabel(model)}
                                             {:else if column === "Evaluation"}
-                                                {#if evaluation.tone !== null}
+                                                {@const grade =
+                                                    recoveredGrade(model)}
+                                                {#if grade}
+                                                    <Button
+                                                        variant="link"
+                                                        class="h-auto p-0"
+                                                        aria-label="View recheck for {label}"
+                                                        disabled={!!inventory.error}
+                                                        onclick={() =>
+                                                            openManagedRun(
+                                                                studio,
+                                                                { id: grade },
+                                                            )}
+                                                    >
+                                                        View recheck
+                                                    </Button>
+                                                {:else if evaluation.tone !== null}
                                                     <ModelBadge
                                                         label={evaluation.label}
                                                         tone={evaluation.tone}

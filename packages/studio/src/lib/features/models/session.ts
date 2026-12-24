@@ -228,6 +228,21 @@ export function checkpointTraining(model?: TrainedModel) {
         .join(" · ");
 }
 
+/** A capacity retry is a separate run. Never use it as the original serving gate. */
+export function recoveredGrade(model: TrainedModel | undefined) {
+    const id = model?.evaluation_run_id;
+    return model?.access.allowed === true &&
+        model.kind === "causal-lm" &&
+        model.phase === "failed" &&
+        !model.evaluation &&
+        !model.serving_from &&
+        id &&
+        id !== model.id &&
+        /^[a-f0-9]{32}$/.test(id)
+        ? id
+        : null;
+}
+
 /** "4 / 4 passed" with its tone, or why there is no evaluation. */
 export function modelEvaluationLabel(
     model: Pick<TrainedModel, "evaluation" | "kind">,
