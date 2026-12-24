@@ -32,3 +32,37 @@ For the upgrade and concurrency test, activate the repository Python
 environment and set `FARADAY_TEST_DATABASE_URL` to a disposable PostgreSQL 17
 instance before running `go test -race ./...` here. The fixture creates and
 drops a database and the Python migrator can create a cluster-wide group role.
+
+## Python–Go contract tests
+
+From the repository root, with Go, uv and a disposable Postgres admin connection
+that can create databases, run the same check as the go-operator CI job:
+
+```sh
+FARADAY_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/postgres \
+  uv run --locked --dev pytest -q tests/operator_contract.py
+```
+
+Use a numeric host so the Python fixture does not append libpq's hostaddr
+option to the Go connection string. The explicit filename keeps Go optional
+for the normal Python suite.
+
+Each side gets a separate copy of the migrated database and a seeded artifact
+directory. The driver sends the same authenticated request to FastAPI and the
+Go handler on loopback. It compares status, repeated headers, parsed JSON
+(including errors) or raw bytes, and the rows and files added or removed
+during each request. Rows retain duplicate counts. Files use relative paths
+and SHA-256. Startup writes, sequences and filesystem metadata are outside
+the comparison. No JSON or row fields are masked.
+
+Date and Server vary by transport. Content-Length can differ with JSON
+whitespace. Go generates a request ID, checked separately as 32 lowercase
+hex digits. Only the draining health probe gets two extra Go headers, checked
+for exact values before comparison (Retry-After 5 and X-Faraday-Request-Accepted
+false).
+
+Coverage starts with `/livez` and draining `/healthz`. Normal health
+still differs because Python reports its execution mode. Add cases to
+test_contract as routes migrate. Until a shared write route exists, a
+separate test exercises row and file changes directly. CI also requires the
+comparator to reject a deliberately substituted body after each real match.
