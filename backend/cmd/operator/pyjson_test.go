@@ -26,6 +26,12 @@ func TestPyDumpsEscapesLikePython(t *testing.T) {
 	}
 }
 
+func TestPyDumpsEscapesDelete(t *testing.T) {
+	if got, want := pyDumps("a\x7f~"), `"a\u007f~"`; got != want {
+		t.Errorf("pyDumps = %s, want %s", got, want)
+	}
+}
+
 func TestParseStrictRejectsWhatPythonRejects(t *testing.T) {
 	for _, raw := range []string{`{"a":1,"a":2}`, `{"a":NaN}`, `[Infinity]`, `{"a":`, `{} x`} {
 		if _, err := parseStrict([]byte(raw)); err == nil {

@@ -29,6 +29,13 @@ jobs:
       - run: python -m pip install 'psycopg[binary]>=3.2,<4' 'psycopg-pool>=3.2,<4'
       - run: go test -race ./...
         working-directory: backend
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: packages/telemetry-node/package-lock.json
+      # The contract test drives the real Node exporter against both operators.
+      - run: npm ci --prefix packages/telemetry-node --ignore-scripts
       - run: python -m pip install uv==0.9.18
       - name: Compare Python and Go operator contracts
         env:
