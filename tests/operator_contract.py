@@ -32,7 +32,9 @@ from test_inference import wire as wire_fixture
 from test_inference_credentials import policy
 from test_managed_runs import managed as managed_fixture
 from test_model_inventory import saved_model
+from test_source_eligibility import environment as environment_fixture
 from test_trace_credentials import specification
+from test_trace_environments import inbox as inbox_fixture
 from test_trace_outcomes import credential, observation
 from test_traces import capture, review, selection, withdraw
 from test_training_artifact import output as output_fixture
@@ -52,6 +54,8 @@ access = access_fixture
 wire = wire_fixture
 managed = managed_fixture
 output = output_fixture
+environment = environment_fixture
+inbox = inbox_fixture
 
 
 @pytest.fixture(scope="session")
@@ -68,6 +72,8 @@ def operator(tmp_path_factory):
 @contextmanager
 def go_client(binary, settings, draining, public_key="", retention=False):
     ready = settings.data_dir.parent / "ready"
+    # A server from an earlier test that shared this directory left its address here.
+    ready.unlink(missing_ok=True)
     env = {
         "FARADAY_DATABASE_URL": settings.database_url,
         "FARADAY_DATABASE_SCHEMA": settings.database_schema,
@@ -2684,3 +2690,73 @@ def test_checkpoint_share_reads(operator, access, another_database):
         # A project workspace has no sharing console, and the other methods stay with Python.
         check(f"/w/{project}{root}", 404)
         check(f"/w/{project}{history}", 404)
+
+
+def test_trace_backed_source_eligibility(operator, settings, environment, inbox, another_database):
+    """Linked trace approvals decide eligibility the same way in Go as in Python."""
+    traces = inbox[0]
+    records = inbox[2]
+    manifest = environment[1]
+    python = settings
+    go = replace(settings, database_url=another_database())
+    db.database(go.database_url)
+    tables = ["trace_owner", "traces", "trace_events", "trace_exports", "comparison_trace_sources"]
+    advance_sequences(python)
+    copy_trace_tables(python, go, tables)
+    auth = {"Authorization": "Bearer " + settings.token}
+    path = f"/v1/data/artifacts/environments/{manifest['id']}"
+    with (
+        TestClient(create_app(python)) as reference,
+        go_client(operator, go, False) as candidate,
+    ):
+
+        def both(state, usable):
+            expected = settle(observe(reference, python, "GET", path, headers=auth))
+            actual = settle(observe(candidate, go, "GET", path, headers=auth))
+            assert expected["status"] == 200, expected["body"]
+            compare(expected, actual)
+            eligibility = expected["body"]["source_eligibility"]
+            assert (eligibility["state"], eligibility["usable"]) == (state, usable), eligibility
+            return eligibility
+
+        assert both("eligible", True)["traces"]
+
+        def states(eligibility):
+            return {item["id"]: item["state"] for item in eligibility["traces"]}
+
+        def mutate(statement, *params):
+            for side in (python, go):
+                with psycopg.connect(side.database_url) as conn:
+                    conn.execute(statement, params)
+
+        # The stored snapshot must still match the receipt and the traces' reviews.
+        mutate("UPDATE home.trace_exports SET digest = %s", "0" * 64)
+        both("blocked", False)
+        mutate(
+            "UPDATE home.trace_exports SET digest = %s", manifest["trace_source"]["snapshot_digest"]
+        )
+        both("eligible", True)
+        mutate("UPDATE home.trace_owner SET tenant = 'someone-else'")
+        both("blocked", False)
+        mutate("UPDATE home.trace_owner SET tenant = %s", settings.tenant)
+
+        # Expiry and withdrawal block the source, and name the traces responsible.
+        mutate(
+            "UPDATE home.traces SET expires_at = %s WHERE id = %s",
+            "2000-01-01T00:00:00.000000+00:00",
+            records[0]["id"],
+        )
+        assert states(both("blocked", False))[records[0]["id"]] == "expired"
+        mutate(
+            "UPDATE home.traces SET expires_at = %s WHERE id = %s",
+            records[0]["expires_at"],
+            records[0]["id"],
+        )
+        both("eligible", True)
+        traces.revoke(records[0]["id"], withdraw(records[0]))
+        for table in ("traces", "trace_events"):
+            with psycopg.connect(go.database_url) as conn:
+                conn.execute(f"TRUNCATE home.{table} CASCADE")
+        advance_sequences(python)
+        copy_trace_tables(python, go, ["traces", "trace_events"])
+        assert states(both("blocked", False))[records[0]["id"]] == "withdrawn"

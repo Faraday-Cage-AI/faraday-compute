@@ -202,11 +202,16 @@ func inspectSource(ctx context.Context, q database.Queries, tenant string, store
 func isObject(v any) bool { _, ok := v.(object); return ok }
 
 // inspectOpen is inspect() with no connection yet: it reads in its own
-// transaction and reports storage trouble as an unavailable result.
+// transaction and reports storage trouble as an unavailable result. Unlike
+// inspectSource it checks linked trace approvals, so the read-only views match
+// Python; downloads keep using inspectSource and fail closed for those sources.
 func (a *api) inspectOpen(ctx context.Context, ws workspace, store sourceStore, manifest object) object {
 	var result object
 	err := a.db.Read(ctx, ws.schema, func(q database.Queries) error {
 		result = inspectSource(ctx, q, ws.tenant, store, manifest)
+		if truthy(manifest["trace_source"]) {
+			result = inspectTraceSource(ctx, q, ws.tenant, manifest)
+		}
 		return nil
 	})
 	if err != nil {

@@ -210,7 +210,11 @@ func approvedSource(ctx context.Context, q database.Queries, ws workspace, store
 	if err != nil {
 		return nil, err
 	}
-	if status := inspectSource(ctx, q, ws.tenant, store, manifest); status["usable"] != true {
+	status := inspectSource(ctx, q, ws.tenant, store, manifest)
+	if truthy(manifest["trace_source"]) {
+		status = inspectTraceSource(ctx, q, ws.tenant, manifest)
+	}
+	if status["usable"] != true {
 		return nil, conflict(str(status["reason"]))
 	}
 	var raw []any

@@ -74,10 +74,14 @@ leave a `.pending-*` directory, as in Python; nothing sweeps them.
 
 Still on Python: `GET /v1/data/workspace`, dataset builds and reviewed uploads
 (`/v1/data/datasets`, `/reviewed-uploads` and their relatives, which need the
-managed profile and belong with dataset preparation), and the trace-aware part
-of source eligibility. Go fails closed there: an artifact derived from traces
-reports eligibility `unavailable`, so its download returns 409 until that route
-is served by Python. Known deviations: lone surrogates and floats that overflow
+managed profile and belong with dataset preparation). Source eligibility
+follows Python, including the trace-aware check for an environment built from
+the inbox: every linked trace must still be approved, unexpired and not comparison
+evidence, and the stored snapshot must match what those traces export today. The
+artifact view and saved-model reads use it. `GET .../files/{name}` still fails
+closed for trace-derived data (409 `unavailable`), because Python also records an
+`artifact_download_authorized` event on every linked trace there, and Go does not
+write those yet. Known deviations: lone surrogates and floats that overflow
 in an uploaded record fail with a different 422 message, CPython's
 `RecursionError` on deeply nested JSON is not reproduced, and conditional or
 range requests with unusual headers follow `net/http`. JSON and CSV error text
