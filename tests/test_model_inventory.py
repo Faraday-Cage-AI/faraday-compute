@@ -124,6 +124,9 @@ def test_saved_weights_and_inventory_work_without_active_compute(managed, output
     runs.profile = runs.files = None
     item = ModelInventory(runs).get(identifier)
     assert item["access"]["allowed"] and item["serving"]["available"] is False
+    count = runs.journal.get(identifier)["source"]["counts"]["test"]
+    assert item["held_out_cases"] == count
+    assert ModelInventory(runs).list()["items"][0]["held_out_cases"] == count
     assert item["artifact_sha256"] == artifact["sha256"]
     assert not item["files_verified_now"]
     assert str(folder) not in json.dumps(item) and "price_ref" not in json.dumps(item)
@@ -184,7 +187,8 @@ def test_changed_profile_or_source_never_grants_saved_model_downloads(managed, o
         raise SourceBlocked("Consent was withdrawn")
 
     monkeypatch.setattr(runs.drafts.eligibility, "require", withdrawn)
-    assert not ModelInventory(runs).get(identifier)["access"]["allowed"]
+    blocked = ModelInventory(runs).get(identifier)
+    assert not blocked["access"]["allowed"] and "held_out_cases" not in blocked
     with pytest.raises(SourceBlocked):
         runs.artifact(identifier)
     monkeypatch.undo()

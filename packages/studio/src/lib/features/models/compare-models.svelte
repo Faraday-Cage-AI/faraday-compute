@@ -15,7 +15,7 @@
     import Recheck from "./recheck.svelte";
     import EvaluationDifferences from "./evaluation-differences.svelte";
     import MatchedEvaluation from "./matched-evaluation.svelte";
-    import { canMatch } from "./matched-test.ts";
+    import { canMatch, reusableTest } from "./matched-test.ts";
     import CheckpointTable from "./checkpoint-table.svelte";
     import { canServeTrainedModel } from "./status.ts";
     import {
@@ -459,6 +459,18 @@
             ? ["Base", "Checkpoint"]
             : ["Baseline", "Candidate"]}
         {@const rechecked = a.has_recheck || b.has_recheck}
+        {@const checks = studio.managed.catalog?.evaluation_only?.checkpoint}
+        {@const canRecheck =
+            !matched && !againstBase && !diff && (!rechecked || latest)}
+        {@const reusable =
+            canRecheck &&
+            checks &&
+            ["admin", "operator"].includes(
+                studio.workspace?.workspace_role ?? "",
+            ) &&
+            studio.managed.catalog?.execution === "aws-sagemaker" &&
+            !studio.managed.catalog.customer_compute &&
+            reusableTest(find(baseline), find(candidate), result)}
         <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
             <strong>
                 {matched === "scores"
@@ -515,12 +527,15 @@
                     <Button
                         size="sm"
                         class="mt-3"
+                        variant={reusable ? "outline" : "default"}
                         onclick={() => {
                             checking = null;
                             matched = "review";
                         }}
                     >
-                        Match test settings
+                        {reusable
+                            ? "View test for this pair"
+                            : "Match test settings"}
                     </Button>
                 {/if}
             </div>
@@ -530,6 +545,73 @@
                     ? "Change is checkpoint minus base."
                     : "Change is candidate minus baseline."}
             </p>
+        {/if}
+        {#if canRecheck && (reusable || result.reasons.every( (r) => ["missing_grader", "different_graders", "unverified_receipt"].includes(r) ))}
+            {@const eligible = [a, b].filter((s) => {
+                const m = find(s.run_id);
+                return (
+                    m &&
+                    s.gate_passed === true &&
+                    (m.serving_session ||
+                        m.serving.session_id ||
+                        m.serving.available ||
+                        (canServeTrainedModel(m, studio.managed.catalog) &&
+                            (!checks ||
+                                (m.base_sha256 &&
+                                    m.evaluation?.dataset_sha256 &&
+                                    m.evaluation.dataset_sha256 ===
+                                        s.test_sha256))))
+                );
+            })}
+            {#if checking && checks}
+                <Recheck
+                    model={checking}
+                    scored
+                    pair={{
+                        qualifier: qualifiers.get(checking.id),
+                        side:
+                            checking.id === baseline ? "Baseline" : "Candidate",
+                        close: () => (checking = null),
+                    }}
+                />
+            {:else if eligible.length}
+                <div class="flex flex-wrap gap-2 border-t pt-3">
+                    <p class="w-full text-sm">
+                        {reusable
+                            ? "Recheck each model once. You can reuse its score in other comparisons on the same test. The GPU stops after grading."
+                            : checks
+                              ? "Recheck each eligible model on the same test cases. The GPU stops after grading."
+                              : "A new inference session rechecks saved weights. Review each quote before starting."}
+                    </p>
+                    {#each eligible as side (side.run_id)}
+                        {@const m = find(side.run_id)!}
+                        {@const session =
+                            m.serving_session ||
+                            m.serving.session_id ||
+                            m.serving.available}
+                        {@const label =
+                            side.run_id === baseline ? "Baseline" : "Candidate"}
+                        {#if checks && !session}
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={!!studio.managed.pending}
+                                onclick={() => (checking = m)}
+                            >
+                                Review evaluation · {label}
+                            </Button>
+                        {:else}
+                            <ActionButton
+                                variant="outline"
+                                size="sm"
+                                action={() => review(side)}
+                            >
+                                {session ? "View session" : "Review cost"} · {label}
+                            </ActionButton>
+                        {/if}
+                    {/each}
+                </div>
+            {/if}
         {/if}
         <table
             class="w-full table-fixed text-left text-sm [overflow-wrap:anywhere] tabular-nums"
@@ -708,73 +790,6 @@
                 These runs store totals. Individual answers aren’t available.
             </p>
         </details>
-        {#if !matched && !againstBase && !diff && result.reasons.every( (r) => ["missing_grader", "different_graders", "unverified_receipt"].includes(r) ) && (!rechecked || latest)}
-            {@const checks =
-                studio.managed.catalog?.evaluation_only?.checkpoint}
-            {@const eligible = [a, b].filter((s) => {
-                const m = find(s.run_id);
-                return (
-                    m &&
-                    s.gate_passed === true &&
-                    (m.serving_session ||
-                        m.serving.session_id ||
-                        m.serving.available ||
-                        (canServeTrainedModel(m, studio.managed.catalog) &&
-                            (!checks ||
-                                (m.base_sha256 &&
-                                    m.evaluation?.dataset_sha256 &&
-                                    m.evaluation.dataset_sha256 ===
-                                        s.test_sha256))))
-                );
-            })}
-            {#if checking && checks}
-                <Recheck
-                    model={checking}
-                    scored
-                    pair={{
-                        qualifier: qualifiers.get(checking.id),
-                        side:
-                            checking.id === baseline ? "Baseline" : "Candidate",
-                        close: () => (checking = null),
-                    }}
-                />
-            {:else if eligible.length}
-                <div class="flex flex-wrap gap-2 border-t pt-3">
-                    <p class="w-full text-sm">
-                        {checks
-                            ? "Recheck each eligible model on the same test cases. The GPU stops after grading."
-                            : "A new inference session rechecks saved weights. Review each quote before starting."}
-                    </p>
-                    {#each eligible as side (side.run_id)}
-                        {@const m = find(side.run_id)!}
-                        {@const session =
-                            m.serving_session ||
-                            m.serving.session_id ||
-                            m.serving.available}
-                        {@const label =
-                            side.run_id === baseline ? "Baseline" : "Candidate"}
-                        {#if checks && !session}
-                            <Button
-                                variant="outline"
-                                size="sm"
-                                disabled={!!studio.managed.pending}
-                                onclick={() => (checking = m)}
-                            >
-                                Review evaluation · {label}
-                            </Button>
-                        {:else}
-                            <ActionButton
-                                variant="outline"
-                                size="sm"
-                                action={() => review(side)}
-                            >
-                                {session ? "View session" : "Review cost"} · {label}
-                            </ActionButton>
-                        {/if}
-                    {/each}
-                </div>
-            {/if}
-        {/if}
     {:else if !many && !againstBase && !loading && !listError && choices.length >= 2}
         <p class="text-sm text-muted-foreground">
             Choose two models to check accuracy, latency and cost. Reading saved

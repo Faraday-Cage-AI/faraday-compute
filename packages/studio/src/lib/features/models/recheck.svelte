@@ -267,11 +267,22 @@
             }
             quote = q;
         } catch (e) {
-            if (current())
+            if (current()) {
                 error =
                     e instanceof Error
                         ? e.message
                         : "Couldn’t verify the estimate.";
+                if (
+                    match &&
+                    e instanceof ApiError &&
+                    e.status === 409 &&
+                    e.message.includes(
+                        "Restore the run's exact compute profile",
+                    )
+                )
+                    error =
+                        "One checkpoint needs its original compute profile. Ask an operator to restore it or choose a different pair.";
+            }
         } finally {
             busy = false;
         }

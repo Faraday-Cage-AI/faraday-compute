@@ -1607,3 +1607,193 @@ it("shows viewers the test without quoting either checkpoint", async () => {
     expect(h.calls.some((x) => x.path.includes("/recheck"))).toBe(false);
     expect(writesOf(h.calls)).toHaveLength(0);
 });
+
+function reusableScreen(change = "") {
+    const source = { ...a.source, kind: "datasets", id: "f".repeat(64) };
+    const held_out_cases = change === "sampled" ? 14 : 4;
+    const left = { ...checkpoint, source, held_out_cases };
+    const right = {
+        ...b,
+        held_out_cases:
+            change === "unknown count"
+                ? undefined
+                : change === "wrong count"
+                  ? 5
+                  : held_out_cases,
+        evaluation: { ...checkpoint.evaluation },
+        base_sha256: a.model_sha256,
+        source: { ...source },
+    };
+    const data = report(false);
+    data.candidate.gate_passed = true;
+    data.baseline.settings = { ...limits, max_samples: 4 };
+    data.candidate.settings = { ...data.baseline.settings };
+    data.candidate.settings_sha256 = "8".repeat(64);
+    data.reasons.unshift("different_settings");
+    if (change === "timeout")
+        data.candidate.settings.request_timeout_seconds = 15;
+    if (change === "no settings") data.baseline.settings = null;
+    if (change === "raw orders")
+        data.baseline.raw_order_minimum =
+            data.candidate.raw_order_minimum = 0.95;
+    if (change === "higher cap")
+        data.baseline.settings!.max_samples =
+            data.candidate.settings.max_samples = 100;
+    if (change === "customer") right.source.evidence_kind = "customer";
+    if (change === "other dataset") right.source.id = "a".repeat(64);
+    if (change === "test file") {
+        right.evaluation.dataset_sha256 = data.candidate.test_sha256 =
+            "9".repeat(64);
+        data.reasons.unshift("different_tests");
+    }
+    if (change === "rechecked") data.baseline.has_recheck = true;
+    const h = show((url) => {
+        if (url === root + "?kind=causal-lm&limit=50")
+            return response(200, {
+                items: [left, right],
+                errors: [],
+                filters: { kind: "causal-lm" },
+                next_cursor: null,
+            });
+        if (url === bPath) return response(200, data);
+        if (
+            change === "rechecked" &&
+            url === bPath.replace("latest=false", "latest=true")
+        )
+            return response(200, {
+                ...data,
+                latest: true,
+                baseline: {
+                    ...data.baseline,
+                    evaluation_run_id: "1".repeat(32),
+                },
+            });
+        if (
+            url ===
+            checkPath +
+                "?target=checkpoint&serving_seconds=900&include_blocked=true"
+        )
+            return checkQuote("checkpoint", false, false, {
+                profile_sha256: "d".repeat(64),
+                source_profile_sha256: "1".repeat(64),
+                metric: "exact_match",
+            });
+        if (url === checkPath) {
+            const body = JSON.parse(String(writesOf(h.calls)[0].options.body));
+            return response(202, {
+                id: body.id.replaceAll("-", ""),
+                revision: 1,
+                progress: {},
+                compute: [],
+                serving_from: a.id,
+                phase: "queued",
+                evaluation_only: "checkpoint",
+                request: { serving_requests: 0 },
+            });
+        }
+        return undefined;
+    });
+    h.studio.workspace!.workspace_role =
+        change === "viewer" ? "viewer" : "admin";
+    h.studio.managed.catalog = sagemakerCatalog({
+        evaluation_only: { base: false, checkpoint: change !== "no worker" },
+        compute: { profile_sha256: "d".repeat(64) },
+    });
+    return h;
+}
+
+it("offers a reusable check across worker versions without ranking incompatible results", async () => {
+    const h = reusableScreen();
+    await choose.selectOptions(b.id);
+    await expect
+        .element(page.getByText("Results can’t be ranked"))
+        .toBeVisible();
+    await expect.element(button("View test for this pair")).toBeVisible();
+    await expect.element(button("Review evaluation · Candidate")).toBeVisible();
+    await expect.element(checkBaseline).toBeVisible();
+    expect(h.calls.some((c) => c.path.includes("/recheck"))).toBe(false);
+    await checkBaseline.click();
+    await expect
+        .element(page.getByText(/You can reuse the score/))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await startButton.click();
+    await expect.poll(() => h.studio.detail?.key).toMatch(/^managed-run:/);
+    const writes = writesOf(h.calls);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].path).toBe(checkPath);
+    const body = JSON.parse(String(writes[0].options.body));
+    expect(body.target).toBe("checkpoint");
+    expect(body).not.toHaveProperty("match_with");
+    expect(
+        h.calls.some(
+            (c) => c.path.includes("/serve") || c.path.includes("/matched"),
+        ),
+    ).toBe(false);
+});
+
+it.each([
+    "timeout",
+    "no settings",
+    "raw orders",
+    "sampled",
+    "unknown count",
+    "wrong count",
+    "customer",
+    "other dataset",
+    "test file",
+    "rechecked",
+    "no worker",
+    "viewer",
+])("keeps the reusable shortcut off for %s", async (change) => {
+    const h = reusableScreen(change);
+    await choose.selectOptions(b.id);
+    await expect
+        .element(page.getByText("Results can’t be ranked"))
+        .toBeVisible();
+    await expect.element(checkBaseline).not.toBeInTheDocument();
+    await expect
+        .element(button("View test for this pair"))
+        .not.toBeInTheDocument();
+    expect(h.calls.some((c) => c.path.includes("/recheck"))).toBe(false);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("explains a profile conflict on either checkpoint and returns to the comparison", async () => {
+    const h = await matchScreen();
+    const route = h.route!;
+    h.route = async (url, options) =>
+        url.startsWith(checkPath + "?")
+            ? response(409, {
+                  detail: "Restore the run's exact compute profile before dispatch or cleanup",
+              })
+            : route(url, options);
+    await button("Review baseline cost").click();
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent(/original compute profile/);
+    await expect.element(startButton).not.toBeInTheDocument();
+    await button("Back to comparison").click();
+    await expect.element(button("Review candidate cost")).toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("offers one check per model when the cap exceeds the entire test file", async () => {
+    const h = reusableScreen("higher cap");
+    await choose.selectOptions(b.id);
+    await expect.element(checkBaseline).toBeVisible();
+    await expect.element(button("Review evaluation · Candidate")).toBeVisible();
+    expect(h.calls.some((c) => c.path.includes("/recheck"))).toBe(false);
+});
+
+it("lets the operator review the latest scores before quoting another private check", async () => {
+    const h = reusableScreen("rechecked");
+    await choose.selectOptions(b.id);
+    await button("Use latest rechecks").click();
+    await expect.element(checkBaseline).toBeVisible();
+    await button("Show originals").click();
+    await expect.element(button("Use latest rechecks")).toBeVisible();
+    await expect.element(checkBaseline).not.toBeInTheDocument();
+    expect(h.calls.some((c) => c.path.includes("/recheck"))).toBe(false);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});

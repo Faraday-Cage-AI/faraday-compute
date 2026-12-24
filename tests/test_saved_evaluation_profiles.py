@@ -12,6 +12,7 @@ from test_matched_evaluation import grade
 from faraday_compute.checkpoint_comparison import compare_matched, compare_models
 from faraday_compute.managed_models import EvaluateSavedModel
 from faraday_compute.managed_serving import SavedServing
+from faraday_compute.model_inventory import ModelInventory
 from faraday_compute.store import Conflict
 
 
@@ -61,6 +62,23 @@ def request_for(quote, peer=None):
         max_serving_usd=quote["max_serving_usd"],
         serving_seconds=900,
     )
+
+
+def test_inventory_uses_approved_split_count_after_rotation(aws_managed, old_pair, monkeypatch):
+    runs, _, cloud, _ = aws_managed
+    a, _ = old_pair
+    inventory = ModelInventory(runs)
+    count = runs.journal.get(a)["source"]["counts"]["test"]
+    assert inventory.get(a)["held_out_cases"] == count
+    assert {item["held_out_cases"] for item in inventory.list()["items"]} == {count}
+
+    def revoked(*args, **kwargs):
+        raise Conflict("No longer available")
+
+    monkeypatch.setattr(runs, "artifact_access", revoked)
+    blocked = inventory.get(a)
+    assert not blocked["access"]["allowed"] and "held_out_cases" not in blocked
+    assert not cloud.calls
 
 
 def test_individual_quote_is_admissible(aws_managed, old_pair, monkeypatch):
