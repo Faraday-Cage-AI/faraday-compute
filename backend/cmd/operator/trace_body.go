@@ -31,7 +31,28 @@ var validationMessages = map[string]string{
 	"too_short":               "Add the required entries.",
 	"too_long":                "Remove entries above the allowed limit.",
 	"json_invalid":            "Use valid JSON.",
+	"int_parsing":             "Enter a whole number.",
+	"int_type":                "Enter a whole number.",
+	"int_from_float":          "Enter a whole number.",
+	"float_parsing":           "Enter a number.",
+	"float_type":              "Enter a number.",
+	"finite_number":           "Enter a finite number.",
+	"greater_than":            "Increase this value to the allowed range.",
+	"greater_than_equal":      "Increase this value to the allowed range.",
+	"less_than":               "Reduce this value to the allowed range.",
+	"less_than_equal":         "Reduce this value to the allowed range.",
+	"dict_type":               "Provide an object.",
 }
+
+// safeMessages are the application-written value errors validation.py keeps
+// word for word. Any other custom validator text gets the fallback.
+var safeMessages = map[string]bool{
+	"Input, target, group and rejected fields must be distinct": true,
+	"Reserve a nonempty test fraction":                          true,
+}
+
+// valueFailure is a value_error that carries its application message.
+func valueFailure(message string) string { return "value_error:" + message }
 
 const validationFallback = "Check this value and its related fields."
 
@@ -53,6 +74,9 @@ func respondValidation(w http.ResponseWriter, errs validationErrors) {
 		kind := e.kind
 		if !known {
 			msg, kind = validationFallback, "invalid"
+			if text, ok := strings.CutPrefix(e.kind, "value_error:"); ok && safeMessages[text] {
+				msg = text
+			}
 		}
 		loc := []any{}
 		for _, part := range e.loc[:min(len(e.loc), 12)] {
