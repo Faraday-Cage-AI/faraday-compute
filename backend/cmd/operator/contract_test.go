@@ -36,6 +36,9 @@ func TestContractServer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if os.Getenv("CONTRACT_RETENTION") == "1" {
+		api.startRetention(t.Context())
+	}
 	op := &operator{work: api, protectProbes: api.token != ""}
 	op.draining.Store(os.Getenv("CONTRACT_DRAINING") == "1")
 	server := httptest.NewServer(op)

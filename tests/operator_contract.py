@@ -60,7 +60,7 @@ def operator(tmp_path_factory):
 
 
 @contextmanager
-def go_client(binary, settings, draining, public_key=""):
+def go_client(binary, settings, draining, public_key="", retention=False):
     ready = settings.data_dir.parent / "ready"
     env = {
         "FARADAY_DATABASE_URL": settings.database_url,
@@ -75,6 +75,7 @@ def go_client(binary, settings, draining, public_key=""):
         "CONTRACT_PUBLIC_KEY": public_key,
         "CONTRACT_READY_FILE": str(ready),
         "CONTRACT_DRAINING": str(int(draining)),
+        "CONTRACT_RETENTION": str(int(retention)),
     }
     with subprocess.Popen(
         [binary, "-test.run=^TestContractServer$", "-test.timeout=90s"],
@@ -1710,3 +1711,315 @@ def test_validation_parity(operator, settings, another_database):
 
 def post(ingest, body, status):
     return ingest.post("/v1/traces", body, ingest.python_token, status)
+
+
+# Timestamps and digests that embed them differ between two separate runs.
+VOLATILE = {"at", "review_digest", "created_at", "checked_at", "authorized_at"}
+RETENTION_TIMES = {"started_at", "last_attempt_at", "next_run_at"}
+
+
+def mask(value, extra=frozenset()):
+    """Parse JSON held in text columns and blank what two runs cannot share."""
+    if isinstance(value, dict):
+        return {
+            key: "<volatile>" if key in VOLATILE | extra else mask(item, extra)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [mask(item, extra) for item in value]
+    if isinstance(value, str) and value[:1] in "{[":
+        try:
+            return mask(json.loads(value), extra)
+        except ValueError:
+            pass
+    return value
+
+
+def effects(rows):
+    result = Counter()
+    for (schema, table, raw), count in rows.items():
+        if table == "download_authorizations" or schema != "file":
+            row = mask(json.loads(raw)) if schema != "file" else raw
+            result[schema, table, json.dumps(row, sort_keys=True)] += count
+        else:
+            result[schema, table, raw] += count
+    return result
+
+
+def settle(response, extra=frozenset()):
+    body = response["body"]
+    if isinstance(body, bytes) and body[:2] == b"PK":
+        import io
+        import zipfile
+
+        with zipfile.ZipFile(io.BytesIO(body)) as archive:
+            body = {
+                name: (
+                    [json.loads(line) for line in archive.read(name).decode().splitlines()]
+                    if name.endswith(".jsonl")
+                    else json.loads(archive.read(name))
+                    if name.endswith(".json")
+                    else archive.read(name).decode()
+                )
+                for name in sorted(archive.namelist())
+            }
+    return {
+        **response,
+        "body": mask(body, extra),
+        "added": effects(response["added"]),
+        "removed": effects(response["removed"]),
+    }
+
+
+def advance_sequences(*sides):
+    for side in sides:
+        with psycopg.connect(side.database_url) as conn:
+            for (name,) in conn.execute(
+                "SELECT sequencename FROM pg_sequences WHERE schemaname='home'"
+            ).fetchall():
+                conn.execute("SELECT setval(%s, 1000)", (f"home.{name}",))
+
+
+def copy_trace_tables(source, target, names):
+    with psycopg.connect(source.database_url) as src, psycopg.connect(target.database_url) as dst:
+        for name in names:
+            table = sql.Identifier("home", name)
+            with src.cursor().copy(sql.SQL("COPY {} TO STDOUT").format(table)) as feed:
+                with dst.cursor().copy(sql.SQL("COPY {} FROM STDIN").format(table)) as sink:
+                    for block in feed:
+                        sink.write(block)
+
+
+def test_trace_review_writes(operator, settings, another_database):
+    """Review, withdrawal, export, retention and impact behave the same in Go."""
+    python = replace(settings, data_dir=settings.data_dir / "python" / "artifacts")
+    go = replace(
+        settings, data_dir=settings.data_dir / "go" / "artifacts", database_url=another_database()
+    )
+    for side in (python, go):
+        side.data_dir.mkdir(parents=True)
+        db.database(side.database_url)
+    auth = headers = {"Authorization": "Bearer " + settings.token}
+    with (
+        TestClient(create_app(python)) as reference,
+        go_client(operator, go, False, retention=True) as candidate,
+    ):
+
+        def both(method, path, status, *, extra=frozenset(), headers=None, **kwargs):
+            sent = {**auth, **(headers or {})}
+            expected = settle(
+                observe(reference, python, method, path, headers=sent, **kwargs), extra
+            )
+            actual = settle(observe(candidate, go, method, path, headers=sent, **kwargs), extra)
+            assert expected["status"] == status, expected
+            compare(expected, actual)
+            return expected
+
+        service = TraceService(python)
+        outcome_data = capture()
+        outcome_data.consent.fields.append("outcomes")
+        with_outcomes = service.record(outcome_data)
+        service.outcomes.record(observation(outcome_data))
+        pending = [service.record(capture()) for _ in range(6)]
+        approved = []
+        for number in range(3):
+            value = capture()
+            value.content.input = f"Can order {number + 100} ship?"
+            record = service.record(value)
+            service.review(record["id"], review(record, group=f"order-{number}"))
+            approved.append(record)
+        advance_sequences(python)
+        copy_trace_tables(
+            python,
+            go,
+            ["trace_owner", "traces", "trace_events", "trace_outcomes", "comparison_trace_sources"],
+        )
+        advance_sequences(go)
+
+        # Malformed requests and missing traces change nothing.
+        missing = "00000000-0000-0000-0000-000000000000"
+        sample = pending[0]
+        valid = review(sample).model_dump(mode="json")
+        both("POST", f"/v1/traces/{missing}/review", 404, json=valid)
+        both("POST", "/v1/traces/bad/review", 422, json=valid)
+        plain = {"Content-Type": "application/json"}
+        for body in (b"{", b'{"a": }', b"{}  x", b'["x"]', b'"x"', b""):
+            for kind in ({}, plain):
+                both("POST", f"/v1/traces/{sample['id']}/review", 422, content=body, headers=kind)
+        both("POST", f"/v1/traces/{sample['id']}/review", 422, json=[])
+        both(
+            "POST",
+            f"/v1/traces/{sample['id']}/revoke",
+            409,
+            content=json.dumps({"digest": "a" * 64, "reason": "not_useful"}),
+            headers={"Content-Type": "application/vnd.faraday+json; charset=utf-8"},
+        )
+        for change in (
+            {"decision": "maybe"},
+            {"digest": "x"},
+            {"extra": 1},
+            {"expected": None},
+            {"group": ""},
+            {"review_ref": 5},
+            {"metric": "fuzzy"},
+            {"decision": "reject"},
+        ):
+            both("POST", f"/v1/traces/{sample['id']}/review", 422, json={**valid, **change})
+        both(
+            "POST",
+            f"/v1/traces/{sample['id']}/review",
+            422,
+            json={k: v for k, v in valid.items() if k != "digest"},
+        )
+        both("POST", f"/v1/traces/{sample['id']}/review", 409, json={**valid, "digest": "a" * 64})
+        both(
+            "POST",
+            f"/v1/traces/{sample['id']}/review",
+            422,
+            json={**valid, "expected": "password=hunter22 is the answer"},
+        )
+        both(
+            "POST",
+            f"/v1/traces/{with_outcomes['id']}/review",
+            409,
+            json=review(with_outcomes).model_dump(mode="json"),
+        )
+        both(
+            "POST",
+            f"/v1/traces/{approved[0]['id']}/review",
+            409,
+            json=review(approved[0]).model_dump(mode="json"),
+        )
+        both(
+            "POST",
+            f"/v1/traces/{sample['id']}/revoke",
+            409,
+            json={"digest": "b" * 64, "reason": "not_useful"},
+        )
+        both(
+            "POST",
+            f"/v1/traces/{sample['id']}/revoke",
+            422,
+            json={"digest": sample["digest"], "reason": "other"},
+        )
+
+        # Decisions: a rejection, a plain approval, and a JSON-metric approval.
+        rejected = review(pending[1], decision="reject", expected=None, group=None)
+        both(
+            "POST",
+            f"/v1/traces/{pending[1]['id']}/review",
+            200,
+            json=rejected.model_dump(mode="json"),
+        )
+        both("POST", f"/v1/traces/{sample['id']}/review", 200, json=valid)
+        json_review = review(
+            pending[2], metric="json_match", expected='{"b": 1.50, "a": [1e2, "x"]}'
+        )
+        both(
+            "POST",
+            f"/v1/traces/{pending[2]['id']}/review",
+            200,
+            json=json_review.model_dump(mode="json"),
+        )
+        both(
+            "POST",
+            f"/v1/traces/{pending[3]['id']}/review",
+            200,
+            json=review(pending[3], expected="é ünï").model_dump(mode="json"),
+        )
+        # An approved trace cannot be reviewed again.
+        both("POST", f"/v1/traces/{sample['id']}/review", 409, json=valid)
+
+        # Withdrawal removes content, is idempotent, and survives a stale digest.
+        both(
+            "POST",
+            f"/v1/traces/{pending[4]['id']}/revoke",
+            200,
+            json=withdraw(pending[4]).model_dump(mode="json"),
+        )
+        both(
+            "POST",
+            f"/v1/traces/{pending[4]['id']}/revoke",
+            200,
+            json=withdraw(pending[4]).model_dump(mode="json"),
+        )
+        both(
+            "POST",
+            f"/v1/traces/{approved[1]['id']}/revoke",
+            200,
+            json=withdraw(approved[1]).model_dump(mode="json"),
+        )
+
+        # Exports need approved, unexpired, compatible traces and are idempotent.
+        both(
+            "POST",
+            "/v1/traces/exports",
+            422,
+            json={"name": "Bad Name", "trace_ids": [approved[0]["id"]]},
+        )
+        both("POST", "/v1/traces/exports", 422, json={"name": "set", "trace_ids": []})
+        both(
+            "POST",
+            "/v1/traces/exports",
+            422,
+            json={"name": "set", "trace_ids": [approved[0]["id"], approved[0]["id"]]},
+        )
+        both("POST", "/v1/traces/exports", 422, json={"name": "set", "trace_ids": ["nope"]})
+        both("POST", "/v1/traces/exports", 404, json={"name": "set", "trace_ids": [missing]})
+        both(
+            "POST", "/v1/traces/exports", 409, json={"name": "set", "trace_ids": [pending[5]["id"]]}
+        )
+        both(
+            "POST",
+            "/v1/traces/exports",
+            409,
+            json={"name": "set", "trace_ids": [approved[1]["id"]]},
+        )
+        exported = both(
+            "POST",
+            "/v1/traces/exports",
+            201,
+            json={"name": "set", "trace_ids": [approved[0]["id"]]},
+        )
+        export_id = exported["body"]["id"]
+        both(
+            "POST",
+            "/v1/traces/exports",
+            201,
+            json={"name": "set", "trace_ids": [approved[0]["id"]]},
+        )
+        both(
+            "POST",
+            "/v1/traces/exports",
+            201,
+            json={"name": "set", "trace_ids": [approved[2]["id"], approved[0]["id"]]},
+        )
+        both("GET", f"/v1/traces/exports/{missing}", 404)
+        both("GET", "/v1/traces/exports/bad", 422)
+        both("GET", f"/v1/traces/exports/{export_id}", 200)
+
+        # Impact lists exports, decisions and download authorizations.
+        both("GET", f"/v1/traces/{approved[0]['id']}/impact", 200, extra={"checked_at"})
+        both("GET", f"/v1/traces/{missing}/impact", 404)
+        both("GET", "/v1/traces/bad/impact", 422)
+
+        # Retention removes expired content and reports the same state.
+        for side in (python, go):
+            with psycopg.connect(side.database_url) as conn:
+                conn.execute(
+                    "UPDATE home.traces SET expires_at='2000' WHERE id IN (%s, %s)",
+                    (pending[5]["id"], approved[0]["id"]),
+                )
+        for client in (reference, candidate):
+            for _ in range(100):
+                state = client.get("/v1/traces/retention", headers=headers).json()["state"]
+                if state in {"waiting", "catching_up"}:
+                    break
+                time.sleep(0.1)
+        both("GET", "/v1/traces/retention", 200, extra=RETENTION_TIMES | {"oldest_due_at"})
+        both("POST", "/v1/traces/retention/check", 200)
+        both("GET", "/v1/traces/retention", 200, extra=RETENTION_TIMES)
+        both("GET", f"/v1/traces/{approved[0]['id']}", 200)
+        both("GET", f"/v1/traces/{approved[0]['id']}/impact", 200, extra={"checked_at"})
+        both("POST", "/v1/traces/retention/check", 200)
+        both("GET", f"/v1/traces/exports/{export_id}", 409)

@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/Faraday-Cage-AI/faraday-compute/backend/internal/database"
@@ -22,6 +23,8 @@ type api struct {
 	token, tenant, rootSchema string
 	company                   *company
 	mode                      string
+	retentionMu               sync.Mutex
+	retentions                map[string]*retention
 }
 
 type workspace struct{ space, schema, tenant string }
@@ -176,9 +179,10 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(w, d.status, d.detail)
 		return
 	}
+	if (path == "/v1/traces" || strings.HasPrefix(path, "/v1/traces/")) && a.traces(w, r, ws, p) {
+		return
+	}
 	switch {
-	case r.Method == "GET" && traceRoute.MatchString(path):
-		a.readTraces(w, r, ws)
 	case r.Method == "POST" && path == "/v1/traces":
 		a.captureTrace(w, r, ws, p)
 	case r.Method == "POST" && path == "/v1/trace-outcomes":

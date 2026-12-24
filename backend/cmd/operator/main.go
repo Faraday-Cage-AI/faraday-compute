@@ -125,6 +125,7 @@ func run() error {
 		}
 	}
 	cancel()
+	api.startRetention(ctx)
 	o := &operator{work: api, protectProbes: api.token != ""}
 	s := &http.Server{Addr: c.addr, Handler: o, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
 	done := make(chan error, 1)

@@ -102,7 +102,7 @@ func (a *api) readTraces(w http.ResponseWriter, r *http.Request, ws workspace) {
 		if mismatch {
 			return traceConflict("Trace state belongs to another tenant; use a separate directory")
 		}
-		if err := expireTraces(ctx, q); err != nil {
+		if _, err := expireTraces(ctx, q, maxTraceRecords, "retention"); err != nil {
 			return err
 		}
 		var err error
@@ -134,42 +134,71 @@ func traceRows(ctx context.Context, q database.Queries, sql string, args ...any)
 	return pgx.CollectRows(rows, pgx.RowToMap)
 }
 
-func expireTraces(ctx context.Context, q database.Queries) error {
-	now := timestamp(time.Now())
-	for remaining := 10000; remaining > 0; remaining -= 100 {
-		batch, err := traceRows(ctx, q, `SELECT id,body FROM traces WHERE expires_at <= $1 AND status NOT IN ('expired','revoked') ORDER BY expires_at,id LIMIT 100`, now)
-		if err != nil {
-			return err
-		}
-		for _, row := range batch {
-			body := decodeObject(str(row["body"]))
-			if body == nil {
-				body = object{}
-			}
-			body["content"], body["consent"] = nil, nil
-			raw, err := json.Marshal(body)
-			if err != nil {
-				return err
-			}
-			_, err = q.Exec(ctx, `WITH changed AS (
- UPDATE traces SET status='expired',body=$2,review=NULL WHERE id=$1 RETURNING id
+// changeTraceStatus is the one place a trace moves to a new status. It removes
+// dependent reply reviews in the same statement, as the Python service does.
+func changeTraceStatus(ctx context.Context, q database.Queries, id, status string, body, review any) error {
+	_, err := q.Exec(ctx, `WITH changed AS (
+ UPDATE traces SET status=$2,body=COALESCE($3,body),review=$4 WHERE id=$1 RETURNING id
 ), environments AS (
  DELETE FROM environment_reply_reviews USING changed WHERE first_trace=changed.id OR second_trace=changed.id
-), prompts AS (
- DELETE FROM prompt_reply_reviews USING changed WHERE first_trace=changed.id OR second_trace=changed.id
-), outcomes AS (
- UPDATE trace_outcomes SET body=NULL FROM changed WHERE trace_record_id=changed.id
 )
-INSERT INTO trace_events(trace_id,at,action,actor,detail) SELECT id,$3,'expired','retention','{}' FROM changed`, row["id"], string(raw), timestamp(time.Now()))
-			if err != nil {
-				return err
+DELETE FROM prompt_reply_reviews USING changed WHERE first_trace=changed.id OR second_trace=changed.id`, id, status, body, review)
+	return err
+}
+
+func traceEvent(ctx context.Context, q database.Queries, id, action, actor string, detail any) error {
+	raw, err := json.Marshal(detail)
+	if err != nil {
+		return err
+	}
+	_, err = q.Exec(ctx, `INSERT INTO trace_events(trace_id,at,action,actor,detail) VALUES($1,$2,$3,$4,$5)`, id, timestamp(time.Now()), action, actor, string(raw))
+	return err
+}
+
+// removeTraceContent drops consented content and every outcome body, keeping
+// the metadata and audit trail.
+func removeTraceContent(ctx context.Context, q database.Queries, id, rawBody, status string) error {
+	body := decodeObject(rawBody)
+	if body == nil {
+		body = object{}
+	}
+	body["content"], body["consent"] = nil, nil
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	if err := changeTraceStatus(ctx, q, id, status, string(raw), nil); err != nil {
+		return err
+	}
+	_, err = q.Exec(ctx, `UPDATE trace_outcomes SET body=NULL WHERE trace_record_id=$1`, id)
+	return err
+}
+
+// expireTraces removes content past its retention date, oldest first, and
+// returns how many traces it changed.
+func expireTraces(ctx context.Context, q database.Queries, limit int, actor string) (int, error) {
+	now := timestamp(time.Now())
+	removedCount := 0
+	for remaining := limit; remaining > 0; remaining -= 100 {
+		batch, err := traceRows(ctx, q, `SELECT id,body FROM traces WHERE expires_at <= $1 AND status NOT IN ('expired','revoked') ORDER BY expires_at,id LIMIT $2`, now, min(remaining, 100))
+		if err != nil {
+			return removedCount, err
+		}
+		for _, row := range batch {
+			id := str(row["id"])
+			if err := removeTraceContent(ctx, q, id, str(row["body"]), "expired"); err != nil {
+				return removedCount, err
 			}
+			if err := traceEvent(ctx, q, id, "expired", actor, object{}); err != nil {
+				return removedCount, err
+			}
+			removedCount++
 		}
 		if len(batch) < 100 {
 			break
 		}
 	}
-	return nil
+	return removedCount, nil
 }
 
 func removed(row object) bool { return row["status"] == "expired" || row["status"] == "revoked" }
@@ -233,6 +262,29 @@ func listTraces(ctx context.Context, q database.Queries, after int64) (object, e
 	return object{"items": items, "errors": failures, "next_cursor": next}, nil
 }
 
+type outcomes struct {
+	items, references []object
+	digest            string
+}
+
+// outcomeSnapshot reads a trace's outcome history and verifies each entry.
+// Removed traces expose none.
+func outcomeSnapshot(ctx context.Context, q database.Queries, row object) (outcomes, error) {
+	snapshot := outcomes{items: []object{}, references: []object{}}
+	if !removed(row) {
+		items, err := outcomeItems(ctx, q, row)
+		if err != nil {
+			return snapshot, err
+		}
+		snapshot.items = items
+		for _, item := range items {
+			snapshot.references = append(snapshot.references, object{"id": item["id"], "digest": item["digest"]})
+		}
+	}
+	snapshot.digest = digest(snapshot.references)
+	return snapshot, nil
+}
+
 func traceDetail(ctx context.Context, q database.Queries, id string) (object, error) {
 	rows, err := traceRows(ctx, q, "SELECT "+traceFields+" FROM traces WHERE id=$1", id)
 	if err != nil {
@@ -248,17 +300,11 @@ func traceDetail(ctx context.Context, q database.Queries, id string) (object, er
 	if err := attachComparisons(ctx, q, rows); err != nil {
 		return nil, err
 	}
-	items, refs := []object{}, []object{}
-	if !removed(row) {
-		items, err = outcomeItems(ctx, q, row)
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range items {
-			refs = append(refs, object{"id": item["id"], "digest": item["digest"]})
-		}
+	snapshot, err := outcomeSnapshot(ctx, q, row)
+	if err != nil {
+		return nil, err
 	}
-	row["outcomes"] = object{"items": items, "references": refs, "digest": digest(refs)}
+	row["outcomes"] = object{"items": snapshot.items, "references": snapshot.references, "digest": snapshot.digest}
 	events, err := traceRows(ctx, q, `SELECT at,action,actor,detail FROM trace_events WHERE trace_id=$1 ORDER BY seq`, id)
 	if err != nil {
 		return nil, err
