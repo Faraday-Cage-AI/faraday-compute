@@ -1,0 +1,77 @@
+"""Refresh or check the operator route inventory in docs/operator-inventory/.
+
+    uv run python scripts/operator_inventory.py --check   # fail if routes drifted
+    uv run python scripts/operator_inventory.py --write   # rewrite openapi.json
+
+The app needs a migrated scratch Postgres (FARADAY_DATABASE_URL) and an operator token
+(FARADAY_API_TOKEN, at least 32 characters). Never point it at a shared database.
+--write only replaces openapi.json. routes.json holds the keep, replace or retire
+decisions and is edited by hand: --check lists the routes to add or remove.
+"""
+
+import json
+import re
+import sys
+from pathlib import Path
+
+from fastapi.routing import APIRoute
+
+from faraday_compute.api import create_app
+from faraday_compute.config import Settings
+
+FOLDER = Path(__file__).resolve().parents[1] / "docs" / "operator-inventory"
+METHODS = {"get", "post", "put", "patch", "delete"}
+
+
+def operations(spec):
+    return {
+        f"{method.upper()} {path}"
+        for path, item in spec["paths"].items()
+        for method in item
+        if method in METHODS
+    }
+
+
+def handlers(routes, prefix=""):
+    """Handler of every API route. Included routers are nested lazily in this FastAPI."""
+    for route in routes:
+        if isinstance(route, APIRoute):
+            path = re.sub(r"\{([^}:]+):[^}]+\}", r"{\1}", prefix + route.path)
+            for method in sorted(route.methods - {"HEAD", "OPTIONS"}):
+                yield (
+                    f"{method} {path}",
+                    f"{route.endpoint.__module__}:{route.endpoint.__qualname__}",
+                )
+        elif hasattr(route, "original_router"):
+            yield from handlers(route.original_router.routes, prefix + route.include_context.prefix)
+
+
+def main(argv):
+    if argv not in (["--check"], ["--write"]):
+        sys.exit(__doc__)
+    app = create_app(Settings.from_env())
+    spec = app.openapi()
+    live = operations(spec)
+    if argv == ["--write"]:
+        text = json.dumps(spec, indent=1, sort_keys=True) + "\n"
+        (FOLDER / "openapi.json").write_text(text)
+        print(f"Wrote {len(live)} operations to {FOLDER / 'openapi.json'}")
+        return
+    listed = {
+        f"{row['method']} {row['path']}"
+        for row in json.loads((FOLDER / "routes.json").read_text())
+        if not row.get("conditional")
+    }
+    exported = operations(json.loads((FOLDER / "openapi.json").read_text()))
+    where = dict(handlers(app.routes))
+    problems = [
+        *(f"not in routes.json: {key}  ({where.get(key, '?')})" for key in sorted(live - listed)),
+        *(f"in routes.json but gone: {key}" for key in sorted(listed - live)),
+        *(f"openapi.json is stale: {key}" for key in sorted(live ^ exported)),
+    ]
+    print("\n".join(problems) or f"{len(live)} operations, inventory is current")
+    sys.exit(bool(problems))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
