@@ -53,6 +53,8 @@ func (a *api) data(w http.ResponseWriter, r *http.Request, ws workspace, p princ
 	switch {
 	case r.Method == "POST" && path == "/v1/data/imports":
 		a.importSource(w, r, ws)
+	case r.Method == "POST" && path == "/v1/data/datasets":
+		a.buildDataset(w, r, ws)
 	case r.Method == "GET" && artifactRoute.MatchString(path):
 		m := artifactRoute.FindStringSubmatch(path)
 		if m[3] == "" {
@@ -62,7 +64,7 @@ func (a *api) data(w http.ResponseWriter, r *http.Request, ws workspace, p princ
 		}
 	case r.Method == "GET" && previewRoute.MatchString(path):
 		a.preview(w, r, ws, previewRoute.FindStringSubmatch(path)[1])
-	case path == "/v1/data/imports":
+	case path == "/v1/data/imports" || path == "/v1/data/datasets":
 		methodNotAllowed(w, "POST")
 	case artifactRoute.MatchString(path) || previewRoute.MatchString(path):
 		methodNotAllowed(w, "GET")

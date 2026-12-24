@@ -2312,3 +2312,404 @@ def test_data_artifacts(operator, settings, another_database):
         both("DELETE", artifact, 405)
         both("POST", artifact, 405)
         both("GET", "/v1/data/nothing", 404)
+
+
+def order_rows(count, offset=0, *, customers=12, prefix="Can order", **extra):
+    """Synthetic ERP rows: a prompt, a label, an entity to group by and a worse answer."""
+    lines = []
+    for n in range(offset, offset + count):
+        row = {
+            "id": f"o{n}",
+            "question": f"{prefix} {n} ship?",
+            "answer": "yes" if n % 3 else "no",
+            "customer": f"c{n % customers}",
+            "worse": "maybe" if n % 3 else "yes",
+            "json": json.dumps({"ship": bool(n % 3), "n": n}),
+            "nested": {"entity": {"n": n % customers}},
+            **{key: value(n) if callable(value) else value for key, value in extra.items()},
+        }
+        lines.append(json.dumps(row))
+    return "\n".join(lines) + "\n"
+
+
+def dataset_body(snapshots, **changes):
+    return {
+        "name": "orders-split",
+        "snapshot_ids": snapshots,
+        "input_field": "question",
+        "target_field": "answer",
+        "group_field": "customer",
+        **changes,
+    }
+
+
+def test_data_datasets(operator, settings, another_database):
+    """Dataset builds and their splits are the same artifacts in Go."""
+    import shutil
+
+    python = replace(settings, data_dir=settings.data_dir / "python" / "artifacts")
+    go = replace(
+        settings, data_dir=settings.data_dir / "go" / "artifacts", database_url=another_database()
+    )
+    for side in (python, go):
+        side.data_dir.mkdir(parents=True)
+        db.database(side.database_url)
+    auth = {"Authorization": "Bearer " + settings.token}
+    clock = {"etag", "last-modified"}
+    with (
+        TestClient(create_app(python)) as reference,
+        go_client(operator, go, False) as candidate,
+    ):
+
+        def both(method, path, status, *, headers=None, **kwargs):
+            sent = {**auth, **(headers or {})}
+            expected = observe(reference, python, method, path, headers=sent, **kwargs)
+            actual = observe(candidate, go, method, path, headers=sent, **kwargs)
+            for response in (expected, actual):
+                response["headers"] = [h for h in response["headers"] if h[0] not in clock]
+            expected = settle(anonymous(expected, python))
+            actual = settle(anonymous(actual, go))
+            assert expected["status"] == status, (method, path, str(kwargs)[:400], expected["body"])
+            compare(expected, actual)
+            return expected
+
+        def imported(content, **changes):
+            return both("POST", "/v1/data/imports", 201, json=import_body(content, **changes))[
+                "body"
+            ]["id"]
+
+        def build(status, snapshots, **changes):
+            return both(
+                "POST", "/v1/data/datasets", status, json=dataset_body(snapshots, **changes)
+            )
+
+        base = imported(order_rows(36))
+        second = imported(order_rows(24, 100), name="more")
+
+        # An omitted seed searches for a seed that fills every split; a given one is fixed.
+        built = build(201, [base])
+        assert built["body"]["kind"] == "datasets"
+        assert set(built["body"]["counts"]) == {"train", "dev", "test"}
+        # A build writes the artifact and nothing else: no rows, plans, runs or jobs.
+        assert {key[0] for key in built["added"]} == {"file"} and not built["removed"]
+        again = build(201, [base])
+        assert again["body"]["id"] == built["body"]["id"] and not again["added"]
+        build(201, [base], split_seed="faraday-v1")
+        build(201, [base], split_seed="  padded seed  ")
+        build(201, [base, second])
+        build(201, [second, base])
+        build(201, [base], name="renamed")
+        build(201, [base], train_fraction=0.5, dev_fraction=0.25)
+        build(201, [base], train_fraction="0.5", dev_fraction=" 0.3 ")
+        build(201, [base], train_fraction="1_0e-2", dev_fraction="+.5")
+        both(
+            "POST",
+            "/v1/data/datasets",
+            201,
+            json={**dataset_body([base]), "snapshot_ids": [f" {base} "]},
+        )
+        build(201, [base], train_fraction=0.7, dev_fraction=0.15, split_seed="x")
+        build(201, [base], train_fraction=1e-1, dev_fraction=0.5)
+        build(201, [base], train_fraction=0.123456789012345678, dev_fraction=0.3)
+        build(201, [base], group_field="nested.entity.n")
+        build(201, [base], group_field="json")
+        build(201, [base], target_field="answer")
+
+        build(201, [base], input_field=" question ", target_field="answer\n")
+        build(201, [base], rejected_field="worse")
+        build(201, [base], rejected_field=None)
+
+        # Reviewed answers can be structured JSON, which is stored canonically.
+        build(201, [base], metric="json_match", target_field="json")
+        build(201, [base], metric="json_match", target_field="nested", name="json-objects")
+        build(201, [base], metric="json_match", target_field="json", rejected_field="worse")
+
+        # Entities that the seed leaves empty in a split are refused, or searched for.
+        few = imported(order_rows(9, 300, customers=3), name="few")
+        build(422, [few], split_seed="faraday-v1")
+        build(201, [few])
+        two = imported(order_rows(8, 400, customers=2), name="two")
+        build(422, [two])
+        one = imported(order_rows(8, 500, customers=1), name="one")
+        build(422, [one])
+        build(422, [one], split_seed="any")
+        # Extreme fractions still split, by searching, or fail when only one seed is allowed.
+        build(422, [base], train_fraction=0.0001, dev_fraction=0.0001)
+        build(422, [base], train_fraction=0.9999, dev_fraction=0.0000999)
+        build(422, [base], train_fraction=0.0001, dev_fraction=0.0001, split_seed="tiny")
+        build(422, [base], train_fraction=0.9999, dev_fraction=0.0000999, split_seed="huge")
+
+        # Bad mappings and records are refused as Python refuses them.
+        for changes in (
+            {"input_field": "missing"},
+            {"target_field": "nested.nothing"},
+            {"target_field": "question.deeper"},
+            {"group_field": "nested"},
+            {"rejected_field": "answer_missing"},
+            {"rejected_field": "answer"},
+            {"metric": "json_match"},
+            {"metric": "json_match", "target_field": "worse"},
+        ):
+            build(422, [base], **changes)
+
+        # A sample of each bad record shape, one record at a time among good ones.
+        bad_records = [
+            {"q": "one?", "a": "yes", "g": 2.5},
+            {"q": "one?", "a": "yes", "g": True},
+            {"q": "one?", "a": "yes", "g": None},
+            {"q": "one?", "a": "yes", "g": [1]},
+            {"q": "one?", "a": "yes", "g": "  "},
+            {"q": "one?", "a": "yes", "g": "x" * 1001},
+            {"q": "one?", "a": "", "g": "x"},
+            {"q": " \t ", "a": "yes", "g": "x"},
+            {"q": "q" * 32001, "a": "yes", "g": "x"},
+            {"q": 5, "a": "yes", "g": "x"},
+            {"q": "one?", "a": {"n": 1}, "g": "x"},
+            {"q": "one?", "a": ["n"], "g": "x"},
+        ]
+        good_records = [
+            {"q": "two?", "a": "no", "g": "y"},
+            {"q": "three?", "a": "yes", "g": "z"},
+            {"q": "four?", "a": "no", "g": "w"},
+        ]
+        for n, bad in enumerate(bad_records):
+            rows = [{"id": "bad", **bad}] + [
+                {"id": f"good{i}", **good} for i, good in enumerate(good_records)
+            ]
+            probe = imported("\n".join(map(json.dumps, rows)) + "\n", name=f"bad-{n}")
+            for metric in ("exact_match", "json_match"):
+                body = {"input_field": "q", "target_field": "a", "group_field": "g"}
+                both(
+                    "POST",
+                    "/v1/data/datasets",
+                    422,
+                    json=dataset_body([probe], metric=metric, **body),
+                )
+        # Integer entities are text, whatever their size or sign.
+        integers = imported(
+            "\n".join(
+                json.dumps({"id": f"i{n}", "q": f"q{n}?", "a": "yes", "g": g})
+                for n, g in enumerate([1, -0, 10**30, 7, 8, 9, 10, 11])
+            )
+            + "\n",
+            name="integers",
+        )
+        both(
+            "POST",
+            "/v1/data/datasets",
+            201,
+            json=dataset_body([integers], input_field="q", target_field="a", group_field="g"),
+        )
+
+        # Prompts that differ only in case, spacing or Unicode folding overlap.
+        for answer_two, label in (("yes", "same"), ("no", "different")):
+            duplicate = imported(
+                json.dumps({"id": "a", "q": "Can  Order 1 SHIP?", "a": "yes", "g": "x"})
+                + "\n"
+                + json.dumps({"id": "b", "q": "can order 1 ship?", "a": answer_two, "g": "y"})
+                + "\n"
+                + json.dumps({"id": "c", "q": "other?", "a": "yes", "g": "z"})
+                + "\n",
+                name=f"duplicate-{label}",
+            )
+            both(
+                "POST",
+                "/v1/data/datasets",
+                422,
+                json=dataset_body([duplicate], input_field="q", target_field="a", group_field="g"),
+            )
+        folded = imported(
+            json.dumps({"id": "a", "q": "Straße", "a": "yes", "g": "x"})
+            + "\n"
+            + json.dumps({"id": "b", "q": "STRASSE", "a": "yes", "g": "y"})
+            + "\n"
+            + json.dumps({"id": "c", "q": "ǅ", "a": "yes", "g": "z"})
+            + "\n",
+            name="folded",
+        )
+        both(
+            "POST",
+            "/v1/data/datasets",
+            422,
+            json=dataset_body([folded], input_field="q", target_field="a", group_field="g"),
+        )
+        # Across snapshots too.
+        overlap = imported(order_rows(5), name="overlap")
+        build(422, [base, overlap])
+        build(422, [overlap, base])
+
+        # Snapshots from other boundaries cannot be combined.
+        other_project = imported(order_rows(24, 600), name="project", project="support")
+        other_evidence = imported(order_rows(24, 700), name="evidence", evidence_kind="synthetic")
+        no_overlap = imported(order_rows(24, 800), name="strangers", principals=["finance"])
+        shared = imported(
+            order_rows(24, 900), name="shared", principals=["finance", "ops", "legal"]
+        )
+        build(422, [base, other_project])
+        build(422, [base, other_evidence])
+        build(422, [base, no_overlap])
+        build(201, [base, shared])
+        build(201, [shared])
+        build(201, [other_project])
+        build(201, [other_evidence])
+
+        # A dataset keeps its sources' lineage and is readable through the artifact routes.
+        dataset = built["body"]["id"]
+        for name in (
+            "manifest.json",
+            "train.sft.jsonl",
+            "train.rl.jsonl",
+            "dev.eval.jsonl",
+            "test.eval.jsonl",
+            "lineage.jsonl",
+        ):
+            both("GET", f"/v1/data/artifacts/datasets/{dataset}/files/{name}", 200)
+        both("GET", f"/v1/data/artifacts/datasets/{dataset}/files/train.dpo.jsonl", 404)
+        assert both("GET", f"/v1/data/artifacts/datasets/{dataset}", 200)["body"]["counts"]
+
+        # Request validation carries pydantic's details.
+        good = dataset_body([base])
+        for change in (
+            {"name": "Bad Name"},
+            {"name": ""},
+            {"name": 5},
+            {"name": None},
+            {"snapshot_ids": []},
+            {"snapshot_ids": "x"},
+            {"snapshot_ids": None},
+            {"snapshot_ids": [base, base]},
+            {"snapshot_ids": [base, "x"]},
+            {"snapshot_ids": [5]},
+            {"snapshot_ids": [base.upper()]},
+            {"snapshot_ids": [f"{n:064x}" for n in range(21)]},
+            {"snapshot_ids": ["x"] * 21},
+            {"snapshot_ids": [[base]]},
+            {"input_field": "bad field"},
+            {"input_field": "x" * 101},
+            {"input_field": ""},
+            {"input_field": 3},
+            {"input_field": ".a"},
+            {"group_field": "question"},
+            {"rejected_field": "question"},
+            {"rejected_field": 5},
+            {"rejected_field": ""},
+            {"metric": "other"},
+            {"metric": None},
+            {"metric": ["exact_match"]},
+            {"train_fraction": 0},
+            {"train_fraction": 1},
+            {"train_fraction": 1.5},
+            {"train_fraction": -0.2},
+            {"train_fraction": "abc"},
+            {"train_fraction": ""},
+            {"train_fraction": "nan"},
+            {"train_fraction": "inf"},
+            {"train_fraction": "1e999"},
+            {"train_fraction": None},
+            {"train_fraction": True},
+            {"train_fraction": False},
+            {"train_fraction": [0.5]},
+            {"train_fraction": {"a": 1}},
+            {"train_fraction": 10**400},
+            {"train_fraction": "0x1p-1"},
+            {"dev_fraction": 0},
+            {"dev_fraction": "0.5"},
+            {"train_fraction": 0.9, "dev_fraction": 0.2},
+            {"train_fraction": 0.5, "dev_fraction": 0.5},
+            {"train_fraction": 0.7, "dev_fraction": 0.3},
+            {"split_seed": ""},
+            {"split_seed": "   "},
+            {"split_seed": "x" * 101},
+            {"split_seed": 5},
+            {"split_seed": None},
+            {"extra": 1},
+            {"extra": 1, "other": 2},
+            {"name": "Bad", "extra": 1},
+            {"name": "Bad", "input_field": "bad field", "metric": "no", "train_fraction": 9},
+        ):
+            both("POST", "/v1/data/datasets", 422, json={**good, **change})
+        for key in ("name", "snapshot_ids", "input_field", "target_field", "group_field"):
+            both("POST", "/v1/data/datasets", 422, json={k: v for k, v in good.items() if k != key})
+        both("POST", "/v1/data/datasets", 422, json={})
+        both("POST", "/v1/data/datasets", 422, json=[good])
+        for content in (b"", b"{", b"null", b"\xff\xfe", b'{"a": 1} x', b'"text"', b"1"):
+            both("POST", "/v1/data/datasets", 422, content=content)
+        both(
+            "POST",
+            "/v1/data/datasets",
+            422,
+            content=json.dumps(good),
+            headers={"Content-Type": "text/plain"},
+        )
+
+        # An unknown, withdrawn, changed or unreadable snapshot.
+        missing = "a" * 64
+        both("POST", "/v1/data/datasets", 404, json=dataset_body([missing]))
+        both("POST", "/v1/data/datasets", 404, json=dataset_body([base, missing]))
+        both("POST", "/v1/data/datasets", 404, json=dataset_body([f"{n}" * 64 for n in "01"]))
+        both(
+            "POST",
+            "/v1/data/datasets",
+            404,
+            json=dataset_body([f"{n:064x}" for n in range(20)]),
+        )
+        withdrawn = imported(order_rows(24, 1000), name="withdrawn")
+        for side in (python, go):
+            with psycopg.connect(side.database_url) as conn:
+                conn.execute(
+                    "INSERT INTO home.withdrawn_uploads(tenant, snapshot_id, dataset_id, actor,"
+                    " withdrawn_at) VALUES (%s, %s, %s, 'ops', '2026-01-01T00:00:00Z')",
+                    (settings.tenant, withdrawn, "b" * 64),
+                )
+        build(409, [withdrawn])
+        build(409, [base, withdrawn])
+
+        # A dataset written by Python alone, copied to Go, is the same dataset.
+        solo = imported(order_rows(30, 2000), name="solo")
+        written = reference.post("/v1/data/datasets", json=dataset_body([solo]), headers=auth)
+        assert written.status_code == 201, written.text
+        source = python.data_dir / settings.tenant / "sources"
+        target = go.data_dir / settings.tenant / "sources"
+        for folder in source.glob("*/*"):
+            destination = target / folder.relative_to(source)
+            if not destination.exists():
+                shutil.copytree(folder, destination, copy_function=shutil.copy2)
+        both("GET", f"/v1/data/artifacts/datasets/{written.json()['id']}", 200)
+        again = both("POST", "/v1/data/datasets", 201, json=dataset_body([solo]))
+        assert again["body"]["id"] == written.json()["id"] and not again["added"]
+
+        # Damage found on read.
+        def snapshot_file(side, snapshot_id):
+            folder = side.data_dir / settings.tenant / "sources" / "snapshots" / snapshot_id
+            return folder / "records.jsonl"
+
+        original = snapshot_file(python, base).read_bytes()
+        for side in (python, go):
+            snapshot_file(side, base).write_bytes(b"edited\n")
+        build(422, [base], name="damaged")
+        for side in (python, go):
+            snapshot_file(side, base).write_bytes(original)
+        build(201, [base], name="repaired")
+        for side in (python, go):
+            (snapshot_file(side, base).parent / "manifest.json").write_text("{", encoding="utf-8")
+        build(422, [base], name="no-manifest")
+        for side in (python, go):
+            shutil.rmtree(snapshot_file(side, base).parent)
+        build(404, [base], name="gone")
+
+        # Methods and credentials.
+        both("GET", "/v1/data/datasets", 405)
+        both("PUT", "/v1/data/datasets", 405)
+        both("DELETE", "/v1/data/datasets", 405)
+        for client, side in ((reference, python), (candidate, go)):
+            for headers in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": "Basic eA=="}):
+                response = observe(
+                    client,
+                    side,
+                    "POST",
+                    "/v1/data/datasets",
+                    headers=headers,
+                    json=dataset_body([solo]),
+                )
+                assert response["status"] in {401, 403}, response
+                assert not response["added"] and not response["removed"]
