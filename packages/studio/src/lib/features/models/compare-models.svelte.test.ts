@@ -2201,3 +2201,66 @@ it("opens recovered grades on a pair and offers only the missing matched check",
         .not.toBeInTheDocument();
     expect(writesOf(h.calls)).toHaveLength(0);
 });
+
+it("recomputes the default for a new pair but keeps an explicit score choice", async () => {
+    const child = "1".repeat(32);
+    const recovered = {
+        ...a,
+        phase: "failed",
+        evaluation: null,
+        evaluation_run_id: child,
+    };
+    const modes: boolean[] = [];
+    show(
+        (url) => {
+            if (url.startsWith(root + "?"))
+                return response(200, {
+                    items: [recovered, b, c],
+                    errors: [],
+                    filters: { kind: "causal-lm" },
+                    next_cursor: null,
+                });
+            if (!url.includes("/compare/")) return;
+            const [left, right] = url.split("?")[0].split("/compare/");
+            const baseline = left.endsWith(a.id) ? recovered : c;
+            const candidate = right === b.id ? b : c;
+            const r = report();
+            r.latest = url.includes("latest=true");
+            modes.push(r.latest);
+            r.baseline.run_id = baseline.id;
+            r.baseline.model_sha256 = baseline.model_sha256!;
+            r.baseline.has_recheck = baseline === recovered;
+            r.baseline.evaluation_run_id =
+                r.latest && r.baseline.has_recheck ? child : baseline.id;
+            r.candidate.run_id = r.candidate.evaluation_run_id = candidate.id;
+            r.candidate.model_sha256 = candidate.model_sha256!;
+            if (r.baseline.has_recheck && !r.latest) {
+                r.baseline.scores = null;
+                r.baseline.gate_passed = null;
+                r.baseline.receipt_verified = false;
+                r.difference = null;
+                r.reasons = ["missing_scores"];
+            }
+            return response(200, r);
+        },
+        undefined,
+        [a.id, b.id],
+    );
+    const left = page.getByRole("combobox", { name: "Baseline" });
+    await expect.element(button("Show originals")).toBeVisible();
+    await left.selectOptions(c.id);
+    await expect
+        .element(page.getByText("Original evaluations", { exact: true }))
+        .toBeVisible();
+    await left.selectOptions(a.id);
+    await button("Show originals").click();
+    await expect.element(button("Use latest rechecks")).toBeVisible();
+    await choose.selectOptions(c.id);
+    await expect.poll(() => modes).toEqual([true, false, true, false, false]);
+    await button("Use latest rechecks").click();
+    await expect.element(button("Show originals")).toBeVisible();
+    await choose.selectOptions(b.id);
+    await expect
+        .poll(() => modes)
+        .toEqual([true, false, true, false, false, true, true]);
+});

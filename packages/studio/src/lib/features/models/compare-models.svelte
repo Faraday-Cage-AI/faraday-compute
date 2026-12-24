@@ -74,6 +74,7 @@
     const baseId = "base";
     const againstBase = $derived(baseline === baseId);
     let latest = $state(false);
+    let pairChoice = $state<boolean>();
     let loading = $state(true);
     let pending = $state(false);
     let listError = $state("");
@@ -209,10 +210,13 @@
         candidate = right;
         const a = find(left),
             b = find(right);
-        // A recovered checkpoint only has a score on its separate run.
-        // Keep the explicit original/latest toggle and base comparisons intact.
+        // Default each new pair to recovered grades until the user explicitly
+        // chooses a score view. Base comparisons have their own toggle.
         const showLatest =
-            useLatest ?? !!(a && b && (recoveredGrade(a) || recoveredGrade(b)));
+            useLatest ??
+            (a && b
+                ? (pairChoice ?? !!(recoveredGrade(a) || recoveredGrade(b)))
+                : false);
         latest = showLatest;
         result = null;
         pending = false;
@@ -278,15 +282,11 @@
             disabled={!choices.length || loading}
             onchange={(e) =>
                 first
-                    ? compare(
-                          e.currentTarget.value,
-                          candidate,
-                          latest || undefined,
-                      )
+                    ? compare(e.currentTarget.value, candidate)
                     : compare(
                           baseline,
                           e.currentTarget.value,
-                          latest || undefined,
+                          againstBase ? latest : undefined,
                       )}
         >
             <NativeSelect.Option value="">Select a model</NativeSelect.Option>
@@ -571,7 +571,10 @@
                 <Button
                     size="sm"
                     variant="outline"
-                    onclick={() => compare(baseline, candidate, !latest)}
+                    onclick={() => {
+                        if (!againstBase) pairChoice = !latest;
+                        void compare(baseline, candidate, !latest);
+                    }}
                 >
                     {againstBase
                         ? latest
