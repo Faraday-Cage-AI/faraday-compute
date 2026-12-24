@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -44,6 +45,21 @@ func traceValidation(w http.ResponseWriter, field, kind, msg string) {
 	respond(w, 422, object{"detail": []object{{"loc": []string{field}, "type": kind, "msg": msg}}})
 }
 
+// URL.Query silently drops values containing raw semicolons or malformed
+// escapes. Keep the last after parameter, as FastAPI does, even if invalid.
+func traceCursor(query string) (string, bool) {
+	var value string
+	var found bool
+	for field := range strings.SplitSeq(query, "&") {
+		key, raw, _ := strings.Cut(field, "=")
+		if name, err := url.QueryUnescape(key); err == nil && name == "after" {
+			found = true
+			value, _ = url.QueryUnescape(raw) // Invalid escapes yield an empty, invalid cursor.
+		}
+	}
+	return value, found
+}
+
 func (a *api) readTraces(w http.ResponseWriter, r *http.Request, ws workspace) {
 	ctx := r.Context()
 	var id string
@@ -54,8 +70,8 @@ func (a *api) readTraces(w http.ResponseWriter, r *http.Request, ws workspace) {
 			traceValidation(w, "identifier", "invalid", "Check this value and its related fields.")
 			return
 		}
-	} else if values := r.URL.Query()["after"]; len(values) > 0 {
-		raw := strings.TrimSpace(values[len(values)-1])
+	} else if cursor, ok := traceCursor(r.URL.RawQuery); ok {
+		raw := strings.TrimSpace(cursor)
 		if whole, frac, ok := strings.Cut(raw, "."); ok && frac != "" && strings.Trim(frac, "0") == "" {
 			raw = whole
 		}

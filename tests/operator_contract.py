@@ -411,7 +411,7 @@ def test_trace_reads(operator, settings, another_database):
         check()
         check("/00000000-0000-0000-0000-000000000000", 404)
         check("/bad", 422)
-        for cursor in ("-1", "abc", "9223372036854775808"):
+        for cursor in ("-1", "abc", "1;2", "9223372036854775808"):
             check("?after=" + cursor, 422)
         service = TraceService(python)
         data = capture()
