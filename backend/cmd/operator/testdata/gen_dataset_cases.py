@@ -119,57 +119,61 @@ seeds = [None, "faraday-v1", "ß☃"]
 # The hand-written fixtures only carry the plain mapping's fields.
 PLAIN_ONLY = {"dupes", "folding", "conflict", "bad-group"}
 
-store_dir = Path(tempfile.mkdtemp(prefix="gen-dataset-"))
-store = SourceStore(store_dir / "sources")
-out = []
-for name, content in fixtures.items():
-    source = store_dir / f"{name}.jsonl"
-    source.write_text(content, encoding="utf-8")
-    spec = SourceSpec(
-        name="orders",
-        kind="erp_jsonl",
-        path=str(source),
-        evidence_kind="synthetic",
-        policy={
-            "tenant": "demo",
-            "project": "claims",
-            "principals": ["ops"],
-            "allowed_uses": ["training", "evaluation"],
-            "rights_ref": "contract-7",
-            "approved_by": "legal",
-        },
-    )
-    try:
-        snapshot = store.snapshot(spec)
-    except ValueError as error:
-        out.append({"name": name, "content": content, "snapshot_error": str(error), "builds": []})
-        continue
-    builds = []
-    for mapping_name, mapping in mappings.items():
-        if name in PLAIN_ONLY and mapping_name != "plain":
+with tempfile.TemporaryDirectory(prefix="gen-dataset-") as scratch:
+    store_dir = Path(scratch)
+    store = SourceStore(store_dir / "sources")
+    out = []
+    for name, content in fixtures.items():
+        source = store_dir / f"{name}.jsonl"
+        source.write_text(content, encoding="utf-8")
+        spec = SourceSpec(
+            name="orders",
+            kind="erp_jsonl",
+            path=str(source),
+            evidence_kind="synthetic",
+            policy={
+                "tenant": "demo",
+                "project": "claims",
+                "principals": ["ops"],
+                "allowed_uses": ["training", "evaluation"],
+                "rights_ref": "contract-7",
+                "approved_by": "legal",
+            },
+        )
+        try:
+            snapshot = store.snapshot(spec)
+        except ValueError as error:
+            out.append(
+                {"name": name, "content": content, "snapshot_error": str(error), "builds": []}
+            )
             continue
-        for fraction in fractions[: 1 if name in PLAIN_ONLY else None]:
-            for seed in seeds[: 1 if name in PLAIN_ONLY else None]:
-                body = {"name": f"{name}-{mapping_name}", "snapshot_ids": [snapshot["id"]]}
-                body |= mapping | fraction | ({} if seed is None else {"split_seed": seed})
-                entry = {"body": body}
-                try:
-                    model = DatasetSpec.model_validate(body)
-                    manifest = store.build(model, auto_split="split_seed" not in body)
-                except ValueError as error:
-                    entry["error"] = str(error)
-                else:
-                    entry |= {
-                        "id": manifest["id"],
-                        "counts": manifest["counts"],
-                        "group_counts": manifest["group_counts"],
-                        "files": manifest["files"],
-                        "split_seed": manifest["spec"]["split_seed"],
-                        "train_fraction": manifest["spec"]["train_fraction"],
-                    }
-                builds.append(entry)
-    out.append({"name": name, "content": content, "snapshot": snapshot["id"], "builds": builds})
-json.dump(out, open(sys.argv[1], "w"), ensure_ascii=False, sort_keys=True)
+        builds = []
+        for mapping_name, mapping in mappings.items():
+            if name in PLAIN_ONLY and mapping_name != "plain":
+                continue
+            for fraction in fractions[: 1 if name in PLAIN_ONLY else None]:
+                for seed in seeds[: 1 if name in PLAIN_ONLY else None]:
+                    body = {"name": f"{name}-{mapping_name}", "snapshot_ids": [snapshot["id"]]}
+                    body |= mapping | fraction | ({} if seed is None else {"split_seed": seed})
+                    entry = {"body": body}
+                    try:
+                        model = DatasetSpec.model_validate(body)
+                        manifest = store.build(model, auto_split="split_seed" not in body)
+                    except ValueError as error:
+                        entry["error"] = str(error)
+                    else:
+                        entry |= {
+                            "id": manifest["id"],
+                            "counts": manifest["counts"],
+                            "group_counts": manifest["group_counts"],
+                            "files": manifest["files"],
+                            "split_seed": manifest["spec"]["split_seed"],
+                            "train_fraction": manifest["spec"]["train_fraction"],
+                        }
+                    builds.append(entry)
+        out.append({"name": name, "content": content, "snapshot": snapshot["id"], "builds": builds})
+with open(sys.argv[1], "w") as handle:
+    json.dump(out, handle, ensure_ascii=False, sort_keys=True)
 print(
     len(out),
     sum(len(f["builds"]) for f in out),
