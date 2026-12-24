@@ -2517,3 +2517,170 @@ def test_saved_model_downloads(operator, managed, output, another_database):
                 conn.execute("UPDATE home.managed_profiles SET body = '{}'")
         both("GET", f"{base}/artifact", 409)
         both("GET", f"{base}/files/merged/config.json", 409)
+
+
+def test_checkpoint_share_reads(operator, access, another_database):
+    """Who a saved model is shared with, and each grant's history, read the same in Go."""
+    settings, sign, _, _ = access
+    python = replace(settings, data_dir=settings.data_dir / "python" / "artifacts")
+    go = replace(
+        settings, data_dir=settings.data_dir / "go" / "artifacts", database_url=another_database()
+    )
+    run, project, quiet = uuid4().hex, "ws-" + "1" * 16, "ws-" + "2" * 16
+    grants = [uuid4().hex for _ in range(22)]
+    for side in (python, go):
+        side.data_dir.mkdir(parents=True)
+        db.database(side.database_url)
+        realm = WorkspaceDirectory(side).realm
+        with psycopg.connect(side.database_url) as conn:
+            conn.execute(
+                "UPDATE control.workspace_members SET id='owner' "
+                "WHERE realm=%s AND space='home' AND email='operator@example.com'",
+                (realm,),
+            )
+            for space, name in ((project, "Document Lab"), (quiet, "Archive")):
+                conn.execute(
+                    "INSERT INTO control.workspaces(id, name, normalized) VALUES (%s,%s,%s)",
+                    (space, name, name.lower()),
+                )
+                conn.execute("SELECT control.provision_workspace(%s)", (space.replace("-", "_"),))
+            members = [
+                ("home", "viewer@example.com", "viewer", "viewer", "active"),
+                (project, "operator@example.com", "target-admin", "admin", "active"),
+                (quiet, "operator@example.com", "pending-admin", "admin", "pending"),
+                (project, "guest@example.com", "guest", "admin", "active"),
+            ]
+            for space, email, identifier, role, status in members:
+                conn.execute(
+                    "INSERT INTO control.workspace_members VALUES (%s,%s,%s,%s,%s,%s,NULL,0)",
+                    (realm, space, email, identifier, role, status),
+                )
+            for number, grant in enumerate(grants):
+                conn.execute(
+                    "INSERT INTO control.checkpoint_shares(id, realm, tenant, run_id, "
+                    "artifact_sha256, project, target, grantor, target_admin, submitted_by, "
+                    "permissions, created_at, expires_at, allowance_micro, committed_micro, "
+                    "revoked_at) VALUES (%s,%s,%s,%s,%s,'document-lab',%s,'owner','target-admin',"
+                    "%s,%s,1000,9000,%s,%s,%s)",
+                    (
+                        grant,
+                        realm,
+                        settings.tenant,
+                        run,
+                        "c" * 64,
+                        project if number % 3 else quiet,
+                        None if number % 2 else "member-7",
+                        '["evaluate", "inspect"]' if number % 4 else '["inspect"]',
+                        0 if number % 4 == 0 else 1_500_000,
+                        250_000 if number % 4 else 0,
+                        2000 + number if number % 5 == 0 else None,
+                    ),
+                )
+            # Another run, another workspace's tenant, and another realm are never listed.
+            conn.execute(
+                "INSERT INTO control.checkpoint_shares(id, realm, tenant, run_id, "
+                "artifact_sha256, project, target, grantor, target_admin, permissions, "
+                "created_at, expires_at, allowance_micro) VALUES "
+                "(%s,%s,%s,%s,%s,'x',%s,'owner','target-admin','[\"inspect\"]',1,9,0),"
+                "(%s,%s,%s,%s,%s,'x',%s,'owner','target-admin','[\"inspect\"]',1,9,0)",
+                (
+                    uuid4().hex,
+                    realm,
+                    settings.tenant,
+                    uuid4().hex,
+                    "d" * 64,
+                    project,
+                    uuid4().hex,
+                    "other-realm",
+                    settings.tenant,
+                    run,
+                    "d" * 64,
+                    project,
+                ),
+            )
+            foreign = "f" * 32
+            conn.execute(
+                "INSERT INTO control.checkpoint_shares(id, realm, tenant, run_id, "
+                "artifact_sha256, project, target, grantor, target_admin, permissions, "
+                "created_at, expires_at, allowance_micro) VALUES "
+                "(%s,%s,'another-tenant',%s,%s,'x',%s,'owner','target-admin','[\"inspect\"]',1,9,0)",
+                (foreign, realm, run, "d" * 64, project),
+            )
+            for number in range(60):
+                action = ("view", "grant", "evaluate", "serve", "revoke")[number % 5]
+                conn.execute(
+                    "INSERT INTO control.checkpoint_share_events(grant_id, at, member, action, "
+                    "session_id, committed_micro) VALUES (%s,%s,%s,%s,%s,%s)",
+                    (
+                        grants[0],
+                        5000 + number,
+                        "owner" if number % 2 else "guest",
+                        action,
+                        f"{number:032x}" if action in {"evaluate", "serve"} else None,
+                        number * 10 if action in {"evaluate", "serve"} else None,
+                    ),
+                )
+            conn.execute(
+                "INSERT INTO control.checkpoint_share_events(grant_id, at, member, action) "
+                "VALUES (%s,7000,'owner','grant')",
+                (grants[1],),
+            )
+    issuer = "https://test-company.cloudflareaccess.com/cdn-cgi/access/certs"
+    key = json.load(urllib.request.build_opener().open(urllib.request.Request(issuer), 5))["keys"][
+        0
+    ]
+    with (
+        TestClient(create_app(python)) as reference,
+        go_client(operator, go, False, json.dumps(key)) as candidate,
+    ):
+        assertion = "Cf-Access-Jwt-Assertion"
+
+        def check(path, status, token=None, **headers):
+            headers = {assertion: token or sign(), **headers}
+            return paired(reference, candidate, python, go, "GET", path, headers, status)
+
+        root = f"/v1/managed-runs/{run}/shares"
+        first = observe(reference, python, "GET", root, headers={assertion: sign()})
+        assert first["status"] == 200 and len(first["body"]["items"]) == 20
+        assert first["body"]["targets"] == [{"id": project, "name": "Document Lab"}]
+        check(root, 200)
+        cursor = first["body"]["next_before"]
+        assert cursor
+        check(f"{root}?before={cursor}", 200)
+        check(f"{root}?before=1", 200)
+        check(f"{root}?before=9223372036854775807", 200)
+        check(f"{root}?before=3.0", 200)
+        check(f"/v1/managed-runs/{uuid4().hex}/shares", 200)
+        # Paths and cursors FastAPI rejects.
+        for bad in ("0", "-4", "abc", "", "1.5", "99999999999999999999", "-99999999999999999999"):
+            check(f"{root}?before={bad}", 422)
+        check(f"{root}?before=7&before=x", 422)
+        check(f"{root}?before=x&before=7", 200)
+        check("/v1/managed-runs/not-a-run/shares", 422)
+
+        history = f"/v1/checkpoint-grants/{grants[0]}/history"
+        page = observe(reference, python, "GET", history, headers={assertion: sign()})
+        assert page["status"] == 200 and len(page["body"]["items"]) == 50
+        check(history, 200)
+        check(f"{history}?before={page['body']['next_before']}", 200)
+        check(f"{history}?before=2", 200)
+        check(f"/v1/checkpoint-grants/{grants[1]}/history", 200)
+        check(f"/v1/checkpoint-grants/{grants[2]}/history", 200)
+        check(f"/v1/checkpoint-grants/{uuid4().hex}/history", 403)
+        check(f"/v1/checkpoint-grants/{foreign}/history", 403)
+        check("/v1/checkpoint-grants/nope/history", 422)
+        check(f"{history}?before=0", 422)
+
+        # Only an active administrator of the home workspace may look.
+        viewer = sign(email="viewer@example.com")
+        for path in (root, history):
+            check(path, 403, viewer)
+            for headers in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": "Basic eA=="}):
+                response = observe(reference, python, "GET", path, headers=headers)
+                other = observe(candidate, go, "GET", path, headers=headers)
+                assert response["status"] == other["status"] == 401, (response, other)
+            bearer = {"Authorization": "Bearer " + settings.token}
+            paired(reference, candidate, python, go, "GET", path, bearer, 403)
+        # A project workspace has no sharing console, and the other methods stay with Python.
+        check(f"/w/{project}{root}", 404)
+        check(f"/w/{project}{history}", 404)
