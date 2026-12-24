@@ -19,7 +19,6 @@ import (
 
 var traceRoute = regexp.MustCompile(`^/v1/traces(/[^/]+)?$`)
 
-type object = map[string]any
 type traceConflict string
 
 func (c traceConflict) Error() string { return string(c) }
@@ -135,20 +134,6 @@ func traceRows(ctx context.Context, q database.Queries, sql string, args ...any)
 	return pgx.CollectRows(rows, pgx.RowToMap)
 }
 
-func decodeObject(value any) object {
-	raw, ok := value.(string)
-	if !ok || !json.Valid([]byte(raw)) {
-		return nil
-	}
-	dec := json.NewDecoder(strings.NewReader(raw))
-	dec.UseNumber()
-	var body object
-	if dec.Decode(&body) != nil {
-		return nil
-	}
-	return body
-}
-
 func expireTraces(ctx context.Context, q database.Queries) error {
 	now := timestamp(time.Now())
 	for remaining := 10000; remaining > 0; remaining -= 100 {
@@ -157,7 +142,7 @@ func expireTraces(ctx context.Context, q database.Queries) error {
 			return err
 		}
 		for _, row := range batch {
-			body := decodeObject(row["body"])
+			body := decodeObject(str(row["body"]))
 			if body == nil {
 				body = object{}
 			}
@@ -190,8 +175,8 @@ INSERT INTO trace_events(trace_id,at,action,actor,detail) SELECT id,$3,'expired'
 func removed(row object) bool { return row["status"] == "expired" || row["status"] == "revoked" }
 
 func verifyTrace(row object, detail bool) error {
-	body := decodeObject(row["body"])
-	review := decodeObject(row["review"])
+	body := decodeObject(str(row["body"]))
+	review := decodeObject(str(row["review"]))
 	if body == nil || (row["review"] != nil && row["review"] != "" && review == nil) {
 		return corruptTrace
 	}
@@ -270,7 +255,7 @@ func traceDetail(ctx context.Context, q database.Queries, id string) (object, er
 			return nil, err
 		}
 		for _, item := range items {
-			body := decodeObject(item["body"])
+			body := decodeObject(str(item["body"]))
 			item["body"] = body
 			envelope := maps.Clone(item)
 			delete(envelope, "digest")
@@ -289,7 +274,7 @@ func traceDetail(ctx context.Context, q database.Queries, id string) (object, er
 		return nil, err
 	}
 	for _, e := range events {
-		e["detail"] = decodeObject(e["detail"])
+		e["detail"] = decodeObject(str(e["detail"]))
 	}
 	row["events"] = events
 	var exports []string

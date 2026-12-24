@@ -66,9 +66,9 @@ SELECT id,s.body,s.digest,
 		if row["body"] == nil && row["legacy"] == nil {
 			continue
 		}
-		source := decodeObject(row["legacy"])
+		source := decodeObject(str(row["legacy"]))
 		if row["body"] != nil {
-			source = decodeObject(row["body"])
+			source = decodeObject(str(row["body"]))
 			if source != nil {
 				source["request_id"] = id
 				bound := digest(source) == row["digest"]

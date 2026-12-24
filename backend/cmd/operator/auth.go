@@ -196,12 +196,16 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		respond(w, 200, map[string]any{"role": role, "method": p.method, "email": email, "expires_at": expires, "tenant": ws.tenant})
 	case ws.space != "home" && path == "/v1/inference/credentials/members":
 		reject(w, 403, "Chat-only sign-in is available in the home workspace")
+	case ws.space == "home" && (path == "/v1/workspaces" || strings.HasPrefix(path, "/v1/workspaces/")):
+		a.workspaceRoutes(w, r, p)
 	case r.Method == "POST" && revokeRoute.MatchString(path):
 		a.revoke(w, r, ws, p)
 	case r.Method == "GET" && path == "/v1/trace-credentials/self":
 		traceStatus(w, p)
 	case r.Method == "GET" && path == "/v1/inference/credentials/self":
 		a.inferenceStatus(w, r, ws, p)
+	case credentialPath.MatchString(path):
+		a.manageCredentials(w, r, ws, p)
 	default:
 		reject(w, 404, "Not Found")
 	}
