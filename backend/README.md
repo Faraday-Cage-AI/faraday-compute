@@ -94,15 +94,39 @@ and record practice, training variants, follow-up replies, CPU trials and
 revisions, dataset withdrawal and impact, the demo, learning drafts
 (`/v1/training-drafts`) and everything that plans or starts a job. These need
 the managed profile, a model, or Python's `random` module, and belong with the
-Go-to-Python execution contract (FAR-77). Go also fails closed on the
-trace-aware part of source eligibility: an artifact derived from traces
-reports eligibility `unavailable`, so its download returns 409 until that route
-is served by Python. Known deviations: lone surrogates and floats that overflow
+Go-to-Python execution contract (FAR-77). Source eligibility follows
+Python, including the trace-aware check for an environment built from the inbox:
+every linked trace must still be approved, unexpired and not comparison evidence,
+and the stored snapshot must match what those traces export today. The artifact
+view, saved-model reads and `GET .../files/{name}` use it; a download of
+trace-derived data also records an `artifact_download_authorized` event on every
+linked trace, as Python does. Known deviations: lone surrogates and floats that overflow
 in an uploaded record fail with a different 422 message, CPython's
 `RecursionError` on deeply nested JSON is not reproduced, and conditional or
 range requests with unusual headers follow `net/http`. JSON and CSV error text
 is checked against CPython with fixtures from
 `cmd/operator/testdata/gen_python_cases.py`.
+
+Saved model weights are served from the same operator. Go reads the run journal
+(`managed_runs`) and the stored compute profile (`managed_profiles`) with the
+digest checks Python applies, and serves `GET /v1/managed-runs/{id}/artifact`,
+`/adapter`, `/adapter/{file}` and `/files/{path}`. Every read checks source
+approval again (`artifact_access`), reads the training receipt, and re-hashes the
+adapter pair and, for the full export, the merged snapshot against it; a changed,
+missing, extra or linked file is a 422 before any byte is sent. A download hashes
+the file once more, records the authorization in the transaction that rechecks
+approval, and rechecks approval after every 1 MiB chunk; if approval is withdrawn
+the connection is cut. A serving session exports its parent's saved weights, as in
+Python. Run records are never written by Go. Deviations: the receipt's `training`
+evidence is matched to the run's binding but not re-validated field by field, and
+a training receipt that is not valid UTF-8 reports a generic 422 message.
+
+`GET /v1/managed-runs/{run}/shares` and `GET /v1/checkpoint-grants/{grant}/history`
+(home workspace, signed-in administrators) read the grant tables. Creating a grant
+and revoking one need the active compute profile and the controller, so those two,
+`GET /v1/trained-models` and the other `/v1/managed-runs` routes stay on Python.
+`GET /v1/managed-runs/{id}/adapter-review` stays there too; it needs the base
+model's layout.
 
 Authorization runs before dispatch. When adding handlers, check their own
 resource permissions and recheck grants in the transaction that consumes
@@ -165,6 +189,13 @@ whitespace. Go generates a request ID, checked separately as 32 lowercase
 hex digits. Only the draining health probe gets two extra Go headers, checked
 for exact values before comparison (Retry-After 5 and X-Faraday-Request-Accepted
 false).
+
+`test_saved_model_downloads` saves models through Python, copies the run and profile
+tables to the Go database, and compares every manifest and download, including
+damaged, extra, missing and linked files, a changed source, a tampered record and
+profile, and a transfer cut off when approval is withdrawn. `test_checkpoint_share_reads`
+seeds grants and events directly and compares both pages of each listing, bad
+cursors and who may look.
 
 Coverage includes probes, operator sessions, signed company assertions,
 origin and role checks, scoped access, wrong workspaces and revocation. The trace

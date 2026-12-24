@@ -30,14 +30,20 @@ from test_access import access as access_fixture
 from test_inference import config
 from test_inference import wire as wire_fixture
 from test_inference_credentials import policy
+from test_managed_runs import managed as managed_fixture
+from test_model_inventory import saved_model
+from test_source_eligibility import environment as environment_fixture
 from test_trace_credentials import specification
+from test_trace_environments import inbox as inbox_fixture
 from test_trace_outcomes import credential, observation
 from test_traces import capture, review, selection, withdraw
+from test_training_artifact import output as output_fixture
 
 from faraday_compute import comparison_traces, db
 from faraday_compute.api import create_app
 from faraday_compute.inference import InferenceService
 from faraday_compute.inference_credentials import InferenceCredentials, InferenceCredentialSpec
+from faraday_compute.source_data import sha
 from faraday_compute.telemetry import TraceClient
 from faraday_compute.trace_credentials import TraceCredentials, TraceCredentialSpec
 from faraday_compute.trace_models import TraceRevocation
@@ -46,6 +52,10 @@ from faraday_compute.workspaces import WorkspaceDirectory
 
 access = access_fixture
 wire = wire_fixture
+managed = managed_fixture
+output = output_fixture
+environment = environment_fixture
+inbox = inbox_fixture
 
 
 @pytest.fixture(scope="session")
@@ -62,6 +72,8 @@ def operator(tmp_path_factory):
 @contextmanager
 def go_client(binary, settings, draining, public_key="", retention=False):
     ready = settings.data_dir.parent / "ready"
+    # A server from an earlier test that shared this directory left its address here.
+    ready.unlink(missing_ok=True)
     env = {
         "FARADAY_DATABASE_URL": settings.database_url,
         "FARADAY_DATABASE_SCHEMA": settings.database_schema,
@@ -1834,7 +1846,7 @@ def test_trace_review_writes(operator, settings, another_database):
             go,
             ["trace_owner", "traces", "trace_events", "trace_outcomes", "comparison_trace_sources"],
         )
-        advance_sequences(go)
+        advance_sequences(python, go)
 
         # Malformed requests and missing traces change nothing.
         missing = "00000000-0000-0000-0000-000000000000"
@@ -2713,3 +2725,453 @@ def test_data_datasets(operator, settings, another_database):
                 )
                 assert response["status"] in {401, 403}, response
                 assert not response["added"] and not response["removed"]
+
+
+def test_saved_model_downloads(operator, managed, output, another_database):
+    """Manifests and weights are verified, authorized and refused the same way in Go."""
+    runs, _ = managed
+    settings = runs.settings
+    identifier, artifact, folder = saved_model(managed, output)
+    other, _, _ = saved_model(managed, output, name="second-model")
+    python = settings
+    go = replace(settings, database_url=another_database())
+    db.database(go.database_url)
+    copy_tables(python.database_url, go.database_url, ["managed_runs", "managed_profiles"])
+    auth = {"Authorization": "Bearer " + settings.token}
+    base = f"/v1/managed-runs/{identifier}"
+    clock = {"etag", "last-modified"}
+    with (
+        TestClient(create_app(python)) as reference,
+        go_client(operator, go, False) as candidate,
+    ):
+
+        def both(method, path, status, *, headers=None, same=None, **kwargs):
+            sent = {**auth, **(headers or {})}
+            expected = observe(reference, python, method, path, headers=sent, **kwargs)
+            actual = observe(candidate, go, method, path, headers=sent, **kwargs)
+            for response in (expected, actual):
+                response["headers"] = [h for h in response["headers"] if h[0] not in clock]
+            expected, actual = settle(expected), settle(actual)
+            assert expected["status"] == status, (method, path, expected["body"])
+            compare(expected, actual)
+            if same is not None:
+                assert expected["body"] == same
+            return expected
+
+        manifest = both("GET", f"{base}/artifact", 200)["body"]
+        assert manifest["sha256"] == artifact["sha256"]
+        both("GET", f"{base}/adapter", 200)
+        for name in ("adapter_config.json", "adapter_model.safetensors"):
+            both("GET", f"{base}/adapter/{name}", 200)
+        for name in manifest["model"]["files"]:
+            body = both("GET", f"{base}/files/merged/{name}", 200)["body"]
+            assert sha(body) == manifest["model"]["files"][name]["sha256"]
+        for name in manifest["adapter"]["files"]:
+            both("GET", f"{base}/files/adapter/{name}", 200)
+        both("GET", f"/v1/managed-runs/{other}/artifact", 200)
+
+        # Unknown names and runs, and identifiers that are not UUIDs.
+        both("GET", f"{base}/adapter/README.md", 404)
+        both("GET", f"{base}/adapter/other.bin", 404)
+        both("GET", f"{base}/files/merged/missing.bin", 404)
+        both("GET", f"{base}/files/training-artifact.json", 404)
+        both("GET", f"{base}/files/merged", 404)
+        both("GET", f"/v1/managed-runs/{uuid4()}/artifact", 404)
+        both("GET", f"/v1/managed-runs/{uuid4()}/adapter", 404)
+        both("GET", "/v1/managed-runs/not-a-run/artifact", 422)
+        both("GET", "/v1/managed-runs/not-a-run/files/merged/config.json", 422)
+        both("POST", f"{base}/artifact", 405)
+        both("DELETE", f"{base}/adapter", 405)
+
+        # Credentials.
+        for client, side in ((reference, python), (candidate, go)):
+            for path in (f"{base}/artifact", f"{base}/adapter", f"{base}/files/merged/config.json"):
+                for headers in (
+                    {},
+                    {"Authorization": "Bearer wrong"},
+                    {"Authorization": "Basic eA=="},
+                ):
+                    response = observe(client, side, "GET", path, headers=headers)
+                    assert response["status"] in {401, 403}, response
+                    assert not response["added"] and not response["removed"]
+
+        def damage(path, content, expect):
+            original = path.read_bytes()
+            path.write_bytes(content)
+            try:
+                for suffix in expect:
+                    both("GET", f"{base}/{suffix}", expect[suffix])
+            finally:
+                path.write_bytes(original)
+            both("GET", f"{base}/artifact", 200)
+
+        # Corrupted weights are refused before any byte is sent, and the adapter
+        # routes do not read the merged model.
+        merged = folder / "merged" / "model.safetensors"
+        damage(
+            merged,
+            b"x" * merged.stat().st_size,
+            {"artifact": 422, "files/merged/model.safetensors": 422, "adapter": 200},
+        )
+        damage(
+            merged, merged.read_bytes() + b"!", {"artifact": 422, "files/merged/config.json": 422}
+        )
+        damage(
+            folder / "adapter" / "adapter_model.safetensors",
+            b"y" * 23,
+            {"artifact": 422, "adapter": 422, "adapter/adapter_model.safetensors": 422},
+        )
+        damage(
+            folder / "training-artifact.json",
+            b"{",
+            {"artifact": 422, "adapter": 422},
+        )
+        damage(
+            folder / "training-artifact.json",
+            json.dumps(
+                {**json.loads((folder / "training-artifact.json").read_text()), "state": "x"}
+            ).encode(),
+            {"artifact": 422},
+        )
+        # Extra, missing and linked files.
+        extra = folder / "merged" / "extra.bin"
+        extra.write_bytes(b"1")
+        both("GET", f"{base}/artifact", 422)
+        extra.unlink()
+        extra = folder / "merged" / "bad name.bin"
+        extra.write_bytes(b"1")
+        both("GET", f"{base}/artifact", 422)
+        extra.unlink()
+        link = folder / "merged" / "link.bin"
+        link.symlink_to(merged)
+        both("GET", f"{base}/artifact", 422)
+        both("GET", f"{base}/adapter", 200)
+        link.unlink()
+        readme = folder / "adapter" / "README.md"
+        readme.write_text("notes")
+        both("GET", f"{base}/adapter", 422)
+        readme.unlink()
+        (folder / "adapter" / "adapter_config.json").rename(folder / "adapter" / "moved")
+        both("GET", f"{base}/adapter", 422)
+        (folder / "adapter" / "moved").rename(folder / "adapter" / "adapter_config.json")
+        both("GET", f"{base}/artifact", 200)
+
+        # Withdrawing approval during a transfer cuts the rest of the weights off. The
+        # Python generator does the same; its test lives in test_model_inventory.
+        (output[0] / "merged" / "model.safetensors").write_bytes(b"z" * (48 * 1024 * 1024))
+        big, _, _ = saved_model(managed, output, name="big-model")
+        advance_sequences(python, go)
+        with psycopg.connect(python.database_url) as src, psycopg.connect(go.database_url) as dst:
+            row = src.execute(
+                "SELECT id, tenant, profile, create_digest, phase, revision, body "
+                "FROM home.managed_runs WHERE id=%s",
+                (big,),
+            ).fetchone()
+            dst.execute(
+                "INSERT INTO home.managed_runs(id,tenant,profile,create_digest,phase,revision,body)"
+                " VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                row,
+            )
+        big_run = runs.journal.get(big)
+        big_source = runs.drafts.artifacts._folder(
+            big_run["source"]["kind"], big_run["source"]["id"]
+        )
+        weights = f"/v1/managed-runs/{big}/files/merged/model.safetensors"
+        whole = both("GET", weights, 200)["body"]
+        assert len(whole) == 48 * 1024 * 1024
+        hidden = big_source / "manifest.hidden"
+        received, cut = 0, False
+        try:
+            with candidate.stream("GET", weights, headers=auth) as response:
+                assert response.status_code == 200
+                for block in response.iter_bytes(64 * 1024):
+                    received += len(block)
+                    if not hidden.exists():
+                        (big_source / "manifest.json").rename(hidden)
+        except httpx.TransportError:
+            cut = True
+        finally:
+            hidden.rename(big_source / "manifest.json")
+        assert cut and received < len(whole)
+        both("GET", f"/v1/managed-runs/{big}/artifact", 200)
+
+        # A changed source or saved record blocks every read, and nothing is authorized.
+        run = runs.journal.get(identifier)
+        source = run["source"]
+        payload = runs.drafts.artifacts._folder(source["kind"], source["id"]) / source["file"]
+        original = payload.read_bytes()
+        payload.write_bytes(b"changed\n")
+        both("GET", f"{base}/artifact", 422)
+        both("GET", f"{base}/files/merged/config.json", 422)
+        payload.write_bytes(original)
+        both("GET", f"{base}/artifact", 200)
+
+        for side in (python, go):
+            with psycopg.connect(side.database_url) as conn:
+                conn.execute(
+                    "UPDATE home.managed_runs SET body = replace(body, 'owned-model', 'renamed')"
+                )
+        both("GET", f"{base}/artifact", 409)
+        both("GET", f"{base}/adapter/adapter_config.json", 409)
+        for side in (python, go):
+            with psycopg.connect(side.database_url) as conn:
+                conn.execute(
+                    "UPDATE home.managed_runs SET body = replace(body, 'renamed', 'owned-model')"
+                )
+        both("GET", f"{base}/artifact", 200)
+        for side in (python, go):
+            with psycopg.connect(side.database_url) as conn:
+                conn.execute("UPDATE home.managed_profiles SET body = '{}'")
+        both("GET", f"{base}/artifact", 409)
+        both("GET", f"{base}/files/merged/config.json", 409)
+
+
+def test_checkpoint_share_reads(operator, access, another_database):
+    """Who a saved model is shared with, and each grant's history, read the same in Go."""
+    settings, sign, _, _ = access
+    python = replace(settings, data_dir=settings.data_dir / "python" / "artifacts")
+    go = replace(
+        settings, data_dir=settings.data_dir / "go" / "artifacts", database_url=another_database()
+    )
+    run, project, quiet = uuid4().hex, "ws-" + "1" * 16, "ws-" + "2" * 16
+    grants = [uuid4().hex for _ in range(22)]
+    for side in (python, go):
+        side.data_dir.mkdir(parents=True)
+        db.database(side.database_url)
+        realm = WorkspaceDirectory(side).realm
+        with psycopg.connect(side.database_url) as conn:
+            conn.execute(
+                "UPDATE control.workspace_members SET id='owner' "
+                "WHERE realm=%s AND space='home' AND email='operator@example.com'",
+                (realm,),
+            )
+            for space, name in ((project, "Document Lab"), (quiet, "Archive")):
+                conn.execute(
+                    "INSERT INTO control.workspaces(id, name, normalized) VALUES (%s,%s,%s)",
+                    (space, name, name.lower()),
+                )
+                conn.execute("SELECT control.provision_workspace(%s)", (space.replace("-", "_"),))
+            members = [
+                ("home", "viewer@example.com", "viewer", "viewer", "active"),
+                (project, "operator@example.com", "target-admin", "admin", "active"),
+                (quiet, "operator@example.com", "pending-admin", "admin", "pending"),
+                (project, "guest@example.com", "guest", "admin", "active"),
+            ]
+            for space, email, identifier, role, status in members:
+                conn.execute(
+                    "INSERT INTO control.workspace_members VALUES (%s,%s,%s,%s,%s,%s,NULL,0)",
+                    (realm, space, email, identifier, role, status),
+                )
+            for number, grant in enumerate(grants):
+                conn.execute(
+                    "INSERT INTO control.checkpoint_shares(id, realm, tenant, run_id, "
+                    "artifact_sha256, project, target, grantor, target_admin, submitted_by, "
+                    "permissions, created_at, expires_at, allowance_micro, committed_micro, "
+                    "revoked_at) VALUES (%s,%s,%s,%s,%s,'document-lab',%s,'owner','target-admin',"
+                    "%s,%s,1000,9000,%s,%s,%s)",
+                    (
+                        grant,
+                        realm,
+                        settings.tenant,
+                        run,
+                        "c" * 64,
+                        project if number % 3 else quiet,
+                        None if number % 2 else "member-7",
+                        '["evaluate", "inspect"]' if number % 4 else '["inspect"]',
+                        0 if number % 4 == 0 else 1_500_000,
+                        250_000 if number % 4 else 0,
+                        2000 + number if number % 5 == 0 else None,
+                    ),
+                )
+            # Another run, another workspace's tenant, and another realm are never listed.
+            conn.execute(
+                "INSERT INTO control.checkpoint_shares(id, realm, tenant, run_id, "
+                "artifact_sha256, project, target, grantor, target_admin, permissions, "
+                "created_at, expires_at, allowance_micro) VALUES "
+                "(%s,%s,%s,%s,%s,'x',%s,'owner','target-admin','[\"inspect\"]',1,9,0),"
+                "(%s,%s,%s,%s,%s,'x',%s,'owner','target-admin','[\"inspect\"]',1,9,0)",
+                (
+                    uuid4().hex,
+                    realm,
+                    settings.tenant,
+                    uuid4().hex,
+                    "d" * 64,
+                    project,
+                    uuid4().hex,
+                    "other-realm",
+                    settings.tenant,
+                    run,
+                    "d" * 64,
+                    project,
+                ),
+            )
+            foreign = "f" * 32
+            conn.execute(
+                "INSERT INTO control.checkpoint_shares(id, realm, tenant, run_id, "
+                "artifact_sha256, project, target, grantor, target_admin, permissions, "
+                "created_at, expires_at, allowance_micro) VALUES "
+                "(%s,%s,'another-tenant',%s,%s,'x',%s,'owner','target-admin','[\"inspect\"]',1,9,0)",
+                (foreign, realm, run, "d" * 64, project),
+            )
+            for number in range(60):
+                action = ("view", "grant", "evaluate", "serve", "revoke")[number % 5]
+                conn.execute(
+                    "INSERT INTO control.checkpoint_share_events(grant_id, at, member, action, "
+                    "session_id, committed_micro) VALUES (%s,%s,%s,%s,%s,%s)",
+                    (
+                        grants[0],
+                        5000 + number,
+                        "owner" if number % 2 else "guest",
+                        action,
+                        f"{number:032x}" if action in {"evaluate", "serve"} else None,
+                        number * 10 if action in {"evaluate", "serve"} else None,
+                    ),
+                )
+            conn.execute(
+                "INSERT INTO control.checkpoint_share_events(grant_id, at, member, action) "
+                "VALUES (%s,7000,'owner','grant')",
+                (grants[1],),
+            )
+    issuer = "https://test-company.cloudflareaccess.com/cdn-cgi/access/certs"
+    key = json.load(urllib.request.build_opener().open(urllib.request.Request(issuer), 5))["keys"][
+        0
+    ]
+    with (
+        TestClient(create_app(python)) as reference,
+        go_client(operator, go, False, json.dumps(key)) as candidate,
+    ):
+        assertion = "Cf-Access-Jwt-Assertion"
+
+        def check(path, status, token=None, **headers):
+            headers = {assertion: token or sign(), **headers}
+            return paired(reference, candidate, python, go, "GET", path, headers, status)
+
+        root = f"/v1/managed-runs/{run}/shares"
+        first = observe(reference, python, "GET", root, headers={assertion: sign()})
+        assert first["status"] == 200 and len(first["body"]["items"]) == 20
+        assert first["body"]["targets"] == [{"id": project, "name": "Document Lab"}]
+        check(root, 200)
+        cursor = first["body"]["next_before"]
+        assert cursor
+        check(f"{root}?before={cursor}", 200)
+        check(f"{root}?before=1", 200)
+        check(f"{root}?before=9223372036854775807", 200)
+        check(f"{root}?before=3.0", 200)
+        check(f"/v1/managed-runs/{uuid4().hex}/shares", 200)
+        # Paths and cursors FastAPI rejects.
+        for bad in ("0", "-4", "abc", "", "1.5", "99999999999999999999", "-99999999999999999999"):
+            check(f"{root}?before={bad}", 422)
+        check(f"{root}?before=7&before=x", 422)
+        check(f"{root}?before=x&before=7", 200)
+        check("/v1/managed-runs/not-a-run/shares", 422)
+
+        history = f"/v1/checkpoint-grants/{grants[0]}/history"
+        page = observe(reference, python, "GET", history, headers={assertion: sign()})
+        assert page["status"] == 200 and len(page["body"]["items"]) == 50
+        check(history, 200)
+        check(f"{history}?before={page['body']['next_before']}", 200)
+        check(f"{history}?before=2", 200)
+        check(f"/v1/checkpoint-grants/{grants[1]}/history", 200)
+        check(f"/v1/checkpoint-grants/{grants[2]}/history", 200)
+        check(f"/v1/checkpoint-grants/{uuid4().hex}/history", 403)
+        check(f"/v1/checkpoint-grants/{foreign}/history", 403)
+        check("/v1/checkpoint-grants/nope/history", 422)
+        check(f"{history}?before=0", 422)
+
+        # Only an active administrator of the home workspace may look.
+        viewer = sign(email="viewer@example.com")
+        for path in (root, history):
+            check(path, 403, viewer)
+            for headers in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": "Basic eA=="}):
+                response = observe(reference, python, "GET", path, headers=headers)
+                other = observe(candidate, go, "GET", path, headers=headers)
+                assert response["status"] == other["status"] == 401, (response, other)
+            bearer = {"Authorization": "Bearer " + settings.token}
+            paired(reference, candidate, python, go, "GET", path, bearer, 403)
+        # A project workspace has no sharing console, and the other methods stay with Python.
+        check(f"/w/{project}{root}", 404)
+        check(f"/w/{project}{history}", 404)
+
+
+def test_trace_backed_source_eligibility(operator, settings, environment, inbox, another_database):
+    """Linked trace approvals decide eligibility the same way in Go as in Python."""
+    traces = inbox[0]
+    records = inbox[2]
+    manifest = environment[1]
+    python = settings
+    go = replace(settings, database_url=another_database())
+    db.database(go.database_url)
+    tables = ["trace_owner", "traces", "trace_events", "trace_exports", "comparison_trace_sources"]
+    advance_sequences(python)
+    copy_trace_tables(python, go, tables)
+    advance_sequences(python, go)
+    auth = {"Authorization": "Bearer " + settings.token}
+    path = f"/v1/data/artifacts/environments/{manifest['id']}"
+    with (
+        TestClient(create_app(python)) as reference,
+        go_client(operator, go, False) as candidate,
+    ):
+
+        def both(state, usable):
+            expected = settle(observe(reference, python, "GET", path, headers=auth))
+            actual = settle(observe(candidate, go, "GET", path, headers=auth))
+            assert expected["status"] == 200, expected["body"]
+            compare(expected, actual)
+            eligibility = expected["body"]["source_eligibility"]
+            assert (eligibility["state"], eligibility["usable"]) == (state, usable), eligibility
+            return eligibility
+
+        def download(status):
+            """A file download is authorized, and recorded on every linked trace, or refused."""
+            file = f"{path}/files/{sorted(manifest['files'])[0]}"
+            expected = settle(observe(reference, python, "GET", file, headers=auth))
+            actual = settle(observe(candidate, go, "GET", file, headers=auth))
+            assert expected["status"] == status, expected["body"]
+            compare(expected, actual)
+            events = [row for row in expected["added"] if "trace_events" in str(row)]
+            assert bool(events) == (status == 200)
+            assert bool(expected["added"]) == (status == 200)
+
+        assert both("eligible", True)["traces"]
+        download(200)
+
+        def states(eligibility):
+            return {item["id"]: item["state"] for item in eligibility["traces"]}
+
+        def mutate(statement, *params):
+            for side in (python, go):
+                with psycopg.connect(side.database_url) as conn:
+                    conn.execute(statement, params)
+
+        # The stored snapshot must still match the receipt and the traces' reviews.
+        mutate("UPDATE home.trace_exports SET digest = %s", "0" * 64)
+        both("blocked", False)
+        mutate(
+            "UPDATE home.trace_exports SET digest = %s", manifest["trace_source"]["snapshot_digest"]
+        )
+        both("eligible", True)
+        mutate("UPDATE home.trace_owner SET tenant = 'someone-else'")
+        both("blocked", False)
+        mutate("UPDATE home.trace_owner SET tenant = %s", settings.tenant)
+
+        # Expiry and withdrawal block the source, and name the traces responsible.
+        mutate(
+            "UPDATE home.traces SET expires_at = %s WHERE id = %s",
+            "2000-01-01T00:00:00.000000+00:00",
+            records[0]["id"],
+        )
+        assert states(both("blocked", False))[records[0]["id"]] == "expired"
+        mutate(
+            "UPDATE home.traces SET expires_at = %s WHERE id = %s",
+            records[0]["expires_at"],
+            records[0]["id"],
+        )
+        both("eligible", True)
+        traces.revoke(records[0]["id"], withdraw(records[0]))
+        for table in ("traces", "trace_events"):
+            with psycopg.connect(go.database_url) as conn:
+                conn.execute(f"TRUNCATE home.{table} CASCADE")
+        advance_sequences(python)
+        copy_trace_tables(python, go, ["traces", "trace_events"])
+        assert states(both("blocked", False))[records[0]["id"]] == "withdrawn"
+        download(409)
