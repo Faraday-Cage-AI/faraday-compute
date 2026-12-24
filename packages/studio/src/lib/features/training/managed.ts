@@ -1393,7 +1393,7 @@ export function startManagedRunPolling(
             studio.connected;
         try {
             const reply = await studio.api(
-                `/v1/managed-runs/${encodeURIComponent(id)}`,
+                `/v1/managed-runs/${encodeURIComponent(id)}?include_cases=true`,
             );
             if (!current()) return;
             const run = runForId(reply, id);
@@ -1417,7 +1417,7 @@ export async function loadManagedRun(
 ): Promise<CheckedManagedRun | null> {
     const epoch = studio.epoch;
     const reply = await studio.api(
-        `/v1/managed-runs/${encodeURIComponent(id)}`,
+        `/v1/managed-runs/${encodeURIComponent(id)}?include_cases=true`,
     );
     if (
         epoch !== studio.epoch ||

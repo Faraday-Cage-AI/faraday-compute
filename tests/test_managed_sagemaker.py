@@ -1276,7 +1276,8 @@ def test_training_export_eval_gate_iam_publication_and_endpoint_cleanup(
     assert current["result"]["evaluation"]["gate_passed"] is pass_gate
     report = runs.get(run["id"])["progress"]["evaluation"]
     assert current["source"]["evidence_kind"] == "synthetic"
-    rows = runs.get(run["id"])["evaluation_cases"]
+    assert "evaluation_cases" not in runs.get(run["id"])
+    rows = runs.get(run["id"], include_cases=True)["evaluation_cases"]
     assert len(rows) == report["total"]
     assert all(r["result"] == ("correct" if pass_gate else "incorrect") for r in rows)
     assert "synthetic_batches" not in report
@@ -1322,7 +1323,7 @@ def test_customer_evaluation_stays_aggregate_only(aws_managed, monkeypatch):
     report = runs.get(run["id"])["progress"]["evaluation"]
     assert report["passed"] == 0 < report["total"]
     assert "synthetic_test_rows" not in report
-    assert "evaluation_cases" not in runs.get(run["id"])
+    assert "evaluation_cases" not in runs.get(run["id"], include_cases=True)
     assert "synthetic_batches" not in runs.journal.get(run["id"])["result"]["evaluation"]
 
 

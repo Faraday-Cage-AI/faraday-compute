@@ -44,7 +44,9 @@ async function show(
     h.route = async (url, options) => {
         const answer = route?.(url, options);
         if (answer) return answer;
-        const run = url.match(/^\/v1\/managed-runs\/([0-9a-f]{32})$/)?.[1];
+        const run = url.match(
+            /^\/v1\/managed-runs\/([0-9a-f]{32})\?include_cases=true$/,
+        )?.[1];
         if (run && runs[run]) return h.response(200, runs[run]);
         return h.normal(url);
     };
@@ -467,7 +469,7 @@ it("test_try_model_from_training_rechecks_current_serving_eligibility", async ()
 it("keeps a failed load visible without polling", async () => {
     const h = connectHarness(createHarness());
     const view = await show(h, runId, {}, (url) =>
-        url === `/v1/managed-runs/${runId}`
+        url === `/v1/managed-runs/${runId}?include_cases=true`
             ? Promise.resolve(h.response(404, { detail: "Run not found." }))
             : undefined,
     );

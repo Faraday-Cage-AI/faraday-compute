@@ -98,9 +98,11 @@ def test_capacity_failure_only_allows_private_checkpoint_check(
     result = runs.get(child)
     assert result["phase"] == ("stopped" if passes else "evaluation_failed")
     assert result["progress"]["evaluation"]["dataset_sha256"] == quote["test_sha256"]
-    assert len(result["evaluation_cases"]) == result["progress"]["evaluation"]["total"]
+    assert "evaluation_cases" not in result
+    cases = runs.get(child, include_cases=True)["evaluation_cases"]
+    assert len(cases) == result["progress"]["evaluation"]["total"]
     assert "synthetic_batches" not in result["progress"]["evaluation"]
-    assert "evaluation_cases" not in runs.get(parent)
+    assert "evaluation_cases" not in runs.get(parent, include_cases=True)
     assert "endpoint" not in result["progress"] and "training" not in result["progress"]
     assert not any(name == "create_training_job" for name, _ in cloud.calls)
     assert runs.get(parent) == original

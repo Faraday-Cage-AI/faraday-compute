@@ -979,7 +979,10 @@ async def training_status(op, args):
     from a listing to check its files. Verification cannot start a worker or spend funds.
     """
     prior = args.compare_to
-    suffix = f"?compare_to={prior}" if prior else ""
+    params = {"compare_to": str(prior)} if prior else {}
+    if args.case_start is not None:
+        params["include_cases"] = "true"
+    suffix = "?" + urlencode(params) if params else ""
     run = await op.request(f"managed-runs/{args.run_id}" + suffix)
     if UUID(run["id"]) != args.run_id:
         raise Problem("Unexpected training run. Check the workspace and run ID.")

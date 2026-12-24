@@ -1390,13 +1390,17 @@ class ManagedRuns:
                 run["request_state"] = ModelInventory(self).serving(db, row, True)["state"]
         return run
 
-    def get(self, identifier, compare_to=None):
+    def get(self, identifier, compare_to=None, *, include_cases=False):
         with self.store.connection() as db:
             db.execute("BEGIN")
             row = self.journal.get(identifier, db)
             run = self._snapshot(db, row)
             synthetic = row.get("source", {}).get("evidence_kind") == "synthetic"
-            if synthetic and "checkpoint_share" not in (row.get("serving_from") or {}):
+            if (
+                include_cases
+                and synthetic
+                and "checkpoint_share" not in (row.get("serving_from") or {})
+            ):
                 if cases := case_results(
                     row["result"].get("evaluation") or {},
                     run.get("compute_estimates", {}).get("serving", {}),

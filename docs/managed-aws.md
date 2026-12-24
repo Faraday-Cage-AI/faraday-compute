@@ -971,7 +971,8 @@ answers were wrong and the fourth case had no usable answer.
 
 For a new synthetic text evaluation of up to 1,000 cases, open **Evaluation**
 and **Review test cases** on the run. Filter misses and errors or download the
-complete CSV. The owned run detail returns `evaluation_cases`. Each row shows
+complete CSV. Request `GET /v1/managed-runs/{id}?include_cases=true` to include
+`evaluation_cases` in the owned run detail. Each row shows
 the full wait for its batch. The estimated cost per row is the observed
 call time times the placement's hourly rate divided by 3,600 seconds and by
 the batch size. This includes the call round trip and excludes startup,

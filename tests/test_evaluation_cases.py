@@ -131,7 +131,8 @@ def test_mcp_status_makes_no_second_request_for_rows():
 
     op = SimpleNamespace(request=fetch)
     result = asyncio.run(training_status(op, RunStatus(run_id=identifier, case_start=1)))
-    assert len(calls) == 1 and calls[0] == f"managed-runs/{identifier}"
+    assert len(calls) == 1 and calls[0] == f"managed-runs/{identifier}?include_cases=true"
     assert [v["row"] for v in result["evaluation_cases"]["items"]] == [1, 2, 3]
     plain = asyncio.run(training_status(op, RunStatus(run_id=identifier)))
+    assert calls[-1] == f"managed-runs/{identifier}"
     assert "evaluation_cases" not in plain and "synthetic_batches" not in str(plain)

@@ -229,6 +229,10 @@ def test_incomplete_accounting_keeps_a_live_session_visible_and_stoppable(
         assert catalog["available"] is True
         current = client.get(root + "/" + key).json()
         assert current in client.get(root).json()["items"]
+        assert "evaluation_cases" not in current
+        detail = client.get(root + "/" + key, params={"include_cases": "true"}).json()
+        assert len(detail.pop("evaluation_cases")) == current["progress"]["evaluation"]["total"]
+        assert detail == current
         assert current["request_state"] == "budget_unavailable"
         assert current["phase"] == "serving" and current["revision"] == active["revision"]
         chat = dict(
