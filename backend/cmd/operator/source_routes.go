@@ -373,12 +373,25 @@ func (a *api) download(w http.ResponseWriter, r *http.Request, ws workspace, p p
 	actor := actorOf(p)
 	err = a.db.Write(ctx, ws.schema, func(q database.Queries) error {
 		status := inspectSource(ctx, q, ws.tenant, store, view)
+		if truthy(view["trace_source"]) {
+			status = inspectTraceSource(ctx, q, ws.tenant, view)
+		}
 		if status["usable"] != true {
 			return conflict(str(status["reason"]))
 		}
-		_, err := q.Exec(ctx, "INSERT INTO download_authorizations(tenant,kind,artifact_id,filename,actor,authorized_at) VALUES($1,$2,$3,$4,$5,$6)",
-			ws.tenant, kind, identifier, filename, actor, timestamp(time.Now()))
-		return err
+		if _, err := q.Exec(ctx, "INSERT INTO download_authorizations(tenant,kind,artifact_id,filename,actor,authorized_at) VALUES($1,$2,$3,$4,$5,$6)",
+			ws.tenant, kind, identifier, filename, actor, timestamp(time.Now())); err != nil {
+			return err
+		}
+		// Each linked trace records that its data left the operator.
+		traces, _ := status["traces"].([]any)
+		for _, item := range traces {
+			detail := object{"artifact_id": view["id"], "file": filename}
+			if err := traceEvent(ctx, q, str(obj(item)["id"]), "artifact_download_authorized", actor, detail); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	var denied apiError
 	switch {

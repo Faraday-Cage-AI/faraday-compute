@@ -2703,6 +2703,7 @@ def test_trace_backed_source_eligibility(operator, settings, environment, inbox,
     tables = ["trace_owner", "traces", "trace_events", "trace_exports", "comparison_trace_sources"]
     advance_sequences(python)
     copy_trace_tables(python, go, tables)
+    advance_sequences(python, go)
     auth = {"Authorization": "Bearer " + settings.token}
     path = f"/v1/data/artifacts/environments/{manifest['id']}"
     with (
@@ -2719,7 +2720,19 @@ def test_trace_backed_source_eligibility(operator, settings, environment, inbox,
             assert (eligibility["state"], eligibility["usable"]) == (state, usable), eligibility
             return eligibility
 
+        def download(status):
+            """A file download is authorized, and recorded on every linked trace, or refused."""
+            file = f"{path}/files/{sorted(manifest['files'])[0]}"
+            expected = settle(observe(reference, python, "GET", file, headers=auth))
+            actual = settle(observe(candidate, go, "GET", file, headers=auth))
+            assert expected["status"] == status, expected["body"]
+            compare(expected, actual)
+            events = [row for row in expected["added"] if "trace_events" in str(row)]
+            assert bool(events) == (status == 200)
+            assert bool(expected["added"]) == (status == 200)
+
         assert both("eligible", True)["traces"]
+        download(200)
 
         def states(eligibility):
             return {item["id"]: item["state"] for item in eligibility["traces"]}
@@ -2760,3 +2773,4 @@ def test_trace_backed_source_eligibility(operator, settings, environment, inbox,
         advance_sequences(python)
         copy_trace_tables(python, go, ["traces", "trace_events"])
         assert states(both("blocked", False))[records[0]["id"]] == "withdrawn"
+        download(409)

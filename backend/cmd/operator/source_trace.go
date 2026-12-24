@@ -18,9 +18,8 @@ const traceWithdrawn = "Source traces were withdrawn, expired or are no longer a
 // inspectTraceSource is SourceEligibility._inspect with a connection already
 // open: whether every trace behind an environment built from an inbox is still
 // approved, and whether the stored snapshot still matches what those traces
-// would export today. Only the saved-model reads use it. The data download
-// route keeps failing closed for trace-linked data, because Python also records
-// an artifact_download_authorized event on each trace there.
+// would export today. The saved-model reads, the artifact view and the data
+// file download use it; the download also records the per-trace event.
 func inspectTraceSource(ctx context.Context, q database.Queries, tenant string, manifest object) object {
 	result, err := traceEligibility(ctx, q, tenant, manifest)
 	var conflict traceConflict

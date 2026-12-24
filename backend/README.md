@@ -78,10 +78,9 @@ managed profile and belong with dataset preparation). Source eligibility
 follows Python, including the trace-aware check for an environment built from
 the inbox: every linked trace must still be approved, unexpired and not comparison
 evidence, and the stored snapshot must match what those traces export today. The
-artifact view and saved-model reads use it. `GET .../files/{name}` still fails
-closed for trace-derived data (409 `unavailable`), because Python also records an
-`artifact_download_authorized` event on every linked trace there, and Go does not
-write those yet. Known deviations: lone surrogates and floats that overflow
+artifact view, saved-model reads and `GET .../files/{name}` use it; a download of
+trace-derived data also records an `artifact_download_authorized` event on every
+linked trace, as Python does. Known deviations: lone surrogates and floats that overflow
 in an uploaded record fail with a different 422 message, CPython's
 `RecursionError` on deeply nested JSON is not reproduced, and conditional or
 range requests with unusual headers follow `net/http`. JSON and CSV error text
