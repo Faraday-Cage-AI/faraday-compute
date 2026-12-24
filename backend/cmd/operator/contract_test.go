@@ -2,9 +2,9 @@ package main
 
 import (
 	"io"
-	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/Faraday-Cage-AI/faraday-compute/backend/internal/database"
@@ -24,7 +24,16 @@ func TestContractServer(t *testing.T) {
 		t.Fatal("missing contract database")
 	}
 	defer db.Close()
-	op := &operator{work: http.NewServeMux()}
+	api, err := newAPI(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key := os.Getenv("CONTRACT_PUBLIC_KEY"); key != "" {
+		if err := api.company.decodeKeys(strings.NewReader(`{"keys":[` + key + `]}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	op := &operator{work: api, protectProbes: api.token != ""}
 	op.draining.Store(os.Getenv("CONTRACT_DRAINING") == "1")
 	server := httptest.NewServer(op)
 	defer server.Close()

@@ -1,8 +1,8 @@
 # Go operator
 
 Run `go run ./cmd/operator` or `go test -race ./...` from this directory.
-Build with `docker build -t faraday-operator .`. The server currently exposes
-only probes. The Python operator still serves production traffic.
+Build with `docker build -t faraday-operator .`. The server exposes probes, the session endpoint, and trace and inference
+credential self-inspection and revocation. The Python operator still serves production traffic.
 
 - `PORT` defaults to 8080 and must be between 1 and 65535.
 - `FARADAY_DRAIN_DELAY` defaults to `5s` and can be zero.
@@ -15,6 +15,18 @@ than the sum of both durations before forcing termination.
 
 Each request gets a fresh `X-Faraday-Request-ID`. Match it to `request_id`
 in the JSON logs on stdout.
+
+Set `FARADAY_API_TOKEN` or `FARADAY_API_TOKEN_FILE` (at least 32 characters)
+when using a database. Configured servers authenticate `/healthz` and
+`/livez`. The Go readiness probe `/readyz` stays public. Set `FARADAY_TENANT`
+to match the Python installation (default `demo`). For company sign-in, set
+`FARADAY_ACCESS_TEAM`, `FARADAY_ACCESS_AUDIENCE`, `FARADAY_ACCESS_EMAILS` and
+`FARADAY_STUDIO_ORIGIN` together. Use the existing Python-provisioned workspace
+directory and credentials. Named workspace requests use `/w/ws-<id>/v1/...`.
+
+Authorization runs before dispatch. When adding handlers, check their own
+resource permissions and recheck grants in the transaction that consumes
+capacity. Trace ingestion and model dispatch still run in Python.
 
 When configured with `FARADAY_DATABASE_URL` or `FARADAY_DATABASE_URL_FILE`,
 the operator checks migration versions and review cleanup triggers before
@@ -53,7 +65,8 @@ Go handler on loopback. It compares status, repeated headers, parsed JSON
 (including errors) or raw bytes, and the rows and files added or removed
 during each request. Rows retain duplicate counts. Files use relative paths
 and SHA-256. Startup writes, sequences and filesystem metadata are outside
-the comparison. No JSON or row fields are masked.
+the comparison. For self-inspection and revocation, the driver checks generated timestamps
+against the request interval before comparing the other fields exactly.
 
 Date and Server vary by transport. Content-Length can differ with JSON
 whitespace. Go generates a request ID, checked separately as 32 lowercase
@@ -61,8 +74,7 @@ hex digits. Only the draining health probe gets two extra Go headers, checked
 for exact values before comparison (Retry-After 5 and X-Faraday-Request-Accepted
 false).
 
-Coverage starts with `/livez` and draining `/healthz`. Normal health
-still differs because Python reports its execution mode. Add cases to
-test_contract as routes migrate. Until a shared write route exists, a
-separate test exercises row and file changes directly. CI also requires the
-comparator to reject a deliberately substituted body after each real match.
+Coverage includes probes, operator sessions, signed company assertions,
+origin and role checks, scoped access, wrong workspaces and revocation.
+The driver verifies that denials leave storage unchanged and repeated
+revocation creates no duplicate audit event.
