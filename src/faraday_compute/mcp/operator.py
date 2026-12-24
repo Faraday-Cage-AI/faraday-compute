@@ -3,6 +3,7 @@
 import asyncio
 import os
 import re
+from contextlib import asynccontextmanager
 from decimal import Decimal
 from uuid import UUID, uuid4
 
@@ -161,6 +162,23 @@ class Operator(PreviewStore):
             raise Problem("Unexpected operator identity or workspace. Check the connection.")
         self.tenant = tenant
 
+    @asynccontextmanager
+    async def _stream(self, method, route, payload, headers):
+        # Only the two identity reads can repeat. Never replay the enclosing tool.
+        discovery = method == "GET" and route in {"workspaces", "session"} and payload is None
+        for attempt in range(2):
+            async with self.http.stream(method, route, json=payload, headers=headers) as response:
+                if (
+                    not discovery
+                    or attempt
+                    or response.status_code not in {502, 503, 504, 530}
+                    or "Retry-After" in response.headers
+                ):
+                    yield response
+                    return
+            # Release the failed stream before waiting. Cancellation must stop discovery.
+            await asyncio.sleep(2)
+
     async def request(
         self,
         route,
@@ -181,9 +199,8 @@ class Operator(PreviewStore):
             headers["X-Faraday-Workflow-SHA256"] = TypeAdapter(Digest).validate_python(
                 workflow_sha256
             )
-        async with self.http.stream(
-            method or ("GET" if payload is None else "POST"), route, json=payload, headers=headers
-        ) as response:
+        verb = method or ("GET" if payload is None else "POST")
+        async with self._stream(verb, route, payload, headers) as response:
             if not response.is_success:
                 # Error pages, validation details and provider failures can include private inputs.
                 hint = {
