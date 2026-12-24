@@ -38,7 +38,7 @@ Set one of:
 and `FARADAY_DATABASE_LOCK_POOL_SIZE` (default 32) bounds the extra sessions that
 hold long-running runner locks.
 
-On Neon, use the **direct** endpoint with `sslmode=require`. The operator refuses
+On Neon, use the **direct** endpoint with `sslmode=verify-full&sslrootcert=system` (libpq 17+). The operator refuses
 a `-pooler` host: transaction pooling does not keep a session's `search_path`,
 which would break workspace isolation.
 
@@ -54,7 +54,7 @@ make db
 Tests need `FARADAY_TEST_DATABASE_URL`, a connection that may create databases.
 Each test gets its own database copied from a migrated template.
 
-For a private AWS deployment, see the [RDS template and verification steps](../deploy/aws/studio/postgres.md).
+For a private AWS deployment, see the [Neon staging and verification steps](../deploy/aws/studio/postgres.md).
 
 ## Migrate
 
