@@ -112,7 +112,22 @@ def serving_archive_receipt(journal, db, parent, previous, aws):
     return archive
 
 
-def _ungraded_digest(parent):
+def _order_retry(parent, child_id):
+    """Only the controller's already funded child may recover an ungraded order export."""
+    plan, req = parent.get("workflow") or {}, parent["request"]
+    return (
+        bool(child_id)
+        and parent["result"].get("capacity_retry") == {"run_id": child_id}
+        and parent["result"].get("endpoint_failed") is True
+        and bool(req.get("capacity_retry_usd"))
+        and plan.get("raw_order_check") is True
+        and plan.get("metric") == "exact_match"
+        and plan.get("minimum") is not None
+        and plan.get("serving_requests") == req["serving_requests"]
+    )
+
+
+def _ungraded_digest(parent, *, child_id=None):
     """Read the original split pin when capacity loss left no grading receipt."""
     result, request = parent["result"], parent["request"]
     plan = parent.get("workflow") or {}
@@ -134,7 +149,7 @@ def _ungraded_digest(parent):
         or artifact.get("kind") != "causal-lm"
         or artifact.get("state") != "requires_evaluation"
         or plan.get("engine") != "text"
-        or plan.get("raw_order_check") is not False
+        or (plan.get("raw_order_check") is not False and not _order_retry(parent, child_id))
         or plan.get("model_sha256") != parent["model"]["sha256"]
         or not plan.get("harness_sha256")
     ):
@@ -142,10 +157,10 @@ def _ungraded_digest(parent):
     return plan.get("test_file_sha256")
 
 
-def capacity_test_digest(parent):
+def capacity_test_digest(parent, *, child_id=None):
     """Private evaluation funding is never valid for an inference request."""
     if parent["request"]["serving_requests"] == 0:
-        return _ungraded_digest(parent)
+        return _ungraded_digest(parent, child_id=child_id)
     return None
 
 
@@ -158,7 +173,7 @@ def retry_limits(parent, db, *, child_id=None):
         and (parent.get("result") or {}).get("provider_status") == "capacity_unavailable"
         and type(count) is int
         and count > 0
-        and _ungraded_digest(parent)
+        and _ungraded_digest(parent, child_id=child_id)
         and parent["workflow"].get("serving_requests") == count
         and not request.get("weights_from")
         and "learning_draft" not in parent
@@ -175,6 +190,24 @@ def retry_limits(parent, db, *, child_id=None):
             "idle_seconds": parent["idle_seconds"],
         }
     return None
+
+
+def _retry_split(runs, parent, source, expected, child_id):
+    digest, check = review_split(runs, source, parent["request"])
+    if not expected or digest != expected:
+        raise Conflict("Held-out evaluation set changed")
+    if _order_retry(parent, child_id):
+        plan = parent["workflow"]
+        if (
+            not check
+            or check.minimum != plan["minimum"]
+            or parent["profile_digest"] != runs.profile_sha256()
+            or harness(runs.settings, "sft", True) != ("text", plan["harness_sha256"])
+        ):
+            raise Conflict("The approved raw order check changed")
+    elif check:
+        raise Conflict("Held-out evaluation set changed")
+    return digest, check
 
 
 def _retry_check(runs, parent, db, seconds, requests, idle, *, child_id=None):
@@ -207,17 +240,19 @@ def _retry_check(runs, parent, db, seconds, requests, idle, *, child_id=None):
         raise Conflict("The original AWS environment must match")
     source = runs.current_source(parent, db)
     runs.require_source_policy(source, "sft")
-    digest, check = review_split(runs, source, parent["request"])
-    if check or digest != _ungraded_digest(parent):
-        raise Conflict("Held-out evaluation set changed")
-    return original.compute.aws, digest
+    expected = _ungraded_digest(parent, child_id=child_id)
+    digest, check = _retry_split(runs, parent, source, expected, child_id)
+    return original.compute.aws, digest, check
 
 
-def _capacity_check(runs, parent, db, *, funded=None, child=None, matched=False):
+def _capacity_check(runs, parent, db, *, funded=None, child=None, matched=False, retry_id=None):
     """Qualify only a private test after SageMaker failed to allocate the endpoint."""
     # A new matched test always uses an ordinary, separately approved private hold.
     # It cannot consume one-off evaluation funding or the original traffic allowance.
-    expected = _ungraded_digest(parent) if matched else capacity_test_digest(parent)
+    child_id = child["id"] if child is not None else retry_id
+    expected = (
+        _ungraded_digest(parent) if matched else capacity_test_digest(parent, child_id=child_id)
+    )
     if (
         not expected
         or not runs.profile.compute.aws
@@ -241,10 +276,8 @@ def _capacity_check(runs, parent, db, *, funded=None, child=None, matched=False)
     profile = runs.artifact_access(parent, db=db)
     # No earlier score exists. The new quote binds the current evaluator and
     # the controller checks its digest again before executing the child.
-    digest, check = review_split(runs, source, parent["request"])
-    if check or digest != expected:
-        raise Conflict("Held-out evaluation set changed")
-    return profile.compute.aws, digest
+    digest, check = _retry_split(runs, parent, source, expected, child_id)
+    return profile.compute.aws, digest, check
 
 
 def _review_profile(runs, db, parent):
@@ -276,7 +309,7 @@ def matched_exports(runs, db, parent, peer_id):
 
     def validate(run):
         if run["phase"] == "failed":
-            previous, test = _capacity_check(runs, run, db, matched=True)
+            previous, test, _ = _capacity_check(runs, run, db, matched=True)
         else:
             previous, check = approved_export(runs, run, db)
             _review_profile(runs, db, run)
@@ -334,7 +367,8 @@ class SavedServing:
                     gpu_rates=runs.rates,
                 )
                 != plan["stages"]["budget"]
-                or harness(runs.settings, "sft", False) != ("text", plan["harness_sha256"])
+                or harness(runs.settings, "sft", plan["raw_order_check"])
+                != ("text", plan["harness_sha256"])
                 or Decimal(limits["capacity_retry"]) != Decimal(request["capacity_retry_usd"])
             ):
                 raise Conflict("The approved evaluation or budget changed")
@@ -348,6 +382,7 @@ class SavedServing:
                 count,
                 idle,
                 target=target,
+                retry_id=child.hex,
             )
             terms = dict(
                 id=child,
@@ -381,6 +416,7 @@ class SavedServing:
         match_with=None,
         include_blocked=False,
         shared=False,
+        retry_id=None,
     ):
         runs, parent = self.runs, self.runs.journal.get(identifier, db)
         profile = runs.profile
@@ -416,12 +452,14 @@ class SavedServing:
             if ready_at is not None or l4_only:
                 raise Conflict("Retry a capacity failure with an immediate session")
             idle = idle or profile.session_idle(seconds)
-            previous, test_sha = _retry_check(runs, parent, db, seconds, requests, idle)
-            check = None
+            previous, test_sha, check = _retry_check(
+                runs, parent, db, seconds, requests, idle, child_id=retry_id
+            )
         elif target == "checkpoint" and parent["phase"] == "failed":
             funded = evaluation_funding.matching(db, profile, parent, capacity, seconds, amount)
-            previous, test_sha = _capacity_check(runs, parent, db, funded=funded)
-            check = None
+            previous, test_sha, check = _capacity_check(
+                runs, parent, db, funded=funded, retry_id=retry_id
+            )
         else:
             previous, check = approved_export(runs, parent, db)
             if target == "checkpoint" and not shared:
@@ -874,6 +912,7 @@ class SavedServing:
             target=target,
             match_with=match_with,
             shared=share is not None,
+            retry_id=body.id.hex,
         )
         if body.quote_sha256 != quote["quote_sha256"] or body.max_serving_usd != Decimal(
             quote["max_serving_usd"]
@@ -921,8 +960,14 @@ class SavedServing:
             if "output_etag" in archive:
                 link["output_etag"] = archive["output_etag"]
         run = runs._admit(db, request, actor, serving_from=link)
-        if "start_before" in link and "evaluation_funding" in run:
-            raise Conflict("Automatic retries must use the original compute allowance")
+        if "start_before" in link:
+            if "evaluation_funding" in run:
+                raise Conflict("Automatic retries must use the original compute allowance")
+            if (
+                run["workflow"]["stages"]["evaluation"]
+                != parent["workflow"]["stages"]["evaluation"]
+            ):
+                raise Conflict("Automatic retries must keep the approved evaluation")
         if run["source"] != parent["source"]:
             raise Conflict("The saved model's source changed")
         return runs.public(run)
@@ -966,7 +1011,7 @@ class SavedServing:
             with runs.store.connection() as db:
                 db.execute("BEGIN")
                 runs.profile_matches(run, db)
-                _, expected = _retry_check(
+                _, expected, _ = _retry_check(
                     runs,
                     parent,
                     db,
@@ -978,7 +1023,7 @@ class SavedServing:
         elif target == "checkpoint" and parent["phase"] == "failed":
             with runs.store.connection() as db:
                 db.execute("BEGIN")
-                _, expected = _capacity_check(runs, parent, db, child=run)
+                _, expected, _ = _capacity_check(runs, parent, db, child=run)
         else:
             expected = parent["result"]["evaluation"]["dataset_sha256"]
         if expected != digest:

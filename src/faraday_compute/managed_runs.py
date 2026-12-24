@@ -776,7 +776,7 @@ class ManagedRuns:
             or request.recipe.method != "sft"
             or source["evidence_kind"] != "synthetic"
             or source["kind"] != "datasets"
-            or check is not None
+            or (check is not None and check.minimum is None)
             or (request.serving_requests and not self.profile.session_idle(request.serving_seconds))
         ):
             return None

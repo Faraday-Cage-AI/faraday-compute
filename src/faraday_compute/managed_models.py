@@ -167,9 +167,7 @@ class ManagedRunOptions(ManagedPlacement):
 
     @model_validator(mode="after")
     def provenance(self):
-        if self.retry_on_capacity and (
-            self.method not in {"sft", "auto"} or self.start_from or self.order_balance
-        ):
+        if self.retry_on_capacity and (self.method not in {"sft", "auto"} or self.start_from):
             raise ValueError("A capacity retry requires a new synthetic text SFT run")
         if self.sample_every_steps is not None and self.method != "sft":
             raise ValueError("Choose SFT to sample development prompts")

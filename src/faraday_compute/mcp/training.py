@@ -541,7 +541,15 @@ async def prepare(op, options):
             or catalog.get("customer_compute")
             or run.recipe.method != "sft"
             or preview.get("data_origin") != "synthetic"
-            or plan.get("raw_order_check") is not False
+            or (
+                plan.get("raw_order_check") is not False
+                and (
+                    plan.get("raw_order_check") is not True
+                    or plan.get("metric") != "exact_match"
+                    or plan.get("minimum") is None
+                    or preview.get("raw_order_review") != {"min_score": plan["minimum"]}
+                )
+            )
             or plan.get("engine") != "text"
             or not _known_cleanup(catalog, rates.get("cleanup_seconds"))
             or not extra

@@ -4,6 +4,7 @@ import { render } from "vitest-browser-svelte";
 import { studioContext } from "#lib/state/context.ts";
 import { connectHarness, createHarness } from "#lib/test/studio-harness.ts";
 import { sha256 } from "./files.ts";
+import { checkedRetry } from "./capacity-retry.ts";
 import { resolveReview } from "./mcp-review.ts";
 import Review from "./mcp-review.svelte";
 import {
@@ -154,6 +155,25 @@ it("displays and preserves the private retry ceiling in an MCP handoff", async (
     expect(
         new Headers(post.options.headers).get("X-Faraday-Workflow-SHA256"),
     ).toBe("e".repeat(64));
+});
+
+it("preserves the complete raw order gate when showing one funded recovery", async () => {
+    const data = retryReview(0, profile);
+    const gate = { raw_order_check: true, minimum: 1 };
+    const base = { ...data.workflow, ...gate };
+    const workflow = { ...data.capacity_retry.workflow, ...gate };
+    const offer = { ...data.capacity_retry, workflow };
+    expect(checkedRetry(base, offer, 0)).toEqual(offer);
+    expect(checkedRetry({ ...base, minimum: 0.9 }, offer, 0)).toBeUndefined();
+    expect(checkedRetry({ ...base, minimum: null }, offer, 0)).toBeUndefined();
+    const { h } = await review(
+        { workflow, raw_order_review: { min_score: 1 } },
+        true,
+    );
+    await check().click();
+    await expect.element(page.getByText(/Requires 100%/)).toBeVisible();
+    await expect.element(start()).toHaveTextContent(/\$3\.62 maximum/);
+    expect(h.calls).toHaveLength(1);
 });
 
 it("rejects a retry price missing from the returned request", async () => {
