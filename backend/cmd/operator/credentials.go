@@ -38,8 +38,28 @@ type credential struct {
 	window           string
 }
 
+var wrongTraceOwner = apiError{409, "Trace credentials belong to another tenant"}
+
+// Trace policies omit the tenant from their digest. Check the schema owner
+// in the same transaction as the credential operation.
+func checkTraceOwner(ctx context.Context, q database.Queries, tenant string) error {
+	var mismatch bool
+	if err := q.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM trace_credential_owner WHERE tenant<>$1)", tenant).Scan(&mismatch); err != nil {
+		return err
+	}
+	if mismatch {
+		return wrongTraceOwner
+	}
+	return nil
+}
+
 func lookup(ctx context.Context, q database.Queries, ws workspace, inference bool, id, binding string) (credential, error) {
 	var c credential
+	if !inference {
+		if err := checkTraceOwner(ctx, q, ws.tenant); err != nil {
+			return c, err
+		}
+	}
 	var raw, stored, created, actor, key string
 	field := "spec"
 	query := `SELECT id,spec,digest,token_hash,created_at,expires_at,created_by,used,coalesce("window",''),window_used FROM trace_credentials WHERE revoked_at IS NULL AND id=$1`
@@ -102,7 +122,7 @@ func (a *api) scoped(r *http.Request, ws workspace, token string) (principal, *d
 		c, err = lookup(r.Context(), q, ws, inference, id, hash(token))
 		return err
 	})
-	if errors.Is(err, invalid) || errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, wrongTraceOwner) || errors.Is(err, invalid) || errors.Is(err, pgx.ErrNoRows) {
 		return principal{}, bad
 	}
 	if err != nil {
@@ -183,6 +203,11 @@ func (a *api) revoke(w http.ResponseWriter, r *http.Request, ws workspace, p pri
 	err := a.db.Write(ctx, ws.schema, func(q database.Queries) error {
 		if err := a.requireAdmin(ctx, q, ws, p); err != nil {
 			return err
+		}
+		if prefix == "trace" {
+			if err := checkTraceOwner(ctx, q, ws.tenant); err != nil {
+				return err
+			}
 		}
 		var revoked bool
 		if err := q.QueryRow(ctx, "SELECT revoked_at IS NOT NULL FROM "+prefix+"_credentials WHERE id=$1 FOR UPDATE", id).Scan(&revoked); err != nil || revoked {

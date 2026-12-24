@@ -150,6 +150,11 @@ func (k grantKind) issue(ctx context.Context, q database.Queries, ws workspace, 
 		token = k.token + strings.ReplaceAll(id, "-", "") + "." + base64.RawURLEncoding.EncodeToString(b)
 		key = hash(token)
 	}
+	if k == traceGrant {
+		if err := checkTraceOwner(ctx, q, ws.tenant); err != nil {
+			return nil, err
+		}
+	}
 	var count int
 	var duplicate bool
 	if err := q.QueryRow(ctx, "SELECT count(*), count(*) FILTER(WHERE id=$1)>0 FROM "+k.prefix+"_credentials", id).Scan(&count, &duplicate); err != nil {
@@ -179,13 +184,6 @@ func (k grantKind) issue(ctx context.Context, q database.Queries, ws workspace, 
 			body["member_email"] = email
 		}
 	} else {
-		var mismatch bool
-		if err := q.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM trace_credential_owner WHERE tenant<>$1)", ws.tenant).Scan(&mismatch); err != nil {
-			return nil, err
-		}
-		if mismatch {
-			return nil, conflict("Trace credentials belong to another tenant")
-		}
 		if _, err := q.Exec(ctx, "INSERT INTO trace_credential_owner VALUES($1) ON CONFLICT DO NOTHING", ws.tenant); err != nil {
 			return nil, err
 		}
@@ -235,6 +233,8 @@ func (k grantKind) read(ctx context.Context, q database.Queries, ws workspace, i
 	used := "used"
 	if k == modelGrant {
 		used = "0 AS used"
+	} else if err := checkTraceOwner(ctx, q, ws.tenant); err != nil {
+		return nil, err
 	}
 	rows, err := q.Query(ctx, "SELECT id,name,"+k.field+",digest,token_hash,created_at,expires_at,created_by,revoked_at,revoked_by,last_used_at,"+used+" FROM "+k.prefix+"_credentials WHERE ($1='' OR id=$1) ORDER BY rowid DESC", id)
 	if err != nil {

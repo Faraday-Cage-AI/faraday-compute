@@ -120,6 +120,25 @@ func TestStudioAdministration(t *testing.T) {
 	trace := "/w/" + space + "/v1/trace-credentials"
 	traceBody := `{"request_id":"00112233-4455-6677-8899-aabbccddeeff","name":"capture","capture":{"project":"demo","workflow":"demo","source_ref":"fixture","evidence_kind":"synthetic"}}`
 	call(user, "POST", trace, strings.Replace(traceBody, "fixture", "Bearer sensitive", 1), 422)
+	// Switching the tenant on the same schema must not expose or mutate the original records.
+	{
+		const home = "/v1/trace-credentials"
+		record := call(root, "POST", home, traceBody, 201)
+		detail := home + "/" + str(record["id"])
+		secret := str(record["token"])
+		original := a.tenant
+		a.tenant = "different"
+		call(root, "GET", home, "", 409)
+		call(root, "GET", detail, "", 409)
+		call(root, "POST", home, strings.Replace(traceBody, "00112233", "12345678", 1), 409)
+		call(root, "POST", detail+"/revoke", "", 409)
+		call(secret, "GET", home+"/self", "", 401)
+		a.tenant = original
+		call(secret, "GET", home+"/self", "", 200)
+		if got := call(root, "GET", detail, "", 200); got["tenant"] != original || len(got["events"].([]any)) != 1 {
+			t.Fatal("tenant change modified original credential")
+		}
+	}
 	issued := call(user, "POST", trace, traceBody, 201)
 	token := str(issued["token"])
 	call(token, "GET", trace+"/self", "", 200)
