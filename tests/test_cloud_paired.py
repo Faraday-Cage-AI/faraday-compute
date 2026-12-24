@@ -1,9 +1,11 @@
 """Exercise the admission and scoring paths without contacting providers."""
 
 import copy
+import threading
 import time
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -107,6 +109,49 @@ def test_projection_and_request_allowlist():
             orders.indices(dict(msg, **change))
 
 
+def original():
+    return {
+        view: dict(labels=["hold"] * orders.COUNT, batch_ms=[2.0] * (orders.COUNT // orders.WIDTH))
+        for view in orders.VIEWS
+    }
+
+
+def test_missing_or_incomplete_original_scores_rejected():
+    data = orders.panels("modal")["matched"]
+    for invalid in (
+        None,
+        {},
+        {"balance": original()["balance"]},
+        dict(original(), balance={}),
+        dict(original(), raw=dict(original()["raw"], labels=["ship"])),
+        dict(original(), balance=dict(original()["balance"], batch_ms=[float("nan")] * 64)),
+    ):
+        with pytest.raises(ValueError):
+            run.original_scores(data, invalid)
+
+
+def test_sustained_skewed_clients_never_skip_indices(monkeypatch):
+    # Hold the first client on each GPU until a fast peer has started the next lap.
+    expired = threading.Event()
+    monkeypatch.setattr(
+        run, "time", SimpleNamespace(monotonic=lambda: 2.0 if expired.is_set() else 0.0)
+    )
+
+    def request(call, panel, view, i):
+        if i == 0:
+            assert expired.wait(5)
+        if i == 65:
+            expired.set()
+        return {"index": i}
+
+    work = {p: SimpleNamespace(request=request) for p in orders.SEEDS}
+    results = run.phase(work, None, "private", "raw", 1)
+    assert max(map(len, results.values())) >= 66
+    for batches in results.values():
+        assert len(batches) >= 64
+        assert [r["index"] for r in batches] == list(range(len(batches)))
+
+
 def test_concurrent_tenants_share_keys_but_never_replies(monkeypatch):
     monkeypatch.setattr(run, "SECONDS", 0)
     table = SharedTable()
@@ -123,6 +168,7 @@ def test_concurrent_tenants_share_keys_but_never_replies(monkeypatch):
             binding=gpu.digest([p, fixture, checkpoint]),
             checkpoint=checkpoint,
             historical=dict(labels=outage.identity()[1], batch_ms=[3.0] * 6),
+            original=original(),
         )
         work[p] = run.Workspace(
             p, "gpu-" + p, response, checkpoint, int(time.time()) + 120, registry
@@ -144,6 +190,10 @@ def test_concurrent_tenants_share_keys_but_never_replies(monkeypatch):
     saved = {}
     result = run.run(work, call, registry, lambda *args: None, saved.__setitem__)
     assert all(a["peer_blocked"] for a in result["checks"].values())
+    for p in work:
+        for view in orders.VIEWS:
+            baseline = result["baseline"][p][view]
+            assert baseline["correct"] == 512 and baseline["batch_p95_ms"] == 2.0
     for v in result["phases"].values():
         assert v["shared_ids"] == 64 and v["overlap"] > 0
         assert all(x["first_pass"]["correct"] == 1024 for x in v["results"].values())

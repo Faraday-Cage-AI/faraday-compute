@@ -22,6 +22,24 @@ WIDTH = paired_orders.WIDTH
 COUNT = paired_orders.COUNT
 
 
+def original_scores(dataset, original):
+    """Validate both comparison panels before reserving this worker in the registry."""
+    require(
+        isinstance(original, dict) and set(original) == set(paired_orders.VIEWS),
+        "Missing original comparison",
+    )
+    scores = {}
+    for view, row in original.items():
+        require(
+            isinstance(row, dict)
+            and type(row.get("labels")) is list
+            and type(row.get("batch_ms")) is list,
+            "Incomplete original comparison",
+        )
+        scores[view] = paired_orders.recovered_orders.score(dataset, row["labels"], row["batch_ms"])
+    return scores
+
+
 class Workspace:
     def __init__(self, provider, resource, ready, expected, expires, registry):
         self.provider = provider
@@ -43,6 +61,7 @@ class Workspace:
         require(
             all(ready[k] == v for k, v in self.identity.items()), "Unexpected GPU or checkpoint"
         )
+        self.baseline = original_scores(self.panels["matched"], ready.get("original"))
         self.scope = live.Scope(
             "workspace-" + provider, "orders-" + provider, "budget-" + provider, expected
         )
@@ -161,18 +180,31 @@ def phase(workspaces, call, panel, view, seconds):
     """Two clients per workspace. Start all four before measuring the shared interval."""
     clock = []
     barrier = threading.Barrier(4, action=lambda: clock.append(time.monotonic()), timeout=15)
+    # Give each client an initial request. Claim subsequent indices in sequence so
+    # clients finishing at different speeds cannot leave gaps at the deadline.
+    cursor = {p: 2 for p in workspaces}
+    lock = threading.Lock()
+    abort = threading.Event()
 
-    def stream(ws, lane):
+    def stream(provider, i):
+        ws = workspaces[provider]
         rows = []
         barrier.wait()
-        while True:
-            i = 2 * len(rows) + lane
-            if i >= COUNT // WIDTH and time.monotonic() >= clock[0] + seconds:
-                return rows
-            rows.append(ws.request(call, panel, view, i))
+        try:
+            while not abort.is_set():
+                rows.append(ws.request(call, panel, view, i))
+                with lock:
+                    i = cursor[provider]
+                    if i >= COUNT // WIDTH and time.monotonic() >= clock[0] + seconds:
+                        break
+                    cursor[provider] += 1
+        except Exception:
+            abort.set()
+            raise
+        return rows
 
     with ThreadPoolExecutor(max_workers=4) as ex:
-        jobs = {p: [ex.submit(stream, w, i) for i in (0, 1)] for p, w in workspaces.items()}
+        jobs = {p: [ex.submit(stream, p, i) for i in (0, 1)] for p in workspaces}
         return {
             p: sorted(a.result() + b.result(), key=lambda r: r["index"])
             for p, (a, b) in jobs.items()
@@ -231,7 +263,12 @@ def run(workspaces, call, registry, progress, write):
         "Overlapping tenant",
     )
     checks = {a.provider: a.challenge(b, registry), b.provider: b.challenge(a, registry)}
-    result = dict(checks=checks, control={p: w.control for p, w in workspaces.items()}, phases={})
+    result = dict(
+        checks=checks,
+        control={p: w.control for p, w in workspaces.items()},
+        baseline={p: w.baseline for p, w in workspaces.items()},
+        phases={},
+    )
     for panel, view, seconds in [
         ("matched", "raw", 0),
         ("matched", "balance", 0),
