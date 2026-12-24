@@ -349,3 +349,82 @@ def test_company_contract(operator, access, another_database):
                 "X-Faraday-CSRF": "1",
             },
         )
+
+
+def test_go_issued_credentials_round_trip(operator, settings, wire, tmp_path):
+    """Python must verify Go's stored policies, one-time tokens and event history."""
+    settings = replace(settings, data_dir=tmp_path / "artifacts")
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    traces = TraceCredentials(settings)
+    service = InferenceService(settings)
+    try:
+        service.register(config(wire))
+        applications = InferenceCredentials(service, settings.tenant)
+        headers = {"Authorization": "Bearer " + settings.token}
+        with go_client(operator, settings, False) as client:
+            for path, body, reader in [
+                ("/v1/trace-credentials", specification().model_dump(mode="json"), traces),
+                ("/v1/inference/credentials", policy(service), applications),
+            ]:
+                response = client.post(path, headers=headers, json=body)
+                assert response.status_code == 201, response.text
+                issued = response.json()
+                token = issued.pop("token")
+                assert str(reader.identify(token)) == issued["id"]
+                assert client.post(path, headers=headers, json=body).status_code == 409
+                detail = path + "/" + issued["id"]
+                assert client.get(detail, headers=headers).json() == reader.get(issued["id"])
+                assert client.get(path, headers=headers).json() == reader.list()
+                assert reader.list()["items"] == [issued]
+                for _ in range(2):
+                    assert client.post(detail + "/revoke", headers=headers).status_code == 200
+                assert reader.get(issued["id"])["status"] == "revoked"
+                assert len(reader.get(issued["id"])["events"]) == 2
+    finally:
+        service.close()
+
+
+def test_go_workspace_directory_round_trip(operator, access, tmp_path):
+    settings, sign, _, _ = access
+    settings = replace(settings, data_dir=tmp_path / "artifacts")
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    db.database(settings.database_url)
+    issuer = "https://test-company.cloudflareaccess.com/cdn-cgi/access/certs"
+    key = json.load(urllib.request.build_opener().open(urllib.request.Request(issuer), 5))["keys"][
+        0
+    ]
+    owner = "operator@example.com"
+    guest = "guest@example.com"
+
+    def headers(email):
+        return {
+            "Cf-Access-Jwt-Assertion": sign(email=email),
+            "Origin": settings.studio_origin,
+            "X-Faraday-CSRF": "1",
+        }
+
+    root = "/v1/workspaces"
+    with go_client(operator, settings, False, json.dumps(key)) as client:
+        directory = WorkspaceDirectory(settings)
+        result = client.post(root, headers=headers(owner), json={"name": "  Document    Lab "})
+        assert result.status_code == 201
+        assert result.json()["name"] == "Document Lab"
+        space = result.json()["id"]
+        path = f"{root}/{space}"
+        invite = client.post(
+            path + "/invitations", headers=headers(owner), json={"email": guest, "role": "viewer"}
+        )
+        assert invite.status_code == 201
+        identifier = invite.json()["id"]
+        assert client.get(root, headers=headers(guest)).json() == directory.listing(guest)
+        directory.accept(space, guest, identifier)
+        members = path + "/members"
+        assert client.get(members, headers=headers(owner)).json() == directory.members(space, owner)
+        member = members + "/" + identifier
+        assert (
+            client.patch(member, headers=headers(owner), json={"role": "admin"}).status_code == 200
+        )
+        assert directory.membership(space, guest) == ("admin", identifier)
+        assert client.delete(member, headers=headers(owner)).status_code == 200
+        assert directory.membership(space, guest) == (None, None)
+        assert client.get(root, headers=headers(guest)).status_code == 403

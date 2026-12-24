@@ -181,6 +181,9 @@ func (a *api) revoke(w http.ResponseWriter, r *http.Request, ws workspace, p pri
 	}
 	ctx := r.Context()
 	err := a.db.Write(ctx, ws.schema, func(q database.Queries) error {
+		if err := a.requireAdmin(ctx, q, ws, p); err != nil {
+			return err
+		}
 		var revoked bool
 		if err := q.QueryRow(ctx, "SELECT revoked_at IS NOT NULL FROM "+prefix+"_credentials WHERE id=$1 FOR UPDATE", id).Scan(&revoked); err != nil || revoked {
 			return err
@@ -191,15 +194,7 @@ func (a *api) revoke(w http.ResponseWriter, r *http.Request, ws workspace, p pri
 		_, err := q.Exec(ctx, "INSERT INTO "+prefix+"_credential_events(credential_id,at,action,actor) VALUES($1,$2,'revoked',$3)", id, timestamp(time.Now()), actor)
 		return err
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		reject(w, 404, "Resource not found")
-		return
-	}
-	if err != nil {
-		reject(w, 503, unavailable.detail)
-		return
-	}
-	respond(w, 200, map[string]string{"id": id, "status": "revoked"})
+	result(w, 200, map[string]string{"id": id, "status": "revoked"}, err)
 }
 
 // Recheck the policy and aggregate receipts in one repeatable-read snapshot.

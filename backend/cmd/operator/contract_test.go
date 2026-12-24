@@ -28,6 +28,9 @@ func TestContractServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := api.bootstrap(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if key := os.Getenv("CONTRACT_PUBLIC_KEY"); key != "" {
 		if err := api.company.decodeKeys(strings.NewReader(`{"keys":[` + key + `]}`)); err != nil {
 			t.Fatal(err)
