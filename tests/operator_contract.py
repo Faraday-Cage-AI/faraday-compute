@@ -1,23 +1,40 @@
 """Explicitly run by the go-operator CI job. Requires Go and disposable Postgres."""
 
 import hashlib
+import json
 import re
 import subprocess
 import time
+import urllib.request
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
+from unittest.mock import patch
 
 import httpx
 import psycopg
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 from psycopg import sql
+from test_access import access as access_fixture
+from test_inference import config
+from test_inference import wire as wire_fixture
+from test_inference_credentials import policy
+from test_trace_credentials import specification
 
 from faraday_compute import db
 from faraday_compute.api import create_app
+from faraday_compute.inference import InferenceService
+from faraday_compute.inference_credentials import InferenceCredentials, InferenceCredentialSpec
+from faraday_compute.trace_credentials import TraceCredentials
+from faraday_compute.workspaces import WorkspaceDirectory
+
+access = access_fixture
+wire = wire_fixture
 
 
 @pytest.fixture(scope="session")
@@ -32,12 +49,19 @@ def operator(tmp_path_factory):
 
 
 @contextmanager
-def go_client(binary, settings, draining):
+def go_client(binary, settings, draining, public_key=""):
     ready = settings.data_dir.parent / "ready"
     env = {
         "FARADAY_DATABASE_URL": settings.database_url,
+        "FARADAY_DATABASE_SCHEMA": settings.database_schema,
         "FARADAY_DATA_DIR": str(settings.data_dir),
         "FARADAY_API_TOKEN": settings.token,
+        "FARADAY_TENANT": settings.tenant,
+        "FARADAY_ACCESS_TEAM": settings.access_team,
+        "FARADAY_ACCESS_AUDIENCE": settings.access_audience,
+        "FARADAY_ACCESS_EMAILS": ",".join(settings.access_emails),
+        "FARADAY_STUDIO_ORIGIN": settings.studio_origin,
+        "CONTRACT_PUBLIC_KEY": public_key,
         "CONTRACT_READY_FILE": str(ready),
         "CONTRACT_DRAINING": str(int(draining)),
     }
@@ -119,6 +143,7 @@ def compare(expected, actual):
     ("path", "draining", "status"),
     [
         ("/livez", False, 200),
+        ("/healthz", False, 200),
         ("/healthz", True, 503),
     ],
 )
@@ -153,7 +178,7 @@ def test_contract(operator, settings, another_database, path, draining, status):
 
 
 def test_stored_effects(settings):
-    """Exercise positive deltas until the Go operator has a write endpoint."""
+    """Check duplicate row counts and binary file changes independently."""
     db.database(settings.database_url)
     with psycopg.connect(settings.database_url) as conn:
         conn.execute("CREATE TABLE contract_rows (value integer)")
@@ -172,3 +197,188 @@ def test_stored_effects(settings):
                 ("file", "result", hashlib.sha256(content).hexdigest()): 1,
             }
         )
+
+
+def paired(reference, candidate, python, go, method, path, headers, status, *, revoke=False):
+    start = time.time()
+    expected = observe(reference, python, method, path, headers=headers)
+    actual = observe(candidate, go, method, path, headers=headers)
+    assert expected["status"] == status, expected
+    for result in (expected, actual):
+        if status == 200 and path.endswith("/self"):
+            checked = datetime.fromisoformat(result["body"].pop("checked_at"))
+            assert start - 0.001 <= checked.timestamp() <= time.time()
+        if not revoke:
+            assert not result["added"] and not result["removed"]
+            continue
+        assert sum(result["removed"].values()) == 1
+        assert sum(result["added"].values()) == 2
+        rows = Counter()
+        for (schema, table, raw), count in result["added"].items():
+            row = json.loads(raw)
+            if table.endswith("_events"):
+                assert row["action"] == "revoked" and row["actor"] == "operator-token"
+                stamp = row.pop("at")
+            else:
+                stamp = row.pop("revoked_at")
+            assert start - 0.001 <= datetime.fromisoformat(stamp).timestamp() <= time.time()
+            rows[schema, table, json.dumps(row, sort_keys=True)] += count
+        result["added"] = rows
+    compare(expected, actual)
+
+
+def test_scoped_contract(operator, settings, another_database, wire):
+    python = replace(settings, data_dir=settings.data_dir / "python" / "artifacts")
+    go = replace(
+        settings, data_dir=settings.data_dir / "go" / "artifacts", database_url=another_database()
+    )
+    for side in (python, go):
+        side.data_dir.mkdir(parents=True)
+        db.database(side.database_url)
+    traces = TraceCredentials(python)
+    trace = traces.issue(specification(), "fixture")
+    with patch("faraday_compute.trace_credentials.now", return_value="2000-01-01T00:00:00+00:00"):
+        expired = traces.issue(specification(), "fixture")
+    damaged = traces.issue(specification(), "fixture")
+    with psycopg.connect(python.database_url) as conn:
+        conn.execute("UPDATE home.trace_credentials SET spec='{}' WHERE id=%s", (damaged["id"],))
+    service = InferenceService(python)
+    try:
+        service.register(config(wire))
+        inference = InferenceCredentials(service, python.tenant).issue(
+            InferenceCredentialSpec.model_validate(policy(service)), "fixture"
+        )
+    finally:
+        service.close()
+    space = WorkspaceDirectory(python).create(None, "Second")["id"]
+    with psycopg.connect(python.database_url) as src, psycopg.connect(go.database_url) as dst:
+        dst.execute("INSERT INTO control.workspaces VALUES (%s,'Second','second')", (space,))
+        dst.execute("SELECT control.provision_workspace(%s)", (space.replace("-", "_"),))
+        for kind in ("trace", "inference"):
+            for suffix in ("credentials", "credential_events"):
+                table = sql.Identifier("home", kind + "_" + suffix)
+                with src.cursor().copy(sql.SQL("COPY {} TO STDOUT").format(table)) as source:
+                    with dst.cursor().copy(sql.SQL("COPY {} FROM STDIN").format(table)) as dest:
+                        for block in source:
+                            dest.write(block)
+            # COPY preserves both identity columns without advancing their sequences.
+            events = "home." + kind + "_credential_events"
+            for column in ("seq", "rowid"):
+                dst.execute(
+                    sql.SQL(
+                        "SELECT setval(pg_get_serial_sequence(%s, %s), max({})) FROM {}"
+                    ).format(
+                        sql.Identifier(column), sql.Identifier("home", kind + "_credential_events")
+                    ),
+                    (events, column),
+                )
+    with TestClient(create_app(python)) as reference, go_client(operator, go, False) as candidate:
+
+        def check(method, path, token, status, **kwargs):
+            headers = {"Authorization": "Bearer " + token} if token else {}
+            paired(reference, candidate, python, go, method, path, headers, status, **kwargs)
+
+        check("GET", "/livez", None, 401)
+        check("GET", "/v1/session", None, 401)
+        check("GET", "/w/" + space + "/v1/session", settings.token, 200)
+        for key in (expired, damaged):
+            check("GET", "/v1/trace-credentials/self", key["token"], 401)
+        check("GET", "/v1/session", settings.token, 200)
+        check("GET", "/v1/session", "bad", 401)
+        check("POST", "/v1/trace-outcomes", trace["token"], 403)
+        for record, path in [
+            (trace, "/v1/trace-credentials"),
+            (inference, "/v1/inference/credentials"),
+        ]:
+            token = record["token"]
+            revoke = path + "/" + record["id"] + "/revoke"
+            check("GET", "/v1/session", token, 403)
+            check("GET", "/w/" + space + path + "/self", token, 401)
+            check("POST", revoke, token, 403)
+            check("GET", path + "/self", token, 200)
+            check("POST", revoke, settings.token, 200, revoke=True)
+            check("POST", revoke, settings.token, 200)
+            check("GET", path + "/self", token, 401)
+
+
+def test_company_contract(operator, access, another_database):
+    settings, sign, _, _ = access
+    python = replace(settings, data_dir=settings.data_dir / "python" / "artifacts")
+    go = replace(
+        settings, data_dir=settings.data_dir / "go" / "artifacts", database_url=another_database()
+    )
+    for side in (python, go):
+        side.data_dir.mkdir(parents=True)
+        directory = WorkspaceDirectory(side)
+        with psycopg.connect(side.database_url) as conn:
+            conn.execute(
+                """INSERT INTO control.workspace_members VALUES
+                (%s,'home','viewer@example.com','fixture','viewer','active',NULL,0)""",
+                (directory.realm,),
+            )
+    issuer = "https://test-company.cloudflareaccess.com/cdn-cgi/access/certs"
+    key = json.load(urllib.request.build_opener().open(urllib.request.Request(issuer), 5))["keys"][
+        0
+    ]
+    with (
+        TestClient(create_app(python)) as reference,
+        go_client(operator, go, False, json.dumps(key)) as candidate,
+    ):
+
+        def check(method, path, status, **headers):
+            paired(reference, candidate, python, go, method, path, headers, status)
+
+        session = "/v1/session"
+        assertion = "Cf-Access-Jwt-Assertion"
+        valid = {assertion: sign()}
+        check("GET", session, 200, **valid)
+        other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        for bad in (sign(aud="wrong"), sign(key=other), sign(exp=1), sign(missing=["nbf"])):
+            check("GET", session, 401, **{assertion: bad})
+        check("GET", session, 401, **{"Cf-Access-Authenticated-User-Email": "operator@example.com"})
+        check("GET", session, 401, **valid, Authorization="Basic invalid")
+        check("GET", session, 403, **valid, Origin="https://other.example.com")
+        check("GET", session, 403, **{assertion: sign(email="unknown@example.com")})
+        check("POST", "/v1/trace-credentials", 403, **valid)
+        check(
+            "POST",
+            "/v1/trace-credentials",
+            403,
+            **{
+                assertion: sign(email="viewer@example.com"),
+                "Origin": settings.studio_origin,
+                "X-Faraday-CSRF": "1",
+            },
+        )
+
+
+def test_root_schema_contract(operator, settings, another_database):
+    root = replace(settings, database_schema="tmp_0123456789abcdef")
+    python = replace(root, data_dir=root.data_dir / "python" / "artifacts")
+    go = replace(root, data_dir=root.data_dir / "go" / "artifacts", database_url=another_database())
+    spec = specification()
+    issued = datetime.now(UTC).isoformat()
+    for side in (python, go):
+        side.data_dir.mkdir(parents=True)
+        db.database(side.database_url)
+        with psycopg.connect(side.database_url) as conn:
+            conn.execute("SELECT control.provision_workspace(%s)", (side.database_schema,))
+        # Same ID, distinct secrets. Only the configured root may change.
+        with (
+            patch("faraday_compute.trace_credentials.now", return_value=issued),
+            patch(
+                "faraday_compute.trace_credentials.secrets.token_urlsafe",
+                side_effect=["a" * 43, "b" * 43],
+            ),
+        ):
+            home = TraceCredentials(replace(side, database_schema="home")).issue(spec, "fixture")
+            record = TraceCredentials(side).issue(spec, "fixture")
+    with TestClient(create_app(python)) as reference, go_client(operator, go, False) as candidate:
+        args = reference, candidate, python, go
+        headers = {"Authorization": "Bearer " + record["token"]}
+        home_headers = {"Authorization": "Bearer " + home["token"]}
+        paired(*args, "GET", "/v1/trace-credentials/self", home_headers, 401)
+        paired(*args, "GET", "/v1/trace-credentials/self", headers, 200)
+        path = "/v1/trace-credentials/" + record["id"] + "/revoke"
+        paired(*args, "POST", path, {"Authorization": "Bearer " + settings.token}, 200, revoke=True)
+        paired(*args, "GET", "/v1/trace-credentials/self", headers, 401)

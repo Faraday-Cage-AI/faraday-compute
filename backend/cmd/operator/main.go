@@ -46,8 +46,9 @@ func loadConfig() (config, error) {
 }
 
 type operator struct {
-	draining atomic.Bool
-	work     http.Handler
+	draining      atomic.Bool
+	work          http.Handler
+	protectProbes bool
 }
 
 func (o *operator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -76,7 +77,7 @@ func (o *operator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(w, `{"status":"draining"}`)
 		return
 	}
-	if isProbe {
+	if isProbe && (!o.protectProbes || r.URL.Path == "/readyz") {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintln(w, `{"status":"ok"}`)
 		return
@@ -114,7 +115,11 @@ func run() error {
 	if db != nil {
 		defer db.Close()
 	}
-	o := &operator{work: http.NewServeMux()}
+	api, err := newAPI(db)
+	if err != nil {
+		return err
+	}
+	o := &operator{work: api, protectProbes: api.token != ""}
 	s := &http.Server{Addr: c.addr, Handler: o, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
 	done := make(chan error, 1)
 	go func() { done <- s.ListenAndServe() }()
