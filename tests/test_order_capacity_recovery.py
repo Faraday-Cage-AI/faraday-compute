@@ -10,6 +10,7 @@ from test_managed_sagemaker import evaluating
 
 from faraday_compute.checkpoint_comparison import compare_base
 from faraday_compute.managed_serving import SavedServing
+from faraday_compute.model_inventory import ModelInventory
 from faraday_compute.order_practice import order_decision
 from faraday_compute.store import Conflict
 
@@ -37,7 +38,7 @@ def test_order_capacity_recovery_uses_one_full_test(
     assert "capacity_retry_usd" not in child["request"]
     assert child["request"]["serving_requests"] == requests
     assert len(runs.journal.list()) == 2
-    evaluating(fixture, monkeypatch, prepared=(child, None))
+    _, endpoint = evaluating(fixture, monkeypatch, prepared=(child, None))
     touched = []
 
     def complete(body):
@@ -68,6 +69,17 @@ def test_order_capacity_recovery_uses_one_full_test(
         compare_base(runs, key, latest=True)["test_sha256"]
         == parent["workflow"]["test_file_sha256"]
     )
+    if requests and not unsafe:
+        runs.stop(child["id"], "operator")
+    runs.controller.tick(child["id"])
+    cloud.objects.pop(endpoint)
+    for _ in range(5):
+        runs.controller.tick(child["id"])
+    assert runs.get(child["id"])["phase"] == ("evaluation_failed" if unsafe else "stopped")
+    model = ModelInventory(runs).get(key)
+    assert model["evaluation_run_id"] == child["id"]
+    assert model["evaluation"] is None
+    assert not {"first_evaluation", "capacity_retry", "serving_session"} & model.keys()
     saved = SavedServing(runs)
     with pytest.raises(Conflict):
         saved.quote(key, 900, 4)

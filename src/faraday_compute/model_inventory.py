@@ -263,11 +263,19 @@ class ModelInventory:
 
     def _private_check(self, run, db):
         """A link to an independent grade or its original test. Never qualify the export."""
-        if run["phase"] != "failed" or not (digest := capacity_test_digest(run)):
+        if run["phase"] != "failed":
+            return {}
+        # An automatic order retry can have a verified grade even though the
+        # parent cannot be submitted for a new, independent evaluation.
+        digest = capacity_test_digest(run)
+        linked = (run["result"].get("capacity_retry") or {}).get("run_id")
+        if not digest and not linked:
             return {}
         if child := latest_recheck(self.runs, db, run):
             self.runs.artifact_access(child, db=db)
             return {"evaluation_run_id": child["id"]}
+        if not digest:
+            return {}
         options = run["request"]["evaluation"]
         return {
             "first_evaluation": {
