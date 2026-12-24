@@ -16,6 +16,7 @@ import {
 import CompareModels from "./compare-models.svelte";
 import {
     openModelComparison,
+    openInventoryComparison,
     openDatasetCheckpoints,
     type Comparison,
 } from "./comparison.ts";
@@ -69,6 +70,7 @@ function report(verified = true): Comparison {
 function show(
     route: (url: string) => Response | Promise<Response> | undefined,
     dataset?: string,
+    picked?: string[],
 ) {
     const h = connectHarness(createHarness());
     h.studio.managed.catalog = sagemakerCatalog();
@@ -89,7 +91,8 @@ function show(
         h.studio.modelInventory.query = "unrelated";
         h.studio.modelInventory.filters = { owner: "mine" };
         openDatasetCheckpoints(h.studio, dataset);
-    } else openModelComparison(h.studio, a.id);
+    } else if (picked) openInventoryComparison(h.studio, picked);
+    else openModelComparison(h.studio, a.id);
     render(CompareModels, {
         props: { detail: h.studio.detail as Detail },
         context: studioContext(h.studio),
@@ -2076,4 +2079,43 @@ it("keeps training notes out of old records with no training metadata", async ()
     await expect
         .element(page.getByRole("region", { name: "Training settings" }))
         .not.toBeInTheDocument();
+});
+
+it("opens the exact selection and can switch to latest without comparing unselected rows", async () => {
+    const url = root + "?kind=causal-lm&limit=50";
+    const latest = multiPath.replace("false", "true");
+    const h = show(
+        (path) => {
+            if (path === url)
+                return response(200, {
+                    items: [trainedModel("d"), c, a, b],
+                    errors: [],
+                    filters: { kind: "causal-lm" },
+                    next_cursor: null,
+                });
+            if (path === multiPath) return response(200, three());
+            if (path === latest) return response(200, three(true));
+        },
+        undefined,
+        [a.id, c.id, b.id],
+    );
+    await expect.element(page.getByText(/2 of 2 matched/)).toBeVisible();
+    await expect
+        .element(page.getByRole("combobox", { name: "Baseline" }))
+        .toHaveValue(a.id);
+    await expect
+        .element(page.getByRole("option", { name: /owned-d/ }))
+        .not.toBeInTheDocument();
+    await button("Use latest rechecks").click();
+    await expect.element(page.getByText(/2 of 2 matched/)).toBeVisible();
+    expect(h.calls.map((x) => x.path)).toEqual([url, multiPath, latest]);
+    expect(writesOf(h.calls)).toEqual([]);
+});
+
+it("rejects a repeated checkpoint before fetching the comparison", async () => {
+    const h = show(() => undefined, undefined, [a.id, b.id, a.id]);
+    await expect
+        .element(page.getByText(/Couldn.t load saved models/))
+        .toBeVisible();
+    expect(h.calls).toHaveLength(0);
 });

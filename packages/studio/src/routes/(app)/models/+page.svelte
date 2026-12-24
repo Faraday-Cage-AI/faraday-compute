@@ -9,7 +9,10 @@
     } from "#lib/storage.ts";
     import SlidersHorizontalIcon from "@lucide/svelte/icons/sliders-horizontal";
     import { modelName, distinguish } from "#lib/features/models/identity.ts";
-    import { openInventoryComparison } from "#lib/features/models/comparison.ts";
+    import {
+        maxCandidates,
+        openInventoryComparison,
+    } from "#lib/features/models/comparison.ts";
     import ArchiveStorage from "#lib/features/models/archive-storage.svelte";
     import CheckpointFilters from "#lib/features/models/checkpoint-filters.svelte";
     import Refresh from "@lucide/svelte/icons/refresh-cw";
@@ -88,11 +91,46 @@
                 m.kind === "causal-lm" && m.access.allowed && !m.serving_from,
         ),
     );
+    const limit = maxCandidates + 1;
     let selection = $state<string[]>([]);
+    const modelById = (id: string) => comparable.find((m) => m.id === id);
+    function selectionName(id: string) {
+        const model = modelById(id);
+        return model
+            ? [modelName(model), qualifiers.get(id)].filter(Boolean).join(" · ")
+            : "";
+    }
+    const sameVersion = $derived.by(() => {
+        if (
+            selection.length !== 1 ||
+            inventory.loading ||
+            inventory.next_cursor ||
+            inventory.error ||
+            inventory.errors.length
+        )
+            return [];
+        const source = modelById(selection[0])?.source;
+        if (
+            source?.kind !== "datasets" ||
+            !/^[a-f0-9]{64}$/.test(source.id ?? "")
+        )
+            return [];
+        const ids = comparable
+            .filter(
+                (m) =>
+                    m.source.kind === "datasets" &&
+                    m.source.id === source.id &&
+                    m.id !== selection[0],
+            )
+            .map((m) => m.id);
+        return ids.length && ids.length <= maxCandidates
+            ? [selection[0], ...ids]
+            : [];
+    });
     function toggleComparison(id: string) {
         if (selection.includes(id))
             selection = selection.filter((p) => p !== id);
-        else if (selection.length < 2) selection = [...selection, id];
+        else if (selection.length < limit) selection = [...selection, id];
     }
     $effect(() => {
         void [
@@ -318,33 +356,47 @@
                         role="status"
                         class="mr-auto min-w-0 [overflow-wrap:anywhere]"
                     >
-                        {selection.length === 1 ? "Baseline" : "Comparing"} · {selection
-                            .map((id) => {
-                                const m = comparable.find((m) => m.id === id);
-                                return m
-                                    ? [modelName(m), qualifiers.get(id)]
-                                          .filter(Boolean)
-                                          .join(" · ")
-                                    : "";
-                            })
-                            .join(" → ")}
+                        Baseline · {selectionName(selection[0])}
+                        {#if selection.length === 2}
+                            → {selectionName(selection[1])}
+                        {:else if selection.length > 2}
+                            · {selection.length} selected{selection.length ===
+                            limit
+                                ? " (limit reached)"
+                                : ""}
+                        {/if}
                     </span>
+                    {#if sameVersion.length}
+                        <Button
+                            size="sm"
+                            variant="outline"
+                            class="max-sm:w-full"
+                            title="Select matching checkpoints on this dataset version"
+                            onclick={() => (selection = sameVersion)}
+                        >
+                            Select {sameVersion.length} from this dataset
+                        </Button>
+                    {/if}
                     <Button
                         size="sm"
                         variant="ghost"
+                        aria-label="Clear selection"
                         onclick={() => (selection = [])}
                     >
-                        Clear selection
+                        Clear<span class="max-sm:hidden">selection</span>
                     </Button>
                     <Button
                         size="sm"
+                        class="max-sm:ml-auto"
                         disabled={!!inventory.error || inventory.loading}
                         onclick={() =>
                             openInventoryComparison(studio, selection)}
                     >
-                        {selection.length === 2
-                            ? "Compare models"
-                            : "Choose second model"}
+                        {selection.length > 2
+                            ? `Compare ${selection.length} models`
+                            : selection.length === 2
+                              ? "Compare models"
+                              : "Choose second model"}
                     </Button>
                 </div>
             {/if}
@@ -475,8 +527,8 @@
                                                         model.id,
                                                     )}
                                                     disabled={!!inventory.error ||
-                                                        (selection.length ===
-                                                            2 &&
+                                                        (selection.length >=
+                                                            limit &&
                                                             !selection.includes(
                                                                 model.id,
                                                             ))}
