@@ -56,6 +56,7 @@ func (o *operator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rand.Read(b[:])
 	id := hex.EncodeToString(b[:])
 	w.Header().Set("X-Faraday-Request-ID", id)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	r.Header.Set("X-Faraday-Request-ID", id)
 	defer func() {
 		slog.Info("request", "request_id", id, "method", r.Method, "route", r.Pattern, "duration_ms", time.Since(start).Milliseconds())
