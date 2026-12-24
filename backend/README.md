@@ -1,8 +1,8 @@
 # Go operator
 
 Run `go run ./cmd/operator` or `go test -race ./...` from this directory.
-Build with `docker build -t faraday-operator .`. The server exposes probes, the session endpoint, and trace and inference
-credential self-inspection and revocation. The Python operator still serves production traffic.
+Build with `docker build -t faraday-operator .`. The server exposes probes,
+sessions, workspace administration, and trace and inference credential management. The Python operator still serves production traffic.
 
 - `PORT` defaults to 8080 and must be between 1 and 65535.
 - `FARADAY_DRAIN_DELAY` defaults to `5s` and can be zero.
@@ -21,10 +21,17 @@ when using a database. Configured servers authenticate `/healthz` and
 `/livez`. The Go readiness probe `/readyz` stays public. Set `FARADAY_TENANT`
 to match the Python installation (default `demo`). For company sign-in, set
 `FARADAY_ACCESS_TEAM`, `FARADAY_ACCESS_AUDIENCE`, `FARADAY_ACCESS_EMAILS` and
-`FARADAY_STUDIO_ORIGIN` together. Use the existing Python-provisioned workspace
-directory and credentials. Unprefixed routes use `FARADAY_DATABASE_SCHEMA`
+`FARADAY_STUDIO_ORIGIN` together. Startup initializes the home directory and configured administrators
+without restoring removed memberships. Manage workspaces and invitations at
+`/v1/workspaces`. Unprefixed credential routes use `FARADAY_DATABASE_SCHEMA`
 (default `home`). Named workspace requests use `/w/ws-<id>/v1/...` and resolve
 their schema independently through the directory.
+
+Issue, list, inspect and revoke credentials at `/v1/trace-credentials` and
+`/v1/inference/credentials`. Issuance returns a bearer secret once. Reusing the
+request ID returns 409. Home-only chat grants at `/v1/inference/credentials/members`
+bind to company identity and never return a secret.
+
 
 Authorization runs before dispatch. When adding handlers, check their own
 resource permissions and recheck grants in the transaction that consumes

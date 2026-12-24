@@ -108,7 +108,7 @@ func run() error {
 	defer stop()
 	startup, cancel := context.WithTimeout(ctx, 30*time.Second)
 	db, err := database.FromEnv(startup)
-	cancel()
+	defer cancel()
 	if err != nil {
 		return err
 	}
@@ -119,6 +119,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if db != nil {
+		if err := api.bootstrap(startup); err != nil {
+			return err
+		}
+	}
+	cancel()
 	o := &operator{work: api, protectProbes: api.token != ""}
 	s := &http.Server{Addr: c.addr, Handler: o, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
 	done := make(chan error, 1)
