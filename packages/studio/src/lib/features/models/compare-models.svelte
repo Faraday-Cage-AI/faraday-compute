@@ -430,7 +430,7 @@
         {@const right = find(candidate)}
         {@const first = checkpointTraining(left)}
         {@const second = checkpointTraining(right)}
-        {#if first && second}
+        {#if first || second}
             <section
                 aria-label="Training settings"
                 class="grid min-w-0 gap-1 text-xs text-muted-foreground"
@@ -438,8 +438,14 @@
                 {#if first === second}
                     <p><strong>Both checkpoints</strong> · {first}</p>
                 {:else}
-                    <p><strong>Baseline</strong> · {first}</p>
-                    <p><strong>Candidate</strong> · {second}</p>
+                    <p>
+                        <strong>Baseline</strong> · {first ||
+                            "Settings unavailable"}
+                    </p>
+                    <p>
+                        <strong>Candidate</strong> · {second ||
+                            "Settings unavailable"}
+                    </p>
                 {/if}
                 {#if left?.base_sha256 && left.base_sha256 === right?.base_sha256 && left.metadata?.starting_point === "base" && right.metadata?.starting_point === "base"}
                     <p>

@@ -1981,26 +1981,29 @@ it.each(["new price", "new grade"])(
     },
 );
 
-it("shows the actual training method and limits before a matched evaluation", async () => {
-    await page.viewport(320, 780);
-    const examples = [checkpoint, b].map((m, index) => ({
-        ...m,
-        base_sha256: "1".repeat(64),
-        name: index ? "stock-sft" : "stock-lora",
-        metadata: {
-            project: "orders",
-            owner: "operator",
-            lora_rank: 16,
-            evidence_kind: "synthetic",
-            starting_point: "base",
-        },
-        training: {
-            steps: 64,
-            max_length: index ? 512 : 2048,
-            ...(index ? { sample_every_steps: 8 } : {}),
-        },
-    }));
-    const h = show((url) => {
+function trainingComparison(legacy?: number) {
+    const examples = [checkpoint, b].map((m, index) =>
+        index === legacy
+            ? m
+            : {
+                  ...m,
+                  base_sha256: "1".repeat(64),
+                  name: index ? "stock-sft" : "stock-lora",
+                  metadata: {
+                      project: "orders",
+                      owner: "operator",
+                      lora_rank: 16,
+                      evidence_kind: "synthetic",
+                      starting_point: "base",
+                  },
+                  training: {
+                      steps: 64,
+                      max_length: index ? 512 : 2048,
+                      ...(index ? { sample_every_steps: 8 } : {}),
+                  },
+              },
+    );
+    return show((url) => {
         if (url === root + "?kind=causal-lm&limit=50")
             return response(200, {
                 items: examples,
@@ -2010,6 +2013,34 @@ it("shows the actual training method and limits before a matched evaluation", as
             });
         if (url === bPath) return response(200, report(false));
     });
+}
+
+it.each([0, 1])(
+    "keeps the known settings when checkpoint %i has no metadata",
+    async (legacy) => {
+        const h = trainingComparison(legacy);
+        await choose.selectOptions(b.id);
+        const card = page.getByRole("region", { name: "Training settings" });
+        await expect
+            .element(card)
+            .toHaveTextContent(
+                legacy
+                    ? "Baseline · SFT · LoRA rank 16 · 64 steps · 2,048 tokens max per example"
+                    : "Candidate · SFT · LoRA rank 16 · 64 steps · 512 tokens max per example · sample every 8 steps",
+            );
+        await expect
+            .element(card)
+            .toHaveTextContent(
+                (legacy ? "Candidate" : "Baseline") + " · Settings unavailable",
+            );
+        await expect.element(card).not.toHaveTextContent("Both checkpoints");
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);
+
+it("shows the actual training method and limits before a matched evaluation", async () => {
+    await page.viewport(320, 780);
+    const h = trainingComparison();
     h.studio.managed.catalog = sagemakerCatalog({
         evaluation_only: { checkpoint: true, base: false },
     });
