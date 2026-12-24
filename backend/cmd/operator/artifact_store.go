@@ -103,7 +103,22 @@ func writeNewFile(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := f.Chmod(0o600); err == nil {
+	return fillFile(f, data)
+}
+
+// openFile is the part of *os.File that fillFile uses, so tests can fail each step.
+type openFile interface {
+	Chmod(os.FileMode) error
+	Write([]byte) (int, error)
+	Sync() error
+	Close() error
+}
+
+// fillFile makes the file private, writes and syncs it, and closes it. The
+// first failure is the one reported, and the file is closed either way.
+func fillFile(f openFile, data []byte) error {
+	err := f.Chmod(0o600)
+	if err == nil {
 		_, err = f.Write(data)
 	}
 	if err == nil {

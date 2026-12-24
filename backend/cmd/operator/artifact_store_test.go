@@ -463,3 +463,39 @@ func mustJSON(t *testing.T, data []byte, into any) {
 		t.Fatalf("%v: %s", err, data)
 	}
 }
+
+type brokenFile struct {
+	chmod, write, sync, close error
+	written                   []byte
+	closed                    bool
+}
+
+func (b *brokenFile) Chmod(os.FileMode) error { return b.chmod }
+func (b *brokenFile) Write(p []byte) (int, error) {
+	if b.write != nil {
+		return 0, b.write
+	}
+	b.written = append(b.written, p...)
+	return len(p), nil
+}
+func (b *brokenFile) Sync() error  { return b.sync }
+func (b *brokenFile) Close() error { b.closed = true; return b.close }
+
+// A failure at any step is reported, never swallowed, and the file is closed.
+func TestFillFileReportsEveryFailure(t *testing.T) {
+	boom := errors.New("boom")
+	for name, f := range map[string]*brokenFile{
+		"chmod": {chmod: boom}, "write": {write: boom}, "sync": {sync: boom}, "close": {close: boom},
+	} {
+		if err := fillFile(f, []byte("data")); !errors.Is(err, boom) || !f.closed {
+			t.Errorf("%s: %v closed=%v", name, err, f.closed)
+		}
+	}
+	if f := (&brokenFile{chmod: boom}); fillFile(f, []byte("data")) == nil || len(f.written) != 0 {
+		t.Error("wrote after a failed chmod")
+	}
+	f := &brokenFile{}
+	if err := fillFile(f, []byte("data")); err != nil || string(f.written) != "data" {
+		t.Errorf("%v %q", err, f.written)
+	}
+}
