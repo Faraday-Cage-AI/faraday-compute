@@ -17,10 +17,10 @@ import (
 )
 
 type api struct {
-	db            *database.DB
-	token, tenant string
-	company       *company
-	mode          string
+	db                        *database.DB
+	token, tenant, rootSchema string
+	company                   *company
+	mode                      string
 }
 
 type workspace struct{ space, schema, tenant string }
@@ -59,6 +59,13 @@ func newAPI(db *database.DB) (*api, error) {
 	if (db != nil || token != "" || file != "") && utf8.RuneCountInString(token) < 32 {
 		return nil, errors.New("operator token requires at least 32 characters")
 	}
+	schema := strings.TrimSpace(os.Getenv("FARADAY_DATABASE_SCHEMA"))
+	if schema == "" {
+		schema = "home"
+	}
+	if !regexp.MustCompile(`^(home|(ws|tmp)_[0-9a-f]{16})$`).MatchString(schema) {
+		return nil, errors.New("invalid workspace database schema")
+	}
 	tenant := os.Getenv("FARADAY_TENANT")
 	if tenant == "" {
 		tenant = "demo"
@@ -71,7 +78,7 @@ func newAPI(db *database.DB) (*api, error) {
 	if strings.EqualFold(os.Getenv("FARADAY_APPLY_ENABLED"), "true") {
 		mode = "apply-enabled"
 	}
-	return &api{db: db, token: token, tenant: tenant, company: c, mode: mode}, nil
+	return &api{db: db, rootSchema: schema, token: token, tenant: tenant, company: c, mode: mode}, nil
 }
 
 func hash(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
@@ -118,7 +125,7 @@ func (a *api) authenticate(r *http.Request, ws workspace) (principal, *denial) {
 }
 
 func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	ws := workspace{"home", "home", a.tenant}
+	ws := workspace{"home", a.rootSchema, a.tenant}
 	if strings.HasPrefix(r.URL.Path, "/w/") {
 		w.Header().Set("Cache-Control", "no-store")
 		m := child.FindStringSubmatch(r.URL.Path)

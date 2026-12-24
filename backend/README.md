@@ -22,7 +22,9 @@ when using a database. Configured servers authenticate `/healthz` and
 to match the Python installation (default `demo`). For company sign-in, set
 `FARADAY_ACCESS_TEAM`, `FARADAY_ACCESS_AUDIENCE`, `FARADAY_ACCESS_EMAILS` and
 `FARADAY_STUDIO_ORIGIN` together. Use the existing Python-provisioned workspace
-directory and credentials. Named workspace requests use `/w/ws-<id>/v1/...`.
+directory and credentials. Unprefixed routes use `FARADAY_DATABASE_SCHEMA`
+(default `home`). Named workspace requests use `/w/ws-<id>/v1/...` and resolve
+their schema independently through the directory.
 
 Authorization runs before dispatch. When adding handlers, check their own
 resource permissions and recheck grants in the transaction that consumes

@@ -9,7 +9,7 @@ import (
 )
 
 func TestOperatorSecrets(t *testing.T) {
-	for _, key := range []string{"ACCESS_TEAM", "ACCESS_EMAILS", "ACCESS_AUDIENCE", "STUDIO_ORIGIN", "API_TOKEN_FILE", "API_TOKEN"} {
+	for _, key := range []string{"ACCESS_TEAM", "ACCESS_EMAILS", "ACCESS_AUDIENCE", "STUDIO_ORIGIN", "API_TOKEN_FILE", "API_TOKEN", "DATABASE_SCHEMA"} {
 		t.Setenv("FARADAY_"+key, "")
 	}
 	file := filepath.Join(t.TempDir(), "token")
@@ -44,6 +44,16 @@ func TestOperatorSecrets(t *testing.T) {
 		t.Fatal("ambiguous configuration accepted")
 	}
 	t.Setenv("FARADAY_API_TOKEN_FILE", "")
+	for _, schema := range []string{"control", "public", "ws_invalid"} {
+		t.Setenv("FARADAY_DATABASE_SCHEMA", schema)
+		if _, err := newAPI(nil); err == nil {
+			t.Fatalf("accepted invalid workspace schema %q", schema)
+		}
+	}
+	t.Setenv("FARADAY_DATABASE_SCHEMA", " ws_0123456789abcdef ")
+	if a, err := newAPI(nil); err != nil || a.rootSchema != "ws_0123456789abcdef" {
+		t.Fatal("valid workspace schema rejected")
+	}
 	t.Setenv("FARADAY_ACCESS_TEAM", "example")
 	if _, err := newAPI(nil); err == nil {
 		t.Fatal("partial company configuration accepted")

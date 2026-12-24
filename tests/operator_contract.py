@@ -9,7 +9,7 @@ import urllib.request
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
 from unittest.mock import patch
@@ -53,6 +53,7 @@ def go_client(binary, settings, draining, public_key=""):
     ready = settings.data_dir.parent / "ready"
     env = {
         "FARADAY_DATABASE_URL": settings.database_url,
+        "FARADAY_DATABASE_SCHEMA": settings.database_schema,
         "FARADAY_DATA_DIR": str(settings.data_dir),
         "FARADAY_API_TOKEN": settings.token,
         "FARADAY_TENANT": settings.tenant,
@@ -349,3 +350,35 @@ def test_company_contract(operator, access, another_database):
                 "X-Faraday-CSRF": "1",
             },
         )
+
+
+def test_root_schema_contract(operator, settings, another_database):
+    root = replace(settings, database_schema="tmp_0123456789abcdef")
+    python = replace(root, data_dir=root.data_dir / "python" / "artifacts")
+    go = replace(root, data_dir=root.data_dir / "go" / "artifacts", database_url=another_database())
+    spec = specification()
+    issued = datetime.now(UTC).isoformat()
+    for side in (python, go):
+        side.data_dir.mkdir(parents=True)
+        db.database(side.database_url)
+        with psycopg.connect(side.database_url) as conn:
+            conn.execute("SELECT control.provision_workspace(%s)", (side.database_schema,))
+        # Same ID, distinct secrets. Only the configured root may change.
+        with (
+            patch("faraday_compute.trace_credentials.now", return_value=issued),
+            patch(
+                "faraday_compute.trace_credentials.secrets.token_urlsafe",
+                side_effect=["a" * 43, "b" * 43],
+            ),
+        ):
+            home = TraceCredentials(replace(side, database_schema="home")).issue(spec, "fixture")
+            record = TraceCredentials(side).issue(spec, "fixture")
+    with TestClient(create_app(python)) as reference, go_client(operator, go, False) as candidate:
+        args = reference, candidate, python, go
+        headers = {"Authorization": "Bearer " + record["token"]}
+        home_headers = {"Authorization": "Bearer " + home["token"]}
+        paired(*args, "GET", "/v1/trace-credentials/self", home_headers, 401)
+        paired(*args, "GET", "/v1/trace-credentials/self", headers, 200)
+        path = "/v1/trace-credentials/" + record["id"] + "/revoke"
+        paired(*args, "POST", path, {"Authorization": "Bearer " + settings.token}, 200, revoke=True)
+        paired(*args, "GET", "/v1/trace-credentials/self", headers, 401)
