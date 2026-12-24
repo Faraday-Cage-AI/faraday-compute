@@ -1185,7 +1185,12 @@ def test_capacity_retry_limited_original_traffic_after_fresh_grade(
     assert variant.get("InstanceType") == "ml.g5.4xlarge" or variant.get("InstancePools") == [
         {"InstanceType": "ml.g5.4xlarge", "Priority": 1}
     ]
-    assert "capacity_retry" not in ModelInventory(runs).get(parent)
+    inventory = ModelInventory(runs)
+    model = inventory.get(parent)
+    assert model["evaluation"] is None and model["evaluation_run_id"] == identifier
+    assert not {"capacity_retry", "first_evaluation", "serving_session"} & model.keys()
+    listed = next(m for m in inventory.list()["items"] if m["id"] == parent)
+    assert listed["evaluation_run_id"] == identifier and listed["evaluation"] is None
     with pytest.raises(Conflict):
         saved.quote(parent, 900, 4)
     assert compare_base(runs, parent)["test_sha256"] is None
@@ -1196,6 +1201,8 @@ def test_capacity_retry_limited_original_traffic_after_fresh_grade(
     update_record(runs, identifier, lambda run: run["serving_from"].pop("capacity_retry"))
     with pytest.raises(Conflict, match="Recheck does not match"):
         compare_base(runs, parent, latest=True)
+    with pytest.raises(Conflict, match="Recheck does not match"):
+        inventory.get(parent)
 
 
 @pytest.mark.parametrize(

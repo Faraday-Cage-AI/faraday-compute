@@ -72,13 +72,33 @@ manifest last, and is renamed into place, so a failed or interrupted upload
 leaves no artifact and removes its directory. A crash in the middle can still
 leave a `.pending-*` directory, as in Python; nothing sweeps them.
 
-Still on Python: `GET /v1/data/workspace`, dataset builds and reviewed uploads
-(`/v1/data/datasets`, `/reviewed-uploads` and their relatives, which need the
-managed profile and belong with dataset preparation). Source eligibility
-follows Python, including the trace-aware check for an environment built from
-the inbox: every linked trace must still be approved, unexpired and not comparison
-evidence, and the stored snapshot must match what those traces export today. The
-artifact view, saved-model reads and `GET .../files/{name}` use it; a download of
+Go also builds datasets: `POST /v1/data/datasets` maps imported snapshots to
+input, target, group and optional rejected fields, splits the entities into
+train, dev and test with `sha256(seed + NUL + group)` and the fixed fractions,
+and writes the same content-addressed dataset as `SourceStore.build`. Omit
+`split_seed` and it searches for a seed that fills every split, as Python does;
+a given seed is fixed. The identifier covers the spec, sources, counts, every
+file and the lineage that names each case's split, so equal identifiers mean
+equal splits. A build writes the artifact and no database row, plan or job.
+`testdata/dataset_cases.json` holds 379 builds that Python's own `SourceStore`
+made from fixed synthetic records (regenerate with
+`testdata/gen_dataset_cases.py`), and `TestDatasetBuildsMatchPython` rebuilds
+each in Go and compares identifiers, counts, file digests and error text.
+Request validation follows `DatasetSpec`, including pydantic's lax float
+parsing and its application-written messages (`safeMessages` in
+`trace_body.go`). Unsupported fields are reported in alphabetical order, not
+request order, and a body over 1 MiB reports invalid JSON.
+
+Still on Python: `GET /v1/data/workspace`, reviewed uploads, synthetic examples
+and record practice, training variants, follow-up replies, CPU trials and
+revisions, dataset withdrawal and impact, the demo, learning drafts
+(`/v1/training-drafts`) and everything that plans or starts a job. These need
+the managed profile, a model, or Python's `random` module, and belong with the
+Go-to-Python execution contract (FAR-77). Source eligibility follows
+Python, including the trace-aware check for an environment built from the inbox:
+every linked trace must still be approved, unexpired and not comparison evidence,
+and the stored snapshot must match what those traces export today. The artifact
+view, saved-model reads and `GET .../files/{name}` use it; a download of
 trace-derived data also records an `artifact_download_authorized` event on every
 linked trace, as Python does. Known deviations: lone surrogates and floats that overflow
 in an uploaded record fail with a different 422 message, CPython's
@@ -186,7 +206,11 @@ with timestamps, and the digests that contain them, set aside.
 The data test imports the same JSONL and CSV, malformed and oversized text to
 both, then reads, downloads, ranges and previews each artifact, copies one
 written by Python into the Go directory, damages artifacts on both sides, and
-compares responses, audit rows and the files added or removed. ETag and
+compares responses, audit rows and the files added or removed. The dataset test
+builds splits from the same snapshots on both sides (mappings, fractions, seeds,
+JSON targets, rejected answers, overlapping prompts, mixed boundaries, withdrawn
+and damaged snapshots, and every request validation failure) and checks that a
+build adds files and nothing else. ETag and
 Last-Modified are compared only for files copied with their modification time.
 
 ## Studio test across both operators

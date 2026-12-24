@@ -55,7 +55,11 @@
         trainedModelReady,
         tryOwnedModel,
     } from "./open.ts";
-    import { modelEvaluationLabel, modelSessionStatus } from "./session.ts";
+    import {
+        modelEvaluationLabel,
+        modelSessionStatus,
+        recoveredGrade,
+    } from "./session.ts";
     import type { TrainedModel } from "./types.ts";
 
     let { detail }: DetailViewProps = $props();
@@ -147,6 +151,7 @@
 {:else}
     {@const m = model}
     {@const evaluation = modelEvaluationLabel(m)}
+    {@const grade = recoveredGrade(m)}
     {@const status = modelSessionStatus(m, catalog)}
     {@const session = m.serving_session || m.serving.session_id}
     {@const ready = trainedModelReady(m)}
@@ -167,7 +172,7 @@
                 <ModelBadge label={evaluation.label} tone={evaluation.tone} />
             {:else}
                 <span class="text-sm text-muted-foreground">
-                    {evaluation.label}
+                    {grade ? "Recheck saved" : evaluation.label}
                 </span>
             {/if}
             <ModelBadge label={status.label} tone={status.tone} />
@@ -190,9 +195,8 @@
                 >
                     View session
                 </Button>
-            {:else if m.access.allowed && m.evaluation_run_id && /^[a-f0-9]{32}$/.test(m.evaluation_run_id)}
-                {@const result = m.evaluation_run_id}
-                <Button onclick={() => openManagedRun(studio, { id: result })}>
+            {:else if grade}
+                <Button onclick={() => openManagedRun(studio, { id: grade })}>
                     View evaluation result
                 </Button>
             {:else if canRetryCapacity(m, catalog)}
@@ -209,7 +213,7 @@
                 ready ||
                 session ||
                 privateCheck ||
-                m.evaluation_run_id ||
+                grade ||
                 !m.access.allowed
                     ? "outline"
                     : "default"}

@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { checkpointTraining } from "./session.ts";
+    import { checkpointTraining, recoveredGrade } from "./session.ts";
     import { distinguish, modelChoice, modelName } from "./identity.ts";
     import { onMount, onDestroy, untrack } from "svelte";
     import { displayAccount } from "#lib/features/training/customer-compute.ts";
@@ -74,6 +74,7 @@
     const baseId = "base";
     const againstBase = $derived(baseline === baseId);
     let latest = $state(false);
+    let pairChoice = $state<boolean>();
     let loading = $state(true);
     let pending = $state(false);
     let listError = $state("");
@@ -200,25 +201,32 @@
         }
     }
 
-    async function compare(left: string, right: string, useLatest = false) {
+    async function compare(left: string, right: string, useLatest?: boolean) {
         const sequence = ++request;
         matched = null;
         many = false;
         checking = null;
         baseline = left;
         candidate = right;
-        latest = useLatest;
+        const a = find(left),
+            b = find(right);
+        // Default each new pair to recovered grades until the user explicitly
+        // chooses a score view. Base comparisons have their own toggle.
+        const showLatest =
+            useLatest ??
+            (a && b
+                ? (pairChoice ?? !!(recoveredGrade(a) || recoveredGrade(b)))
+                : false);
+        latest = showLatest;
         result = null;
         pending = false;
         error = "";
-        const a = find(left),
-            b = find(right);
         if ((!a && left !== baseId) || !b || left === right) return;
         pending = true;
         try {
             const data = a
-                ? await readComparison(studio, a, b, useLatest)
-                : await readBase(studio, b, useLatest);
+                ? await readComparison(studio, a, b, showLatest)
+                : await readBase(studio, b, showLatest);
             if (current() && sequence === request) result = data;
         } catch (e) {
             if (!current() || sequence !== request) return;
@@ -274,8 +282,12 @@
             disabled={!choices.length || loading}
             onchange={(e) =>
                 first
-                    ? compare(e.currentTarget.value, candidate, latest)
-                    : compare(baseline, e.currentTarget.value, latest)}
+                    ? compare(e.currentTarget.value, candidate)
+                    : compare(
+                          baseline,
+                          e.currentTarget.value,
+                          againstBase ? latest : undefined,
+                      )}
         >
             <NativeSelect.Option value="">Select a model</NativeSelect.Option>
             {#each choices as model (model.id)}
@@ -559,7 +571,10 @@
                 <Button
                     size="sm"
                     variant="outline"
-                    onclick={() => compare(baseline, candidate, !latest)}
+                    onclick={() => {
+                        if (!againstBase) pairChoice = !latest;
+                        void compare(baseline, candidate, !latest);
+                    }}
                 >
                     {againstBase
                         ? latest
