@@ -12,6 +12,7 @@ from pydantic import Field, StrictBool, TypeAdapter
 from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..customer_compute import CustomerCompute
 from ..development_samples import Plan, schedule
+from ..evaluation_cases import case_results
 from ..evaluator import valid_failure_counts
 from ..learning_models import Contract, Digest, Name
 from ..managed_compute_budget import (
@@ -97,7 +98,42 @@ class Run(Contract):
     run_id: UUID
 
 
+class SyntheticCase(Contract):
+    row: int = Field(strict=True, ge=1, le=1000)
+    result: Literal["correct", "incorrect", "error"]
+    batch: int = Field(strict=True, ge=1, le=1000)
+    latency_ms: float = Field(strict=True, ge=0, le=86400000, allow_inf_nan=False)
+    estimated_call_usd: Annotated[str, Field(pattern=r"^[0-9]{1,16}\.[0-9]{12}$")] | None
+
+
+def case_page(run, start):
+    rows = run.get("evaluation_cases")
+    if rows is None:
+        return {"available": False}
+    check = run.get("progress", {}).get("evaluation")
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 1000 or not isinstance(check, dict):
+        raise Problem("Check the evaluation rows in Studio.")
+    # Reconstruct the timing groups and independently verify their positions, labels and rate.
+    batches = {}
+    for data in rows:
+        item = SyntheticCase.model_validate(data)
+        batch = batches.setdefault(item.batch, {"rows": [], "latency_ms": item.latency_ms})
+        batch["rows"].append(item.row)
+    timings = [batches.get(i) for i in range(1, len(batches) + 1)]
+    rate = run.get("compute_estimates", {}).get("serving", {})
+    if rows != case_results({**check, "synthetic_batches": timings}, rate):
+        raise Problem("The case outcomes do not match the evaluation.")
+    page = rows[start - 1 : start + 49]
+    return {
+        "available": True,
+        "total": len(rows),
+        "items": page,
+        "next_case": start + 50 if start + 50 <= len(rows) else None,
+    }
+
+
 class RunStatus(Run):
+    case_start: int | None = Field(default=None, strict=True, ge=1, le=1000)
     compare_to: UUID | None = None
     verify_aws_usage: StrictBool = False
     include_steps: StrictBool = False
@@ -935,6 +971,9 @@ async def training_status(op, args):
     This checks billable seconds and cleanup only. It cannot release a hold or confirm an invoice.
     If present, synthetic_test_rows lists one-based test positions before batching.
     Keep incorrect answers separate from errors. Missing positions are not a passing score.
+    Set case_start=1 for a page of up to 50 synthetic results in original test order.
+    Use evaluation_cases.next_case for the next page. Rows in a batch share latency.
+    estimated_call_usd divides one timed call among its rows and excludes startup and idle time.
     Set include_step_storage for the total count and bytes from all private save receipts.
     Use before_step for older saves or verify_step with the exact step and review_sha256
     from a listing to check its files. Verification cannot start a worker or spend funds.
@@ -945,6 +984,8 @@ async def training_status(op, args):
     if UUID(run["id"]) != args.run_id:
         raise Problem("Unexpected training run. Check the workspace and run ID.")
     result = status(run, prior)
+    if args.case_start is not None:
+        result["evaluation_cases"] = case_page(run, args.case_start)
     if args.verify_aws_usage:
         check = MeterRequest(revision=run["revision"])
         meter = TrainingMeter.model_validate(

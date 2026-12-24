@@ -268,3 +268,87 @@ def test_saved_data_can_be_checked_without_managed_compute(settings):
 
     with operator(settings) as api:
         asyncio.run(exercise())
+
+
+def test_private_checkpoint_suggests_only_a_pinned_quote_or_its_own_status(monkeypatch):
+    catalog = dict(
+        available=True,
+        execution="aws-sagemaker",
+        compute=dict(profile_sha256="b" * 64, serve_saved=True),
+        time_limits=dict(serving_seconds=1000),
+        evaluation_only={"checkpoint": True},
+    )
+    first = dict(
+        test_sha256="d" * 64, metric="exact_match", min_score=0.9, held_out=14, max_samples=14
+    )
+    record = dict(
+        phase="failed",
+        method="sft",
+        kind="causal-lm",
+        access={"allowed": True},
+        source=dict(kind="datasets", evidence_kind="synthetic"),
+        artifact_sha256="c" * 64,
+        evaluation={},
+        serving={},
+        first_evaluation=first,
+    )
+
+    async def profile(op, args):
+        return catalog
+
+    async def model(op, args):
+        return record
+
+    monkeypatch.setattr(guide.training, "training_catalog", profile)
+    monkeypatch.setattr(guide.serving, "model_status", model)
+    args = guide.Guide(goal="infer", run_id=uuid4(), expected_artifact_sha256="c" * 64)
+
+    def suggested():
+        return asyncio.run(guide.saved_inference(None, args))[1][-1]
+
+    assert suggested() == [
+        (
+            "quote_recheck",
+            dict(
+                run_id=str(args.run_id),
+                target="checkpoint",
+                serving_seconds=900,
+                expected_profile_sha256="b" * 64,
+            ),
+        )
+    ]
+    for key, value in (
+        ("access", dict(allowed=False)),
+        ("serving_from", "other"),
+        ("evaluation", {"score": 0}),
+        ("source", dict(kind="datasets", evidence_kind="customer")),
+        ("artifact_sha256", "e" * 64),
+        ("first_evaluation", dict(first, held_out=0)),
+        ("first_evaluation", None),
+    ):
+        with monkeypatch.context() as m:
+            m.setitem(record, key, value)
+            with pytest.raises(guide.Problem):
+                suggested()
+    for key, value in (
+        ("customer_compute", {}),
+        ("execution", "local"),
+        ("available", False),
+        ("evaluation_only", {}),
+    ):
+        with monkeypatch.context() as m:
+            m.setitem(catalog, key, value)
+            with pytest.raises(guide.Problem):
+                suggested()
+    child = uuid4()
+    del record["first_evaluation"]
+    record["serving_session"] = child.hex
+    record["serving"] = dict(session_id=child.hex, evaluation_only="base")
+    with pytest.raises(guide.Problem):
+        suggested()
+    record["serving"]["evaluation_only"] = "checkpoint"
+    check = [("training_status", {"run_id": str(child)})]
+    assert suggested() == check
+    record["serving"] = {}
+    record["evaluation_run_id"] = record.pop("serving_session")
+    assert suggested() == check

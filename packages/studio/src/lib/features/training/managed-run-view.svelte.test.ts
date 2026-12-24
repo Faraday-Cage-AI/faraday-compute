@@ -1200,3 +1200,116 @@ it.each(["active", "settled", "unknown", "unmetered", "non-AWS"])(
             .not.toBeInTheDocument();
     },
 );
+
+it("shows original test order, full batch latency and exports all rows while filtered", async () => {
+    const h = connectHarness(createHarness());
+    const download = vi
+        .spyOn(h.studio, "saveBlob")
+        .mockImplementation(() => {});
+    const run = managedRun("evaluation_failed");
+    run.progress.evaluation = {
+        passed: 1,
+        total: 3,
+        score: 1 / 3,
+        errors: 1,
+        batch_size: 2,
+        batches: 2,
+        min_score: 0.9,
+        metric: "exact_match",
+        gate_passed: false,
+        synthetic_test_rows: { incorrect: [1], errors: [3] },
+    };
+    run.evaluation_cases = [
+        {
+            row: 1,
+            result: "incorrect",
+            batch: 2,
+            latency_ms: 120,
+            estimated_call_usd: null,
+        },
+        {
+            row: 2,
+            result: "correct",
+            batch: 1,
+            latency_ms: 83.25,
+            estimated_call_usd: "0.000017500000",
+        },
+        {
+            row: 3,
+            result: "error",
+            batch: 1,
+            latency_ms: 83.25,
+            estimated_call_usd: "0.000017500000",
+        },
+    ];
+    const view = await show(h, runId, { [runId]: run });
+    await view.getByText("Review test cases (3)").click();
+    const table = view.getByRole("table", { name: "Synthetic test cases" });
+    await expect.element(table.getByText("Unpriced")).toBeVisible();
+    await expect
+        .element(table.getByText("Correct", { exact: true }))
+        .toBeVisible();
+    await view
+        .getByRole("checkbox", { name: "Only misses and errors (2)" })
+        .click();
+    await expect
+        .element(table.getByText("Correct", { exact: true }))
+        .not.toBeInTheDocument();
+    await expect
+        .element(table.getByText("Incorrect", { exact: true }))
+        .toBeVisible();
+    await expect
+        .element(table.getByText("Error", { exact: true }))
+        .toBeVisible();
+    await expect.element(table.getByText("0.0000175")).toBeVisible();
+    await view.getByRole("button", { name: "Download all as CSV" }).click();
+    expect(download).toHaveBeenCalledOnce();
+    const [blob, name] = download.mock.calls[0];
+    expect(name).toBe("evaluation-" + runId.slice(0, 12) + ".csv");
+    expect((await blob.text()).trim().split("\r\n")).toEqual([
+        "test_row,result,batch,batch_latency_ms,estimated_call_usd",
+        "1,incorrect,2,120,",
+        "2,correct,1,83.25,0.000017500000",
+        "3,error,1,83.25,0.000017500000",
+    ]);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("renders all passing orders and hides a mismatched or unsafe report", async () => {
+    const h = connectHarness(createHarness());
+    const run = servableRun();
+    run.progress.evaluation = {
+        total: 1,
+        passed: 1,
+        errors: 0,
+        score: 1,
+        min_score: 0.9,
+        metric: "exact_match",
+        gate_passed: true,
+    };
+    run.evaluation_cases = [
+        {
+            row: 1,
+            result: "correct",
+            batch: 1,
+            latency_ms: 50,
+            estimated_call_usd: "0.000020000000",
+        },
+    ];
+    const view = await show(h, runId, { [runId]: run });
+    await view.getByText("Review test cases (1)").click();
+    await expect
+        .element(view.getByText("All correct", { exact: true }))
+        .toBeVisible();
+    view.unmount();
+    run.evaluation_cases[0].estimated_call_usd = "=malformed";
+    const other = connectHarness(createHarness());
+    const bad = await show(other, runId, { [runId]: run });
+    await expect
+        .element(bad.getByRole("region", { name: "Evaluation" }))
+        .toBeVisible();
+    await expect
+        .element(bad.getByText("Review test cases (1)"))
+        .not.toBeInTheDocument();
+    expect(writesOf(other.calls)).toHaveLength(0);
+});

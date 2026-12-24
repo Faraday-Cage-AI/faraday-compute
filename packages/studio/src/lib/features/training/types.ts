@@ -333,7 +333,16 @@ export interface ManagedWorkflow {
     };
 }
 
+export interface EvaluationCase {
+    row: number;
+    result: "correct" | "incorrect" | "error";
+    batch: number;
+    latency_ms: number;
+    estimated_call_usd: string | null;
+}
+
 export interface ManagedRun extends WarmSchedule {
+    evaluation_cases?: EvaluationCase[];
     gpu_rates?: ManagedComputeRate["gpu_rates"];
     customer_compute?: CustomerCompute;
     private_steps?: boolean;

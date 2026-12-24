@@ -24,6 +24,7 @@ from .checkpoint_comparison import (
     latest_recheck,
 )
 from .db import DatabaseError
+from .evaluation_cases import evaluation_summary
 from .inference_budget import BudgetUnavailable
 from .inference_funding import FundingPreview
 from .learning_models import Contract, Digest, Name
@@ -314,7 +315,7 @@ class ModelInventory:
         except OSError:
             pass
         training = run["result"].get("training", {})
-        evaluation = run["result"].get("evaluation")
+        evaluation = evaluation_summary(run["result"].get("evaluation"))
         # Match the SQL gate exactly, even for untyped historical records.
         if isinstance(evaluation, dict):
             if not isinstance(evaluation.get("gate_passed"), bool):

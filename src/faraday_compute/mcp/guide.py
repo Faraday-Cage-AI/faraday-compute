@@ -482,6 +482,82 @@ async def prepare(op, goal):
     )
 
 
+def _private_evaluation(info, catalog, args, pin):
+    """Recover only the original synthetic holdout. A private grade never enables inference."""
+    source = info.get("source") or {}
+    if (
+        info.get("phase") != "failed"
+        or info.get("kind") != "causal-lm"
+        or info.get("method") != "sft"
+        or info.get("serving_from")
+        or info.get("evaluation")
+        or source.get("kind") != "datasets"
+        or source.get("evidence_kind") != "synthetic"
+        or catalog.get("execution") != "aws-sagemaker"
+        or "customer_compute" in catalog
+        or catalog.get("customer_setup_only")
+    ):
+        return None
+    session = info["serving"]
+    active = info.get("serving_session")
+    child = info.get("evaluation_run_id")
+    test = info.get("first_evaluation")
+    if active or session.get("session_id"):
+        if (
+            not active
+            or active != session.get("session_id")
+            or session.get("evaluation_only") != "checkpoint"
+            or child
+            or test
+        ):
+            return None
+        child = active
+    if child:
+        if test or UUID(child) == args.run_id:
+            return None
+        return (
+            "Review the private evaluation",
+            "Check the separate evaluation run. Its score cannot enable customer traffic.",
+            "training",
+            [("training_status", {"run_id": str(UUID(child))})],
+        )
+    if (
+        not test
+        or catalog.get("available") is not True
+        or (catalog.get("evaluation_only") or {}).get("checkpoint") is not True
+        or training.budget_issue(catalog)
+    ):
+        return None
+    count, limit = test.get("held_out"), test.get("max_samples")
+    seconds = (catalog.get("time_limits") or {}).get("serving_seconds")
+    if (
+        type(count) is not int
+        or type(limit) is not int
+        or min(count, limit) < 1
+        or min(count, limit) > 1000
+        or type(seconds) is not int
+        or not 1 <= seconds <= 86400
+        or test.get("metric") != "exact_match"
+        or type(test.get("min_score")) not in (int, float)
+        or not 0 <= test["min_score"] <= 1
+    ):
+        raise Problem("Check the saved test and compute limits in Studio.")
+    TypeAdapter(Digest).validate_python(test.get("test_sha256"))
+    inputs = serving.Recheck(
+        run_id=args.run_id,
+        target="checkpoint",
+        serving_seconds=min(900, seconds),
+        expected_profile_sha256=pin,
+    )
+    return (
+        "Evaluate the saved checkpoint",
+        f"Review the cost for {min(count, limit)} held-out cases. Reuse the saved weights "
+        "without retraining. This test keeps customer traffic off.",
+        "models",
+        [("quote_recheck", inputs.model_dump(mode="json", exclude_none=True))],
+    )
+
+
 async def saved_inference(op, args):
     """Inspect only the selected training export. Never fall back to another endpoint."""
     catalog = await training.training_catalog(op, None)
@@ -498,6 +574,14 @@ async def saved_inference(op, args):
         args.expected_artifact_sha256 and args.expected_artifact_sha256 != artifact
     ):
         raise Problem("Saved weights changed. Reopen the model in Studio.")
+    reviewed = {
+        "run_id": str(args.run_id),
+        "profile_sha256": pin,
+        "artifact_sha256": TypeAdapter(Digest).validate_python(artifact),
+        **fields(catalog, "customer_compute execution"),
+    }
+    if recovery := _private_evaluation(info, catalog, args, pin):
+        return reviewed, recovery
     if (
         info.get("kind") != "causal-lm"
         or info.get("phase") not in {"stopped", "serving"}
@@ -505,12 +589,6 @@ async def saved_inference(op, args):
         or info["evaluation"].get("gate_passed") is not True
     ):
         raise Problem("Choose a stopped or serving training run with a passing evaluation.")
-    reviewed = {
-        "run_id": str(args.run_id),
-        "profile_sha256": pin,
-        "artifact_sha256": TypeAdapter(Digest).validate_python(artifact),
-        **fields(catalog, "customer_compute execution"),
-    }
     if catalog.get("customer_setup_only"):
         return reviewed, (
             "Verify customer compute",
