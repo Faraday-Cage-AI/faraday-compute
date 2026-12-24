@@ -1292,3 +1292,27 @@ it("does not compare a subset if one of the selected checkpoints loses access", 
     expect(h.studio.modelInventory.items.map((m) => m.id)).toEqual([d.id]);
     expect(writesOf(h.calls)).toEqual([]);
 });
+
+it("links a recovered grade separately from the original evaluation", async () => {
+    const child = "d".repeat(32);
+    const make = (id: string) => ({
+        ...trainedModel(id),
+        phase: "failed",
+        evaluation: null,
+        evaluation_run_id: child,
+    });
+    const h = await show({
+        items: [
+            make("a"),
+            { ...make("b"), access: { allowed: false } },
+            { ...make("c"), evaluation_run_id: "malformed" },
+        ],
+    });
+    const links = page.getByRole("button", { name: /View recheck for/ });
+    await expect.element(links).toBeVisible();
+    await page
+        .getByRole("button", { name: "View recheck for owned-a" })
+        .click();
+    expect(h.studio.detail?.params?.id).toBe(child);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});

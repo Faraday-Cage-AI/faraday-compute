@@ -956,6 +956,10 @@ it("links to the separate result without treating the original as passed", async
             }),
         )
         .not.toBeInTheDocument();
+    await expect.element(page.getByText("Recheck saved")).toBeVisible();
+    await expect
+        .element(page.getByText("Not evaluated"))
+        .not.toBeInTheDocument();
     await page.getByRole("button", { name: "View evaluation result" }).click();
     expect(h.studio.detail?.params?.id).toBe(child);
     expect(writesOf(h.calls)).toHaveLength(0);
