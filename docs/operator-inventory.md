@@ -42,12 +42,12 @@ Role rules (`access.py`, `OperatorAuthentication.access_identity`), checked on t
 
 - A `viewer` can make no non-GET request.
 - A non-admin cannot make non-GET requests under `/v1/operator/`, `/v1/trace-credentials` or `/v1/inference/credentials`.
-- GETs are never role-gated, so a viewer can read everything a member can.
+- GETs pass the path check for every role, but some handlers add their own check: `GET /v1/billing`, `/contact` and `/revision` and `GET /v1/workspace-budget/email` need a company admin (the operator token is refused), `GET /v1/inference/aliases/{name}/rollout` and `GET /v1/data/datasets/{identifier}/impact` refuse viewers, and the local dataset lab refuses viewers on every method. Treat the Access column, not this path rule, as the answer for a GET.
 - Anything else is left to the handler: workspace budget routes use `budget_admin` (operator token or admin), billing and checkpoint sharing require an admin identity.
 
 While draining, every non-GET returns 503 except `POST /v1/operator/drain`.
 
-The "Access" column in the tables is derived from these rules plus the handler read: `any role` is a GET open to every role, `admin or operator role` is a write open to everyone except viewers, `admin only` needs an admin (some also exclude the operator token). The raw text per route is `principals` in `routes.json`.
+The "Access" column in the tables is derived from these rules plus the handler read: `any role` is a route open to every role (the usual GET), `admin or operator role` is a write open to everyone except viewers, `admin only` needs an admin (some also exclude the operator token). The raw text per route is `principals` in `routes.json`.
 
 Child workspaces are served under `/w/<workspace>/v1/...` by one `create_app` per workspace. Home-only routes are the workspace directory (7), release rollouts (5), the inference study router and `/v1/inference/credentials/members`; the `scope` field says which.
 
@@ -56,10 +56,11 @@ Child workspaces are served under `/w/<workspace>/v1/...` by one `create_app` pe
 - **Studio** (`packages/studio/src/lib/api`) calls full `/v1/...` paths and prefixes `/w/<id>` for a child workspace. It is the main caller.
 - **MCP** (`src/faraday_compute/mcp`, the `faraday-*mcp` servers) calls the operator over HTTP with `operator.request("<route>")` relative to `<origin>/v1/`. A grep for `/v1/` misses all of it. Start tools check the `/v1/session` identity first.
 - **SDKs and clients**: `packages/telemetry-node` and the Python telemetry exporter call `POST /v1/traces` and `GET /v1/trace-credentials/self`. The `DecisionBatcher` and `StudentBatcher` clients (`docs/decision-client.md`) call `predict-batch` and `predict-student` under `/v1/operator/inference-study`, so those URLs are a customer contract.
-- **External clients** use `POST /v1/chat/completions` and `GET /v1/models` with an `fci_` key, and the Docker `HEALTHCHECK` runs `python -m faraday_compute.health_probe --live`, which is the only caller of `/healthz` and `/livez`.
+- **External clients** use `POST /v1/chat/completions` and `GET /v1/models` with an `fci_` key.
+- **Health probes** go through `python -m faraday_compute.health_probe`: the Docker `HEALTHCHECK` uses `--live` (`/livez`, which stays 200 while draining), `faraday host check` (`hosting.py`) and the default mode use `/healthz` (drain-aware), and `scripts/aws_eks.py` configures both Kubernetes probes with it. The shutdown and operator smoke scripts also call both endpoints.
 - **CLI** (`faraday …`): most commands call the Python services directly, not HTTP. `faraday train import-record`, the plan commands, `managed` and `inference setup apply` never touch these routes. A Go operator must keep those service paths working against the same Postgres schema or replace them.
 - **AWS pilot gateways**: `deploy/aws/studio/runtime.py` runs `create_app` in a private Lambda and only forwards paths on its read and write allowlists (28 paths, no plan, apply or most environment POSTs). `deploy/aws/cloud/gateway.py` has a second, shorter write list. Dropping or renaming a route silently breaks the pilot unless these lists change with it.
-- **CI**: no workflow under `.github/` calls an operator route. All of them are `workflow_dispatch` or push checks.
+- **CI**: `.github/workflows/ci.yml` runs on push and pull request and starts `scripts/operator_smoke.py`, `scripts/operator_shutdown_smoke.py` and `scripts/harbor_operator_smoke.py`. They call `/healthz`, `/livez`, `/v1/environments` (`example`, `verify`, `worker`, `benchmark-plan`, `runs`, `reports`), `/v1/training-drafts`, `/v1/inference/budgets`, `/v1/inference/requests` and `/v1/chat/completions`, so a path or contract change on those routes fails CI. No other workflow calls an operator route.
 
 Routes with no runtime caller: `POST /v1/training-records` (documented import path, the CLI writes the store directly), `GET /v1/learning/capabilities/{capability_id}/bundle`, `POST /v1/environments/{identifier}/benchmarks`. The last two are the retire proposals.
 
@@ -109,7 +110,7 @@ Items 2 to 4 and the role gate behind item 1 were checked in the source. The res
 4. **Probes need a bearer token**, so a plain HTTP load-balancer probe cannot use `/healthz` or `/livez`.
 5. **State outside Postgres.** Datasets and sources (`SourceStore`), workflow environments, auto-improve runs (`progress.json`), inference study runs, managed run files and the storage scan under `/v1/workspace-budget/storage` live on the local volume. `traces/environments` commits the file and its database row separately.
 6. **State in process memory.** The drain flag, auto-improve predict approvals, `GET /v1/inference/trace-delivery` counters and personal provider keys used by comparison runs.
-7. **GETs that write or read private data.** Artifact files, `training-inputs/download`, trace exports, learning export and model or adapter downloads write audit rows and are open to viewers. `GET /v1/improvements/{run_id}` also refreshes state from AWS.
+7. **GETs that write or read private data.** Artifact files, `training-inputs/download`, trace exports, learning export and model or adapter downloads write audit rows, and the route reads found no role check beyond membership (a few GETs do check roles; see the role rules). `GET /v1/improvements/{run_id}` also refreshes state from AWS.
 8. **CLI-only workflows with no route.** Registering an inference endpoint (Studio setups stay drafts), creating learning reports (activation and scorecards need one), and the plan and `train import-record` paths. A Go port needs a decision for each.
 9. **Paid calls without a safeguard.** `POST /v1/chat/completions` treats `Idempotency-Key` as optional, so a client retry can double-spend. `POST /v1/environments/{id}/benchmarks` spends without an approval digest (it is a retire proposal). `POST /v1/data/imports` skips the synthetic-only and profile checks that `reviewed-uploads` and `eval-suites` apply.
 10. **Overlaps.** `/recheck` repeats `/serve`, `/drafts/{id}` repeats `/prepare`, `POST /v1/inference/access-plan` repeats `GET /endpoints/{name}/access-plan`, and `POST /v1/inference/aliases/{name}/rollback` overlaps the rollout rollback.
@@ -232,12 +233,12 @@ Callers lists surfaces with a runtime caller. ⚑ marks a route with a note in `
 
 | Route | Access | Side effects | Callers | Decision |
 |---|---|---|---|---|
-| `GET /v1/billing` | any role | calls external provider (Stripe test API, read-only customer, invoices, charges); may read local billing_accounts | studio | keep ⚑ |
-| `GET /v1/billing/contact` | any role | read-only (control.workspace_members, billing_contacts) | studio | keep |
+| `GET /v1/billing` | admin only (not operator token) | calls external provider (Stripe test API, read-only customer, invoices, charges); may read local billing_accounts | studio | keep ⚑ |
+| `GET /v1/billing/contact` | admin only (not operator token) | read-only (control.workspace_members, billing_contacts) | studio | keep |
 | `POST /v1/billing/contact` | admin only | writes control.billing_contacts (expected_revision guard) and audit; no email or Stripe call | studio | keep |
 | `POST /v1/billing/document` | admin only | calls external provider (Stripe read) and returns a signed invoice or receipt URL | studio | keep ⚑ |
 | `POST /v1/billing/portal` | admin only | writes billing_accounts, creates Stripe test customer (idempotency key) and a billing portal session | studio | keep ⚑ |
-| `GET /v1/billing/revision` | any role | read-only (local billing event revision) | studio | keep ⚑ |
+| `GET /v1/billing/revision` | admin only (not operator token) | read-only (local billing event revision) | studio | keep ⚑ |
 
 ### Budget email preferences
 
@@ -245,7 +246,7 @@ Callers lists surfaces with a runtime caller. ⚑ marks a route with a note in `
 
 | Route | Access | Side effects | Callers | Decision |
 |---|---|---|---|---|
-| `GET /v1/workspace-budget/email` | any role | read-only (control.budget_emails) | studio | keep |
+| `GET /v1/workspace-budget/email` | admin only (not operator token) | read-only (control.budget_emails) | studio | keep |
 | `POST /v1/workspace-budget/email` | admin only | writes control.budget_emails + audit; enabled rows make a 60s background loop send SES budget emails | studio | keep ⚑ |
 
 ### Checkpoint sharing
@@ -276,7 +277,7 @@ Callers lists surfaces with a runtime caller. ⚑ marks a route with a note in `
 | `POST /v1/data/datasets/{identifier}/eval-check` | admin or operator role | read-only: dev grader controls in scratch schema (Harbor reference run if enabled); no model calls, no retained copy | studio, mcp | replace ⚑ |
 | `POST /v1/data/datasets/{identifier}/follow-ups` | admin or operator role | writes new dataset version with approved follow-up replies; no jobs start | studio, mcp | replace |
 | `POST /v1/data/datasets/{identifier}/follow-ups/preview` | admin or operator role | read-only: previews unanswered follow-up prompts from SFT rows; no model calls | studio, mcp | replace ⚑ |
-| `GET /v1/data/datasets/{identifier}/impact` | any role | read-only: managed-run/source inventory for the upload (no training content) | studio | keep ⚑ |
+| `GET /v1/data/datasets/{identifier}/impact` | admin or operator role (viewers rejected in handler) | read-only: managed-run/source inventory for the upload (no training content) | studio | keep ⚑ |
 | `POST /v1/data/datasets/{identifier}/training-variants` | admin or operator role | writes new dataset version with variants; holdouts unchanged; may verify AWS data target | studio, mcp | replace |
 | `POST /v1/data/datasets/{identifier}/training-variants/preview` | admin or operator role | read-only: previews synthetic variants of approved SFT rows | studio, mcp | replace |
 | `POST /v1/data/datasets/{identifier}/withdraw` | admin or operator role | writes withdrawn_uploads tombstone (idempotent); blocks new uses and downloads; managed runs stop on next eligibility recheck | studio | keep ⚑ |
@@ -375,7 +376,7 @@ Callers lists surfaces with a runtime caller. ⚑ marks a route with a note in `
 | `GET /v1/inference/credentials` | any role | read-only (application and member grants with usage) | studio | keep ⚑ |
 | `POST /v1/inference/credentials` | admin only | writes inference_credentials (hash only) + event; returns one-time secret; pins model/budget digests; reserves no money | studio | keep ⚑ |
 | `POST /v1/inference/credentials/members` | admin only | writes inference_credentials member grant bound to tenant/team/audience/origin/email; sends no email, no bearer token | studio | keep ⚑ |
-| `GET /v1/inference/credentials/self` | any role + inference credential | read-only; no model request or reservation | studio, external-client | keep |
+| `GET /v1/inference/credentials/self` | inference credential only | read-only; no model request or reservation | studio, external-client | keep |
 | `GET /v1/inference/credentials/{identifier}` | any role | read-only (grant detail and access history) | studio | keep |
 | `POST /v1/inference/credentials/{identifier}/revoke` | admin only | writes inference_credentials.revoked_at + event; blocks new admissions | studio | keep |
 
@@ -440,14 +441,14 @@ Callers lists surfaces with a runtime caller. ⚑ marks a route with a note in `
 |---|---|---|---|---|
 | `GET /v1/local-lora` | any role | reads local worker state | studio, mcp | keep ⚑ |
 | `POST /v1/local-lora` | admin or operator role | starts a local worker process; writes run files | studio, mcp | keep ⚑ |
-| `GET /v1/local-lora/datasets/{dataset_id}` | operator token only | read-only | studio, mcp | keep ⚑ |
-| `POST /v1/local-lora/datasets/{dataset_id}` | operator token only | starts a local worker process; writes run files | studio, mcp | keep ⚑ |
-| `POST /v1/local-lora/datasets/{dataset_id}/preview` | operator token only | read-only | studio, mcp | keep ⚑ |
-| `GET /v1/local-lora/datasets/{dataset_id}/{identifier}/adapter` | operator token only | reads adapter files from local disk | studio, mcp | keep ⚑ |
-| `POST /v1/local-lora/datasets/{dataset_id}/{identifier}/evaluate` | operator token only | runs local evaluation in a worker | studio, mcp | keep ⚑ |
-| `POST /v1/local-lora/datasets/{dataset_id}/{identifier}/predict` | operator token only | runs local inference in a worker | studio, mcp | keep ⚑ |
-| `POST /v1/local-lora/datasets/{dataset_id}/{identifier}/select` | operator token only | writes selection record | studio, mcp | keep ⚑ |
-| `POST /v1/local-lora/datasets/{dataset_id}/{identifier}/stop` | operator token only | signals the worker process | studio, mcp | keep ⚑ |
+| `GET /v1/local-lora/datasets/{dataset_id}` | admin or operator role (operator_only rejects viewers, including on GET) | read-only | studio, mcp | keep ⚑ |
+| `POST /v1/local-lora/datasets/{dataset_id}` | admin or operator role (operator_only rejects viewers, including on GET) | starts a local worker process; writes run files | studio, mcp | keep ⚑ |
+| `POST /v1/local-lora/datasets/{dataset_id}/preview` | admin or operator role (operator_only rejects viewers, including on GET) | read-only | studio, mcp | keep ⚑ |
+| `GET /v1/local-lora/datasets/{dataset_id}/{identifier}/adapter` | admin or operator role (operator_only rejects viewers, including on GET) | reads adapter files from local disk | studio, mcp | keep ⚑ |
+| `POST /v1/local-lora/datasets/{dataset_id}/{identifier}/evaluate` | admin or operator role (operator_only rejects viewers, including on GET) | runs local evaluation in a worker | studio, mcp | keep ⚑ |
+| `POST /v1/local-lora/datasets/{dataset_id}/{identifier}/predict` | admin or operator role (operator_only rejects viewers, including on GET) | runs local inference in a worker | studio, mcp | keep ⚑ |
+| `POST /v1/local-lora/datasets/{dataset_id}/{identifier}/select` | admin or operator role (operator_only rejects viewers, including on GET) | writes selection record | studio, mcp | keep ⚑ |
+| `POST /v1/local-lora/datasets/{dataset_id}/{identifier}/stop` | admin or operator role (operator_only rejects viewers, including on GET) | signals the worker process | studio, mcp | keep ⚑ |
 | `GET /v1/local-lora/{identifier}/adapter` | any role | reads adapter files from local disk | studio, mcp | keep ⚑ |
 | `POST /v1/local-lora/{identifier}/stop` | admin or operator role | signals the worker process | studio, mcp | keep ⚑ |
 
@@ -565,7 +566,7 @@ Callers lists surfaces with a runtime caller. ⚑ marks a route with a note in `
 
 | Route | Access | Side effects | Callers | Decision |
 |---|---|---|---|---|
-| `GET /v1/inference/aliases/{name}/rollout` | any role | read-only (alias route, rollout_attempts, stage health) | mcp, studio | keep |
+| `GET /v1/inference/aliases/{name}/rollout` | admin or operator role (viewers rejected on GET) | read-only (alias route, rollout_attempts, stage health) | mcp, studio | keep |
 | `POST /v1/inference/aliases/{name}/rollout/apply` | admin or operator role | writes alias route + rollout_attempts (Postgres); runs read-only provider/capacity evidence checks | studio | keep ⚑ |
 | `POST /v1/inference/aliases/{name}/rollout/preview` | admin or operator role | read-only (computes approval_sha256, no writes) | studio | keep |
 | `POST /v1/inference/aliases/{name}/rollout/reviews` | admin or operator role | writes candidate request grade (rollout_health, Postgres) | studio | keep |
@@ -579,7 +580,7 @@ Callers lists surfaces with a runtime caller. ⚑ marks a route with a note in `
 |---|---|---|---|---|
 | `GET /v1/trace-credentials` | any role | read-only (credential metadata, no secrets) | studio, internal-ops | keep ⚑ |
 | `POST /v1/trace-credentials` | admin only | writes trace_credentials (hash only) + event; returns one-time secret; cap 500 | studio | keep ⚑ |
-| `GET /v1/trace-credentials/self` | any role + trace credential | read-only; does not consume record quota | sdk | keep ⚑ |
+| `GET /v1/trace-credentials/self` | trace credential only | read-only; does not consume record quota | sdk | keep ⚑ |
 | `GET /v1/trace-credentials/{identifier}` | any role | read-only (policy, usage, events) | studio | keep |
 | `POST /v1/trace-credentials/{identifier}/revoke` | admin only | writes trace_credentials.revoked_at + event (idempotent) | studio | keep |
 
@@ -719,6 +720,6 @@ Callers lists surfaces with a runtime caller. ⚑ marks a route with a note in `
 | `POST /v1/workspaces` | admin only | writes control.workspaces, admin membership and audit; provisions a Postgres workspace schema (max 16) | studio, mcp | keep ⚑ |
 | `POST /v1/workspaces/{space}/invitations` | admin or operator role | writes control.workspace_members (pending, 7-day expiry) and audit; sends no email | studio, mcp | keep |
 | `POST /v1/workspaces/{space}/invitations/{identifier}/accept` | admin or operator role | writes control.workspace_members (pending to active) and audit | studio, mcp | keep |
-| `GET /v1/workspaces/{space}/members` | any role | read-only (control.workspace_members) | studio, mcp | keep |
+| `GET /v1/workspaces/{space}/members` | admin only | read-only (control.workspace_members) | studio, mcp | keep |
 | `DELETE /v1/workspaces/{space}/members/{identifier}` | admin or operator role | marks membership removed (or cancels invite); disables budget emails, clears billing contact; audit | studio, mcp | keep |
 | `PATCH /v1/workspaces/{space}/members/{identifier}` | admin or operator role | writes member role; demotion also disables budget emails and clears billing contact; audit row | studio, mcp | keep |

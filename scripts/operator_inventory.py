@@ -5,6 +5,8 @@
 
 The app needs a migrated scratch Postgres (FARADAY_DATABASE_URL) and an operator token
 (FARADAY_API_TOKEN, at least 32 characters). Never point it at a shared database.
+It always exports the default home operator: local LoRA, managed profile and private
+MCP settings from the environment are cleared so they cannot add or hide routes.
 --write only replaces openapi.json. routes.json holds the keep, replace or retire
 decisions and is edited by hand: --check lists the routes to add or remove.
 """
@@ -12,6 +14,7 @@ decisions and is edited by hand: --check lists the routes to add or remove.
 import json
 import re
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from fastapi.routing import APIRoute
@@ -49,7 +52,14 @@ def handlers(routes, prefix=""):
 def main(argv):
     if argv not in (["--check"], ["--write"]):
         sys.exit(__doc__)
-    app = create_app(Settings.from_env())
+    settings = replace(
+        Settings.from_env(),
+        local_lora_python=None,
+        local_dataset_lora=False,
+        managed_profile=None,
+        private_mcp=False,
+    )
+    app = create_app(settings)
     spec = app.openapi()
     live = operations(spec)
     if argv == ["--write"]:

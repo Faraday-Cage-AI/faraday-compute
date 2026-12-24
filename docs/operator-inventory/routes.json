@@ -72,7 +72,7 @@
   "path": "/v1/billing",
   "area": "Billing (Stripe test mode)",
   "handler": "faraday_compute.billing:status:382",
-  "access": "any role",
+  "access": "admin only (not operator token)",
   "principals": "company workspace admin with unexpired session only (operator token has no email and gets 403); needs studio_origin + FARADAY_STRIPE_TEST_KEY_FILE",
   "scope": "conditional: Stripe test billing configured; returns {state: disabled} otherwise; per workspace",
   "side_effects": "calls external provider (Stripe test API, read-only customer, invoices, charges); may read local billing_accounts",
@@ -96,7 +96,7 @@
   "path": "/v1/billing/contact",
   "area": "Billing (Stripe test mode)",
   "handler": "faraday_compute.billing:contact:374",
-  "access": "any role",
+  "access": "admin only (not operator token)",
   "principals": "company workspace admin (operator token 403)",
   "scope": "any workspace (per-workspace contact); no Stripe needed",
   "side_effects": "read-only (control.workspace_members, billing_contacts)",
@@ -192,7 +192,7 @@
   "path": "/v1/billing/revision",
   "area": "Billing (Stripe test mode)",
   "handler": "faraday_compute.billing:current_revision:363",
-  "access": "any role",
+  "access": "admin only (not operator token)",
   "principals": "company workspace admin with unexpired session only (operator token has no email and gets 403); needs studio_origin + FARADAY_STRIPE_TEST_KEY_FILE; also FARADAY_STRIPE_TEST_EVENTS=1",
   "scope": "conditional: Stripe test billing configured (per workspace account); 404 otherwise",
   "side_effects": "read-only (local billing event revision)",
@@ -705,7 +705,7 @@
   "path": "/v1/data/datasets/{identifier}/impact",
   "area": "Company data",
   "handler": "faraday_compute.source_api:impact:408",
-  "access": "any role",
+  "access": "admin or operator role (viewers rejected in handler)",
   "principals": "Operator token or company sign-in, any workspace role incl. viewer; trace/inference credentials get 403; in-handler viewer 403",
   "scope": "any workspace",
   "side_effects": "read-only: managed-run/source inventory for the upload (no training content)",
@@ -2913,7 +2913,7 @@
   "path": "/v1/inference/aliases/{name}/rollout",
   "area": "Release rollout",
   "handler": "faraday_compute.rollout_api:release_router.<locals>.status:33",
-  "access": "any role",
+  "access": "admin or operator role (viewers rejected on GET)",
   "principals": "Operator token, or company admin/operator role bound to a workspace member id; viewers get 403 even on GET",
   "scope": "home-only (release_router mounted only in home workspace)",
   "side_effects": "read-only (alias route, rollout_attempts, stage health)",
@@ -3390,7 +3390,7 @@
   "path": "/v1/inference/credentials/self",
   "area": "Inference credentials",
   "handler": "faraday_compute.inference_credential_api:inference_credential_router.<locals>.own_access:14",
-  "access": "any role + inference credential",
+  "access": "inference credential only",
   "principals": "inference credential fci_ (including chat-only company members); operator/company/trace principals get 403",
   "scope": "any workspace (per-workspace store/tenant)",
   "side_effects": "read-only; no model request or reservation",
@@ -6451,7 +6451,7 @@
   "path": "/v1/trace-credentials/self",
   "area": "Trace credentials",
   "handler": "faraday_compute.trace_credential_api:trace_credential_router.<locals>.own_access:15",
-  "access": "any role + trace credential",
+  "access": "trace credential only",
   "principals": "trace credential fct_ only (operator/company/inference principals get 403)",
   "scope": "any workspace (per-workspace store/tenant)",
   "side_effects": "read-only; does not consume record quota",
@@ -7612,7 +7612,7 @@
   "path": "/v1/workspace-budget/email",
   "area": "Budget email preferences",
   "handler": "faraday_compute.budget_emails:status:87",
-  "access": "any role",
+  "access": "admin only (not operator token)",
   "principals": "company workspace admin via Cloudflare Access (operator token 403)",
   "scope": "any workspace (per workspace and member)",
   "side_effects": "read-only (control.budget_emails)",
@@ -7891,7 +7891,7 @@
   "path": "/v1/workspaces/{space}/members",
   "area": "Workspaces and members",
   "handler": "faraday_compute.workspace_api:list_members:30",
-  "access": "any role",
+  "access": "admin only",
   "principals": "operator token or company admin of {space}",
   "scope": "home-only (lists members of any workspace, including children)",
   "side_effects": "read-only (control.workspace_members)",
@@ -8092,9 +8092,9 @@
   "path": "/v1/local-lora/datasets/{dataset_id}",
   "area": "Local training (local lab)",
   "handler": "faraday_compute.local_lora.datasets:dataset_router",
-  "access": "operator token only",
-  "principals": "operator token only (operator_only dependency)",
-  "scope": "conditional: only mounted when the host enables local LoRA (FARADAY_LOCAL_LORA_PYTHON, local-qualification profile, FARADAY_LOCAL_DATASET_LORA); not in the default OpenAPI export",
+  "access": "admin or operator role (operator_only rejects viewers, including on GET)",
+  "principals": "operator token or company admin/operator role; viewers get 403 on every method (operator_only dependency)",
+  "scope": "conditional: mounted only on the home operator when local compute is allowed (not cloud-only), FARADAY_LOCAL_LORA_PYTHON and FARADAY_LOCAL_DATASET_LORA are set, and the managed profile is absent or local-qualification; not in the default OpenAPI export",
   "side_effects": "read-only",
   "callers": [
    {
@@ -8113,7 +8113,7 @@
   "decision": "keep",
   "reason": "Studio and MCP drive it; local-only, so it stays with the Python training side of any Go split.",
   "confidence": "low",
-  "flag": "Not in the default export; the caller match comes from path prefixes, not a per-route read.",
+  "flag": "Not in the default export; callers matched by path prefix, not a per-route read.",
   "conditional": true
  },
  {
@@ -8121,9 +8121,9 @@
   "path": "/v1/local-lora/datasets/{dataset_id}/preview",
   "area": "Local training (local lab)",
   "handler": "faraday_compute.local_lora.datasets:dataset_router",
-  "access": "operator token only",
-  "principals": "operator token only (operator_only dependency)",
-  "scope": "conditional: only mounted when the host enables local LoRA (FARADAY_LOCAL_LORA_PYTHON, local-qualification profile, FARADAY_LOCAL_DATASET_LORA); not in the default OpenAPI export",
+  "access": "admin or operator role (operator_only rejects viewers, including on GET)",
+  "principals": "operator token or company admin/operator role; viewers get 403 on every method (operator_only dependency)",
+  "scope": "conditional: mounted only on the home operator when local compute is allowed (not cloud-only), FARADAY_LOCAL_LORA_PYTHON and FARADAY_LOCAL_DATASET_LORA are set, and the managed profile is absent or local-qualification; not in the default OpenAPI export",
   "side_effects": "read-only",
   "callers": [
    {
@@ -8142,7 +8142,7 @@
   "decision": "keep",
   "reason": "Studio and MCP drive it; local-only, so it stays with the Python training side of any Go split.",
   "confidence": "low",
-  "flag": "Not in the default export; the caller match comes from path prefixes, not a per-route read.",
+  "flag": "Not in the default export; callers matched by path prefix, not a per-route read.",
   "conditional": true
  },
  {
@@ -8150,9 +8150,9 @@
   "path": "/v1/local-lora/datasets/{dataset_id}",
   "area": "Local training (local lab)",
   "handler": "faraday_compute.local_lora.datasets:dataset_router",
-  "access": "operator token only",
-  "principals": "operator token only (operator_only dependency)",
-  "scope": "conditional: only mounted when the host enables local LoRA (FARADAY_LOCAL_LORA_PYTHON, local-qualification profile, FARADAY_LOCAL_DATASET_LORA); not in the default OpenAPI export",
+  "access": "admin or operator role (operator_only rejects viewers, including on GET)",
+  "principals": "operator token or company admin/operator role; viewers get 403 on every method (operator_only dependency)",
+  "scope": "conditional: mounted only on the home operator when local compute is allowed (not cloud-only), FARADAY_LOCAL_LORA_PYTHON and FARADAY_LOCAL_DATASET_LORA are set, and the managed profile is absent or local-qualification; not in the default OpenAPI export",
   "side_effects": "starts a local worker process; writes run files",
   "callers": [
    {
@@ -8171,7 +8171,7 @@
   "decision": "keep",
   "reason": "Studio and MCP drive it; local-only, so it stays with the Python training side of any Go split.",
   "confidence": "low",
-  "flag": "Not in the default export; the caller match comes from path prefixes, not a per-route read.",
+  "flag": "Not in the default export; callers matched by path prefix, not a per-route read.",
   "conditional": true
  },
  {
@@ -8179,9 +8179,9 @@
   "path": "/v1/local-lora/datasets/{dataset_id}/{identifier}/stop",
   "area": "Local training (local lab)",
   "handler": "faraday_compute.local_lora.datasets:dataset_router",
-  "access": "operator token only",
-  "principals": "operator token only (operator_only dependency)",
-  "scope": "conditional: only mounted when the host enables local LoRA (FARADAY_LOCAL_LORA_PYTHON, local-qualification profile, FARADAY_LOCAL_DATASET_LORA); not in the default OpenAPI export",
+  "access": "admin or operator role (operator_only rejects viewers, including on GET)",
+  "principals": "operator token or company admin/operator role; viewers get 403 on every method (operator_only dependency)",
+  "scope": "conditional: mounted only on the home operator when local compute is allowed (not cloud-only), FARADAY_LOCAL_LORA_PYTHON and FARADAY_LOCAL_DATASET_LORA are set, and the managed profile is absent or local-qualification; not in the default OpenAPI export",
   "side_effects": "signals the worker process",
   "callers": [
    {
@@ -8200,7 +8200,7 @@
   "decision": "keep",
   "reason": "Studio and MCP drive it; local-only, so it stays with the Python training side of any Go split.",
   "confidence": "low",
-  "flag": "Not in the default export; the caller match comes from path prefixes, not a per-route read.",
+  "flag": "Not in the default export; callers matched by path prefix, not a per-route read.",
   "conditional": true
  },
  {
@@ -8208,9 +8208,9 @@
   "path": "/v1/local-lora/datasets/{dataset_id}/{identifier}/select",
   "area": "Local training (local lab)",
   "handler": "faraday_compute.local_lora.datasets:dataset_router",
-  "access": "operator token only",
-  "principals": "operator token only (operator_only dependency)",
-  "scope": "conditional: only mounted when the host enables local LoRA (FARADAY_LOCAL_LORA_PYTHON, local-qualification profile, FARADAY_LOCAL_DATASET_LORA); not in the default OpenAPI export",
+  "access": "admin or operator role (operator_only rejects viewers, including on GET)",
+  "principals": "operator token or company admin/operator role; viewers get 403 on every method (operator_only dependency)",
+  "scope": "conditional: mounted only on the home operator when local compute is allowed (not cloud-only), FARADAY_LOCAL_LORA_PYTHON and FARADAY_LOCAL_DATASET_LORA are set, and the managed profile is absent or local-qualification; not in the default OpenAPI export",
   "side_effects": "writes selection record",
   "callers": [
    {
@@ -8229,7 +8229,7 @@
   "decision": "keep",
   "reason": "Studio and MCP drive it; local-only, so it stays with the Python training side of any Go split.",
   "confidence": "low",
-  "flag": "Not in the default export; the caller match comes from path prefixes, not a per-route read.",
+  "flag": "Not in the default export; callers matched by path prefix, not a per-route read.",
   "conditional": true
  },
  {
@@ -8237,9 +8237,9 @@
   "path": "/v1/local-lora/datasets/{dataset_id}/{identifier}/predict",
   "area": "Local training (local lab)",
   "handler": "faraday_compute.local_lora.datasets:dataset_router",
-  "access": "operator token only",
-  "principals": "operator token only (operator_only dependency)",
-  "scope": "conditional: only mounted when the host enables local LoRA (FARADAY_LOCAL_LORA_PYTHON, local-qualification profile, FARADAY_LOCAL_DATASET_LORA); not in the default OpenAPI export",
+  "access": "admin or operator role (operator_only rejects viewers, including on GET)",
+  "principals": "operator token or company admin/operator role; viewers get 403 on every method (operator_only dependency)",
+  "scope": "conditional: mounted only on the home operator when local compute is allowed (not cloud-only), FARADAY_LOCAL_LORA_PYTHON and FARADAY_LOCAL_DATASET_LORA are set, and the managed profile is absent or local-qualification; not in the default OpenAPI export",
   "side_effects": "runs local inference in a worker",
   "callers": [
    {
@@ -8258,7 +8258,7 @@
   "decision": "keep",
   "reason": "Studio and MCP drive it; local-only, so it stays with the Python training side of any Go split.",
   "confidence": "low",
-  "flag": "Not in the default export; the caller match comes from path prefixes, not a per-route read.",
+  "flag": "Not in the default export; callers matched by path prefix, not a per-route read.",
   "conditional": true
  },
  {
@@ -8266,9 +8266,9 @@
   "path": "/v1/local-lora/datasets/{dataset_id}/{identifier}/evaluate",
   "area": "Local training (local lab)",
   "handler": "faraday_compute.local_lora.datasets:dataset_router",
-  "access": "operator token only",
-  "principals": "operator token only (operator_only dependency)",
-  "scope": "conditional: only mounted when the host enables local LoRA (FARADAY_LOCAL_LORA_PYTHON, local-qualification profile, FARADAY_LOCAL_DATASET_LORA); not in the default OpenAPI export",
+  "access": "admin or operator role (operator_only rejects viewers, including on GET)",
+  "principals": "operator token or company admin/operator role; viewers get 403 on every method (operator_only dependency)",
+  "scope": "conditional: mounted only on the home operator when local compute is allowed (not cloud-only), FARADAY_LOCAL_LORA_PYTHON and FARADAY_LOCAL_DATASET_LORA are set, and the managed profile is absent or local-qualification; not in the default OpenAPI export",
   "side_effects": "runs local evaluation in a worker",
   "callers": [
    {
@@ -8287,7 +8287,7 @@
   "decision": "keep",
   "reason": "Studio and MCP drive it; local-only, so it stays with the Python training side of any Go split.",
   "confidence": "low",
-  "flag": "Not in the default export; the caller match comes from path prefixes, not a per-route read.",
+  "flag": "Not in the default export; callers matched by path prefix, not a per-route read.",
   "conditional": true
  },
  {
@@ -8295,9 +8295,9 @@
   "path": "/v1/local-lora/datasets/{dataset_id}/{identifier}/adapter",
   "area": "Local training (local lab)",
   "handler": "faraday_compute.local_lora.datasets:dataset_router",
-  "access": "operator token only",
-  "principals": "operator token only (operator_only dependency)",
-  "scope": "conditional: only mounted when the host enables local LoRA (FARADAY_LOCAL_LORA_PYTHON, local-qualification profile, FARADAY_LOCAL_DATASET_LORA); not in the default OpenAPI export",
+  "access": "admin or operator role (operator_only rejects viewers, including on GET)",
+  "principals": "operator token or company admin/operator role; viewers get 403 on every method (operator_only dependency)",
+  "scope": "conditional: mounted only on the home operator when local compute is allowed (not cloud-only), FARADAY_LOCAL_LORA_PYTHON and FARADAY_LOCAL_DATASET_LORA are set, and the managed profile is absent or local-qualification; not in the default OpenAPI export",
   "side_effects": "reads adapter files from local disk",
   "callers": [
    {
@@ -8316,7 +8316,7 @@
   "decision": "keep",
   "reason": "Studio and MCP drive it; local-only, so it stays with the Python training side of any Go split.",
   "confidence": "low",
-  "flag": "Not in the default export; the caller match comes from path prefixes, not a per-route read.",
+  "flag": "Not in the default export; callers matched by path prefix, not a per-route read.",
   "conditional": true
  }
 ]
