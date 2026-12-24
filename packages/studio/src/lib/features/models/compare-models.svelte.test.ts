@@ -1610,9 +1610,16 @@ it("shows viewers the test without quoting either checkpoint", async () => {
 
 function reusableScreen(change = "") {
     const source = { ...a.source, kind: "datasets", id: "f".repeat(64) };
-    const left = { ...checkpoint, source };
+    const held_out_cases = change === "sampled" ? 14 : 4;
+    const left = { ...checkpoint, source, held_out_cases };
     const right = {
         ...b,
+        held_out_cases:
+            change === "unknown count"
+                ? undefined
+                : change === "wrong count"
+                  ? 5
+                  : held_out_cases,
         evaluation: { ...checkpoint.evaluation },
         base_sha256: a.model_sha256,
         source: { ...source },
@@ -1629,9 +1636,9 @@ function reusableScreen(change = "") {
     if (change === "raw orders")
         data.baseline.raw_order_minimum =
             data.candidate.raw_order_minimum = 0.95;
-    if (change === "sampled")
+    if (change === "higher cap")
         data.baseline.settings!.max_samples =
-            data.candidate.settings.max_samples = 6;
+            data.candidate.settings.max_samples = 100;
     if (change === "customer") right.source.evidence_kind = "customer";
     if (change === "other dataset") right.source.id = "a".repeat(64);
     if (change === "test file") {
@@ -1730,6 +1737,8 @@ it.each([
     "no settings",
     "raw orders",
     "sampled",
+    "unknown count",
+    "wrong count",
     "customer",
     "other dataset",
     "test file",
@@ -1767,6 +1776,14 @@ it("explains a profile conflict on either checkpoint and returns to the comparis
     await button("Back to comparison").click();
     await expect.element(button("Review candidate cost")).toBeVisible();
     expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("offers one check per model when the cap exceeds the entire test file", async () => {
+    const h = reusableScreen("higher cap");
+    await choose.selectOptions(b.id);
+    await expect.element(checkBaseline).toBeVisible();
+    await expect.element(button("Review evaluation · Candidate")).toBeVisible();
+    expect(h.calls.some((c) => c.path.includes("/recheck"))).toBe(false);
 });
 
 it("lets the operator review the latest scores before quoting another private check", async () => {

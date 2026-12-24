@@ -92,7 +92,11 @@ export function reusableTest(
                 model.phase === "stopped" &&
                 model.source.evidence_kind === "synthetic" &&
                 model.evaluation?.dataset_sha256 === x.test_sha256 &&
-                model.evaluation.total === side.settings?.max_samples &&
+                model.held_out_cases != null &&
+                Number.isSafeInteger(model.held_out_cases) &&
+                model.held_out_cases === model.evaluation.total &&
+                !!side.settings &&
+                side.settings.max_samples >= model.held_out_cases &&
                 side.scores?.total === model.evaluation.total &&
                 !!model.base_sha256 &&
                 !model.serving_session &&

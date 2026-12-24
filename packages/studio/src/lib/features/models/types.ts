@@ -85,6 +85,8 @@ export interface TrainedModel {
         training_loss?: number;
         learning_kind?: string;
     };
+    /** Recorded size of the approved synthetic test split, before any sample limit. */
+    held_out_cases?: number;
     evaluation?: ManagedEvaluationResult | null;
     /** An ungraded private export can only check its original held-out split. */
     first_evaluation?: {

@@ -329,6 +329,18 @@ class ModelInventory:
             or active["source"] != run["source"]
         ):
             raise Conflict("Serving session does not match the saved model")
+        # The evaluator hashes the entire file even for a capped sample.
+        # Show only the approved split count, never infer it from a score.
+        source = run["source"]
+        counts = source.get("counts")
+        held_out = counts.get("test") if isinstance(counts, dict) else None
+        show_count = (
+            access["allowed"]
+            and source["kind"] == "datasets"
+            and source["evidence_kind"] == "synthetic"
+            and type(held_out) is int
+            and held_out > 0
+        )
         return {
             "id": run["id"],
             "name": run["request"]["name"],
@@ -353,6 +365,7 @@ class ModelInventory:
                 if key in training
             },
             "source": {key: run["source"][key] for key in ("id", "kind", "name", "evidence_kind")},
+            **({"held_out_cases": held_out} if show_count else {}),
             "access": access,
             **({"storage": storage} if storage else {}),
             **({"metadata": metadata} if metadata and access["allowed"] else {}),
