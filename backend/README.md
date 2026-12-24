@@ -2,7 +2,8 @@
 
 Run `go run ./cmd/operator` or `go test -race ./...` from this directory.
 Build with `docker build -t faraday-operator .`. The server exposes probes,
-sessions, workspace administration, and trace and inference credential management. The Python operator still serves production traffic.
+sessions, workspace administration, trace list and detail, and trace and
+inference credential management. The Python operator still serves production traffic.
 
 - `PORT` defaults to 8080 and must be between 1 and 65535.
 - `FARADAY_DRAIN_DELAY` defaults to `5s` and can be zero.
@@ -36,6 +37,11 @@ bind to company identity and never return a secret.
 Authorization runs before dispatch. When adding handlers, check their own
 resource permissions and recheck grants in the transaction that consumes
 capacity. Trace ingestion and model dispatch still run in Python.
+
+For Studio testing, route authenticated `GET /v1/traces` and
+`GET /v1/traces/{uuid}` to Go. Keep the other Studio reads, including
+`/v1/traces/retention`, on Python against the same database. Both trace
+reads run retention cleanup under the workspace writer lock.
 
 When configured with `FARADAY_DATABASE_URL` or `FARADAY_DATABASE_URL_FILE`,
 the operator checks migration versions and review cleanup triggers before
@@ -85,5 +91,6 @@ false).
 
 Coverage includes probes, operator sessions, signed company assertions,
 origin and role checks, scoped access, wrong workspaces and revocation.
-The driver verifies that denials leave storage unchanged and repeated
+Trace cases cover pagination, integrity failures, provenance, outcome and export
+lineage, expiration, and workspace isolation. The driver verifies that denials leave storage unchanged and repeated
 revocation creates no duplicate audit event.

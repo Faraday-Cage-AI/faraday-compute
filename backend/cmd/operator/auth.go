@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -87,8 +88,14 @@ func equal(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []by
 
 func respond(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
+	body, err := json.Marshal(value)
+	if err != nil {
+		http.Error(w, "Internal Server Error", 500)
+		return
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(value)
+	w.Write(body)
 }
 
 func reject(w http.ResponseWriter, status int, detail string) {
@@ -170,6 +177,8 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case r.Method == "GET" && traceRoute.MatchString(path):
+		a.readTraces(w, r, ws)
 	case path == "/healthz":
 		respond(w, 200, map[string]string{"status": "ok", "mode": a.mode})
 	case path == "/livez":

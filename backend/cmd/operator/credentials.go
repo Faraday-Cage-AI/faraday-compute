@@ -20,6 +20,10 @@ var tokenPattern = regexp.MustCompile(`^fc([it])_([0-9a-f]{32})\.[A-Za-z0-9_-]{4
 var revokeRoute = regexp.MustCompile(`^/v1/(trace-credentials|inference/credentials)/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/revoke$`)
 var invalid = errors.New("invalid credential")
 
+// encoding/json escapes line separators even with HTML escaping disabled.
+// Match escaped backslashes first so literal escape sequences stay literal.
+var digestEscapes = strings.NewReplacer(`\\`, `\\`, `\u2028`, "\u2028", `\u2029`, "\u2029")
+
 // Match portable_runtime.content_digest, preserving JSON numbers and UTF-8.
 func digest(value any) string {
 	var b bytes.Buffer
@@ -28,7 +32,7 @@ func digest(value any) string {
 	if enc.Encode(value) != nil {
 		return ""
 	}
-	return hash(strings.TrimSuffix(b.String(), "\n"))
+	return hash(digestEscapes.Replace(strings.TrimSuffix(b.String(), "\n")))
 }
 
 type credential struct {

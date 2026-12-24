@@ -25,12 +25,15 @@ from test_inference import config
 from test_inference import wire as wire_fixture
 from test_inference_credentials import policy
 from test_trace_credentials import specification
+from test_trace_outcomes import observation
+from test_traces import capture, review, selection, withdraw
 
-from faraday_compute import db
+from faraday_compute import comparison_traces, db
 from faraday_compute.api import create_app
 from faraday_compute.inference import InferenceService
 from faraday_compute.inference_credentials import InferenceCredentials, InferenceCredentialSpec
 from faraday_compute.trace_credentials import TraceCredentials
+from faraday_compute.traces import TraceService
 from faraday_compute.workspaces import WorkspaceDirectory
 
 access = access_fixture
@@ -250,6 +253,7 @@ def test_scoped_contract(operator, settings, another_database, wire):
         )
     finally:
         service.close()
+    home_trace = TraceService(python).record(capture())
     space = WorkspaceDirectory(python).create(None, "Second")["id"]
     with psycopg.connect(python.database_url) as src, psycopg.connect(go.database_url) as dst:
         dst.execute("INSERT INTO control.workspaces VALUES (%s,'Second','second')", (space,))
@@ -281,6 +285,9 @@ def test_scoped_contract(operator, settings, another_database, wire):
         check("GET", "/livez", None, 401)
         check("GET", "/v1/session", None, 401)
         check("GET", "/w/" + space + "/v1/session", settings.token, 200)
+        child = "/w/" + space + "/v1/traces"
+        check("GET", child, settings.token, 200)
+        check("GET", child + "/" + home_trace["id"], settings.token, 404)
         for key in (expired, damaged):
             check("GET", "/v1/trace-credentials/self", key["token"], 401)
         check("GET", "/v1/session", settings.token, 200)
@@ -293,6 +300,8 @@ def test_scoped_contract(operator, settings, another_database, wire):
             token = record["token"]
             revoke = path + "/" + record["id"] + "/revoke"
             check("GET", "/v1/session", token, 403)
+            check("GET", "/v1/traces", token, 403)
+            check("GET", "/v1/traces/" + home_trace["id"], token, 403)
             check("GET", "/w/" + space + path + "/self", token, 401)
             check("POST", revoke, token, 403)
             check("GET", path + "/self", token, 200)
@@ -332,6 +341,7 @@ def test_company_contract(operator, access, another_database):
         assertion = "Cf-Access-Jwt-Assertion"
         valid = {assertion: sign()}
         check("GET", session, 200, **valid)
+        check("GET", "/v1/traces", 200, **{assertion: sign(email="viewer@example.com")})
         other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         for bad in (sign(aud="wrong"), sign(key=other), sign(exp=1), sign(missing=["nbf"])):
             check("GET", session, 401, **{assertion: bad})
@@ -461,3 +471,94 @@ def test_root_schema_contract(operator, settings, another_database):
         path = "/v1/trace-credentials/" + record["id"] + "/revoke"
         paired(*args, "POST", path, {"Authorization": "Bearer " + settings.token}, 200, revoke=True)
         paired(*args, "GET", "/v1/trace-credentials/self", headers, 401)
+
+
+def test_trace_reads(operator, settings, another_database):
+    python = replace(settings, data_dir=settings.data_dir / "python" / "artifacts")
+    go = replace(
+        settings, data_dir=settings.data_dir / "go" / "artifacts", database_url=another_database()
+    )
+    for side in (python, go):
+        side.data_dir.mkdir(parents=True)
+        db.database(side.database_url)
+    headers = {"Authorization": "Bearer " + settings.token}
+    with TestClient(create_app(python)) as reference, go_client(operator, go, False) as candidate:
+
+        def check(suffix="", status=200):
+            paired(reference, candidate, python, go, "GET", "/v1/traces" + suffix, headers, status)
+
+        check()
+        check("/00000000-0000-0000-0000-000000000000", 404)
+        check("/bad", 422)
+        for cursor in ("-1", "abc", "1;2", "9223372036854775808"):
+            check("?after=" + cursor, 422)
+        service = TraceService(python)
+        data = capture()
+        data.content.input = "Unicode\u2028separator and literal \\u2029"
+        data.consent.fields.append("outcomes")
+        parent = service.record(data)
+        service.outcomes.record(observation(data))
+        approved = service.record(capture())
+        service.review(approved["id"], review(approved))
+        service.export(selection(approved))
+        revoked = service.record(capture())
+        service.revoke(revoked["id"], withdraw(revoked))
+        damaged = service.record(capture())
+        with service.store.connection() as conn:
+            comparison_traces.register_requests(
+                conn,
+                {"run_id": parent["id"], "split": "test", "environment_id": "a" * 64},
+                [str(data.trace_id)],
+            )
+        with psycopg.connect(python.database_url) as src, psycopg.connect(go.database_url) as dst:
+            src.execute("UPDATE home.traces SET body='{}' WHERE id=%s", (damaged["id"],))
+            for name in (
+                "traces",
+                "trace_events",
+                "trace_exports",
+                "trace_outcomes",
+                "comparison_trace_sources",
+            ):
+                table = sql.Identifier("home", name)
+                with src.cursor().copy(sql.SQL("COPY {} TO STDOUT").format(table)) as source:
+                    with dst.cursor().copy(sql.SQL("COPY {} FROM STDIN").format(table)) as dest:
+                        for block in source:
+                            dest.write(block)
+        check()
+        check("?after=3")
+        for record in (parent, approved, revoked):
+            check("/" + record["id"])
+        check("/" + damaged["id"], 409)
+
+        # Exercise a full page, including the damaged row, and its continuation.
+        for side in (python, go):
+            with psycopg.connect(side.database_url) as conn:
+                conn.execute(
+                    """
+                    INSERT INTO home.traces
+                    SELECT n::text,project,n::text,digest,status,created_at,expires_at,
+                           body,review,redactions,n
+                    FROM home.traces CROSS JOIN generate_series(5,101) n WHERE id=%s
+                """,
+                    (parent["id"],),
+                )
+        check()
+        check("?after=2")
+
+        # Each operator generates its own retention timestamp and event sequence.
+        for side, client in ((python, reference), (go, candidate)):
+            with psycopg.connect(side.database_url) as conn:
+                conn.execute(
+                    "UPDATE home.traces SET expires_at='2000' WHERE id=%s", (parent["id"],)
+                )
+                conn.execute("SELECT setval('home.trace_events_seq_seq', 1000)")
+                conn.execute("SELECT setval('home.trace_events_rowid_seq', 1000)")
+            response = client.get("/v1/traces/" + parent["id"], headers=headers)
+            assert response.status_code == 200, response.text
+            record = response.json()
+            assert record["status"] == "expired"
+            assert record["body"]["content"] is record["body"]["consent"] is None
+            assert not record["outcomes"]["items"]
+            assert record["events"][-1]["action"] == "expired"
+            with psycopg.connect(side.database_url) as conn:
+                assert conn.execute("SELECT body FROM home.trace_outcomes").fetchone() == (None,)
