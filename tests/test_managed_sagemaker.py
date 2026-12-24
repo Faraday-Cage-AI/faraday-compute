@@ -913,6 +913,7 @@ def exported(fixture, *, weights="synthetic artifact contract fixture"):
             "exported": True,
             "model_path": str(model),
             "adapter_path": str(adapter),
+            **({"order_balance": "v1", "order_grades": "A"} if binding.order_balance else {}),
             **workflow,
         },
     )

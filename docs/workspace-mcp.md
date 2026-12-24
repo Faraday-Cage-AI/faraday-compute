@@ -132,6 +132,14 @@ to the remaining budget. With zero serving requests, both attempts stay
 private and stop after evaluation. Use `training_status` on
 `capacity_retry.run_id` to check the new session. No retry is enabled by default.
 
+For synthetic order worksheets you can combine `retry_on_capacity=true`
+with `order_balance=true` and `full_test_split=true`. The operator must
+configure a shipment score threshold first. A confirmed allocation failure
+can trigger one retry only after the first AWS endpoint is gone. The retry
+uses the original checkpoint, test file, grading code, score threshold and
+workspace. A failed evaluation or an unsafe shipment cannot trigger another
+attempt. A review without the retry option grants no recovery rights.
+
 When `next_action` is `review_in_studio`, open the relative `studio_path`
 on the same Studio deployment. An operator or admin can select **Review run**
 to refresh the quote, then **Start run** to approve the displayed maximum.

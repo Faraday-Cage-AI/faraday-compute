@@ -19,7 +19,8 @@ export function checkedRetry(
         !plan ||
         !plan.stages ||
         !plan.limits_usd ||
-        base.raw_order_check ||
+        (base.raw_order_check &&
+            (base.minimum == null || base.metric !== "exact_match")) ||
         base.engine !== "text" ||
         !Number.isSafeInteger(base.serving_requests) ||
         base.serving_requests < 0 ||

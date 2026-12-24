@@ -211,12 +211,20 @@ def latest_recheck(runs, db, parent, *, base=False):
                 raise Conflict("Recheck does not match the saved model and test data")
             test = parent["workflow"]["test_file_sha256"]
         elif link.get("evaluation_only") == "checkpoint" and not request["serving_requests"]:
-            test = capacity_test_digest(parent)
+            test = capacity_test_digest(parent, child_id=child["id"])
         if (
             not test
             or plan.get("test_file_sha256") != test
             or plan.get("engine") != "text"
-            or plan.get("raw_order_check") is not False
+            or plan.get("raw_order_check") is not parent["workflow"].get("raw_order_check")
+            or (
+                plan.get("raw_order_check")
+                and (
+                    parent["result"].get("capacity_retry") != {"run_id": child["id"]}
+                    or plan.get("minimum") != parent["workflow"]["minimum"]
+                    or plan["stages"]["evaluation"] != parent["workflow"]["stages"]["evaluation"]
+                )
+            )
             or not plan.get("harness_sha256")
         ):
             raise Conflict("Recheck does not match the saved model and test data")

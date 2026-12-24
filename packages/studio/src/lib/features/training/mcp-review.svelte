@@ -129,7 +129,9 @@
                 (plan.withRetry &&
                     (result.request.recipe.method !== "sft" ||
                         result.data_origin !== "synthetic" ||
-                        result.workflow.raw_order_check ||
+                        (result.workflow.raw_order_check &&
+                            (result.workflow.minimum == null ||
+                                result.workflow.metric !== "exact_match")) ||
                         !!result.customer_compute ||
                         !/^\d+\.\d{6}$/.test(
                             result.workflow.limits_usd.capacity_retry ?? "",
