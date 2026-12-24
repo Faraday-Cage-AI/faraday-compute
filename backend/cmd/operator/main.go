@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/Faraday-Cage-AI/faraday-compute/backend/internal/database"
 )
 
 type config struct {
@@ -102,6 +104,15 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	startup, cancel := context.WithTimeout(ctx, 30*time.Second)
+	db, err := database.FromEnv(startup)
+	cancel()
+	if err != nil {
+		return err
+	}
+	if db != nil {
+		defer db.Close()
+	}
 	o := &operator{work: http.NewServeMux()}
 	s := &http.Server{Addr: c.addr, Handler: o, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
 	done := make(chan error, 1)
