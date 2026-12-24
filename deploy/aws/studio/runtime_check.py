@@ -6,14 +6,10 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
 
-def connection_url(raw, host, region):
+def connection_url(raw, host):
     """Reject libpq overrides before attempting any network access."""
-    if (
-        len(raw) > 4096
-        or not re.fullmatch(r"[a-z0-9-]+", region)
-        or not re.fullmatch(
-            rf"[a-z0-9-]+[.][a-z0-9-]+[.]{re.escape(region)}[.]rds[.]amazonaws[.]com", host
-        )
+    if len(raw) > 4096 or not re.fullmatch(
+        r"ep-[a-z0-9-]+(?<!-pooler)(?:[.]c-[0-9]+)?[.][a-z0-9-]+[.]aws[.]neon[.]tech", host
     ):
         raise ValueError("Invalid Studio connection target")
     try:
@@ -21,8 +17,8 @@ def connection_url(raw, host, region):
     except (ValueError, UnicodeError):
         raise ValueError("Invalid database URL") from None
     expected = (
-        f"postgresql://faraday_compute:{quote(password, safe='')}@{host}:5432/faraday_studio"
-        f"?sslmode=verify-full&sslrootcert=/etc/faraday/rds/{region}-bundle.pem&connect_timeout=7"
+        f"postgresql://faraday_compute:{quote(password, safe='')}@{host}:5432/faraday"
+        "?sslmode=verify-full&sslrootcert=system&connect_timeout=7"
     )
     if not password or not password.isprintable() or raw != expected:
         raise ValueError("Expected the restricted Studio runtime URL with verified TLS")
@@ -34,20 +30,20 @@ def verify(url):
 
     from faraday_compute import db, db_verify
 
-    with psycopg.connect(url) as conn:
+    # Neon terminates TLS at the proxy. pg_stat_ssl describes its backend
+    # connection, so verify the operator's session through libpq instead.
+    with psycopg.connect(url, ssl_min_protocol_version="TLSv1.2") as conn:
+        if not conn.pgconn.ssl_in_use:
+            raise ValueError("Expected an encrypted connection to Neon")
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         conn.execute("SET LOCAL search_path TO pg_catalog")
         conn.execute("SET LOCAL statement_timeout = '10s'")
         if conn.execute("""
-            SELECT current_user, current_database(), ssl, version,
+            SELECT current_user, current_database(),
                    has_database_privilege(current_database(), 'TEMP'),
-                   pg_has_role('faraday_migrator','MEMBER'),
+                   pg_has_role('faraday_owner','MEMBER'),
                    has_schema_privilege('public', 'CREATE')
-            FROM pg_stat_ssl WHERE pid=pg_backend_pid()
-        """).fetchone() not in [
-            ("faraday_compute", "faraday_studio", True, v, False, False, False)
-            for v in ("TLSv1.2", "TLSv1.3")
-        ]:
+        """).fetchone() != ("faraday_compute", "faraday", False, False, False):
             raise ValueError("Unexpected TLS session or runtime permissions")
         db_verify._check_runtime(conn)
         schemas = {"home"}

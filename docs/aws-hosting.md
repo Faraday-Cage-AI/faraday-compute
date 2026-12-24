@@ -6,8 +6,8 @@ timeline. [SageMaker](managed-aws.md) handles managed training and inference.
 
 ## Choose the deployment path
 
-* **Private Studio on EC2 and RDS.** Follow the [private operator and database setup](../deploy/aws/studio/postgres.md).
-  Use a private subnet, `--studio-database-stack` and `--rds-ca-bundle`.
+* **Private Studio on EC2 and Neon.** Follow the [private operator and database setup](../deploy/aws/studio/postgres.md).
+  Use a private subnet and `--neon-host`.
   Follow its cutover checks before enabling the writer.
 * **Standalone host with public egress.** The [first-host plan below](#what-the-plan-creates)
   needs a public IPv4 address and a route to an internet gateway. Use Session

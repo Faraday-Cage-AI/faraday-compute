@@ -140,7 +140,7 @@ inference after restoring an older snapshot.
 
 ## AWS and Cloudflare
 
-For a private Studio deployment, follow the [EC2 and RDS guide](../deploy/aws/studio/postgres.md).
+For a private Studio deployment, follow the [EC2 and Neon guide](../deploy/aws/studio/postgres.md).
 The [standalone EC2 plan](aws-hosting.md#what-the-plan-creates) uses public IPv4
 egress and Session Manager access.
 

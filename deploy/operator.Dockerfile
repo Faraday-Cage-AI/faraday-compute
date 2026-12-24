@@ -18,7 +18,8 @@ COPY src ./src
 COPY --from=studio /build/src/faraday_compute/studio ./src/faraday_compute/studio
 RUN uv sync --locked --extra harbor --extra aws --extra billing --extra mcp --no-dev --no-editable && uv cache clean && \
     mkdir /data /backups && chown 10000:10000 /data /backups && chmod 700 /data /backups
-ENV PATH="/app/.venv/bin:$PATH" \
+ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+    PATH="/app/.venv/bin:$PATH" \
     FARADAY_DATA_DIR=/data FARADAY_APPLY_ENABLED=false \
     PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp \
     UV_OFFLINE=1 DO_NOT_TRACK=1 HARBOR_TELEMETRY=off \

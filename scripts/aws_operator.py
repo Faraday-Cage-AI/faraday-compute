@@ -115,7 +115,7 @@ def subnet_evidence(profile, region, subnet_id, *, private=False):
     }
 
 
-def private_evidence(profile, region, account, subnet_id, stack, secret):
+def private_evidence(profile, region, account, subnet_id, host, secret):
     from botocore.exceptions import BotoCoreError, ClientError
     from botocore.session import Session
 
@@ -126,23 +126,13 @@ def private_evidence(profile, region, account, subnet_id, stack, secret):
     ):
         raise ValueError("Use the Studio runtime secret for this account and region")
     network = subnet_evidence(profile, region, subnet_id, private=True)
-    spec = importlib.util.spec_from_file_location(
-        "check_postgres", ROOT / "deploy/aws/studio/check_postgres.py"
-    )
-    checks = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(checks)
+    if not re.fullmatch(
+        r"ep-[a-z0-9-]+(?<!-pooler)(?:[.]c-[0-9]+)?[.][a-z0-9-]+[.]aws[.]neon[.]tech", host
+    ):
+        raise ValueError("Use a direct Neon endpoint")
     session = Session(profile=profile)
     session.set_config_variable("region", region)
     try:
-        cfn = session.create_client("cloudformation")
-        data = cfn.describe_stacks(StackName=stack)["Stacks"][0]
-        parameters = {p["ParameterKey"]: p["ParameterValue"] for p in data["Parameters"]}
-        subnets = [parameters["PrivateSubnetA"], parameters["PrivateSubnetB"]]
-        if network["VpcId"] != parameters["Vpc"] or subnet_id not in subnets:
-            raise ValueError("Choose a reviewed private subnet of the database stack")
-        target = checks.verify(
-            session, data["StackId"], account, network["VpcId"], subnets, runtime=True
-        )
         # Only metadata is read during planning. Credentials remain on the host.
         meta = session.create_client("secretsmanager").describe_secret(SecretId=secret)
         if (
@@ -151,7 +141,7 @@ def private_evidence(profile, region, account, subnet_id, stack, secret):
             or not any("AWSCURRENT" in stages for stages in meta["VersionIdsToStages"].values())
         ):
             raise ValueError("The runtime secret needs a current version")
-        return {**network, **target}, data["StackId"]
+        return {**network, "DatabaseHost": host}
     except (BotoCoreError, ClientError, KeyError, IndexError) as exc:
         raise ValueError(f"Could not verify database access ({type(exc).__name__})") from None
 
@@ -175,22 +165,16 @@ def prepare(args):
     identity = aws(args.profile, args.region, "sts", "get-caller-identity")
     if identity["Account"] != args.account:
         raise ValueError("AWS identity does not match the expected account")
-    private = bool(args.studio_database_stack)
-    if private != bool(args.rds_ca_bundle):
-        raise ValueError("Set --studio-database-stack and --rds-ca-bundle together")
+    private = bool(args.neon_host)
     if private:
-        import ssl
-
-        parameters, stack_id = private_evidence(
+        parameters = private_evidence(
             args.profile,
             args.region,
             args.account,
             args.subnet,
-            args.studio_database_stack,
+            args.neon_host,
             args.database_url_secret,
         )
-        ssl.create_default_context(cafile=str(args.rds_ca_bundle))
-        parameters["BundleSha256"] = file_digest(args.rds_ca_bundle)
     else:
         parameters = subnet_evidence(args.profile, args.region, args.subnet)
     ami = aws(
@@ -308,13 +292,13 @@ def prepare(args):
         "verification": "Template validated; cloud bootstrap and recovery remain unverified",
     }
     if private:
-        plan["database_stack"] = stack_id
+        plan["neon_host"] = args.neon_host
         plan["resources"].update(instance="t3a.small", public_ipv4_for_egress=0, auto_start=False)
         plan["cost"].update(
             base_monthly_usd=None,
-            basis="730 on-demand hours, 40 GiB gp3, one operator secret, existing NAT and RDS",
+            basis="730 on-demand hours, 40 GiB gp3, one operator secret, existing NAT and Neon",
         )
-        plan["cost"]["excludes"].extend(["NAT usage", "RDS and database secrets"])
+        plan["cost"]["excludes"].extend(["NAT usage", "Neon and database secrets"])
     plan["digest"] = digest(plan)
     write(directory / "plan.json", plan)
     return plan
@@ -395,16 +379,18 @@ def create(args):
     selected_identity(args.profile, plan, write_access=True)
     params = plan["parameters"]
     if "database_stack" in plan:
-        fresh, stack_id = private_evidence(
+        raise ValueError("Legacy database plan. Prepare a new plan with --neon-host")
+    if "neon_host" in plan:
+        fresh = private_evidence(
             args.profile,
             plan["region"],
             plan["account"],
             params["SubnetId"],
-            plan["database_stack"],
+            plan["neon_host"],
             params["DatabaseUrlSecret"],
         )
-        if stack_id != plan["database_stack"] or body != render_template(private=True):
-            raise ValueError("Private operator template or database stack changed")
+        if body != render_template(private=True):
+            raise ValueError("Private operator template or endpoint changed")
     else:
         fresh = subnet_evidence(args.profile, plan["region"], params["SubnetId"])
     if any(plan["parameters"][key] != value for key, value in fresh.items()):
@@ -493,7 +479,7 @@ def status(args):
         "cloud_ready": False,
         "next": (
             "Run verify-staged with the reviewed digest before changing writers"
-            if "database_stack" in plan
+            if "neon_host" in plan
             else "Connect and verify authenticated Studio, restart and off-host recovery"
         ),
     }
@@ -583,7 +569,7 @@ def verify_staged(args):
     from botocore.session import Session
 
     plan, template = load_plan(args.plan, args.confirm)
-    if not plan.get("database_stack") or template != render_template(private=True):
+    if not plan.get("neon_host") or template != render_template(private=True):
         raise ValueError("Requires a reviewed private Studio stack")
     selected_identity(args.profile, plan, write_access=True)
     stack = read_stack(args.profile, plan)
@@ -593,15 +579,15 @@ def verify_staged(args):
     params = plan["parameters"]
     if values["SourceCommit"] != params["SourceCommit"]:
         raise ValueError("Deployed revision differs from the reviewed plan")
-    verified, stack_id = private_evidence(
+    verified = private_evidence(
         args.profile,
         plan["region"],
         plan["account"],
         params["SubnetId"],
-        plan["database_stack"],
+        plan["neon_host"],
         params["DatabaseUrlSecret"],
     )
-    if stack_id != plan["database_stack"] or any(params[k] != v for k, v in verified.items()):
+    if any(params[k] != v for k, v in verified.items()):
         raise ValueError("Private database or network differs from the reviewed plan")
     script = staged_command(params["SourceCommit"], params["SourceSha256"], values["DataVolumeId"])
     ssm = Session(profile=args.profile).create_client("ssm", region_name=plan["region"])
@@ -664,8 +650,7 @@ def main():
         required=True,
         help="Secrets Manager ARN holding the runtime role's Postgres connection string",
     )
-    prep.add_argument("--studio-database-stack", help="Stage a private operator for this RDS stack")
-    prep.add_argument("--rds-ca-bundle", type=Path, help="Reviewed regional AWS RDS PEM bundle")
+    prep.add_argument("--neon-host", help="Stage a private operator for this direct Neon hostname")
     prep.add_argument("--output", type=Path, required=True)
     for name in ["create", "status", "connect", "verify-staged"]:
         cmd = commands.add_parser(name)

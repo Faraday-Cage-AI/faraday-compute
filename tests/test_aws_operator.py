@@ -147,10 +147,10 @@ def test_private_host_is_staged_without_a_second_writer():
     (nic,) = props["NetworkInterfaces"]
     assert props["InstanceType"] == "t3a.small"
     assert nic["AssociatePublicIpAddress"] is False
-    assert nic["GroupSet"] == [{"Ref": "HostSecurityGroup"}, {"Ref": "RuntimeClientGroup"}]
+    assert nic["GroupSet"] == [{"Ref": "HostSecurityGroup"}]
     security = resources["HostSecurityGroup"]["Properties"]
     assert not security["SecurityGroupIngress"]
-    assert [rule["FromPort"] for rule in security["SecurityGroupEgress"]] == [443]
+    assert [rule["FromPort"] for rule in security["SecurityGroupEgress"]] == [443, 5432]
     assert resources["DataVolume"]["DeletionPolicy"] == "Retain"
     assert resources["DataVolume"]["Properties"]["Encrypted"]
     assert "MigrationClients" not in json.dumps(template)
@@ -162,9 +162,9 @@ def test_private_host_is_staged_without_a_second_writer():
     assert "systemctl start faraday-compute" not in script.split("<<'BACKUP'")[0]
     assert script.rstrip().endswith("/usr/local/sbin/faraday-check-runtime")
     assert "ExecStartPre=/usr/local/sbin/faraday-check-runtime" in script
-    assert "/etc/faraday/rds:ro" in script
+    assert "/etc/faraday/rds" not in script
     assert "FARADAY_APPLY_ENABLED=false" in script
-    assert script.count("${BundleSha256}") == 2
+    assert "BundleSha256" not in script
     assert "runtime_check.py '${DatabaseHost}'" in script
     subprocess.run(["bash", "-n"], input=script, text=True, check=True)
     probe = script.split("<<'CHECK'\n")[1].split("\nCHECK\n")[0]
@@ -172,7 +172,7 @@ def test_private_host_is_staged_without_a_second_writer():
     # Existing standalone deployments retain their previous launch contract.
     regular = host.render_template()["Resources"]["Host"]["Properties"]
     assert "systemctl enable --now" in regular["UserData"]["Fn::Base64"]["Fn::Sub"]
-    assert "RuntimeClientGroup" not in json.dumps(regular)
+    assert "DatabaseHost" not in json.dumps(regular)
 
 
 def test_private_network_requires_nat_and_rejects_public_drift(monkeypatch):
@@ -227,25 +227,25 @@ def test_runtime_url_rejects_downgrade_override_and_migration_login(monkeypatch)
     monkeypatch.syspath_prepend(str(ROOT))
     from deploy.aws.studio.runtime_check import connection_url
 
-    target = "db-test.abcdefgh.us-east-1.rds.amazonaws.com"
+    target = "ep-test-123.c-2.us-east-1.aws.neon.tech"
     url = (
-        f"postgresql://faraday_compute:unit%2Ftest@{target}:5432/faraday_studio"
-        "?sslmode=verify-full&sslrootcert=/etc/faraday/rds/us-east-1-bundle.pem&connect_timeout=7"
+        f"postgresql://faraday_compute:unit%2Ftest@{target}:5432/faraday"
+        "?sslmode=verify-full&sslrootcert=system&connect_timeout=7"
     )
-    assert connection_url(url, target, "us-east-1") == url
+    assert connection_url(url, target) == url
     for invalid in (
         url.replace("faraday_compute", "faraday_migrator"),
         url.replace("verify-full", "require"),
         url.replace("unit%2Ftest", ""),
-        url.replace("db-test", "another"),
-        url.replace("faraday_studio", "postgres"),
-        url.replace("rds/us-east-1", "rds/other"),
+        url.replace("ep-test", "ep-another"),
+        url.replace("faraday", "postgres"),
+        url.replace("system", "/tmp/other"),
         url + "&sslmode=disable",
         url + "&hostaddr=127.0.0.1",
         url + "#fragment",
     ):
         with pytest.raises(ValueError) as exc:
-            connection_url(invalid, target, "us-east-1")
+            connection_url(invalid, target)
         assert "unit%2Ftest" not in str(exc.value)
 
 
@@ -360,7 +360,7 @@ def test_private_stage_is_distinct_from_live_and_rechecks_network(tmp_path, monk
         SourceSha256=host.file_digest(archive),
         DatabaseUrlSecret="runtime",
         SubnetId="private",
-        RuntimeClientGroup="only",
+        DatabaseHost="only",
     )
     plan = dict(
         format="faraday-aws-operator/1",
@@ -368,7 +368,7 @@ def test_private_stage_is_distinct_from_live_and_rechecks_network(tmp_path, monk
         region="us-east-1",
         stack_name="test",
         parameters=param,
-        database_stack="db",
+        neon_host="only",
         template_sha256=host.digest(body),
     )
     plan["digest"] = host.digest(plan)
@@ -388,8 +388,8 @@ def test_private_stage_is_distinct_from_live_and_rechecks_network(tmp_path, monk
     }
     monkeypatch.setattr(host, "selected_identity", lambda *a, **k: None)
     monkeypatch.setattr(host, "read_stack", lambda *a: stack)
-    evidence = dict(RuntimeClientGroup="only")
-    monkeypatch.setattr(host, "private_evidence", lambda *a: (evidence, "db"))
+    evidence = dict(DatabaseHost="only")
+    monkeypatch.setattr(host, "private_evidence", lambda *a: evidence)
     monkeypatch.setattr(
         botocore.session,
         "Session",
@@ -403,7 +403,7 @@ def test_private_stage_is_distinct_from_live_and_rechecks_network(tmp_path, monk
     )
     assert verified[0][:2] == ("ssm", "i-" + "b" * 17)
     assert param["SourceCommit"] in verified[0][2]
-    evidence["RuntimeClientGroup"] = "wrong"
+    evidence["DatabaseHost"] = "wrong"
     with pytest.raises(ValueError, match="network"):
         host.verify_staged(args)
     stack["StackStatus"] = "CREATE_IN_PROGRESS"
@@ -428,4 +428,4 @@ def test_private_backup_pairs_files_and_never_activates_a_stopped_writer():
         assert backup.index("trap - EXIT") < backup.index("aws s3 cp")
         assert ("host backup --pair-postgres" in backup) == private
         assert ("database-url:/run/database-url:ro" in backup) == private
-        assert ("rds:/etc/faraday/rds:ro" in backup) == private
+        assert "/etc/faraday/rds" not in backup
