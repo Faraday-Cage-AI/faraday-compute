@@ -1,4 +1,5 @@
 """Create an older Python installation, then upgrade it with the real owner CLI logic."""
+
 import os
 import sys
 from pathlib import Path
@@ -20,10 +21,19 @@ if sys.argv[1] == "seed":
     with patch.object(db, "_migrations", previous):
         db.migrate(url)
         with psycopg.connect(url) as conn:
-            conn.execute("INSERT INTO control.workspaces(id,name,normalized) VALUES ('ws-0123456789abcdef','Other','other')")
-            conn.execute("INSERT INTO home.active_capabilities(name,capability_id) VALUES ('seed','original')")
+            conn.execute(
+                "INSERT INTO control.workspaces(id,name,normalized) "
+                "VALUES ('ws-0123456789abcdef','Other','other')"
+            )
+            conn.execute(
+                "INSERT INTO home.active_capabilities(name,capability_id) "
+                "VALUES ('seed','original')"
+            )
         db.migrate(url)
         with psycopg.connect(url) as conn:
-            conn.execute("INSERT INTO ws_0123456789abcdef.active_capabilities(name,capability_id) VALUES ('seed','other')")
+            conn.execute(
+                "INSERT INTO ws_0123456789abcdef.active_capabilities(name,capability_id) "
+                "VALUES ('seed','other')"
+            )
 else:
     db.migrate(url)
