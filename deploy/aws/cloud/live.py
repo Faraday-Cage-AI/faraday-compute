@@ -9,6 +9,8 @@ import math
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from decimal import Decimal
 
@@ -17,6 +19,10 @@ from . import ownership
 
 class NoCapacity(Exception):
     """No matching, healthy replica can admit this request within its deadline."""
+
+
+class _HandedOff(Exception):
+    """A read is still draining on one replica. Only the next peer may answer."""
 
 
 class Unavailable(Exception):
@@ -225,6 +231,10 @@ class WarmPool:
         if any(not policy.owns(r) for r in self.rows.values()):
             raise ValueError("Unapproved pool membership")
         self.failures = {}
+        self.draining = {}
+        # Only dedicated, multi-peer reads with time for a backup use this
+        # executor. At most one exchange can be in flight per allocation.
+        self._reads = ThreadPoolExecutor(max_workers=max(1, len(self.rows)))
         self.claim = None
         if not policy.synthetic:
             if type(registry) is not ownership.Registry:
@@ -275,6 +285,56 @@ class WarmPool:
             self.ready.notify_all()
             return [r.provider for r in self.rank()]
 
+    def _drained(self, row, deadline, future):
+        # The backup owns the response. A late reply can only return a healthy
+        # transport to the pool, never fulfill another read or reverse withdrawal.
+        with self.ready:
+            provider = row.provider
+            try:
+                future.result()
+                if self.clock() >= deadline:
+                    self._withdraw(provider, "Deadline")
+            except BadReply:
+                self._withdraw(provider, "Integrity")
+            except (Unavailable, TimeoutError) as error:
+                self._withdraw(provider, type(error).__name__)
+            except Exception:
+                self._withdraw(provider, "Unconfirmed")
+            finally:
+                del self.draining[provider]
+                self.ready.notify_all()
+
+    def _attempt(self, row, send, key, indices, remaining, count, attempt_s, deadline):
+        limit = remaining if count <= 1 or attempt_s is None else min(remaining, attempt_s)
+        if count <= 1 or self.policy.synthetic:
+            return self._exchange(row, send, key, indices, limit)
+        # Give two normal reads headroom. Never turn an earlier backup
+        # dispatch into a shorter, destructive timeout on the first wire.
+        floor = 2 * self.policy.max_p95_ms / 1000
+        handoff = max(floor, remaining / count)
+        if remaining < 2 * floor or handoff >= limit:
+            return self._exchange(row, send, key, indices, limit)
+
+        def read():
+            # A release or a deadline can win while the executor schedules us.
+            with self.ready:
+                left = min(limit, deadline - self.clock())
+                if (
+                    left <= 0
+                    or row.provider in self.failures
+                    or not self.policy.accepts(self.rows[row.provider], self.wall())
+                ):
+                    raise Unavailable("Replica no longer eligible")
+            return self._exchange(row, send, key, indices, left)
+
+        future = self._reads.submit(copy_context().run, read)
+        if wait([future], timeout=handoff).done:
+            return future.result()
+        with self.ready:
+            self.draining[row.provider] = key
+            future.add_done_callback(lambda f: self._drained(row, deadline, f))
+        raise _HandedOff
+
     def _exchange(self, row, send, request_id, indices, remaining):
         if self.policy.synthetic:
             return send(row.provider, request_id, indices, remaining)
@@ -306,7 +366,9 @@ class WarmPool:
                 (
                     r
                     for key, r in self.rows.items()
-                    if key not in self.failures and self.policy.accepts(r, now)
+                    if key not in self.failures
+                    and key not in self.draining
+                    and self.policy.accepts(r, now)
                 ),
                 key=lambda r: (r.per_correct(), r.p95_ms, r.provider),
             )
@@ -326,6 +388,9 @@ class WarmPool:
         if not self.lock.acquire(blocking=False):
             raise NoCapacity("Backpressure")
         try:
+            with self.ready:
+                if request_id in self.draining.values():
+                    raise NoCapacity("Duplicate request")
             indices = tuple(indices)
             attempted = []
             ranked = self.rank()
@@ -339,11 +404,18 @@ class WarmPool:
                         continue
                     attempted.append(row.provider)
                 try:
-                    # Keep time for failover while alternatives exist. The final
-                    # replica may use the full remainder of the same deadline.
-                    if attempt_s is not None and pos + 1 < len(ranked):
-                        remaining = min(remaining, attempt_s)
-                    answer = self._exchange(row, send, request_id, indices, remaining)
+                    answer = self._attempt(
+                        row,
+                        send,
+                        request_id,
+                        indices,
+                        remaining,
+                        len(ranked) - pos,
+                        attempt_s,
+                        deadline,
+                    )
+                except _HandedOff:
+                    continue
                 except BadReply:
                     self._withdraw(row.provider, "Integrity")
                     raise
@@ -540,13 +612,17 @@ class ConcurrentPool(WarmPool):
                 not self.policy.synthetic and self.wall() >= self.rows[name].allocation.expires_at
             ):
                 self.failures[name] = "Expired"
-            elif name not in self.busy and now >= self.last_used[name] + self.idle_s:
+            elif (
+                name not in self.busy
+                and name not in self.draining
+                and now >= self.last_used[name] + self.idle_s
+            ):
                 self.failures[name] = "Idle"
             else:
                 continue
             self.ready.notify_all()
 
-    def _lease(self, key, deadline):
+    def _lease(self, key, deadline, attempted):
         with self.ready:
             self.waiting.append(key)
             try:
@@ -554,7 +630,7 @@ class ConcurrentPool(WarmPool):
                     now = self.clock()
                     self.expire_locked(now)
                     remaining = min(deadline, self.expires_at) - now
-                    rows = self.rank()
+                    rows = [r for r in self.rank() if r.provider not in attempted]
                     if not rows or remaining <= 0:
                         raise NoCapacity("No worker before deadline")
                     if self.waiting[0] == key:
@@ -580,21 +656,35 @@ class ConcurrentPool(WarmPool):
         ):
             raise ValueError("Invalid request")
         with self.ready:
-            if request_id in self.active or len(self.active) >= self.limit:
+            if (
+                request_id in self.active
+                or request_id in self.draining.values()
+                or len(self.active) >= self.limit
+            ):
                 raise NoCapacity("Duplicate or queue full")
             self.active.add(request_id)
         attempted = []
         try:
             while True:
-                row, remaining, count = self._lease(request_id, deadline)
+                row, remaining, count = self._lease(request_id, deadline, attempted)
                 provider = row.provider
                 attempted.append(provider)
                 failure = "Unconfirmed"
                 try:
-                    if attempt_s is not None and count > 1:
-                        remaining = min(remaining, attempt_s)
                     try:
-                        answer = self._exchange(row, send, request_id, indices, remaining)
+                        answer = self._attempt(
+                            row,
+                            send,
+                            request_id,
+                            indices,
+                            remaining,
+                            count,
+                            attempt_s,
+                            min(deadline, self.expires_at),
+                        )
+                    except _HandedOff:
+                        failure = None
+                        continue
                     except BadReply:
                         failure = "Integrity"
                         raise

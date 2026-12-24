@@ -472,3 +472,87 @@ def test_stale_calibration_retires_only_the_unusable_gpu_without_traffic():
         assert pool.failures == {"aws": "Calibration"}
         assert dispatch(pool, reply)[2] == ["modal"]
     assert len(released) == 3
+
+
+@pytest.mark.parametrize("mode", [live.WarmPool, live.ConcurrentPool])
+@pytest.mark.parametrize("outcome", ["healthy", "mismatch", "timeout", "withdrawn"])
+def test_soft_handoff_drains_the_wire_without_retiring_a_healthy_gpu(mode, outcome):
+    pool = pool_for(mode=mode)
+    release = threading.Event()
+    calls = []
+
+    def send(grant, key, indices, timeout):
+        assert grant.scope == RED and indices == (1,)
+        calls.append((grant.provider, key))
+        if grant.provider == "aws" and key == "slow":
+            assert timeout > 0.6
+            assert release.wait(3)
+            if outcome == "timeout":
+                raise TimeoutError
+            return reply(grant, "unrelated" if outcome == "mismatch" else key)
+        return reply(grant, key)
+
+    try:
+        row, value, attempted = pool.dispatch(
+            "slow", [1], send, deadline=pool.clock() + 0.9, scope=RED, verify=lambda *args: True
+        )
+        assert attempted == ["aws", "modal"] and row.provider == "modal" and value == RED.workspace
+        assert pool.draining == {"aws": "slow"} and not pool.failures
+        with pytest.raises(live.NoCapacity, match="Duplicate"):
+            dispatch(pool, send, key="slow")
+        assert dispatch(pool, send, key="second")[2] == ["modal"]
+        assert calls == [("aws", "slow"), ("modal", "slow"), ("modal", "second")]
+        if outcome == "withdrawn":
+            pool._withdraw("aws", "Removed")
+    finally:
+        release.set()
+    with pool.ready:
+        assert pool.ready.wait_for(lambda: not pool.draining, 2)
+    reasons = {"mismatch": "Integrity", "timeout": "TimeoutError", "withdrawn": "Removed"}
+    assert pool.failures == ({"aws": reasons[outcome]} if outcome in reasons else {})
+    assert dispatch(pool, send, key="third")[2] == (["aws"] if outcome == "healthy" else ["modal"])
+
+
+@pytest.mark.parametrize("mode", [live.WarmPool, live.ConcurrentPool])
+def test_two_stalls_can_only_dispatch_once_each(mode):
+    pool = pool_for(mode=mode)
+    release, replay = threading.Event(), threading.Event()
+    calls = []
+
+    def send(grant, key, indices, timeout):
+        calls.append(grant.provider)
+        if grant.provider == "aws":
+            assert release.wait(3)
+            replay.set()
+        elif grant.provider == "modal":
+            release.set()
+            assert replay.wait(2)
+            with pool.ready:
+                assert pool.ready.wait_for(lambda: not pool.draining, 2)
+            raise TimeoutError
+        return reply(grant, key)
+
+    try:
+        _, result, attempted = pool.dispatch(
+            "r", [1], send, deadline=pool.clock() + 1.5, scope=RED, verify=lambda *args: True
+        )
+    finally:
+        release.set()
+    assert calls == attempted == list(PROVIDERS) and result == RED.workspace
+    assert pool.failures == {"modal": "TimeoutError"}
+
+
+@pytest.mark.parametrize("mode", [live.WarmPool, live.ConcurrentPool])
+def test_tight_budget_uses_one_wire_without_early_handoff(mode):
+    pool = pool_for(mode=mode)
+    pool.clock = lambda: 1
+    current = threading.get_ident()
+
+    def send(grant, key, indices, timeout):
+        assert timeout == pytest.approx(0.15)
+        assert threading.get_ident() == current
+        return reply(grant, key)
+
+    assert pool.dispatch("r", [1], send, deadline=1.15, scope=RED, verify=lambda *args: True)[
+        2
+    ] == ["aws"]

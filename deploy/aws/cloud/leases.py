@@ -69,7 +69,7 @@ class Leases:
                 until = min(until, now + max(0.01, valid_until - wall))
                 if not pool.policy.synthetic:
                     until = min(until, now + row.allocation.expires_at - wall)
-                if name not in pool.busy:
+                if name not in pool.busy and name not in pool.draining:
                     until = min(until, pool.last_used[name] + self.idle)
                 pool.ready.wait(until - now)
         # A provider outage must not prevent cleanup or inference on any peer.

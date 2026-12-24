@@ -133,7 +133,7 @@ def controller(workspace, order, table, namespace, start, seconds):
             peer, wire = peers[grant.provider]
             if peer != grant or indices != (0,):
                 raise live.BadReply("Incorrect admission")
-            return live.DedicatedReply(peer, wire(key, min(0.35, timeout)), peer.scope)
+            return live.DedicatedReply(peer, wire(key, timeout), peer.scope)
 
         def verify(row, value, key, indices):
             if value != scope or row.allocation.scope != scope:
@@ -161,7 +161,7 @@ def controller(workspace, order, table, namespace, start, seconds):
             lambda name: disabled[name].clear(),
             seconds=seconds,
             clients=6,
-            attempt_s=0.5,
+            attempt_s=None,
             ttl=4,
             drain_s=45,
             scope=scope,

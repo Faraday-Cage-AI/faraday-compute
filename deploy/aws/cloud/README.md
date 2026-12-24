@@ -367,6 +367,16 @@ the response with the request before constructing a DedicatedReply.
 An echoed model field is insufficient. The release callback receives the
 original grant even after expiry.
 
+For an idempotent read with more than one eligible dedicated GPU, the dispatcher
+allows a backup to take over after a share of the remaining time. It allows
+at least twice the policy p95 before handoff and skips early handoff if two
+such attempts cannot fit. A handoff never shortens the transport timeout.
+Only the backup can answer. The first connection stays fenced until its reply
+drains and matches the allocation and request. A hard timeout or identity error
+quarantines the transport. An explicit attempt cap and grant expiry still apply.
+Each provider gets at most one attempt. The transport must honor its timeout.
+This path only uses existing grants and cannot rent a GPU or move a checkpoint.
+
 A newer operator calibration for that allocation changes the next admission
 order by measured cost per correct answer. Failed quality, safety or p95
 checks withdraw the replica. Recovery requires separate admission.
