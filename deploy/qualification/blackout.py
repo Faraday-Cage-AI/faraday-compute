@@ -52,7 +52,11 @@ def run(
     order = [r.provider for r in pool.rank()]
     if set(order) != {"aws", "modal", "shadeform"} or not 1 <= clients <= pool.limit:
         raise ValueError("Need three calibrated providers and bounded concurrency")
-    if not live.positive(seconds) or not 0 < attempt_s < ttl:
+    if (
+        not live.positive(seconds)
+        or not live.positive(ttl)
+        or (attempt_s is not None and not 0 < attempt_s < ttl)
+    ):
         raise ValueError("Invalid blackout duration or timeout")
     clock = time.monotonic
     lock = threading.Condition()

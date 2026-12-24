@@ -138,7 +138,8 @@ def test_quarantine_and_idempotent_replay():
     calls = []
 
     def send(provider, key, indices, timeout):
-        assert timeout == 2 and indices == tuple(range(16))
+        assert timeout == {"aws": 2 / 3, "modal": 1, "shadeform": 2}[provider]
+        assert indices == tuple(range(16))
         calls.append((provider, key))
         if provider == "aws":
             raise live.Unavailable

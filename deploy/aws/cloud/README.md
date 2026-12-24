@@ -367,6 +367,14 @@ the response with the request before constructing a DedicatedReply.
 An echoed model field is insufficient. The release callback receives the
 original grant even after expiry.
 
+For an idempotent read with more than one eligible dedicated GPU, the dispatcher
+splits the remaining time across peers. It keeps twice the policy p95 for the
+first attempt when two such attempts fit. Shorter deadlines stay intact.
+An explicit attempt limit can shorten the first attempts. The last eligible
+peer gets the remaining time, always subject to the allocation expiry.
+The transport must honor its timeout. A peer or request mismatch stops replay.
+This path only uses existing grants and cannot rent a GPU or move a checkpoint.
+
 A newer operator calibration for that allocation changes the next admission
 order by measured cost per correct answer. Failed quality, safety or p95
 checks withdraw the replica. Recovery requires separate admission.

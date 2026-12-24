@@ -275,6 +275,18 @@ class WarmPool:
             self.ready.notify_all()
             return [r.provider for r in self.rank()]
 
+    def _attempt_timeout(self, remaining, count, attempt_s):
+        """Keep time for another approved peer when the transport stops replying."""
+        if count <= 1:
+            return remaining
+        if not self.policy.synthetic:
+            # Avoid splitting a tight deadline into slices shorter than normal
+            # inference. Allow twice the policy p95 for each of two attempts.
+            floor = 2 * self.policy.max_p95_ms / 1000
+            if remaining >= 2 * floor:
+                remaining = max(floor, remaining / count)
+        return remaining if attempt_s is None else min(remaining, attempt_s)
+
     def _exchange(self, row, send, request_id, indices, remaining):
         if self.policy.synthetic:
             return send(row.provider, request_id, indices, remaining)
@@ -339,10 +351,7 @@ class WarmPool:
                         continue
                     attempted.append(row.provider)
                 try:
-                    # Keep time for failover while alternatives exist. The final
-                    # replica may use the full remainder of the same deadline.
-                    if attempt_s is not None and pos + 1 < len(ranked):
-                        remaining = min(remaining, attempt_s)
+                    remaining = self._attempt_timeout(remaining, len(ranked) - pos, attempt_s)
                     answer = self._exchange(row, send, request_id, indices, remaining)
                 except BadReply:
                     self._withdraw(row.provider, "Integrity")
@@ -591,8 +600,7 @@ class ConcurrentPool(WarmPool):
                 attempted.append(provider)
                 failure = "Unconfirmed"
                 try:
-                    if attempt_s is not None and count > 1:
-                        remaining = min(remaining, attempt_s)
+                    remaining = self._attempt_timeout(remaining, count, attempt_s)
                     try:
                         answer = self._exchange(row, send, request_id, indices, remaining)
                     except BadReply:

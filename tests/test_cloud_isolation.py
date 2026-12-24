@@ -472,3 +472,44 @@ def test_stale_calibration_retires_only_the_unusable_gpu_without_traffic():
         assert pool.failures == {"aws": "Calibration"}
         assert dispatch(pool, reply)[2] == ["modal"]
     assert len(released) == 3
+
+
+@pytest.mark.parametrize("mode", [live.WarmPool, live.ConcurrentPool])
+@pytest.mark.parametrize("attempt_s", [None, 50, 0.25])
+def test_stalled_replicas_leave_time_for_a_verified_peer(mode, attempt_s):
+    now = [10.0]
+    pool = pool_for(mode=mode)
+    pool.clock = lambda: now[0]
+    timeouts = []
+
+    def stall(grant, key, indices, timeout):
+        assert grant.scope == RED and key == "r" and indices == (1,)
+        timeouts.append(timeout)
+        if grant.provider != "shadeform":
+            now[0] += timeout
+            raise TimeoutError
+        now[0] += 0.06
+        return reply(grant, key)
+
+    row, result, attempted = pool.dispatch(
+        "r", [1], stall, deadline=16, scope=RED, verify=lambda *args: True, attempt_s=attempt_s
+    )
+    assert attempted == list(PROVIDERS) and row.allocation == pool.rows["shadeform"].allocation
+    assert result == RED.workspace and now[0] < 16
+    assert timeouts == ([0.25, 0.25, 5.5] if attempt_s == 0.25 else [2, 2, 2])
+    assert pool.failures == {"aws": "TimeoutError", "modal": "TimeoutError"}
+
+
+@pytest.mark.parametrize("mode", [live.WarmPool, live.ConcurrentPool])
+@pytest.mark.parametrize(("budget", "first"), [(0.15, 0.15), (0.45, 0.2)])
+def test_auto_failover_does_not_cut_a_short_attempt_below_policy(mode, budget, first):
+    pool = pool_for(mode=mode)
+    pool.clock = lambda: 1
+
+    def send(grant, key, indices, timeout):
+        assert timeout == pytest.approx(first)
+        return reply(grant, key)
+
+    assert pool.dispatch("r", [1], send, deadline=1 + budget, scope=RED, verify=lambda *args: True)[
+        2
+    ] == ["aws"]
