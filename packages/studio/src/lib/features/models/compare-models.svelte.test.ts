@@ -1797,3 +1797,186 @@ it("lets the operator review the latest scores before quoting another private ch
     expect(h.calls.some((c) => c.path.includes("/recheck"))).toBe(false);
     expect(writesOf(h.calls)).toHaveLength(0);
 });
+
+const estimatePath =
+    checkPath + "-plan?candidate=" + c.id + "&candidate=" + b.id;
+function planScreen(change = "") {
+    const profile = "d".repeat(64);
+    const data = three();
+    const settings = { ...limits, max_samples: 4 };
+    const sides = [data.baseline, ...data.rows.map((r) => r.candidate)];
+    const [left, other, right] = sides;
+    for (const s of sides) {
+        s.settings = settings;
+        s.has_recheck = false;
+        s.receipt_verified = s === other;
+        if (s !== other) s.grader_sha256 = null;
+    }
+    if (change === "newer") left.has_recheck = true;
+    if (change === "limits") right.settings = { ...settings, max_tokens: 8 };
+    for (const row of data.rows) {
+        row.difference = null;
+        row.reasons = ["missing_grader"];
+    }
+    if (change === "limits") {
+        right.settings_sha256 = "8".repeat(64);
+        data.rows[1].reasons.unshift("different_settings");
+    }
+    const models = [c, b, a].map((m) => ({
+        ...m,
+        source: { ...m.source, ...source },
+        held_out_cases: 4,
+        base_sha256: m === a ? b.model_sha256 : a.model_sha256,
+        evaluation: checkpoint.evaluation,
+    }));
+    const plan = {
+        profile_sha256: profile,
+        dataset_id: dataset,
+        test_sha256: left.test_sha256,
+        grader_sha256: other.grader_sha256,
+        reserved: false,
+        serving_requests: 0,
+        held_out_cases: 4,
+        settings,
+        standard: { hold_usd: "2.272500", shortfall_usd: "0.272500" },
+        shorter: {
+            hold_usd: change === "incorrect total" ? "0.100000" : "1.868500",
+            shortfall_usd: "0.000000",
+        },
+        checks: sides.map((s) => ({
+            run_id: s.run_id,
+            evaluation_run_id: s.evaluation_run_id,
+            model_sha256: s.model_sha256,
+            state: s === other ? "graded" : "needs_check",
+            standard:
+                s === other ? null : { seconds: 900, hold_usd: "1.136250" },
+            shorter:
+                s === other ? null : { seconds: 420, hold_usd: "0.934250" },
+        })),
+    };
+    if (change === "different grade")
+        plan.checks[0].evaluation_run_id = "f".repeat(32);
+    const h = show((url) => {
+        if (url === byDataset) return filtered(models);
+        if (url === multiPath) return response(200, data);
+        if (url === estimatePath) return response(200, plan);
+        if (
+            url ===
+            checkPath +
+                "?target=checkpoint&serving_seconds=420&include_blocked=true"
+        )
+            return checkQuote("checkpoint", false, false, {
+                serving_seconds: 420,
+                profile_sha256: profile,
+                source_profile_sha256: "1".repeat(64),
+                metric: "exact_match",
+                max_serving_usd:
+                    change === "new price" ? "0.934251" : "0.934250",
+                ...(change === "new grade"
+                    ? { previous_grade: "f".repeat(32) }
+                    : {}),
+            });
+        if (url === checkPath) {
+            const body = JSON.parse(String(writesOf(h.calls)[0].options.body));
+            return response(202, {
+                id: body.id.replaceAll("-", ""),
+                revision: 1,
+                progress: {},
+                compute: [],
+                serving_from: a.id,
+                phase: "queued",
+                evaluation_only: "checkpoint",
+                request: { serving_requests: 0 },
+            });
+        }
+    }, dataset);
+    h.studio.workspace!.workspace_role =
+        change === "viewer" ? "viewer" : "admin";
+    h.studio.managed.catalog = sagemakerCatalog({
+        evaluation_only: { base: false, checkpoint: true },
+        compute: { profile_sha256: profile },
+    });
+    return h;
+}
+const estimateChecks = () => button("Estimate remaining checks");
+const reviewFirst = () => button("Review check for owned-a · tiny");
+const shortLimits = () => page.getByRole("radio", { name: /Shorter limits/ });
+
+it("prices missing grades once, then requests just the selected shorter limit", async () => {
+    await page.viewport(320, 780);
+    const h = planScreen();
+    await expect.element(estimateChecks()).toBeVisible();
+    expect(h.calls.map((c) => c.path)).toEqual([byDataset, multiPath]);
+    await estimateChecks().click();
+    await expect.element(page.getByText("Already graded")).toBeVisible();
+    await expect
+        .element(page.getByRole("region", { name: "Evaluation plan" }))
+        .toHaveTextContent("2 checks left");
+    await expect.element(page.getByText(/\$0\.2725 over budget/)).toBeVisible();
+    await shortLimits().click();
+    await expect
+        .element(page.getByText(/Fits the current budget/))
+        .toBeVisible();
+    expect(h.calls.map((c) => c.path)).toEqual([
+        byDataset,
+        multiPath,
+        estimatePath,
+    ]);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
+        innerWidth,
+    );
+    await reviewFirst().click();
+    await expect.element(startButton).toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await startButton.click();
+    await expect.poll(() => h.studio.detail?.key).toMatch(/^managed-run:/);
+    const writes = writesOf(h.calls);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].path).toBe(checkPath);
+    const body = JSON.parse(String(writes[0].options.body));
+    expect(body).toMatchObject({
+        target: "checkpoint",
+        serving_seconds: 420,
+        max_serving_usd: "0.934250",
+    });
+    expect(body).not.toHaveProperty("match_with");
+});
+
+it.each(["viewer", "newer", "limits"])(
+    "does not plan from an ineligible table (%s)",
+    async (change) => {
+        const h = planScreen(change);
+        await expect
+            .element(page.getByText("Excluded from comparison"))
+            .toBeVisible();
+        await expect.element(estimateChecks()).not.toBeInTheDocument();
+        expect(h.calls).toHaveLength(2);
+    },
+);
+
+it.each(["incorrect total", "different grade"])(
+    "rejects mismatched estimates (%s)",
+    async (change) => {
+        const h = planScreen(change);
+        await estimateChecks().click();
+        await expect
+            .element(page.getByText(/The results or prices changed/))
+            .toBeVisible();
+        await expect.element(reviewFirst()).not.toBeInTheDocument();
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);
+it.each(["new price", "new grade"])(
+    "blocks a stale individual limit (%s)",
+    async (change) => {
+        const h = planScreen(change);
+        await estimateChecks().click();
+        await shortLimits().click();
+        await reviewFirst().click();
+        await expect
+            .element(page.getByText(/The evaluation plan changed/))
+            .toBeVisible();
+        await expect.element(startButton).not.toBeInTheDocument();
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);

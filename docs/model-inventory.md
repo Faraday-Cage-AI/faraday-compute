@@ -401,6 +401,33 @@ settings, choose **Review evaluation** beside each model that needs a grade.
 This option works even if the original workers differed. Review the hold
 before starting each check. Five compatible grades cover ten pairs.
 
+In **Several checkpoints**, choose **Estimate remaining checks** to see
+the maximum hold for the group, including cleanup. Studio counts each
+checkpoint once. A current verified grade counts even when the score fell
+below the threshold. The estimate uses the latest ordinary grade for each
+checkpoint. Pair-specific tests stay separate.
+
+On managed AWS, **Shorter limits** uses measured times for eligible older
+exports and leaves other limits unchanged. Compare the shortfall against
+your current budget. Nothing is reserved. **Review** gets a fresh quote
+for just that checkpoint. **Start evaluation** requires a separate decision
+each time. Refresh the comparison after each run finishes.
+
+To estimate through the API, copy the current compute profile digest from
+`GET /v1/managed-runs/catalog` and pass two to ten original training IDs.
+
+```sh
+curl --fail --header "Authorization: Bearer $FARADAY_API_TOKEN" \
+  --header "X-Faraday-Profile-SHA256: $PROFILE_SHA256" \
+  "$FARADAY_URL/v1/managed-runs/$BASELINE/recheck-plan?candidate=$FIRST&candidate=$SECOND"
+```
+
+Use `standard.hold_usd` and `standard.shortfall_usd` for the default
+estimate. The optional `shorter` total includes the standard hold for
+any check that has no shorter window. Neither amount predicts the final
+charge. Budget fit does not guarantee an available GPU or a matched
+comparison. Worker and batch settings must still match after grading.
+
 **View test for this pair** opens a separate comparison. When the original
 limits differ, use **Match test settings**. Checks started inside either
 pair view apply only to that pair. A failed grade counts. Ranking still

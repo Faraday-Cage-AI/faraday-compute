@@ -15,6 +15,7 @@ from ..checkpoint_comparison import (
     ComparisonTable,
     MatchedReview,
 )
+from ..checkpoint_plan import CheckpointPlan
 from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..customer_compute import CustomerCompute
 from ..development_samples import MAX_PROMPTS, MAX_ROUNDS, MAX_TOKENS, Plan
@@ -61,6 +62,9 @@ class Inventory(ModelFilters):
 class Compare(Contract):
     baseline: UUID
     candidate: UUID
+    plan_checks: StrictBool = Field(
+        False, description="Estimate missing full-test evaluations once per synthetic checkpoint."
+    )
     matched: StrictBool = Field(
         False, description="Check private tests with shared limits for exactly two checkpoints."
     )
@@ -209,10 +213,34 @@ async def compare_models(op, args):
     For two text checkpoints, use matched=true alone to get the shared test and progress.
     Call quote_recheck with match_with set to the other ID for each missing side.
     Each check needs its own approval. Use matched=true again to compare the graded pair.
-    Worker and batching settings also affect matching.
+    With plan_checks=true, inspect latest reusable grades and maximum holds on the same
+    synthetic AWS test. Each needs_check requires a fresh quote_recheck with target=checkpoint,
+    its serving_seconds and expected_profile_sha256, without match_with, and separate approval.
+    A plan cannot launch or rank models. Worker and batching settings also affect matching.
     Recorded cost per correct requires a reconciled evaluation without serving traffic.
     The with_startup estimate adds measured startup once. Missing costs are unknown.
     """
+    if args.plan_checks:
+        ids = [args.baseline, args.candidate, *(args.additional_candidates or [])]
+        if args.matched or len(ids) != len(set(ids)):
+            raise Problem("Choose distinct checkpoints and omit matched when planning checks.")
+        catalog = await training_catalog(op, None)
+        pin = catalog.get("compute", {}).get("profile_sha256")
+        if (
+            not pin
+            or catalog.get("customer_compute")
+            or catalog.get("execution") != "aws-sagemaker"
+        ):
+            raise Problem("Select a managed AWS pool in Studio before pricing evaluations.")
+        query = urlencode({"candidate": ids[1:]}, doseq=True)
+        plan = CheckpointPlan.model_validate(
+            await op.request(
+                f"managed-runs/{args.baseline}/recheck-plan?{query}", profile_sha256=pin
+            )
+        )
+        if plan.profile_sha256 != pin or [c.run_id for c in plan.checks] != [i.hex for i in ids]:
+            raise Problem("Checkpoint plan mismatch. Check the workspace and compute profile.")
+        return plan.model_dump(mode="json")
     if args.matched:
         if args.latest or args.additional_candidates or args.baseline == args.candidate:
             raise Problem("Choose exactly two different models and omit latest for a matched test.")

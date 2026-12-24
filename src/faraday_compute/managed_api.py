@@ -6,7 +6,7 @@ import re
 import stat
 from pathlib import Path
 from threading import Lock
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -14,6 +14,7 @@ from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
 from .budget_sessions import BudgetSessions, budget_sessions
+from .checkpoint_plan import MAX_CANDIDATES, CheckpointPlan, plan_checks
 from .db import DatabaseError
 from .inference_budget import InferenceBudget
 from .learning_models import Name
@@ -288,6 +289,22 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     @router.post("/{identifier}/serve", status_code=202)
     def serve(identifier: UUID, body: ServeSavedModel, request: Request):
         return call(saved.submit, identifier.hex, body, actor(request))
+
+    @router.get("/{identifier}/recheck-plan", response_model=CheckpointPlan)
+    def review_checks(
+        identifier: UUID,
+        request: Request,
+        response: Response,
+        candidate: Annotated[list[UUID], Query(min_length=1, max_length=MAX_CANDIDATES)],
+    ):
+        """Price the missing full-test checks without reserving funds or authorizing starts."""
+        response.headers["Cache-Control"] = "no-store"
+        pin = profile_header(request, required=True)
+        runs.check_profile(pin)
+        result = call(plan_checks, saved, [identifier.hex, *(key.hex for key in candidate)])
+        if result["profile_sha256"] != pin:
+            raise HTTPException(409, "Refresh the compute settings and try again.")
+        return result
 
     @router.get("/{identifier}/recheck")
     def quote_evaluation(

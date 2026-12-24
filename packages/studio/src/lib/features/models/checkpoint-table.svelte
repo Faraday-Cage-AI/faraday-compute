@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onMount, untrack } from "svelte";
+    import CheckpointPlan from "./checkpoint-plan.svelte";
     import EvaluationDifferences from "./evaluation-differences.svelte";
     import { displayAccount } from "#lib/features/training/customer-compute.ts";
     import { ApiError } from "#lib/api/errors.ts";
@@ -231,6 +232,11 @@
             {matched.length} of {rows.length} matched on test cases, settings and
             grader.
         </p>
+        {#if unmatched.length}
+            {#key rows}
+                <CheckpointPlan {choices} {rows} {current} {unavailable} />
+            {/key}
+        {/if}
         {#if matched.length > 1}
             <label class="flex flex-wrap items-center gap-2 text-sm">
                 Sort by
