@@ -191,6 +191,9 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(path, "/v1/data/") && a.data(w, r, ws, p) {
 		return
 	}
+	if strings.HasPrefix(path, "/v1/managed-runs/") && a.managed(w, r, ws, p) {
+		return
+	}
 	switch {
 	case r.Method == "POST" && path == "/v1/traces":
 		a.captureTrace(w, r, ws, p)

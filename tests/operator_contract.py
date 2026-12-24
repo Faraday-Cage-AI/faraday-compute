@@ -30,14 +30,18 @@ from test_access import access as access_fixture
 from test_inference import config
 from test_inference import wire as wire_fixture
 from test_inference_credentials import policy
+from test_managed_runs import managed as managed_fixture
+from test_model_inventory import saved_model
 from test_trace_credentials import specification
 from test_trace_outcomes import credential, observation
 from test_traces import capture, review, selection, withdraw
+from test_training_artifact import output as output_fixture
 
 from faraday_compute import comparison_traces, db
 from faraday_compute.api import create_app
 from faraday_compute.inference import InferenceService
 from faraday_compute.inference_credentials import InferenceCredentials, InferenceCredentialSpec
+from faraday_compute.source_data import sha
 from faraday_compute.telemetry import TraceClient
 from faraday_compute.trace_credentials import TraceCredentials, TraceCredentialSpec
 from faraday_compute.trace_models import TraceRevocation
@@ -46,6 +50,8 @@ from faraday_compute.workspaces import WorkspaceDirectory
 
 access = access_fixture
 wire = wire_fixture
+managed = managed_fixture
+output = output_fixture
 
 
 @pytest.fixture(scope="session")
@@ -1834,7 +1840,7 @@ def test_trace_review_writes(operator, settings, another_database):
             go,
             ["trace_owner", "traces", "trace_events", "trace_outcomes", "comparison_trace_sources"],
         )
-        advance_sequences(go)
+        advance_sequences(python, go)
 
         # Malformed requests and missing traces change nothing.
         missing = "00000000-0000-0000-0000-000000000000"
@@ -2312,3 +2318,202 @@ def test_data_artifacts(operator, settings, another_database):
         both("DELETE", artifact, 405)
         both("POST", artifact, 405)
         both("GET", "/v1/data/nothing", 404)
+
+
+def test_saved_model_downloads(operator, managed, output, another_database):
+    """Manifests and weights are verified, authorized and refused the same way in Go."""
+    runs, _ = managed
+    settings = runs.settings
+    identifier, artifact, folder = saved_model(managed, output)
+    other, _, _ = saved_model(managed, output, name="second-model")
+    python = settings
+    go = replace(settings, database_url=another_database())
+    db.database(go.database_url)
+    copy_tables(python.database_url, go.database_url, ["managed_runs", "managed_profiles"])
+    auth = {"Authorization": "Bearer " + settings.token}
+    base = f"/v1/managed-runs/{identifier}"
+    clock = {"etag", "last-modified"}
+    with (
+        TestClient(create_app(python)) as reference,
+        go_client(operator, go, False) as candidate,
+    ):
+
+        def both(method, path, status, *, headers=None, same=None, **kwargs):
+            sent = {**auth, **(headers or {})}
+            expected = observe(reference, python, method, path, headers=sent, **kwargs)
+            actual = observe(candidate, go, method, path, headers=sent, **kwargs)
+            for response in (expected, actual):
+                response["headers"] = [h for h in response["headers"] if h[0] not in clock]
+            expected, actual = settle(expected), settle(actual)
+            assert expected["status"] == status, (method, path, expected["body"])
+            compare(expected, actual)
+            if same is not None:
+                assert expected["body"] == same
+            return expected
+
+        manifest = both("GET", f"{base}/artifact", 200)["body"]
+        assert manifest["sha256"] == artifact["sha256"]
+        both("GET", f"{base}/adapter", 200)
+        for name in ("adapter_config.json", "adapter_model.safetensors"):
+            both("GET", f"{base}/adapter/{name}", 200)
+        for name in manifest["model"]["files"]:
+            body = both("GET", f"{base}/files/merged/{name}", 200)["body"]
+            assert sha(body) == manifest["model"]["files"][name]["sha256"]
+        for name in manifest["adapter"]["files"]:
+            both("GET", f"{base}/files/adapter/{name}", 200)
+        both("GET", f"/v1/managed-runs/{other}/artifact", 200)
+
+        # Unknown names and runs, and identifiers that are not UUIDs.
+        both("GET", f"{base}/adapter/README.md", 404)
+        both("GET", f"{base}/adapter/other.bin", 404)
+        both("GET", f"{base}/files/merged/missing.bin", 404)
+        both("GET", f"{base}/files/training-artifact.json", 404)
+        both("GET", f"{base}/files/merged", 404)
+        both("GET", f"/v1/managed-runs/{uuid4()}/artifact", 404)
+        both("GET", f"/v1/managed-runs/{uuid4()}/adapter", 404)
+        both("GET", "/v1/managed-runs/not-a-run/artifact", 422)
+        both("GET", "/v1/managed-runs/not-a-run/files/merged/config.json", 422)
+        both("POST", f"{base}/artifact", 405)
+        both("DELETE", f"{base}/adapter", 405)
+
+        # Credentials.
+        for client, side in ((reference, python), (candidate, go)):
+            for path in (f"{base}/artifact", f"{base}/adapter", f"{base}/files/merged/config.json"):
+                for headers in (
+                    {},
+                    {"Authorization": "Bearer wrong"},
+                    {"Authorization": "Basic eA=="},
+                ):
+                    response = observe(client, side, "GET", path, headers=headers)
+                    assert response["status"] in {401, 403}, response
+                    assert not response["added"] and not response["removed"]
+
+        def damage(path, content, expect):
+            original = path.read_bytes()
+            path.write_bytes(content)
+            try:
+                for suffix in expect:
+                    both("GET", f"{base}/{suffix}", expect[suffix])
+            finally:
+                path.write_bytes(original)
+            both("GET", f"{base}/artifact", 200)
+
+        # Corrupted weights are refused before any byte is sent, and the adapter
+        # routes do not read the merged model.
+        merged = folder / "merged" / "model.safetensors"
+        damage(
+            merged,
+            b"x" * merged.stat().st_size,
+            {"artifact": 422, "files/merged/model.safetensors": 422, "adapter": 200},
+        )
+        damage(
+            merged, merged.read_bytes() + b"!", {"artifact": 422, "files/merged/config.json": 422}
+        )
+        damage(
+            folder / "adapter" / "adapter_model.safetensors",
+            b"y" * 23,
+            {"artifact": 422, "adapter": 422, "adapter/adapter_model.safetensors": 422},
+        )
+        damage(
+            folder / "training-artifact.json",
+            b"{",
+            {"artifact": 422, "adapter": 422},
+        )
+        damage(
+            folder / "training-artifact.json",
+            json.dumps(
+                {**json.loads((folder / "training-artifact.json").read_text()), "state": "x"}
+            ).encode(),
+            {"artifact": 422},
+        )
+        # Extra, missing and linked files.
+        extra = folder / "merged" / "extra.bin"
+        extra.write_bytes(b"1")
+        both("GET", f"{base}/artifact", 422)
+        extra.unlink()
+        extra = folder / "merged" / "bad name.bin"
+        extra.write_bytes(b"1")
+        both("GET", f"{base}/artifact", 422)
+        extra.unlink()
+        link = folder / "merged" / "link.bin"
+        link.symlink_to(merged)
+        both("GET", f"{base}/artifact", 422)
+        both("GET", f"{base}/adapter", 200)
+        link.unlink()
+        readme = folder / "adapter" / "README.md"
+        readme.write_text("notes")
+        both("GET", f"{base}/adapter", 422)
+        readme.unlink()
+        (folder / "adapter" / "adapter_config.json").rename(folder / "adapter" / "moved")
+        both("GET", f"{base}/adapter", 422)
+        (folder / "adapter" / "moved").rename(folder / "adapter" / "adapter_config.json")
+        both("GET", f"{base}/artifact", 200)
+
+        # Withdrawing approval during a transfer cuts the rest of the weights off. The
+        # Python generator does the same; its test lives in test_model_inventory.
+        (output[0] / "merged" / "model.safetensors").write_bytes(b"z" * (48 * 1024 * 1024))
+        big, _, _ = saved_model(managed, output, name="big-model")
+        advance_sequences(python, go)
+        with psycopg.connect(python.database_url) as src, psycopg.connect(go.database_url) as dst:
+            row = src.execute(
+                "SELECT id, tenant, profile, create_digest, phase, revision, body "
+                "FROM home.managed_runs WHERE id=%s",
+                (big,),
+            ).fetchone()
+            dst.execute(
+                "INSERT INTO home.managed_runs(id,tenant,profile,create_digest,phase,revision,body)"
+                " VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                row,
+            )
+        big_run = runs.journal.get(big)
+        big_source = runs.drafts.artifacts._folder(
+            big_run["source"]["kind"], big_run["source"]["id"]
+        )
+        weights = f"/v1/managed-runs/{big}/files/merged/model.safetensors"
+        whole = both("GET", weights, 200)["body"]
+        assert len(whole) == 48 * 1024 * 1024
+        hidden = big_source / "manifest.hidden"
+        received, cut = 0, False
+        try:
+            with candidate.stream("GET", weights, headers=auth) as response:
+                assert response.status_code == 200
+                for block in response.iter_bytes(64 * 1024):
+                    received += len(block)
+                    if not hidden.exists():
+                        (big_source / "manifest.json").rename(hidden)
+        except httpx.TransportError:
+            cut = True
+        finally:
+            hidden.rename(big_source / "manifest.json")
+        assert cut and received < len(whole)
+        both("GET", f"/v1/managed-runs/{big}/artifact", 200)
+
+        # A changed source or saved record blocks every read, and nothing is authorized.
+        run = runs.journal.get(identifier)
+        source = run["source"]
+        payload = runs.drafts.artifacts._folder(source["kind"], source["id"]) / source["file"]
+        original = payload.read_bytes()
+        payload.write_bytes(b"changed\n")
+        both("GET", f"{base}/artifact", 422)
+        both("GET", f"{base}/files/merged/config.json", 422)
+        payload.write_bytes(original)
+        both("GET", f"{base}/artifact", 200)
+
+        for side in (python, go):
+            with psycopg.connect(side.database_url) as conn:
+                conn.execute(
+                    "UPDATE home.managed_runs SET body = replace(body, 'owned-model', 'renamed')"
+                )
+        both("GET", f"{base}/artifact", 409)
+        both("GET", f"{base}/adapter/adapter_config.json", 409)
+        for side in (python, go):
+            with psycopg.connect(side.database_url) as conn:
+                conn.execute(
+                    "UPDATE home.managed_runs SET body = replace(body, 'renamed', 'owned-model')"
+                )
+        both("GET", f"{base}/artifact", 200)
+        for side in (python, go):
+            with psycopg.connect(side.database_url) as conn:
+                conn.execute("UPDATE home.managed_profiles SET body = '{}'")
+        both("GET", f"{base}/artifact", 409)
+        both("GET", f"{base}/files/merged/config.json", 409)
