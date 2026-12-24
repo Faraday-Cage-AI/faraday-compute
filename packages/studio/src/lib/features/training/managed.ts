@@ -15,6 +15,7 @@ import type { Studio } from "#lib/state/studio.svelte.ts";
 import type { Detail } from "#lib/state/types.ts";
 import type {
     CheckedManagedRun,
+    EvaluationCase,
     ManagedCatalog,
     ManagedEvaluationResult,
     ManagedPending,
@@ -925,6 +926,67 @@ export function syntheticTestRows(ev: ManagedEvaluationResult) {
     return rows;
 }
 
+/** Refuse partial reports and mismatches with the graded split before export. */
+export function checkedEvaluationCases(
+    rows: EvaluationCase[] | undefined,
+    ev: ManagedEvaluationResult,
+) {
+    if (
+        !Array.isArray(rows) ||
+        rows.length < 1 ||
+        rows.length > 1000 ||
+        rows.length !== ev.total
+    )
+        return;
+    const missed = syntheticTestRows(ev);
+    if (
+        !missed &&
+        (ev.passed !== ev.total ||
+            ev.errors !== 0 ||
+            ev.synthetic_test_rows != null)
+    )
+        return;
+    const wrong = new Set(missed?.incorrect);
+    const errors = new Set(missed?.errors);
+    const width = ev.batch_size ?? 1;
+    if (!Number.isInteger(width) || width < 1 || width > 32) return;
+    const count = Math.ceil(ev.total / width);
+    if (ev.batches !== undefined && count !== ev.batches) return;
+    const batches = new Map<number, { first: EvaluationCase; size: number }>();
+    for (const [i, row] of rows.entries()) {
+        const n = i + 1;
+        if (
+            !row ||
+            row.row !== n ||
+            row.result !==
+                (errors.has(n)
+                    ? "error"
+                    : wrong.has(n)
+                      ? "incorrect"
+                      : "correct") ||
+            !Number.isInteger(row.batch) ||
+            row.batch < 1 ||
+            row.batch > count ||
+            !Number.isFinite(row.latency_ms) ||
+            row.latency_ms < 0 ||
+            row.latency_ms > 86400000 ||
+            (row.estimated_call_usd !== null &&
+                (typeof row.estimated_call_usd !== "string" ||
+                    !/^[0-9]{1,16}\.[0-9]{12}$/.test(row.estimated_call_usd)))
+        )
+            return;
+        const group = batches.get(row.batch) ?? { first: row, size: 0 };
+        if (
+            group.first.latency_ms !== row.latency_ms ||
+            group.first.estimated_call_usd !== row.estimated_call_usd ||
+            ++group.size > Math.min(width, ev.total - (row.batch - 1) * width)
+        )
+            return;
+        batches.set(row.batch, group);
+    }
+    return rows;
+}
+
 /** Score, threshold, metric, cases, and evaluation batches and time when recorded. */
 export function managedEvaluationRows(
     ev: ManagedEvaluationResult,
@@ -1331,7 +1393,7 @@ export function startManagedRunPolling(
             studio.connected;
         try {
             const reply = await studio.api(
-                `/v1/managed-runs/${encodeURIComponent(id)}`,
+                `/v1/managed-runs/${encodeURIComponent(id)}?include_cases=true`,
             );
             if (!current()) return;
             const run = runForId(reply, id);
@@ -1355,7 +1417,7 @@ export async function loadManagedRun(
 ): Promise<CheckedManagedRun | null> {
     const epoch = studio.epoch;
     const reply = await studio.api(
-        `/v1/managed-runs/${encodeURIComponent(id)}`,
+        `/v1/managed-runs/${encodeURIComponent(id)}?include_cases=true`,
     );
     if (
         epoch !== studio.epoch ||

@@ -386,7 +386,7 @@ it("shows an unfinished run's status and opens its progress instead of a missing
     const run = managedRun();
     h.studio.managed.items = [run];
     h.route = async (path) =>
-        path === "/v1/managed-runs/" + run.id
+        path === "/v1/managed-runs/" + run.id + "?include_cases=true"
             ? h.response(200, run)
             : h.normal(path);
     pressShortcut({ ctrlKey: true });

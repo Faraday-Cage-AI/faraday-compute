@@ -29,6 +29,7 @@
     import { cn } from "#lib/utils.js";
     import { loadManagedFiles, type ManagedFiles } from "./files.ts";
     import RunPlan from "#lib/features/training/run-plan.svelte";
+    import EvaluationCases from "./evaluation-cases.svelte";
     import InferenceCost from "./inference-cost.svelte";
     import ManagedRunFiles from "./managed-run-files.svelte";
     import ManagedStatusBadge from "./managed-status-badge.svelte";
@@ -37,6 +38,7 @@
         loadManagedRun,
         managedActive,
         managedEvaluationRows,
+        checkedEvaluationCases,
         managedLeaseNotice,
         managedPerformance,
         managedRunActions,
@@ -439,10 +441,16 @@
         {/if}
         {#if evaluation}
             {@const testRows = syntheticTestRows(evaluation)}
+            {@const cases =
+                own?.revision === run.revision
+                    ? checkedEvaluationCases(own?.evaluation_cases, evaluation)
+                    : undefined}
             <section aria-label="Evaluation" class="flex flex-col gap-2">
                 <h3 class="text-sm font-medium">Evaluation</h3>
                 <KeyValues entries={managedEvaluationRows(evaluation)} />
-                {#if testRows}
+                {#if cases}
+                    <EvaluationCases {cases} {id} />
+                {:else if testRows}
                     <details class="rounded-md border p-3 text-sm">
                         <summary class="cursor-pointer font-medium">
                             Review failed synthetic cases ({evaluation.total -

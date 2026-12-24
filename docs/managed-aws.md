@@ -969,10 +969,20 @@ the original `test.eval.jsonl` file, skipping blank lines, before batch sorting.
 For example, `{"incorrect":[1,5],"errors":[4]}` means the first and fifth
 answers were wrong and the fourth case had no usable answer.
 
-Only managed text evaluations of synthetic data with at least one failure
-include positions. Historical reports, customer evaluations and Harbor trials
-remain unchanged. The lists contain no IDs, prompts, answers or provider
-messages. Opening them makes no model calls.
+For a new synthetic text evaluation of up to 1,000 cases, open **Evaluation**
+and **Review test cases** on the run. Filter misses and errors or download the
+complete CSV. Request `GET /v1/managed-runs/{id}?include_cases=true` to include
+`evaluation_cases` in the owned run detail. Each row shows
+the full wait for its batch. The estimated cost per row is the observed
+call time times the placement's hourly rate divided by 3,600 seconds and by
+the batch size. This includes the call round trip and excludes startup,
+idle time and shutdown. A missing rate leaves the cost blank. Use the
+separate session estimate or billing receipt for total spend.
+
+Only tests with misses include `synthetic_test_rows`. Older runs without
+timings, shared checkpoints, customer data and Harbor trials have no case
+table. Reports contain no case IDs, prompts, answers or provider messages.
+Opening the table makes no model calls.
 
 ### Smaller serving image for eager inference
 

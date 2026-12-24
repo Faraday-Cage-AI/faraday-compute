@@ -9,6 +9,7 @@ from typing import get_args
 
 from . import archive_budget
 from .compute_policy import CLOUD_REQUIRED, cloud_only
+from .evaluation_cases import case_results, evaluation_summary
 from .evaluator import load_cases
 from .inference import InferenceService
 from .inference_economics import inference_economics
@@ -446,6 +447,10 @@ class ManagedRuns:
     def public(run):
         result = run["result"]
         observations = compute_estimates(run)
+        # Keep the raw batching trace out of list responses and shared records.
+        if "synthetic_batches" in (result.get("evaluation") or {}):
+            summary = evaluation_summary(result["evaluation"])
+            result = {**result, "evaluation": summary}
         # Host paths, pod names, credentials and operation contracts do not belong
         # in the customer flow. The operator still has their durable local journal.
         return (
@@ -1385,11 +1390,22 @@ class ManagedRuns:
                 run["request_state"] = ModelInventory(self).serving(db, row, True)["state"]
         return run
 
-    def get(self, identifier, compare_to=None):
+    def get(self, identifier, compare_to=None, *, include_cases=False):
         with self.store.connection() as db:
             db.execute("BEGIN")
             row = self.journal.get(identifier, db)
             run = self._snapshot(db, row)
+            synthetic = row.get("source", {}).get("evidence_kind") == "synthetic"
+            if (
+                include_cases
+                and synthetic
+                and "checkpoint_share" not in (row.get("serving_from") or {})
+            ):
+                if cases := case_results(
+                    row["result"].get("evaluation") or {},
+                    run.get("compute_estimates", {}).get("serving", {}),
+                ):
+                    run["evaluation_cases"] = cases
             if has_receipts(self, row, db):
                 run["private_steps"] = True
             run.update(self._comparison(db, run.get("workflow"), compare_to))

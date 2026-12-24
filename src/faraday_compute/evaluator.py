@@ -205,6 +205,7 @@ def evaluate(
     # Index the selected file before length-based batching. Only a successfully
     # scored answer can move a row out of the error set, even on a partial batch.
     positions = {case["id"]: n for n, case in enumerate(cases, 1)} if synthetic_diagnostics else {}
+    batch_timings = []
     unscored = set(positions.values())
     incorrect = []
     passed, prompt_tokens, completion_tokens = 0, 0, 0
@@ -268,7 +269,16 @@ def evaluate(
             continue
         finally:
             # Every case waits for the full invocation, even when sharing one GPU pass.
-            latencies.extend([(time.perf_counter() - start) * 1000] * len(group))
+            elapsed = (time.perf_counter() - start) * 1000
+            latencies.extend([elapsed] * len(group))
+            if positions and len(positions) <= 1000:
+                # Preserve batch membership on timeouts too. Never persist prompt or reply text.
+                batch_timings.append(
+                    {
+                        "rows": [positions[c["id"]] for c in group],
+                        "latency_ms": round(elapsed, 3),
+                    }
+                )
         for case, result in zip(group, responses, strict=True):
             try:
                 if not isinstance(result, dict):
@@ -320,6 +330,8 @@ def evaluate(
 
     score = passed / len(cases)
     diagnostics = {}
+    if batch_timings:
+        diagnostics["synthetic_batches"] = batch_timings
     if positions and (unscored or incorrect):
         diagnostics["synthetic_test_rows"] = {
             "incorrect": sorted(incorrect),

@@ -219,8 +219,14 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
         )
 
     @router.get("/{identifier}")
-    def detail(identifier: UUID, compare_to: UUID | None = None):
-        return call(runs.get, identifier.hex, compare_to.hex if compare_to else None)
+    def detail(identifier: UUID, compare_to: UUID | None = None, include_cases: bool = False):
+        """Optionally include recorded synthetic cases for the owning run."""
+        return call(
+            runs.get,
+            identifier.hex,
+            compare_to.hex if compare_to else None,
+            include_cases=include_cases,
+        )
 
     @router.get(
         "/{identifier}/training-steps", response_model=StepPage, response_model_exclude_unset=True

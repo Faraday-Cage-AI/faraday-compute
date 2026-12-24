@@ -133,8 +133,11 @@ def test_synthetic_positions_follow_file_and_separate_errors(tmp_path, diagnosti
     assert "private" not in json.dumps(result)
     if diagnostics:
         assert result["synthetic_test_rows"] == {"incorrect": [1], "errors": [3, 4, 5]}
+        assert [b["rows"] for b in result["synthetic_batches"]] == [[2, 4], [3, 5], [1]]
+        assert all(b["latency_ms"] >= 0 for b in result["synthetic_batches"])
     else:
         assert "synthetic_test_rows" not in result
+        assert "synthetic_batches" not in result
 
 
 def test_preserve_order_for_single_calls_no_gain_or_oversized_json():

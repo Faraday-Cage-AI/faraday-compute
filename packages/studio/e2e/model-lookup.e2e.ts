@@ -93,7 +93,13 @@ test("search opens the chosen checkpoint, its training run and its saved weights
     await expect(
         dialog.getByRole("button", { name: "View training run" }),
     ).toBeVisible();
-    const selected = page.waitForRequest("**/v1/managed-runs/" + models[1].id);
+    const selected = page.waitForRequest((request) => {
+        const url = new URL(request.url());
+        return (
+            url.pathname === "/v1/managed-runs/" + models[1].id &&
+            url.searchParams.get("include_cases") === "true"
+        );
+    });
     await dialog.getByRole("button", { name: "View training run" }).click();
     await selected;
     await dialog.getByRole("button", { name: "View saved model" }).click();

@@ -965,6 +965,18 @@ link expires when the terms change or another operator finishes grading.
 Use `model_status.evaluation_run_id` with `training_status` to see that
 separate result. Inference stays off.
 
+For a synthetic exact-match test interrupted before grading, use
+`next_step` with `goal="infer"` and the original training ID. It points to
+a private checkpoint quote or the independent evaluation already in progress
+or completed. The guide never launches compute.
+
+On the evaluation run, pass `case_start=1` to `training_status` for up to 50
+rows at a time. Continue with `evaluation_cases.next_case` until null.
+`available=false` means row details are unavailable. Every row in a batch
+shows its full latency and an equal share of the timed call's estimated
+cost in `estimated_call_usd`. Missing rates return null. Use the session
+receipt for startup, idle time and total costs.
+
 If `inspect_only` is true, show the operator and host limits separately.
 When `evaluation_budget.serving_seconds` is present, offer a fresh
 `quote_recheck` with the shorter duration, the same training ID, profile and
