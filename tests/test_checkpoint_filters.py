@@ -131,11 +131,13 @@ def test_metadata_bounds_and_mcp(aws_managed, output, settings, monkeypatch):
             assert no["items"] == [] and not no["errors"] and no["next_cursor"] is None
         found = api.get(URL, params=filters).json()
         assert found["filters"] == filters and found["items"][0]["metadata"] == filters
+        assert found["items"][0]["training"]["max_length"] == request.recipe.max_length
 
         async def check():
             async with stdio(api, settings) as client:
                 out = await tool(client, "list_models", **filters)
                 assert out["filters"] == filters and out["items"][0]["metadata"] == filters
+                assert out["items"][0]["training"]["max_length"] == request.recipe.max_length
                 assert (await tool(client, "model_status", run_id=rid))["metadata"] == filters
                 await refused(client, "list_models", owner="mine")
                 await refused(client, "list_models", lora_rank=True)
@@ -167,6 +169,7 @@ def test_metadata_checks_before_paging(aws_managed, output, monkeypatch):
     monkeypatch.setattr(runs, "artifact_access", access_for)
     inventory = ModelInventory(runs)
     assert "metadata" not in inventory.get(ids[4])
+    assert "max_length" not in inventory.get(ids[4])["training"]
     filters = ModelFilters(project=runs.profile.project, owner="unknown")
     first = inventory.list(filters=filters, limit=1)
     assert [i["id"] for i in first["items"]] == [ids[2]] and first["next_cursor"]
@@ -260,3 +263,14 @@ def test_mcp_requires_the_selected_dataset_even_when_the_filter_is_echoed(aws_ma
         op = SimpleNamespace(request=AsyncMock(return_value=page))
         with pytest.raises(Problem, match="dataset changed"):
             asyncio.run(list_models(op, Inventory(**filters)))
+
+
+def test_training_limits_skip_missing_or_invalid_records():
+    from faraday_compute.model_inventory import training_limits
+
+    assert training_limits({}) == {}
+    assert training_limits({"max_length": 50000, "sample_every_steps": True}) == {}
+    assert training_limits({"max_length": 512, "sample_every_steps": 8, "ignored": "other"}) == {
+        "max_length": 512,
+        "sample_every_steps": 8,
+    }
