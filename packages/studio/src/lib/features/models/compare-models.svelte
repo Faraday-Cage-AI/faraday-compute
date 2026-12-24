@@ -43,6 +43,14 @@
     const epoch = studio.epoch;
     const key = $props.id();
     const dataset = untrack(() => detail.params?.dataset);
+    const picked = untrack(() => {
+        const { id, candidate, others } = detail.params ?? {};
+        return [id, candidate, ...(others?.split(",") ?? [])].filter(
+            (id): id is string => !!id,
+        );
+    });
+    const group =
+        !!untrack(() => detail.params?.inventory) && picked.length > 2;
     const inventory = untrack(() =>
         dataset !== undefined
             ? { query: "", filters: { dataset_id: dataset } }
@@ -110,11 +118,7 @@
         checking = null;
         if (detail.params?.inventory) {
             const list = studio.modelInventory;
-            const selected = [
-                detail.params?.id,
-                detail.params?.candidate,
-            ].filter(Boolean);
-            list.items = list.items.filter((m) => !selected.includes(m.id));
+            list.items = list.items.filter((m) => !picked.includes(m.id));
         }
         listError =
             "Couldn’t load saved models. Check workspace access and try again.";
@@ -126,13 +130,20 @@
         try {
             if (dataset !== undefined && !/^[a-f0-9]{64}$/.test(dataset))
                 throw new Error("Invalid dataset version.");
+            if (
+                group &&
+                (picked.length > maxCandidates + 1 ||
+                    new Set(picked).size !== picked.length ||
+                    picked.some((id) => !/^[a-f0-9]{32}$/.test(id)))
+            )
+                throw new Error("Invalid checkpoint selection.");
             const page = await readChoices(studio, before, inventory);
             if (!current()) return;
             const fixed = detail.params?.id;
             const right = detail.params?.candidate;
             // A selected checkpoint may be several pages back. Never silently
             // replace it with another run of the same name.
-            const ids = before ? [baseline, candidate] : [fixed, right];
+            const ids = before ? [baseline, candidate] : picked;
             const missing = ids.filter(
                 (id): id is string =>
                     !!id &&
@@ -150,6 +161,18 @@
                 throw new Error("Checkpoint access changed.");
             page.choices.unshift(...selected);
             if (!before && fixed) baseline = fixed;
+            if (group) {
+                // Keep the exact rows in click order. Never fill the table with
+                // unselected models just because they fit on the same page.
+                choices = picked.map((id) => {
+                    const item = page.choices.find((m) => m.id === id);
+                    if (!item) throw new Error("Checkpoint unavailable.");
+                    return item;
+                });
+                candidate = picked[1];
+                openTable();
+                return;
+            }
             choices = [
                 ...new Map(
                     [...choices, ...page.choices].map((m) => [m.id, m]),
@@ -294,6 +317,10 @@
                 </span> ·
             {/if}
             Only checkpoints trained on this version.
+        </p>
+    {:else if group}
+        <p class="text-xs text-muted-foreground">
+            {picked.length} checkpoints selected in Models.
         </p>
     {:else if filtered}
         <p class="text-xs text-muted-foreground">

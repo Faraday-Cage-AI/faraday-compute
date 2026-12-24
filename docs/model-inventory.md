@@ -274,9 +274,16 @@ To get the same list, pass the full dataset ID to
 The filter applies before pagination. It excludes models trained on another
 upload with the same name, a derived dataset or a Harbor environment.
 
-In **Models**, select your baseline first. Use **Load more** if the second
-model is on an older page. Select the candidate and choose **Compare models**.
-Changing the search or filters clears both selections. You can also use
+In **Models**, select your baseline first, then up to nine other checkpoints.
+Use **Load more** to select across pages. For two models, choose **Compare
+models**. For three to ten, the comparison button shows the count and opens
+a table with just those checkpoints. Removing the baseline makes the next
+selected checkpoint the baseline.
+
+After choosing one baseline, **Select N from this dataset** selects all
+eligible checkpoints in the current results with the same dataset version
+ID. The shortcut appears only when the list is complete and the group fits.
+Changing the search or filters clears the selection. You can also use
 **Compare** to pick models from the filtered list or from a model's details.
 Studio reads existing evaluations without starting a session or using the
 compute budget. You can also use the workspace

@@ -1,3 +1,4 @@
+import "../../layout.css";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
@@ -398,7 +399,12 @@ it("test_models_prioritize_existing_sessions_and_require_review_for_a_cold_start
     });
 
     const firstCell = (row: number) =>
-        page.getByRole("row").nth(row).getByRole("cell").first();
+        page
+            .getByRole("row")
+            .filter({ has: page.getByRole("cell") })
+            .nth(row - 1)
+            .getByRole("cell")
+            .first();
     await expect.element(firstCell(1)).toHaveTextContent("owned-c");
     await expect.element(firstCell(2)).toHaveTextContent("owned-b");
     await expect.element(firstCell(3)).toHaveTextContent("owned-a");
@@ -1146,5 +1152,143 @@ it("clears the selection and results on a mismatched project response", async ()
     await expect
         .element(page.getByRole("button", { name: "Clear selection" }))
         .not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toEqual([]);
+});
+
+const modelAction = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+const onVersion = (id: string, version = "e") => ({
+    ...scopedModel(id),
+    source: {
+        kind: "datasets",
+        name: "Sales",
+        id: version.repeat(64),
+        evidence_kind: "synthetic",
+    },
+});
+
+it("selects other checkpoints on this dataset version without changing the baseline", async () => {
+    await page.viewport(320, 780);
+    const h = await show({
+        items: [
+            onVersion("b"),
+            onVersion("c", "f"),
+            onVersion("a"),
+            onVersion("e"),
+            { ...onVersion("f"), kind: "reward-model" },
+            {
+                ...onVersion("d"),
+                metadata: undefined,
+                access: { allowed: false },
+            },
+        ],
+    });
+    await choice("e").click();
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
+        innerWidth,
+    );
+    await modelAction("Select 3 from this dataset").click();
+    for (const id of ["b", "e", "a"])
+        await expect.element(choice(id)).toBeChecked();
+    await expect.element(choice("c")).not.toBeChecked();
+    await expect.element(page.getByText(/Baseline · owned-e/)).toBeVisible();
+    await expect.element(modelAction("Compare 3 models")).toBeEnabled();
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
+        innerWidth,
+    );
+    await choice("e").click();
+    await expect.element(modelAction("Compare models")).toBeVisible();
+    await modelAction("Clear selection").click();
+    await expect.element(choice("b")).not.toBeChecked();
+    expect(writesOf(h.calls)).toEqual([]);
+});
+
+it("keeps a manual selection in click order across pages and excludes other results", async () => {
+    const root = "/v1/trained-models";
+    const a = onVersion("a"),
+        b = onVersion("b"),
+        c = onVersion("c"),
+        d = onVersion("d");
+    const h = await show({
+        details: true,
+        route(url) {
+            if (url === root + "/" + c.id) return response(200, c);
+            if (url.startsWith(root + "/") && url.includes("/comparisons?"))
+                return response(503, {});
+            if (!url.startsWith(root + "?")) return;
+            const q = new URL(url, "https://studio.test").searchParams;
+            return response(200, {
+                ...inventoryPage(
+                    q.has("before") ? [c] : [d, b, a],
+                    "",
+                    q.has("before") ? null : 4,
+                ),
+                filters: q.has("kind") ? { kind: "causal-lm" } : {},
+            });
+        },
+    });
+    await choice("b").click();
+    await expect
+        .element(modelAction("Select 3 from this dataset"))
+        .not.toBeInTheDocument();
+    await modelAction("Load more").click();
+    await choice("c").click();
+    await expect.element(choice("a")).toBeEnabled();
+    await choice("a").click();
+    await modelAction("Compare 3 models").click();
+    await expect.element(modelAction("Retry comparison")).toBeVisible();
+    const calls = h.calls.map((c) => c.path);
+    expect(calls.filter((p) => p.includes("/compar"))).toEqual([
+        root +
+            "/" +
+            b.id +
+            "/comparisons?candidate=" +
+            c.id +
+            "&candidate=" +
+            a.id +
+            "&latest=false&include_compute=true&include_charges=true&include_settings=true",
+    ]);
+    expect(calls).toContain(root + "/" + c.id);
+    expect(writesOf(h.calls)).toEqual([]);
+});
+
+it("limits selection to ten and frees a place on deselection", async () => {
+    const h = await show({
+        items: [..."abcdef12345"].map((id) => onVersion(id)),
+    });
+    for (const id of "abcdef1234") await choice(id).click();
+    await expect.element(choice("5")).toBeDisabled();
+    await expect.element(modelAction("Compare 10 models")).toBeEnabled();
+    await choice("b").click();
+    await expect.element(choice("5")).toBeEnabled();
+    await choice("5").click();
+    await expect.element(choice("b")).toBeDisabled();
+    expect(writesOf(h.calls)).toEqual([]);
+});
+
+it("does not compare a subset if one of the selected checkpoints loses access", async () => {
+    const a = onVersion("a"),
+        b = onVersion("b"),
+        c = onVersion("c"),
+        d = onVersion("d");
+    const h = await show({
+        items: [a, b, c, d],
+        details: true,
+        route(url) {
+            if (url.endsWith("/" + c.id)) return response(403, {});
+            if (url.includes("?kind=causal-lm"))
+                return response(200, {
+                    ...inventoryPage([a, b, d]),
+                    filters: { kind: "causal-lm" },
+                });
+        },
+    });
+    for (const id of "abc") await choice(id).click();
+    await modelAction("Compare 3 models").click();
+    await expect
+        .element(page.getByText(/Couldn.t load saved models/))
+        .toBeVisible();
+    expect(h.calls.some((c) => c.path.includes("/compar"))).toBe(false);
+    expect(h.studio.modelInventory.items.map((m) => m.id)).toEqual([d.id]);
     expect(writesOf(h.calls)).toEqual([]);
 });

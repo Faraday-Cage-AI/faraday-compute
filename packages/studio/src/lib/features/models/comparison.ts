@@ -23,9 +23,14 @@ export function openDatasetCheckpoints(studio: Studio, dataset: string) {
 
 export function openInventoryComparison(
     studio: Studio,
-    [id = "", candidate = ""]: string[],
+    [id = "", candidate = "", ...others]: string[],
 ) {
-    showComparison(studio, { inventory: "true", id, candidate });
+    showComparison(studio, {
+        inventory: "true",
+        id,
+        candidate,
+        ...(others.length ? { others: others.join(",") } : {}),
+    });
 }
 
 function showComparison(studio: Studio, params: Record<string, string>) {
