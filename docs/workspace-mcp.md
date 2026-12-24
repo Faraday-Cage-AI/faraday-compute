@@ -932,6 +932,15 @@ Each `start_recheck` needs separate approval of the current quote. Reopen
 `compare_models` with `matched=true` after cleanup. `comparison` is empty until
 both scores are verified. Use `comparison.difference` only when present.
 
+For a group using the same full test and settings, omit `match_with` to
+[reuse one ordinary check per checkpoint](model-inventory.md#reuse-a-check-across-several-pairs).
+Compare with `latest=true`. A `source_profile_sha256` in a private quote means
+the saved training profile differs from the current AWS `profile_sha256`.
+Show both and the new hold before asking for approval. When available,
+`evaluation_floor_seconds` includes previous startup and grading time.
+Allow extra time for variability. To change `serving_seconds`, quote again.
+A timeout can incur charges without producing a grade.
+
 For a saved model, call `compare_base` with its training `run_id`. Use
 `latest=true` to include a newer checkpoint score. If evidence is missing,
 `quote_recheck` takes that training ID, `target` (`base` or `checkpoint`) and

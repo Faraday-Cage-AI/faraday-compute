@@ -879,7 +879,15 @@ def exported(fixture, *, weights="synthetic artifact contract fixture"):
     (adapter / "adapter_config.json").write_text("{}")
     (adapter / "adapter_model.safetensors").write_text("synthetic adapter")
     workflow = {}
-    if binding.method == "sft_env":
+    if binding.method == "grpo":
+        reward = run["reward_binding"]
+        workflow = {
+            "feedback_origin": reward["feedback_origin"],
+            "feedback_ref": reward["feedback_ref"],
+            "reward_model_sha256": reward["reward_sha256"],
+            "learning_kind": "synthetic_reward_rl",
+        }
+    elif binding.method == "sft_env":
         folder = runs.files.sources._folder("environments", run["source"]["id"])
         examples = [
             json.loads(line) for line in (folder / "train.grpo.jsonl").read_text().splitlines()
@@ -2203,7 +2211,13 @@ def test_priced_saved_session_matches_placement_and_holds(stopped_model):
         ],
     }
     options = priced["session_pricing"]["options"]
+    # The hypothetical rate cannot be admitted under the original profile name.
+    with pytest.raises(Conflict, match="Compute profile changed"):
+        service.quote_evaluation(parent, "checkpoint", 900)
+    original_name = runs.profile.name
+    runs.profile.name = "repriced"
     evaluation = service.quote_evaluation(parent, "checkpoint", 900)
+    runs.profile.name = original_name
     assert evaluation["session_pricing"] == priced["session_pricing"]
     assert evaluation["serving_requests"] == 0
     allowed = service.quote(parent, 900, 3, l4_only=True)
@@ -2373,10 +2387,44 @@ def test_concurrent_iam_calls_keep_separate_holds_and_drain_before_auto_stop(
     assert not runs.inference.endpoint(model)["enabled"]
 
 
+def finish_reward_fixture(runs, rid):
+    from faraday_compute.reward_artifact import write_manifest
+
+    for _ in range(2):
+        runs.controller.tick(rid)
+    parent = runs.journal.get(rid)
+    assert parent["phase"] == "training"
+    root = runs.files.folder(rid)
+    merged = root / "output" / "merged"
+    merged.mkdir()
+    for name in ("config.json", "tokenizer_config.json", "tokenizer.json", "model.safetensors"):
+        (merged / name).write_text("synthetic reward model")
+    data = parent["source"]["sha256"]
+    digest = write_manifest(merged, data, "synthetic", "synthetic-fixture")
+    model = inspect_model(merged)["sha256"]
+    with runs.store.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        current = runs.journal.save(db, parent, phase="verifying")
+        runs.journal.save(
+            db,
+            current,
+            phase="artifact_ready",
+            result={
+                "cleanup_complete": True,
+                "artifact": {"kind": "reward-model", "model_sha256": model},
+                "training": {
+                    "feedback_origin": "synthetic",
+                    "feedback_ref": "synthetic-fixture",
+                    "reward_model_sha256": digest,
+                },
+            },
+        )
+    return merged, model, digest
+
+
 def test_reward_then_grpo_uses_only_the_same_reviewed_source(aws_managed):
     from faraday_compute.budget_sessions import budget_sessions
     from faraday_compute.managed_models import ManagedRunCreate, ManagedRunOptions
-    from faraday_compute.reward_artifact import write_manifest
 
     runs, _, cloud, request = aws_managed
     preferences = dict(
@@ -2419,35 +2467,7 @@ def test_reward_then_grpo_uses_only_the_same_reviewed_source(aws_managed):
     with pytest.raises(ValueError, match="provenance"):
         ManagedRunOptions.model_validate(policy | {"feedback_origin": "human"})
     assert not runs.catalog()["reward_models"]
-    for _ in range(2):
-        runs.controller.tick(rid)
-    parent = runs.journal.get(rid)
-    assert parent["phase"] == "training"
-    root = runs.files.folder(rid)
-    merged = root / "output" / "merged"
-    merged.mkdir()
-    for name in ("config.json", "tokenizer_config.json", "tokenizer.json", "model.safetensors"):
-        (merged / name).write_text("synthetic reward model")
-    data = parent["source"]["sha256"]
-    digest = write_manifest(merged, data, "synthetic", "synthetic-fixture")
-    model = inspect_model(merged)["sha256"]
-    with runs.store.connection() as db:
-        db.execute("BEGIN IMMEDIATE")
-        current = runs.journal.save(db, parent, phase="verifying")
-        runs.journal.save(
-            db,
-            current,
-            phase="artifact_ready",
-            result={
-                "cleanup_complete": True,
-                "artifact": {"kind": "reward-model", "model_sha256": model},
-                "training": {
-                    "feedback_origin": "synthetic",
-                    "feedback_ref": "synthetic-fixture",
-                    "reward_model_sha256": digest,
-                },
-            },
-        )
+    merged, model, digest = finish_reward_fixture(runs, rid)
     (choice,) = runs.catalog()["reward_models"]
     assert choice["name"] == policy["reward_model"] and choice["feedback_origin"] == "synthetic"
     assert choice["models"] == ["tiny"] and choice["dataset"] == request.source.id

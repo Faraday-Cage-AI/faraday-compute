@@ -397,6 +397,7 @@ class CheckpointShares:
                 body.seconds,
                 body.requests,
                 target="checkpoint" if body.action == "evaluate" else None,
+                shared=True,
             )
         except Conflict:
             raise ReviewError(

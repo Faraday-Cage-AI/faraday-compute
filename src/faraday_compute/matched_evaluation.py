@@ -27,7 +27,7 @@ class MatchPlan(Contract):
         return {"match_with": peer, "match_sha256": sha(encode(self.model_dump(mode="json")))}
 
 
-def _test(run):
+def held_out_digest(run):
     from .managed_serving import _ungraded_digest
 
     result = run["result"]
@@ -61,10 +61,10 @@ def plan(runs, db, a, b):
     """Never change a release gate or select an easier subset after seeing results."""
     for run in (a, b):
         runs.artifact_access(run, db=db)
-    test = _test(a)
+    test = held_out_digest(a)
     # artifact_access validated both sources against the current manifest.
     # SFT and DPO use different training files on the same dataset version.
-    if a["id"] == b["id"] or a["source"]["id"] != b["source"]["id"] or _test(b) != test:
+    if a["id"] == b["id"] or a["source"]["id"] != b["source"]["id"] or held_out_digest(b) != test:
         raise Conflict("Choose different checkpoints from the same data version and test file")
     x, y = (ManagedEvaluation.model_validate(r["request"]["evaluation"]) for r in (a, b))
     count = a["source"]["counts"]["test"]
@@ -97,6 +97,10 @@ def latest(runs, db, run, peer, spec):
     if not row:
         return None
     child = runs.journal.get(row["id"], db)
+    if "source_profile_sha256" in child["serving_from"]:
+        from .saved_evaluation import verify_child
+
+        verify_child(runs.journal, db, run, child)
     verify(child, run, peer["id"], spec)
     runs.artifact_access(child, db=db)
     return child
@@ -109,7 +113,10 @@ def verify(child, parent, peer_id, spec):
         or link.get("evaluation_only") != "checkpoint"
         or "evaluation_funding" in child
         or child["tenant"] != parent["tenant"]
-        or child["profile_digest"] != parent["profile_digest"]
+        or (
+            child["profile_digest"] != parent["profile_digest"]
+            and link.get("source_profile_sha256") != parent["profile_digest"]
+        )
         or "capacity_retry" in link
         or "checkpoint_share" in link
         or link["parent_digest"] != parent["digest"]

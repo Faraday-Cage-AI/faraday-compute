@@ -1421,6 +1421,23 @@ async function matchScreen(
         if (
             url ===
             checkPath +
+                "?target=checkpoint&serving_seconds=420&include_blocked=true&match_with=" +
+                b.id
+        )
+            return checkQuote("checkpoint", false, false, {
+                ...patch,
+                matched_test: sharedTest,
+                metric: "exact_match",
+                remaining_checks: 2,
+                serving_seconds: 420,
+                max_serving_usd: "1.034250",
+                remaining_hold_usd: "2.068500",
+                quote_sha256: "8".repeat(64),
+                pair_fits_budget: true,
+            });
+        if (
+            url ===
+            checkPath +
                 "?target=checkpoint&serving_seconds=900&include_blocked=true&match_with=" +
                 b.id
         )
@@ -1452,6 +1469,7 @@ async function matchScreen(
     h.studio.workspace!.workspace_role = role;
     h.studio.managed.catalog = sagemakerCatalog({
         evaluation_only: { base: false, checkpoint: true },
+        compute: { profile_sha256: "d".repeat(64) },
     });
     await choose.selectOptions(b.id);
     await button("Match test settings").click();
@@ -1504,7 +1522,53 @@ it("shows both holds up front but submits only the approved checkpoint with its 
     });
 });
 
+it("requotes a shorter window before authorizing the new hold", async () => {
+    const h = await matchScreen({
+        source_profile_sha256: "1".repeat(64),
+        profile_sha256: "d".repeat(64),
+        evaluation_floor_seconds: 296,
+        original_startup_ms: 288702,
+    });
+    await button("Review baseline cost").click();
+    await button("Review 7 min limit").click();
+    await expect
+        .element(page.getByText("Both checks · $2.068500", { exact: false }))
+        .toBeVisible();
+    await expect
+        .element(page.getByText("Grading may time out.", { exact: false }))
+        .toBeVisible();
+    await button("Review default limit").click();
+    await button("Review 7 min limit").click();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await startButton.click();
+    const [submitted] = writesOf(h.calls);
+    expect(JSON.parse(String(submitted.options.body))).toMatchObject({
+        serving_seconds: 420,
+        match_with: b.id,
+        max_serving_usd: "1.034250",
+        quote_sha256: "8".repeat(64),
+    });
+});
+
+it("explains a new pool hold before approving a saved evaluation", async () => {
+    const h = await matchScreen({
+        source_profile_sha256: "1".repeat(64),
+        profile_sha256: "d".repeat(64),
+    });
+    await button("Review baseline cost").click();
+    await expect
+        .element(
+            page.getByText("Uses the current AWS profile.", { exact: false }),
+        )
+        .toBeVisible();
+    await expect.element(startButton).toBeEnabled();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
 it.each([
+    { source_profile_sha256: "1".repeat(64) },
+    { source_profile_sha256: "d".repeat(64), profile_sha256: "d".repeat(64) },
+    { source_profile_sha256: "1".repeat(64), profile_sha256: "2".repeat(64) },
     { remaining_hold_usd: "1.136250" },
     {
         matched_test: {

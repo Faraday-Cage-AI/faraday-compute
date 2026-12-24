@@ -393,6 +393,27 @@ Include the same `match_with` ID in the approved recheck POST together with a
 new request ID, target, duration, quote digest and maximum hold. Read the
 matched comparison again to get the results.
 
+### Reuse a check across several pairs
+
+When the full test file, settings and grader agree, run one ordinary checkpoint
+evaluation per model. Select **Use latest rechecks**. Five such grades cover ten
+pairs. A test started through **Match test settings** stays with that pair.
+A failed grade counts. A missing receipt or different worker can still prevent
+ranking.
+
+For an older, passing synthetic text checkpoint, Studio can quote the current
+AWS profile. The workspace, project, account, region, roles, storage, model
+identity and thinking setting must still match. Each check needs a new approval
+and a full hold on the current profile. Earlier charges, funding grants and the
+original release decision stay in place. A saved GRPO policy keeps its original
+reward lineage. Evaluation never restarts reward training.
+
+When earlier startup and grading times are available, **Review … min limit**
+requests a new estimate with at least two minutes beyond the earlier elapsed
+time. The test set stays intact. A shorter limit can expire during startup or
+grading and still incur costs. Check the new maximum hold before starting.
+**Review default limit** restores the original duration.
+
 ## Compare several checkpoints
 
 In **Models → Compare**, select **Several checkpoints**. Choose a baseline

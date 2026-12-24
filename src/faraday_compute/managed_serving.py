@@ -7,7 +7,7 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import uuid4
 
-from . import evaluation_funding, matched_evaluation
+from . import evaluation_funding, matched_evaluation, saved_evaluation
 from .managed_compute_budget import MIN_STAGE_SECONDS, evaluation_budget, session_pricing
 from .managed_files import require_model_files
 from .managed_models import EvaluateSavedModel, ManagedRunCreate, ServeSavedModel
@@ -247,6 +247,28 @@ def _capacity_check(runs, parent, db, *, funded=None, child=None, matched=False)
     return profile.compute.aws, digest
 
 
+def _review_profile(runs, db, parent):
+    """An approved export can buy a new private check in the same AWS boundary."""
+    if parent["profile_digest"] == runs.profile_sha256():
+        runs.profile_matches(parent, db)
+        return
+    runs.journal.profile(db, runs.profile, register=False)
+    test = saved_evaluation.check_destination(
+        runs.journal, db, parent, runs.profile, parent["profile_digest"]
+    )
+    config = parent["request"]
+    source = runs.current_source(parent, db)
+    digest, check = review_split(runs, source, config)
+    if check or digest != test:
+        raise Conflict("Held-out evaluation set changed")
+    if config.get("reward_model"):
+        request = ManagedRunCreate.model_validate(config)
+        model = next(m for m in runs.profile.models if m.name == request.model)
+        reward = runs.reward_binding(db, request, source, model, saved_policy=parent)
+        if reward != parent.get("reward_binding"):
+            raise Conflict("The training reward changed. Review the saved model again.")
+
+
 def matched_exports(runs, db, parent, peer_id):
     """Check both exports before spending on either. The test has no traffic or release grant."""
     peer = runs.journal.get(peer_id, db)
@@ -257,7 +279,7 @@ def matched_exports(runs, db, parent, peer_id):
             previous, test = _capacity_check(runs, run, db, matched=True)
         else:
             previous, check = approved_export(runs, run, db)
-            runs.profile_matches(run, db)
+            _review_profile(runs, db, run)
             test = run["result"]["evaluation"].get("dataset_sha256")
             if check:
                 raise Conflict("Use the original workflow to verify raw orders")
@@ -358,6 +380,7 @@ class SavedServing:
         target=None,
         match_with=None,
         include_blocked=False,
+        shared=False,
     ):
         runs, parent = self.runs, self.runs.journal.get(identifier, db)
         profile = runs.profile
@@ -401,6 +424,8 @@ class SavedServing:
             check = None
         else:
             previous, check = approved_export(runs, parent, db)
+            if target == "checkpoint" and not shared:
+                _review_profile(runs, db, parent)
         aws = profile.compute.aws
         if (
             aws
@@ -514,6 +539,15 @@ class SavedServing:
                 metric=request["evaluation"]["metric"],
                 max_samples=request["evaluation"]["max_samples"],
                 max_concurrency=0,
+            )
+        if (
+            target == "checkpoint"
+            and not shared
+            and parent["phase"] == "stopped"
+            and parent["profile_digest"] != runs.profile_sha256()
+        ):
+            review.update(
+                source_profile_sha256=parent["profile_digest"], profile_sha256=runs.profile_sha256()
             )
         if spec:
             review["matched_test"] = spec.model_dump(mode="json")
@@ -839,6 +873,7 @@ class SavedServing:
             False if target else body.l4_only,
             target=target,
             match_with=match_with,
+            shared=share is not None,
         )
         if body.quote_sha256 != quote["quote_sha256"] or body.max_serving_usd != Decimal(
             quote["max_serving_usd"]
@@ -872,6 +907,8 @@ class SavedServing:
             link["checkpoint_share"] = share
         if target:
             link["evaluation_only"] = target
+        if "source_profile_sha256" in quote:
+            link["source_profile_sha256"] = quote["source_profile_sha256"]
         if match_with:
             spec = matched_evaluation.MatchPlan.model_validate(quote["matched_test"])
             link.update(spec.binding(match_with))
@@ -899,13 +936,23 @@ class SavedServing:
         runs.artifact_access(parent, verify_files=True)
         _, digest = runs.files.held_out(run)
         target = link.get("evaluation_only")
-        if "match_with" in link:
+        if "match_with" in link or saved_evaluation.requires_review(parent, run):
             with runs.store.connection() as db:
                 db.execute("BEGIN")
                 runs.profile_matches(run, db)
-                spec, _, peer = matched_exports(runs, db, parent, link["match_with"])
-                matched_evaluation.verify(run, parent, peer["id"], spec)
-                expected = spec.test_sha256
+                if saved_evaluation.requires_review(parent, run):
+                    saved_evaluation.verify_child(runs.journal, db, parent, run)
+                if "match_with" in link:
+                    spec, _, peer = matched_exports(runs, db, parent, link["match_with"])
+                    matched_evaluation.verify(run, parent, peer["id"], spec)
+                    expected = spec.test_sha256
+                else:
+                    previous, _ = approved_export(runs, parent, db)
+                    _review_profile(runs, db, parent)
+                    serving_archive_receipt(
+                        runs.journal, db, parent, previous, runs.profile.compute.aws
+                    )
+                    expected = parent["result"]["evaluation"]["dataset_sha256"]
         elif link.get("capacity_retry"):
             if target or "checkpoint_share" in link or run["model"] != parent["model"]:
                 raise Conflict("The capacity retry target changed")

@@ -1030,7 +1030,7 @@ class ManagedRuns:
             )
         return choices
 
-    def reward_binding(self, db, request, source, model):
+    def reward_binding(self, db, request, source, model, *, saved_policy=None):
         if not request.reward_model:
             return None
         registered = next((m for m in self.profile.models if m.name == request.reward_model), None)
@@ -1061,7 +1061,16 @@ class ManagedRuns:
             or parent["source"]["policies"] != source["policies"]
         ):
             raise Conflict(invalid)
-        self.profile_matches(parent, db)
+        if saved_policy is None:
+            self.profile_matches(parent, db)
+        else:
+            # The private evaluation loads only the exported policy. Its training
+            # reward remains bound to the original, reviewed training profile.
+            if parent["profile_digest"] != saved_policy[
+                "profile_digest"
+            ] or request.reward_model != saved_policy["request"].get("reward_model"):
+                raise Conflict(invalid)
+            self.saved_profile(parent, db)
         self.current_source(parent, db)
         training = result["training"]
         if any(parent["request"][k] != training[k] for k in ("feedback_origin", "feedback_ref")):
@@ -1125,7 +1134,12 @@ class ManagedRuns:
             )
         if request.feedback_origin == "human" and source["evidence_kind"] == "synthetic":
             raise Conflict("Synthetic data cannot establish human feedback")
-        reward = self.reward_binding(db, request, source, model)
+        saved_policy = None
+        if serving_from and "source_profile_sha256" in serving_from and request.reward_model:
+            saved_policy = self.journal.get(serving_from["run_id"], db)
+        reward = self.reward_binding(db, request, source, model, saved_policy=saved_policy)
+        if saved_policy and reward != saved_policy.get("reward_binding"):
+            raise Conflict("The training reward changed. Review the saved model again.")
         budget = self.require_inference_budget(db)
         aws = self.profile.compute.aws
         if aws and (

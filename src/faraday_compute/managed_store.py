@@ -336,6 +336,7 @@ class ManagedStore:
         funded = None
         if (
             serving_from
+            and "source_profile_sha256" not in serving_from
             and serving_from.get("evaluation_only") == "checkpoint"
             and not request.serving_requests
             and not request.max_training_usd
@@ -418,6 +419,11 @@ class ManagedStore:
             if serving_from.get("evaluation_only") and request.serving_requests:
                 raise Conflict("Evaluation leases must stop after grading")
             body["serving_from"] = serving_from
+            if "source_profile_sha256" in serving_from:
+                # A fresh hold against this pool, never a transfer of a funding grant.
+                from .saved_evaluation import verify_child
+
+                verify_child(self, db, self.get(serving_from["run_id"], db), body)
         elif profile.serve_saved and request.recipe.method != "reward" and request.serving_requests:
             # Persist once at admission. Operator restarts must never reset the idle timer.
             if idle := profile.session_idle(request.serving_seconds):
