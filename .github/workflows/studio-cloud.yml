@@ -9,6 +9,7 @@ on:
       - "deploy/aws/fleet_stack.py"
       - "deploy/modal/**"
       - "deploy/qualification/**"
+      - "src/faraday_compute/worker_egress.py"
       - "scripts/modal_contract.py"
       - "tests/test_cloud*.py"
       - ".github/workflows/studio-cloud.yml"

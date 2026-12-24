@@ -340,3 +340,30 @@ transport. The private check never opens an endpoint. Grade the returned
 RECEIPT with `order_boundary.review_serving`. Report the new 512 standard
 and 384 stress cases separately from the 16 repeats and their API replay.
 The temporary merged files are removed at the end of the check.
+
+### Simultaneous recovered checkpoints
+
+Use `paired_orders.projection_inputs` only after checking the trusted parent
+and both step-eight receipts with `recovered_review.verify_sources` and
+`recovered_orders.verified_tensors`. Stage one branch as
+`adapter/paired-input.json` per dedicated replica. Leave the file absent for
+the existing single-workspace exercise. No request may select a model, change
+weights or supply custom text.
+
+Run `paired_run.Workspace` for each of Modal and Shadeform with one shared
+qualification registry and distinct grants. The controller must check the
+worker identity, a new network namespace on Shadeform, and exact checkpoint
+digests. Retain the active claims until provider termination has been confirmed.
+The online supervisor and upload process stay outside the model worker. The
+same namespace, privilege drop and syscall checks apply to Shadeform training.
+A missing proof blocks acceptance. This does not upgrade historical public
+benchmark entries or authorize sending private data to a provider.
+
+The matched panel has 1,024 new orders. Compare the same cases with and
+without a precomputed inventory balance. Compare the original and recovered
+weights using GPU batch timings, since only the recovered path also measures
+transport and queueing. Two clients per workspace then send raw orders from
+disjoint synthetic panels for at least 90 seconds. Report first-pass accuracy
+separately from repeated traffic. Test the contracts with
+`uv run pytest tests/test_cloud_paired.py`. A successful transport test
+cannot authorize shipments or promote a checkpoint.

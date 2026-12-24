@@ -13,7 +13,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from shade_node import NoRedirect, command, upload
+from shade_node import NoRedirect, command, require_isolation, upload
 
 
 def download(url, limit):
@@ -79,6 +79,11 @@ def run():
             raise ValueError("Mismatched bundle")
         with tarfile.open(fileobj=io.BytesIO(pkg), mode="r:gz") as files:
             Path("adapter").mkdir()
+            paired = (
+                ("paired_orders.py", "recovered_orders.py", "adapter/paired-input.json")
+                if "adapter/paired-input.json" in files.getnames()
+                else ()
+            )
             for k in (
                 "gpu.py",
                 "replica.py",
@@ -87,6 +92,7 @@ def run():
                 "worker_proof.py",
                 "adapter/adapter_config.json",
                 "adapter/adapter_model.safetensors",
+                *paired,
             ):
                 item = files.getmember(k)
                 if not item.isfile() or item.size > 6 * 1024**2:
@@ -142,6 +148,7 @@ def run():
             "worker_proof.py",
             "worker_egress.py",
             "continuation.py",
+            *paired,
         ):
             Path(script).chmod(0o444)
         report(stage)
@@ -151,6 +158,7 @@ def run():
             if k in ("PATH", "CUDA_HOME", "LD_LIBRARY_PATH", "NVIDIA_VISIBLE_DEVICES", "LANG")
         }
         env["FARADAY_QUALIFY_ISOLATION"] = "1"
+        env["FARADAY_SHADE_WORKER"] = "1"
         with subprocess.Popen(
             ["env/bin/python", "-u", "replica_shade.py", "serve"],
             env=env,
@@ -158,7 +166,12 @@ def run():
             stdout=subprocess.PIPE,
         ) as child:
             ready = json.loads(child.stdout.readline())
-            report("ready", **ready)
+            require_isolation(ready.get("isolation"))
+            # The progress form is bounded. The authenticated response mailbox
+            # carries the full comparison, including baseline predictions.
+            report(
+                "ready", **{k: v for k, v in ready.items() if k not in ("historical", "original")}
+            )
             inbox = Inbox(ctx["read"])
             last = None
             stage = "serve"

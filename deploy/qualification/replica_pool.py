@@ -36,6 +36,7 @@ from deploy.qualification import (
     isolated_switch,
     outage,
     replica,
+    shade_node,
     traffic,
     verify,
 )
@@ -186,6 +187,11 @@ def bootstrap(store, bucket, base, folder, expires):
             ExpiresIn=1500,
         )
 
+    paired = (
+        ("paired_orders.py", "recovered_orders.py", "adapter/paired-input.json")
+        if (folder / "adapter/paired-input.json").is_file()
+        else ()
+    )
     bits = package(
         {
             n: (folder / n).read_bytes()
@@ -197,6 +203,7 @@ def bootstrap(store, bucket, base, folder, expires):
                 "worker_egress.py",
                 verify.CONFIG,
                 verify.WEIGHTS,
+                *paired,
             )
         }
     )
@@ -394,6 +401,7 @@ def shade(
                 on_boot()
                 on_boot = None
             if phase == "ready":
+                shade_node.require_isolation(stage.get("isolation"))
                 summary.update(shade_ready=stage)
                 yield send
                 return

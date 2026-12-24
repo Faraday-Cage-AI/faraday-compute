@@ -213,7 +213,7 @@ def cuda():
     if os.environ.get("FARADAY_QUALIFY_ISOLATION") == "1":
         import worker_proof
 
-        proof = worker_proof.start()
+        proof = worker_proof.start(shade=os.environ.get("FARADAY_SHADE_WORKER") == "1")
     import gpu
     import torch
     import transformers
@@ -242,6 +242,20 @@ def cuda():
     ).to("cuda")
     net = PeftModel.from_pretrained(net, str(adapter), is_trainable=False, local_files_only=True)
     net = net.eval()
+    if (adapter / "paired-input.json").is_file():
+        if proof is None:
+            raise RuntimeError("Dedicated workers require isolation")
+        import paired_orders
+
+        return paired_orders.serve(
+            adapter / paired_orders.FILE,
+            net,
+            token,
+            torch.cuda.get_device_name(0),
+            worker_proof.device(proof),
+            dev,
+            test,
+        )
     # A short drill cannot recover the cost of timing two paths. Only a
     # sustained synthetic run may request calibration, never the caller.
     reuse = reuse_allowed(
@@ -304,6 +318,7 @@ class Replica:
                 "PYTHONPATH",
                 "FARADAY_REPLICA_MLP_REUSE",
                 "FARADAY_QUALIFY_ISOLATION",
+                "FARADAY_SHADE_WORKER",
             }
         }
         env.update(
@@ -315,6 +330,7 @@ class Replica:
             DO_NOT_TRACK="1",
             TOKENIZERS_PARALLELISM="false",
         )
+        self.paired = (HERE / "adapter/paired-input.json").is_file()
         self.process = subprocess.Popen(
             [sys.executable, "-u", str(HERE / "replica.py"), "worker"],
             env=env,
@@ -347,7 +363,15 @@ class Replica:
             continuation.RECIPE,
             continuation.EPOCH,
         )
-        if training:
+        if self.paired:
+            import paired_orders
+
+            if query == {"drill": "paired_ready"}:
+                return self.ready
+            paired_orders.indices(query)
+            if query["binding"] != self.ready["binding"]:
+                raise ValueError("Foreign worker binding")
+        elif training:
             continuation.validate(query)
         else:
             batch(query)
