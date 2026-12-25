@@ -163,6 +163,15 @@ func (o *origin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Context().Err() != nil {
 		return
 	}
+	// A streaming operator can reply while the transport is still copying
+	// the upload. The HTTP/1 server must not drain that same request body
+	// to prepare its first response, or the transport can lose the upload.
+	if r.ProtoMajor == 1 && r.Body != nil && r.Body != http.NoBody {
+		if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
+			unavailable(w)
+			return
+		}
+	}
 	o.proxy.ServeHTTP(progressWriter{ResponseWriter: w, idle: o.writeIdle}, r)
 }
 

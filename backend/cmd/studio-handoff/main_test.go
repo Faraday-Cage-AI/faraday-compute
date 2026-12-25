@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -342,5 +343,59 @@ func TestDownloadCanOutliveWriteDeadline(t *testing.T) {
 	got, err := io.ReadAll(resp.Body)
 	if err != nil || string(got) != strings.Repeat(data, count) {
 		t.Fatalf("download cut off at %d bytes: %v", len(got), err)
+	}
+}
+
+// Control the order on the wire. The server sends the first event before
+// the upload finishes, then reads the body and returns the final event.
+func TestProgressBeforeUploadCompletes(t *testing.T) {
+	var calls atomic.Int64
+	o, p := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		controller := http.NewResponseController(w)
+		if err := controller.EnableFullDuplex(); err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "first")
+		if err := controller.Flush(); err != nil {
+			t.Error(err)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil || string(body) != "{}" {
+			t.Error("upload lost after the first response chunk")
+			return
+		}
+		io.WriteString(w, "last")
+	})
+	conn, err := net.DialTimeout("tcp", p.Listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err = io.WriteString(conn, "POST /upload HTTP/1.1\r\nHost: studio.example\r\nContent-Length: 2\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatal("progress stalled during upload:", err)
+	}
+	defer response.Body.Close()
+	first := make([]byte, 5)
+	if _, err := io.ReadFull(response.Body, first); err != nil || string(first) != "first" {
+		t.Fatal("first chunk lost", err)
+	}
+	gate := exclusive(t, o, "admission")
+	defer gate.Close()
+	requireBusy(t, o, "upload pending")
+	if _, err := io.WriteString(conn, "{}"); err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(response.Body)
+	if err != nil || string(body) != "last" || calls.Load() != 1 {
+		t.Fatalf("incomplete upload or response, calls %d, err %v", calls.Load(), err)
 	}
 }
