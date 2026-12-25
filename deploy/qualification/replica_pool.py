@@ -123,7 +123,7 @@ def modal(folder, setup, summary, cuts=None):
         bufsize=-1,
     ) as proc:
         try:
-            first = pull(proc, 360)
+            first = pull(proc, 450 if (folder / "adapter/raw-fit.json").is_file() else 360)
             summary.update(modal_app=first["app_id"], modal_ready=first["ready"])
 
             if cuts is not None:
@@ -192,6 +192,10 @@ def bootstrap(store, bucket, base, folder, expires):
         if (folder / "adapter/paired-input.json").is_file()
         else ()
     )
+    if (folder / "adapter/raw-fit.json").is_file():
+        if paired:
+            raise ValueError("Choose only one exercise")
+        paired = ("raw_worker.py", "adapter/raw-fit.json")
     bits = package(
         {
             n: (folder / n).read_bytes()
@@ -326,6 +330,7 @@ def shade(
     data = bootstrap(s3, bucket, base, folder, stop)
     write({"drill": "idle"})
     summary["shade_start"] = time.time()
+    ceiling = "0.45" if (folder / "adapter/raw-fit.json").is_file() else "0.85"
     params = dict(
         name=name,
         cloud="massedcompute",
@@ -334,7 +339,7 @@ def shade(
         shade_instance_type="L40S",
         rental_type="on_demand",
         auto_delete=dict(
-            spend_threshold="0.85",
+            spend_threshold=ceiling,
             date_threshold=datetime.fromtimestamp(stop, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         ),
         launch_configuration=dict(type="script", script_configuration=dict(base64_script=data)),
@@ -383,7 +388,7 @@ def shade(
                 or row["shade_cloud"] is not True
                 or row.get("rental_type") not in (None, "on_demand")
                 or row["hourly_price"] != 98
-                or Decimal(guard["spend_threshold"]) != Decimal("0.85")
+                or Decimal(guard["spend_threshold"]) != Decimal(ceiling)
                 or datetime.fromisoformat(
                     guard["date_threshold"].replace("Z", "+00:00")
                 ).timestamp()

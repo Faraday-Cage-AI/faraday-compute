@@ -119,6 +119,8 @@ class TokenPricing(Contract):
 
 
 class InferenceEndpoint(Target):
+    # Only an operator may register a decision policy. Callers cannot turn it off.
+    shipment_policy: Literal["qa-stock-v1"] | None = None
     trace: TracePolicy | None = None
     budget: Name | None = None
     api_key_env: Annotated[str | None, Field(pattern=r"^[A-Z][A-Z0-9_]{0,100}$")] = None
@@ -130,6 +132,13 @@ class InferenceEndpoint(Target):
     tool_calling: Literal["disabled", "native"] = "disabled"
     chat_template_ref: Annotated[str | None, Field(min_length=1, max_length=500)] = None
     chat_template_sha256: Annotated[str | None, Field(pattern=r"^[a-f0-9]{64}$")] = None
+
+    @model_serializer(mode="wrap")
+    def preserve_existing_digest(self, handler):
+        data = handler(self)
+        if self.shipment_policy is None:
+            data.pop("shipment_policy", None)
+        return data
 
     @model_validator(mode="after")
     def valid_provider(self):

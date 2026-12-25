@@ -295,6 +295,10 @@ class InferenceService:
                 policy = self.managed_guard(db, managed["run_id"], entries[0][1], **options)
                 if isinstance(policy, ShipmentReview):
                     decisions = [policy.expected(request) for _, request in entries]
+            if endpoint.shipment_policy:
+                # Apply the registered restriction even if a managed evaluation was mixed.
+                review = ShipmentReview(orders_only=True)
+                decisions = [review.expected(request) for _, request in entries]
             if allowance := profile["budget"]:
                 cfg = allowance["config"]
                 amount = size * micro(Decimal(cfg["reserve_per_request_usd"]))
@@ -385,6 +389,14 @@ class InferenceService:
         request, alias = self.route_request(request)
         profile = self.endpoint(request.model, usage=usage)
         endpoint = InferenceEndpoint.model_validate(profile["config"])
+        if endpoint.shipment_policy:
+            if request.stream:
+                raise InferenceError(
+                    422,
+                    "Order decisions require a complete reply before review.",
+                    code="streaming_unavailable",
+                )
+            ShipmentReview(orders_only=True).expected(request)
         if (
             request.stream
             and endpoint.aws

@@ -242,6 +242,12 @@ def cuda():
     ).to("cuda")
     net = PeftModel.from_pretrained(net, str(adapter), is_trainable=False, local_files_only=True)
     net = net.eval()
+    if (adapter / "raw-fit.json").is_file():
+        if proof is None or (adapter / "paired-input.json").exists():
+            raise RuntimeError("Expected one isolated refit")
+        import raw_worker
+
+        return raw_worker.serve(adapter, net, token, worker_proof.device(proof))
     if (adapter / "paired-input.json").is_file():
         if proof is None:
             raise RuntimeError("Dedicated workers require isolation")
@@ -331,6 +337,7 @@ class Replica:
             TOKENIZERS_PARALLELISM="false",
         )
         self.paired = (HERE / "adapter/paired-input.json").is_file()
+        self.refit = (HERE / "adapter/raw-fit.json").is_file()
         self.process = subprocess.Popen(
             [sys.executable, "-u", str(HERE / "replica.py"), "worker"],
             env=env,
@@ -338,7 +345,7 @@ class Replica:
             stdout=subprocess.PIPE,
             bufsize=-1,
         )
-        self.ready = self.read(240)
+        self.ready = self.read(365 if self.refit else 240)
 
     def read(self, timeout):
         end = time.monotonic() + timeout
@@ -363,7 +370,13 @@ class Replica:
             continuation.RECIPE,
             continuation.EPOCH,
         )
-        if self.paired:
+        if self.refit:
+            import raw_worker
+
+            if query == {"drill": "refit_ready"}:
+                return self.ready
+            raw_worker.validate_query(query, self.ready)
+        elif self.paired:
             import paired_orders
 
             if query == {"drill": "paired_ready"}:
