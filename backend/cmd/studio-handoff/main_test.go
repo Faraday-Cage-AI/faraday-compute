@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -49,7 +51,7 @@ func exclusive(t *testing.T, o *origin, name string) *os.File {
 	return f
 }
 
-func requireBusy(t *testing.T, o *origin) {
+func requireBusy(t *testing.T, o *origin, stage string) {
 	t.Helper()
 	f, err := os.Open(filepath.Join(o.dir, "inflight"))
 	if err != nil {
@@ -57,7 +59,7 @@ func requireBusy(t *testing.T, o *origin) {
 	}
 	defer f.Close()
 	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
-		t.Fatalf("restart was not blocked by the active response: %v", err)
+		t.Fatalf("%s: active stream did not block restart (in flight %d): %v", stage, len(o.slots), err)
 	}
 }
 
@@ -128,12 +130,28 @@ func TestReadSpansRestartAndKeepsWorkspace(t *testing.T) {
 }
 
 func TestDrainWaitsForStreamAndRejectsNewWrites(t *testing.T) {
+	// Cover the usual inference path as well as an upstream that starts its
+	// response immediately. Both must hold the lease through the final chunk.
+	t.Run("after request body", func(t *testing.T) { checkStreamDrain(t, true) })
+	t.Run("early reply", func(t *testing.T) { checkStreamDrain(t, false) })
+}
+
+func checkStreamDrain(t *testing.T, consume bool) {
+	t.Helper()
 	var calls atomic.Int64
 	finish := make(chan struct{})
+	resume := sync.OnceFunc(func() { close(finish) })
+	defer resume()
 	o, p := fixture(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if r.Method != "POST" || r.Header.Get("Idempotency-Key") != "once" || r.Header.Get("X-Faraday-CSRF") != "1" {
 			t.Error("submission headers lost")
+		}
+		if consume {
+			if body, err := io.ReadAll(r.Body); err != nil || string(body) != "{}" {
+				t.Error("submission body lost")
+				return
+			}
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		io.WriteString(w, "first")
@@ -141,6 +159,7 @@ func TestDrainWaitsForStreamAndRejectsNewWrites(t *testing.T) {
 		select {
 		case <-finish:
 		case <-r.Context().Done():
+			t.Error("upstream context canceled before the final chunk")
 			return
 		case <-time.After(6 * time.Second):
 			t.Error("stream never resumed")
@@ -158,13 +177,20 @@ func TestDrainWaitsForStreamAndRejectsNewWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer res.Body.Close()
+	defer func() {
+		resume()
+		if t.Failed() {
+			body, err := io.ReadAll(res.Body)
+			t.Logf("remaining stream bytes %d, read error %v", len(body), err)
+		}
+		res.Body.Close()
+	}()
 	first := make([]byte, 5)
 	if _, err = io.ReadFull(res.Body, first); err != nil || string(first) != "first" {
 		t.Fatal("stream was buffered")
 	}
 	gate := exclusive(t, o, "admission")
-	requireBusy(t, o)
+	requireBusy(t, o, "first chunk")
 	for _, method := range []string{"POST", "PUT", "PATCH", "DELETE", "GET"} {
 		next, err := http.NewRequest(method, p.URL+"/v1/jobs", strings.NewReader("sensitive"))
 		if err != nil {
@@ -176,8 +202,8 @@ func TestDrainWaitsForStreamAndRejectsNewWrites(t *testing.T) {
 		}
 		checkRejected(t, resp)
 	}
-	requireBusy(t, o)
-	close(finish)
+	requireBusy(t, o, "writes rejected")
+	resume()
 	body, err := io.ReadAll(res.Body)
 	if err != nil || string(body) != "last" {
 		t.Fatal("stream interrupted")
@@ -317,5 +343,59 @@ func TestDownloadCanOutliveWriteDeadline(t *testing.T) {
 	got, err := io.ReadAll(resp.Body)
 	if err != nil || string(got) != strings.Repeat(data, count) {
 		t.Fatalf("download cut off at %d bytes: %v", len(got), err)
+	}
+}
+
+// Control the order on the wire. The server sends the first event before
+// the upload finishes, then reads the body and returns the final event.
+func TestProgressBeforeUploadCompletes(t *testing.T) {
+	var calls atomic.Int64
+	o, p := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		controller := http.NewResponseController(w)
+		if err := controller.EnableFullDuplex(); err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "first")
+		if err := controller.Flush(); err != nil {
+			t.Error(err)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil || string(body) != "{}" {
+			t.Error("upload lost after the first response chunk")
+			return
+		}
+		io.WriteString(w, "last")
+	})
+	conn, err := net.DialTimeout("tcp", p.Listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err = io.WriteString(conn, "POST /upload HTTP/1.1\r\nHost: studio.example\r\nContent-Length: 2\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatal("progress stalled during upload:", err)
+	}
+	defer response.Body.Close()
+	first := make([]byte, 5)
+	if _, err := io.ReadFull(response.Body, first); err != nil || string(first) != "first" {
+		t.Fatal("first chunk lost", err)
+	}
+	gate := exclusive(t, o, "admission")
+	defer gate.Close()
+	requireBusy(t, o, "upload pending")
+	if _, err := io.WriteString(conn, "{}"); err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(response.Body)
+	if err != nil || string(body) != "last" || calls.Load() != 1 {
+		t.Fatalf("incomplete upload or response, calls %d, err %v", calls.Load(), err)
 	}
 }
