@@ -235,3 +235,43 @@ replays, a field-by-field fuzz of malformed values, and the real Python
 `TraceClient` and Node `FaradaySpanExporter` through a proxy that injects 503s,
 lost replies and dropped connections. The driver verifies that denials leave storage unchanged and repeated
 revocation creates no duplicate audit event.
+
+## Durable jobs
+
+`internal/jobs` keeps background work in the `jobs` table of each workspace
+schema (migration `0007_job_claims`, which `faraday db migrate` applies; the Go
+server will not start without it). Nothing serves jobs over HTTP yet, and the
+operator starts no runner. The Go ports of billing (FAR-74), compute discovery
+(FAR-75) and the execution contract (FAR-77) register handlers on a `Runner`.
+
+- **Claims and leases.** `Claim` takes the oldest runnable job of the requested
+  kinds and gives it a lease and a new `generation`. `Heartbeat` extends the
+  lease. Times come from the database clock, so worker clock skew does not
+  matter.
+- **Fencing.** `Heartbeat`, `Complete`, `Fail` and `Release` only act while the
+  job is running with the generation and worker that were claimed. Otherwise
+  they return `ErrStaleClaim` and write nothing. An expired lease alone changes
+  nothing: the next `Claim` (or `Recover`) is what hands the job over, so a
+  worker that only paused can still finish if nobody has taken the job.
+- **One result.** `Complete` runs its `commit` callback in the same transaction
+  as the fence check and the state change. Put the writes that publish a result
+  there. A job that finished never changes again, enforced by a trigger.
+- **Retries.** `Fail` queues the job again after a backoff while attempts remain
+  (default 3), then fails it. `Permanent` errors fail at once. A job whose
+  worker died is retried the same way, and fails with `worker lease expired`
+  once its attempts are spent.
+- **Cancellation.** `Cancel` ends a queued job, or one whose lease ran out,
+  immediately. A job with a live lease is marked, and its worker learns at the
+  next heartbeat: the handler's context ends, and `Fail` records `canceled`
+  rather than retrying. A result that was already produced is kept.
+- **Drain.** Cancel the context given to `Runner.Run`. It stops claiming, lets
+  running jobs finish for `DrainTimeout`, then cancels them and `Release`s each
+  claim without spending an attempt. A handler that ignores its context keeps
+  its claim until the lease expires, and `Run` returns an error saying so.
+
+The tests in `internal/jobs` need `FARADAY_TEST_DATABASE_URL` and `python3` with
+psycopg, like the database tests. They simulate worker death by expiring a
+lease, retry on another worker, and then drive the dead worker's late
+`Complete`, `Heartbeat`, `Fail` and `Release`, including 25 rounds where both
+claimants commit at once. Exactly one commit lands, always the newer
+generation.
