@@ -15,7 +15,7 @@ from mcp import stdio_server, types
 from mcp.server import Server
 from pydantic import Field, StrictBool, TypeAdapter
 
-from .. import __version__
+from .. import __version__, budget_preview
 from ..config import Settings
 from ..learning_models import Contract, Digest
 from ..source_data import encode, sha
@@ -83,7 +83,7 @@ class Preview(Contract):
 
 class BudgetPreview(Contract):
     workspace_id: Space
-    change: budget_controls.Edit
+    change: budget_preview.Edit
 
 
 class Apply(Contract):
@@ -108,8 +108,10 @@ DIRECTORY_TOOLS = {
     "preview_workspace_budget": (
         BudgetPreview,
         (
-            "Preview an admin budget change in USD without saving. Include limit_usd for the "
-            "first cap. Omitted settings and project caps stay unchanged. Remove a project limit "
+            "Preview an admin budget change in USD without saving. Set limit_usd for a cap or "
+            "desired_balance_usd to leave that much after charges, holds and reserves. "
+            "Check balance_target.tighter_limits for project and compute constraints. "
+            "Omitted settings and project caps stay unchanged. Remove a project limit "
             "with remove_projects or turn off automatic reserves with disable_archive_reserve. "
             "Use decimal strings. Review the current and proposed balances with the user."
         ),
@@ -362,7 +364,8 @@ class Account(StudioScope):
                     raise
                 raise Problem(
                     "Check the workspace ID, USD amounts as decimal strings, reset day (1–31) "
-                    "and project names. Specify each project once and choose one archive option."
+                    "and project names. Specify each project once and choose one archive option. "
+                    "Use limit_usd or desired_balance_usd, never both."
                 ) from None
             directory = await self.directory()
             if name == "list_workspaces":

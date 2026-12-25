@@ -88,6 +88,17 @@ class TestConnectedOperator:
         assert ACCOUNT not in str(view)
         assert not cloud.calls
 
+    def test_target_preview_preserves_connected_workspace_and_profile(self, bound):
+        runs, cloud = bound
+        draft = call("workspace-budget", "--desired-balance-usd", "100", "--workspace", self.space)
+        assert draft["workspace"] == self.space
+        assert draft["policy"]["expected_profile_sha256"] == runs.profile_sha256()
+        assert draft["balance_target"]["tighter_limits"][-1]["scope"] == "compute_profile"
+        assert ACCOUNT not in str(draft)
+        assert workspace_budget.read(runs.store)["revision"] == 1
+        assert workspace_budget.read(self.home)["revision"] == 1
+        assert not cloud.calls
+
     def test_storage_and_request_holds_belong_to_the_same_customer(self, bound):
         runs, cloud = bound
         put(self.root.data_dir / self.root.tenant / "sources/snapshots/home/source.csv", 33)
