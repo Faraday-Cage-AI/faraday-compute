@@ -72,7 +72,10 @@ export interface TrainingRecord {
         startup_seconds?: number | null;
         worker_http?: boolean;
         earlier_placements?: {
-            outcome: "capacity_unavailable" | "stopped_before_allocation";
+            outcome:
+                | "capacity_unavailable"
+                | "stopped_before_allocation"
+                | "worker_startup_failed";
             elapsed_seconds: number;
             compute_upper_bound_usd: string;
         }[];

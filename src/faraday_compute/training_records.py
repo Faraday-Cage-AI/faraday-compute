@@ -150,7 +150,7 @@ class TrainingRecord(StrictModel):
 class PlacementAttempt(StrictModel):
     """An earlier placement with no completed requests and no associated score."""
 
-    outcome: Literal["capacity_unavailable", "stopped_before_allocation"]
+    outcome: Literal["capacity_unavailable", "stopped_before_allocation", "worker_startup_failed"]
     elapsed_seconds: Seconds
     compute_upper_bound_usd: USD
 
