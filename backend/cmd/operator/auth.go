@@ -221,6 +221,8 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		respond(w, 200, object{"available": false, "reason": "Managed compute is not configured", "models": []object{}})
 		return
+	case strings.HasPrefix(path, "/v1/learning/") || strings.HasPrefix(path, "/v1/decisions/"):
+		a.learningRoutes(w, r, ws)
 	case r.Method == "POST" && path == "/v1/traces":
 		a.captureTrace(w, r, ws, p)
 	case r.Method == "POST" && path == "/v1/trace-outcomes":

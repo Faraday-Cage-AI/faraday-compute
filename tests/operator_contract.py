@@ -3763,3 +3763,141 @@ def test_mcp_service_map():
         for tool in line.split("|")[3].split()
     )
     assert mapped == Counter(set(TOOLS) | set(DIRECTORY_TOOLS) | {"preview_media"})
+
+
+def test_learning_workflows(operator, settings):
+    from test_decisions import policy as decision_policy
+    from test_learning import build
+
+    from faraday_compute.decisions import DecisionService
+    from faraday_compute.learning_demo import demo_inputs
+    from faraday_compute.learning_models import Activation
+    from faraday_compute.portable_runtime import content_digest
+
+    decisions = DecisionService(settings)
+    learning = decisions.learning
+    correction = demo_inputs()[0].model_dump()
+    correction["reason"] = "Reviewed <quote> • café"
+    base = "/v1/learning"
+    with go_client(operator, settings, False) as go:
+        assert go.get(base + "/corrections").status_code == 401
+        go.headers["Authorization"] = f"Bearer {settings.token}"
+
+        exercised = set()
+
+        def record_success(response):
+            if response.is_success:
+                exercised.add((response.request.method, response.request.url.path))
+
+        go.event_hooks["response"].append(record_success)
+
+        def check(path, expected):
+            response = go.get(path)
+            assert response.status_code == 200, response.text
+            assert response.json() == expected
+
+        path = base + "/corrections"
+        check(path, [])
+        assert go.post(path, json={**correction, "scope": {"x": "*"}}).status_code == 422
+        response = go.post(path, json=correction)
+        assert response.status_code == 201, response.text
+        record = response.json()
+        assert record["digest"] == content_digest(correction)
+        key = record["id"]
+        assert learning.correction(key) == record
+        review = {"digest": record["digest"], "reviewer": "test"}
+        url = f"{path}/{key}/review"
+        assert go.post(url, json={**review, "digest": "0" * 64}).status_code == 409
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            attempts = list(pool.map(lambda _: go.post(url, json=review).status_code, range(2)))
+        assert sorted(attempts) == [200, 409]
+        approved = learning.correction(key)
+        check(path, [approved])
+        check(f"{path}/{key}", approved)
+        events = learning.events(key)
+        assert [row["action"] for row in events] == ["correction_recorded", "approved"]
+        check(f"{base}/events/{key}", events)
+
+        cap = build(learning, [approved])
+        key = cap["id"]
+        path = f"{base}/capabilities/{key}"
+        check(base + "/capabilities", [cap])
+        check(path, cap)
+        check(path + "/bundle", {k: cap[k] for k in ("digest", "content")})
+        query = dict(name="quoting", workflow=correction["workflow"], scope=correction["scope"])
+        assert go.post(path + "/preview", json=query).json()["lessons"] == cap["content"]["lessons"]
+        other = {**query, "scope": {"application": "other"}}
+        assert go.post(path + "/preview", json=other).json()["lessons"] == []
+        assert go.post(base + "/context", json=query).status_code == 404
+        report = learning.save_report(
+            key,
+            dict(
+                capability_digest=cap["digest"],
+                gate_passed=True,
+                evidence_kind="customer",
+                transport="http",
+            ),
+        )
+        check(base + "/reports", [report])
+        check(base + "/reports/" + report["id"], report)
+        approval = Activation(
+            digest=cap["digest"], report_id=report["id"], reviewer="test"
+        ).model_dump()
+        failed = learning.save_report(key, {**report, "gate_passed": False})
+        assert (
+            go.post(path + "/activate", json={**approval, "report_id": failed["id"]}).status_code
+            == 409
+        )
+        assert go.post(path + "/activate", json=approval).json() == learning.capability(key)
+        assert go.post(base + "/context", json=query).json() == learning.context(**query)
+        replacement = build(learning, [approved])
+        replacement_path = base + "/capabilities/" + replacement["id"]
+        assert go.post(replacement_path + "/activate", json=approval).status_code == 409
+        evidence = learning.save_report(
+            replacement["id"], {**report, "capability_digest": replacement["digest"]}
+        )
+        promote = {**approval, "digest": replacement["digest"], "report_id": evidence["id"]}
+        assert go.post(replacement_path + "/activate", json=promote).status_code == 200
+        assert learning.capability(key)["status"] == "retired"
+        assert learning.events(key)[-1]["action"] == "retired"
+        stop = dict(digest=replacement["digest"], reviewer="test", reason="retire")
+        assert go.post(replacement_path + "/deactivate", json=stop).json()["status"] == "retired"
+        assert go.post(path + "/activate", json=approval).status_code == 409
+        assert go.post(base + "/context", json=query).status_code == 404
+
+        policy_record = decisions.create_policy(decision_policy())
+        scorecard = decisions._save("scorecards", {"score": 0.95, "policy": policy_record["id"]})
+        for item in (policy_record, scorecard):
+            path = "/v1/decisions/" + item["kind"]
+            check(path, [item])
+            check(path + "/" + item["id"], item)
+        with learning.store.connection() as conn:
+            conn.execute("UPDATE decision_records SET body='{}'")
+            conn.execute("UPDATE capabilities SET body='{}'")
+        assert go.get("/v1/decisions/policies").status_code == 409
+        assert go.post(replacement_path + "/preview", json=query).status_code == 422
+
+    # Keep the open work explicit. A new inventory entry must exercise a successful
+    # request here or be accounted for separately before this test can pass.
+    pending = {
+        ("GET", "/v1/learning/load-tests"),
+        ("GET", "/v1/learning/load-tests/{run_id}"),
+        ("POST", "/v1/learning/capabilities"),
+        ("GET", "/v1/learning/capabilities/{capability_id}/export"),
+        ("POST", "/v1/decisions/policies"),
+        ("POST", "/v1/decisions/scorecards"),
+    }
+    inventory = Path(__file__).resolve().parents[1] / "docs/operator-inventory/routes.json"
+    routes = {
+        (row["method"], row["path"])
+        for row in json.loads(inventory.read_text())
+        if row["path"].startswith(("/v1/learning/", "/v1/decisions/"))
+    }
+    covered = set()
+    for method, template in routes:
+        pattern = "/".join(
+            "[^/]+" if part.startswith("{") else re.escape(part) for part in template.split("/")
+        )
+        if any(m == method and re.fullmatch(pattern, path) for m, path in exercised):
+            covered.add((method, template))
+    assert routes - covered == pending
