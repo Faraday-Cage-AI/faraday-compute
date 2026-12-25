@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 FILE = "raw-fit.json"
-STEPS = 192
+STEPS = 336
 PART = 256 * 1024
 BATCH = 16
 
@@ -132,10 +132,12 @@ def serve(folder, net, token, proof):
     losses = []
     started = time.monotonic()
     net.train()
-    for _ in range(2):
-        rng.shuffle(samples)
-        for pos in range(0, len(samples), BATCH):
-            group = samples[pos : pos + BATCH]
+    # Mix both views first, then consolidate on the feature representation used at serving.
+    inventory = samples[1::2]
+    for epoch in (samples, samples, inventory, inventory, inventory):
+        rng.shuffle(epoch)
+        for pos in range(0, len(epoch), BATCH):
+            group = epoch[pos : pos + BATCH]
             opt.zero_grad(set_to_none=True)
             scores = logits(net, [r[0] for r in group])
             y = torch.tensor([r[1] for r in group], device="cuda")

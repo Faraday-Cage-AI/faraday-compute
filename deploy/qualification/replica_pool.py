@@ -326,11 +326,12 @@ def shade(
     summary["shade_region"] = route["region"]
     if listed() or not controller.available(api("/types?available=true"), route):
         raise live.Unavailable("No exact capacity at approved price")
-    stop = int(time.time()) + 1260
+    refit = (folder / "adapter/raw-fit.json").is_file()
+    stop = int(time.time()) + (895 if refit else 1260)
     data = bootstrap(s3, bucket, base, folder, stop)
     write({"drill": "idle"})
     summary["shade_start"] = time.time()
-    ceiling = "0.45" if (folder / "adapter/raw-fit.json").is_file() else "0.85"
+    ceiling = "0.25" if refit else "0.85"
     params = dict(
         name=name,
         cloud="massedcompute",
@@ -377,7 +378,7 @@ def shade(
     if cuts is not None:
         cuts["shadeform"] = remove
     try:
-        while time.time() < stop - 550:
+        while time.time() < stop - (470 if refit else 550):
             row = api(path + "/info")
             guard = row["auto_delete"]
             if (

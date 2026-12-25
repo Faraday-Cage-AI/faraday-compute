@@ -390,3 +390,10 @@ complete order. Shipping requires QA A or B and stock minus reservations at leas
 equal to the order. Invalid worksheets return 422. A conflicting decision returns
 409 for human review. The policy never substitutes its own prediction. Keep
 unverified checkpoints out of customer routing.
+
+The follow-up panel excludes the first run's quantity and reservation pairs.
+Each blocked grade gets eight training orders including both sides of zero.
+The second view includes the signed balance and its sign in words, with the
+original grade unchanged. The adapter sees two passes over both views and
+three more over the inventory view. Compare each score with its own baseline.
+No decision or grade approval flag is supplied to the model.

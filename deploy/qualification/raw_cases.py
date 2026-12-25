@@ -12,7 +12,7 @@ TRAIN_COUNT = 768
 TEST_COUNT = 1024
 
 
-def history():
+def original_groups():
     used = order_boundary.previous_groups()
     _, panels = order_boundary.prepare()
     for group in panels.values():
@@ -25,7 +25,7 @@ def history():
     return used
 
 
-def panel(used, seed, count, *, training=False):
+def panel(used, seed, count, *, training=False, balanced=False):
     """Deduplicate by quantity and reserved units before choosing stock, grade or label."""
     rng = random.Random(seed)
     cases = []
@@ -54,6 +54,14 @@ def panel(used, seed, count, *, training=False):
             grade = blocked[(i // 8 + seed) % len(blocked)]
         if training and k == 7 and i // 8 % 3 == 0:
             gap = rng.randint(-950, -1)
+        if balanced and training and k in (6, 7):
+            # Eight examples per blocked grade. Rotate shortages through every grade.
+            j = (i // 8) * 2 + k - 6
+            grade = blocked[(j + seed) % len(blocked)]
+            cycle = j // len(blocked)
+            gap = (0, 1, -1, -rng.randint(2, 950))[cycle] if cycle < 4 else rng.randint(2, 950)
+        if balanced and not training and k == 7 and (i // 8) // len(blocked) == 1:
+            gap = -rng.randint(1, 950)
         stock = units + reserved + gap
         fields = [f"Stock {stock}", f"Reserved {reserved}", f"Order {units}", f"QA {grade}"]
         rng.shuffle(fields)
@@ -71,8 +79,8 @@ def panel(used, seed, count, *, training=False):
     return cases
 
 
-def make():
-    used = history()
+def first_run():
+    used = original_groups()
     train = {
         p: panel(used, 261225101 + i, TRAIN_COUNT, training=True) for i, p in enumerate(PROVIDERS)
     }
@@ -85,10 +93,33 @@ def make():
     return result
 
 
+def history():
+    used = original_groups()
+    for panel_set in first_run().values():
+        for rows in panel_set.values():
+            used.update(order_study.pair(x["raw"]) for x in rows)
+    return used
+
+
+def make():
+    used = history()
+    train = {
+        p: panel(used, 261225201 + i, TRAIN_COUNT, training=True, balanced=True)
+        for i, p in enumerate(PROVIDERS)
+    }
+    common = panel(used, 261225210, TEST_COUNT // 2, balanced=True)
+    result = {}
+    for i, p in enumerate(PROVIDERS):
+        test = common + panel(used, 261225211 + i, TEST_COUNT // 2, balanced=True)
+        random.Random(261225214).shuffle(test)
+        result[p] = dict(train=train[p], test=test)
+    return result
+
+
 def views(text):
     """Both views start at the same raw worksheet. Only the controller computes the projection."""
     order = require_order(text)
-    return [text, order.format_v1()]
+    return [text, order.inventory_facts()]
 
 
 def payload(cases, tenant):

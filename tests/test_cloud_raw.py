@@ -150,3 +150,16 @@ def test_require_both_baselines_and_real_workspace_binding():
     del worker["baseline"]["inventory"]
     with pytest.raises(ValueError, match="baseline"):
         raw_run.verify_worker("modal", "alpha", spec, worker)
+
+
+def test_training_covers_grade_and_stock_without_supplying_decision():
+    for cases in raw_cases.make().values():
+        for grade in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+            margins = [row["gap"] for row in cases["train"] if row["grade"] == grade]
+            assert len(margins) == 8 and min(margins) < 0 < max(margins) and 0 in margins
+        for row in cases["train"] + cases["test"]:
+            raw, facts = raw_cases.views(row["raw"])
+            assert raw == row["raw"] and facts.endswith("QA " + row["grade"])
+            assert "ship" not in facts.lower() and "hold" not in facts.lower()
+            sign = "minus" if row["gap"] < 0 else "plus" if row["gap"] > 0 else "zero"
+            assert f"Balance {row['gap']:+d} | Sign {sign}" in facts
