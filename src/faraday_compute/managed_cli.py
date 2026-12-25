@@ -349,6 +349,15 @@ def doctor(profile: Path, setup: Path, verify_models: Annotated[bool, typer.Opti
         raise typer.Exit(1)
 
 
+@managed.command("size-model")
+@handled
+def size_model(source: Path):
+    """Check a snapshot and estimate SageMaker storage and GPU fit. No uploads or compute."""
+    from .model_capacity import plan_model
+
+    output(plan_model(source))
+
+
 @managed.command("install-model")
 @handled
 def install_model(

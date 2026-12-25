@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { acceleratorLabel } from "./gpu.ts";
 import { readQuotas } from "./gpu-quotas.ts";
 
 const sizes = [
@@ -30,4 +31,13 @@ it("displays five approved placements including larger A10G and L4 hosts", () =>
 it("rejects oversized lists and unrecognized instance sizes", () => {
     expect(() => read([...sizes, "ml.g5.2xlarge"])).toThrow();
     expect(() => read(["ml.g6.8xlarge"])).toThrow();
+});
+
+it("recognizes larger single-GPU types without conflating L40S with L4", () => {
+    const large = ["ml.g6e.4xlarge", "ml.g7e.8xlarge", "ml.p5.4xlarge"];
+    expect(
+        read(large).instances.map((r) => acceleratorLabel(r.instance_type)),
+    ).toEqual(["L40S", "RTX PRO 6000", "H100"]);
+    expect(() => read(["ml.g7e.12xlarge"])).toThrow();
+    expect(() => read(["ml.p5.48xlarge"])).toThrow();
 });

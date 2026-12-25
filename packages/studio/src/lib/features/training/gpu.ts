@@ -7,6 +7,9 @@ import type { ManagedCatalog, ManagedComputeRate } from "./types.ts";
 export function acceleratorLabel(instance: string) {
     if (instance.startsWith("ml.g6.")) return "L4";
     if (instance.startsWith("ml.g5.")) return "A10G";
+    if (instance.startsWith("ml.g6e.")) return "L40S";
+    if (instance.startsWith("ml.g7e.")) return "RTX PRO 6000";
+    if (instance === "ml.p5.4xlarge") return "H100";
     return "GPU";
 }
 

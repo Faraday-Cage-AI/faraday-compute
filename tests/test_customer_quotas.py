@@ -181,10 +181,18 @@ def test_quota_client_uses_regional_endpoint_and_exact_sagemaker_codes(aws_manag
         "ml.g6.2xlarge": ["L-A1025C0C", "L-98BDE811"],
         "ml.g5.4xlarge": ["L-FE869B40", "L-C1B9A48D"],
         "ml.g6.4xlarge": ["L-07B51BA0", "L-DFB10FDE"],
+        "ml.g6e.2xlarge": ["L-D1AFBF6F", "L-F8D7F460"],
+        "ml.g6e.4xlarge": ["L-945D83D8", "L-93531071"],
+        "ml.g6e.8xlarge": ["L-812CA1D8", "L-96A28D02"],
+        "ml.g7e.2xlarge": ["L-4BCBE0A9", "L-5AA715AC"],
+        "ml.g7e.4xlarge": ["L-086A0843", "L-E0B29A94"],
+        "ml.g7e.8xlarge": ["L-64ACD16E", "L-DFC87F45"],
+        "ml.p5.4xlarge": ["L-C2764A80", "L-F19FE9CF"],
     }
     assert set(codes) == set(get_args(SageMakerInstance))
-    # No one profile can select all six. Check the full SDK limit and the remaining SKU.
-    for types in (list(codes)[:5], list(codes)[5:]):
+    # Each reviewed pool still observes the provider's five-choice limit.
+    for pos in range(0, len(codes), 5):
+        types = list(codes)[pos : pos + 5]
         backend.aws.instance_types = types
         with Stubber(client) as stub:
             for i, name in enumerate(types):
