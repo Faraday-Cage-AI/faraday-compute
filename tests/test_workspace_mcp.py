@@ -478,6 +478,12 @@ def test_instance_pin_is_catalog_only_and_rechecked_before_single_submission(set
             )
         assert request.url.path == "/v1/managed-runs"
         submitted.append(body)
+        if error == "refusal":
+            return httpx.Response(
+                503,
+                headers={"Retry-After": "5", "X-Faraday-Request-Accepted": "false"},
+                text="canary",
+            )
         if error:
             raise httpx.ReadTimeout("canary")
         return httpx.Response(
@@ -579,12 +585,18 @@ def test_instance_pin_is_catalog_only_and_rechecked_before_single_submission(set
             result = await call(op, "start_training", approval(quote))
             assert not result.is_error and submitted == [prepared[-1]]
             assert submitted[0]["instance_type"] == pin
-            error = True
-            quote = (await call(op, "quote_training", opts)).structured_content
-            for _ in range(2):
+            for error in ("timeout", "refusal"):
+                quote = (await call(op, "quote_training", opts)).structured_content
                 result = await call(op, "start_training", approval(quote))
                 assert result.is_error and "canary" not in str(result)
-            assert len(submitted) == 2
+                message = result.content[0].text
+                if error == "timeout":
+                    assert "training_status" in message and quote["run_id"] in message
+                else:
+                    assert "declined" in message and "Wait at least 5 seconds" in message
+                    assert "fresh training quote" in message and "training_status" not in message
+                assert (await call(op, "start_training", approval(quote))).is_error
+            assert len(submitted) == 3
 
     asyncio.run(exercise())
 

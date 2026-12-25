@@ -14,7 +14,20 @@
     const studio = useStudio();
     const notice = $derived(managedPendingNotice(studio.managed));
     const pending = $derived(studio.managed.pending);
-    const busy = $derived(!!pending?.operation);
+    let waiting = $state(false);
+    const busy = $derived(waiting || !!pending?.operation);
+
+    // Re-enable the controls without replaying either action.
+    $effect(() => {
+        const wait = (pending?.retryAt ?? 0) - Date.now();
+        waiting = wait > 0;
+        if (wait <= 0) return;
+        const timers = studio.env.timers;
+        const timer = timers.setTimeout(() => {
+            waiting = false;
+        }, wait);
+        return () => timers.clearTimeout(timer);
+    });
 
     async function resolve(retry: boolean) {
         const current = pending;
@@ -72,7 +85,11 @@
                     Copy run ID
                 </ActionButton>
             </div>
-            <small class="text-xs">{notice.hint}</small>
+            <small class="text-xs" role="status">
+                {waiting
+                    ? "Studio asked us to wait. Check status when the buttons become available."
+                    : notice.hint}
+            </small>
         </Alert.Description>
     </Alert.Root>
 {/if}

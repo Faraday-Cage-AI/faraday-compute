@@ -1,7 +1,12 @@
 import { workspaceFetch } from "./snapshot.ts";
 import { rememberWorkspace } from "#lib/storage.ts";
 import { locationLabel } from "#lib/format/index.ts";
-import { ApiError, transportError, type ValidationIssue } from "./errors.ts";
+import {
+    ApiError,
+    retryAfterMs,
+    transportError,
+    type ValidationIssue,
+} from "./errors.ts";
 import { workspacePath, type FetchFunction } from "./fetch.ts";
 
 export interface ApiOptions {
@@ -121,7 +126,19 @@ export async function apiRequest<T = unknown>(
             request_id?: string;
             comparison_admission?: unknown;
         };
-        const detail = record.detail;
+        const notAccepted =
+            response.headers.get("X-Faraday-Request-Accepted") === "false";
+        const wait = retryAfterMs(response);
+        const detail =
+            record.detail ??
+            (response.status === 503 && notAccepted
+                ? "Studio is restarting. This request was not submitted." +
+                  (wait
+                      ? " Try again in " +
+                        wait / 1000 +
+                        (wait === 1000 ? " second." : " seconds.")
+                      : " Try again shortly.")
+                : undefined);
         throw new ApiError(
             response.status === 401
                 ? "Token not accepted. Check the token for this instance."
@@ -139,9 +156,8 @@ export async function apiRequest<T = unknown>(
                 comparisonAdmission: record.comparison_admission,
                 retryableRead:
                     read && response.status >= 500 && response.status <= 599,
-                notAccepted:
-                    response.headers.get("X-Faraday-Request-Accepted") ===
-                    "false",
+                retryAfterMs: wait,
+                notAccepted,
             },
         );
     }

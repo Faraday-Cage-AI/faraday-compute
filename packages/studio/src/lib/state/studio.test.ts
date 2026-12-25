@@ -363,7 +363,7 @@ describe("Studio", () => {
         h.route = async () => response(200, { ...h.session, role: "viewer" });
         await h.studio.connectCompanySession();
         expect(h.studio.connectionIssue).toBe(
-            "Could not open your workspace. Retry the connection, or reload the page to check company sign-in. No work was submitted.",
+            "Could not open your workspace. Retry the connection, or reload the page to check company sign-in.",
         );
         expect(h.studio.session).toBeNull();
         expect(h.readTimers()).toHaveLength(0);

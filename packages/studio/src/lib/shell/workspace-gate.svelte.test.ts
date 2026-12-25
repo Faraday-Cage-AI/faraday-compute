@@ -94,7 +94,7 @@ it("offers a retry and a sign-in check, without a token prompt, when the workspa
     await expect
         .element(
             screen.getByText(
-                "Could not open your workspace. Retry the connection, or reload the page to check company sign-in. No work was submitted.",
+                "Could not open your workspace. Retry the connection, or reload the page to check company sign-in.",
             ),
         )
         .toBeVisible();

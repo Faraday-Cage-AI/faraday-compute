@@ -1,3 +1,4 @@
+import { ApiError } from "#lib/api/errors.ts";
 import { modelServingLabels } from "#lib/features/models/status.ts";
 import {
     sameOwner,
@@ -1158,6 +1159,23 @@ function currentSubmission(studio: Studio, pending: ManagedPending) {
     );
 }
 
+function waitForGateway(pending: ManagedPending, error: unknown): boolean {
+    if (!(error instanceof ApiError) || error.retryAfterMs === undefined)
+        return false;
+    if (error.retryAfterMs === null) return true; // No automatic probe for an unusable hint.
+    if (!error.retryAfterMs) return false;
+    pending.retryAt = Date.now() + error.retryAfterMs;
+    return true;
+}
+
+function checkWait(pending: ManagedPending) {
+    if (pending.retryAt && pending.retryAt > Date.now())
+        throw new Error(
+            "Wait for Studio to reconnect before checking this run.",
+        );
+    delete pending.retryAt;
+}
+
 /** Read only the client-selected run. A missing reply is never permission to start again. */
 async function lookupSubmission(studio: Studio, pending: ManagedPending) {
     let run: ManagedRun | null;
@@ -1168,6 +1186,7 @@ async function lookupSubmission(studio: Studio, pending: ManagedPending) {
         );
     } catch (error) {
         if (!currentSubmission(studio, pending)) return null;
+        waitForGateway(pending, error);
         throw new Error(
             statusOf(error) === 404
                 ? "No run is recorded yet. Retry the same request to keep its ID and avoid a duplicate."
@@ -1202,6 +1221,7 @@ async function send(
     const pending = studio.managed.pending;
     if (!pending || pending.epoch !== studio.epoch || pending.operation)
         throw new Error("Check the previous submission first.");
+    checkWait(pending);
     pending.operation = retry ? "retrying" : "submitting";
     try {
         const run = await studio.api<ManagedRun | null>(pending.path, {
@@ -1229,16 +1249,22 @@ async function send(
         // A rejected first submission can be edited. An uncertain attempt keeps its
         // exact serialized body, even when a later retry is rejected.
         const status = statusOf(error);
+        const refused =
+            status === 503 && error instanceof ApiError && error.notAccepted;
         if (
             !retry &&
-            status !== undefined &&
-            status >= 400 &&
-            status < 500 &&
-            status !== 408
+            (refused ||
+                (status !== undefined &&
+                    status >= 400 &&
+                    status < 500 &&
+                    status !== 408))
         ) {
             studio.managed.pending = null;
             throw error;
         }
+        // Do not immediately probe a restarting gateway. A declined retry tells
+        // us nothing about the first write, which may still have a saved receipt.
+        if (waitForGateway(pending, error)) return null;
         // The worker can have accepted the write even if the reply never reached us.
         // Make one bounded GET. Keep the exact reviewed request if the read also fails.
         try {
@@ -1254,7 +1280,7 @@ async function send(
 /**
  * Keep the original request until a reply or one read by run ID confirms it.
  * An uncertain outcome returns null and blocks a new submission. Only the user can
- * retry the write. A definitive first rejection (4xx except 408) clears the request.
+ * retry the write. A definitive first rejection (4xx except 408, or an explicit 503 refusal) clears the request.
  */
 export function submitManagedRun(
     studio: Studio,
@@ -1294,6 +1320,7 @@ export async function recoverManagedRun(
     const pending = studio.managed.pending;
     if (!pending || pending.operation || !currentSubmission(studio, pending))
         return null;
+    checkWait(pending);
     pending.operation = "checking";
     try {
         const run = await lookupSubmission(studio, pending);

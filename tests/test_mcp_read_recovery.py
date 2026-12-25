@@ -319,3 +319,95 @@ def test_suspended_client_never_resumes_a_stale_retry():
             await account.close()
 
     asyncio.run(exercise())
+
+
+def test_explicit_directory_wait_recovers_from_the_minute_gateway_pause():
+    async def exercise():
+        seen = []
+
+        def reply(request):
+            assert (request.method, request.url.path) == ("GET", "/v1/workspaces")
+            seen.append(request)
+            if len(seen) < 3:
+                return httpx.Response(502, headers={"Retry-After": "60"}, text="private details")
+            return httpx.Response(
+                200,
+                json=dict(
+                    workspaces=[], can_create=False, company_sign_in=True, email="dev@example.com"
+                ),
+            )
+
+        account = connection(reply)
+        try:
+            with patch("asyncio.sleep", new_callable=AsyncMock) as wait:
+                first = await account.call("list_workspaces", {})
+                assert first.is_error and "Wait at least 60 seconds" in first.content[0].text
+                assert "private details" not in str(first)
+                wait.assert_not_awaited()
+                invalid = await account.call("list_workspaces", {"wait_for_restart": "true"})
+                assert invalid.is_error and len(seen) == 1
+                recovered = await account.call("list_workspaces", {"wait_for_restart": True})
+                assert not recovered.is_error
+                assert recovered.structured_content["identity"] == "company"
+                wait.assert_awaited_once_with(60)
+                assert len(seen) == 3
+        finally:
+            await account.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("value", ["60", "61", "2, 60", "private-header", "-1", "1.5"])
+def test_long_wait_is_bounded_only_for_directory_and_never_echoes_raw_headers(value):
+    async def exercise():
+        seen = []
+
+        def reply(request):
+            seen.append(request.method)
+            return httpx.Response(502, headers={"Retry-After": value}, text="private-body")
+
+        account = connection(reply)
+        try:
+            with patch("asyncio.sleep", new_callable=AsyncMock) as wait:
+                result = await account.call("list_workspaces", {"wait_for_restart": True})
+                assert result.is_error and "private" not in str(result)
+                for route, payload in [("session", None), ("workspaces", {"name": "value"})]:
+                    with pytest.raises(Problem, match="Operator HTTP 502"):
+                        await account.home.request(route, payload, wait_for_restart=True)
+                if value == "60":
+                    wait.assert_awaited_once_with(60)
+                    assert seen == ["GET", "GET", "GET", "POST"]
+                else:
+                    wait.assert_not_awaited()
+                    assert seen == ["GET", "GET", "POST"]
+        finally:
+            await account.close()
+
+    asyncio.run(exercise())
+
+
+def test_cancelled_or_suspended_long_wait_never_checks_again():
+    async def exercise():
+        seen = []
+
+        def reply(request):
+            seen.append(httpx.Response(502, headers={"Retry-After": "60"}))
+            return seen[-1]
+
+        account = connection(reply)
+        try:
+            with patch("asyncio.sleep", side_effect=asyncio.CancelledError()):
+                with pytest.raises(asyncio.CancelledError):
+                    await account.directory(wait_for_restart=True)
+            with (
+                patch("faraday_compute.mcp.operator.monotonic", side_effect=[0, 0, 66]),
+                patch("asyncio.sleep", new_callable=AsyncMock) as wait,
+            ):
+                with pytest.raises(Problem, match="timed out"):
+                    await account.directory(wait_for_restart=True)
+                wait.assert_awaited_once_with(60)
+            assert len(seen) == 2 and all(item.is_closed for item in seen)
+        finally:
+            await account.close()
+
+    asyncio.run(exercise())

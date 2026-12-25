@@ -60,6 +60,7 @@ import {
 } from "./testing/fixtures.ts";
 
 afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
 });
 
@@ -154,6 +155,65 @@ describe("managed run submissions", () => {
         expect(h.studio.detail).toBeNull();
         expect(writesOf(h.calls)).toHaveLength(1);
     });
+
+    it("leaves the form editable only after a first explicit restart refusal", async () => {
+        const h = connectHarness(createHarness());
+        h.route = () =>
+            response(503, { status: "draining" }, false, {
+                "Retry-After": "5",
+                "X-Faraday-Request-Accepted": "false",
+            });
+        await expect(submitManagedRun(h.studio, { id: runId })).rejects.toThrow(
+            "This request was not submitted. Try again in 5 seconds.",
+        );
+        expect(h.studio.managed.pending).toBeNull();
+        expect(h.calls).toHaveLength(1);
+        expect(writesOf(h.calls)).toHaveLength(1);
+        expect(h.studio.writes).toBe(0);
+    });
+
+    it.each([502, 503])(
+        "keeps an uncertain %i receipt locked even if a later retry is declined",
+        async (status) => {
+            const h = connectHarness(createHarness());
+            const body = { id: runId };
+            const time = Date.now();
+            const clock = vi.spyOn(Date, "now").mockReturnValue(time);
+            h.route = () =>
+                response(status, {}, false, { "Retry-After": "60" });
+            expect(await submitManagedRun(h.studio, body)).toBeNull();
+            expect(h.calls).toHaveLength(1);
+            await expect(
+                submitManagedRun(h.studio, { id: "b".repeat(32) }),
+            ).rejects.toThrow(/previous submission/);
+            clock.mockReturnValue(time + 59999);
+            await expect(retryManagedRun(h.studio)).rejects.toThrow(
+                /Wait for Studio/,
+            );
+            await expect(recoverManagedRun(h.studio)).rejects.toThrow(
+                /Wait for Studio/,
+            );
+            expect(h.calls).toHaveLength(1);
+            clock.mockReturnValue(time + 60000);
+            h.route = () =>
+                response(503, {}, false, {
+                    "Retry-After": "2",
+                    "X-Faraday-Request-Accepted": "false",
+                });
+            expect(await retryManagedRun(h.studio)).toBeNull();
+            expect(h.calls).toHaveLength(2);
+            expect(writesOf(h.calls).map((call) => call.options.body)).toEqual([
+                JSON.stringify(body),
+                JSON.stringify(body),
+            ]);
+            expect(h.studio.managed.pending?.id).toBe(runId);
+            clock.mockReturnValue(time + 62000);
+            h.route = () => response(200, record("queued"));
+            expect((await recoverManagedRun(h.studio))?.id).toBe(runId);
+            expect(h.studio.managed.pending).toBeNull();
+            expect(writesOf(h.calls)).toHaveLength(2);
+        },
+    );
 
     it("never checks a rejected first request or confirms an unrelated run", async () => {
         const h = connectHarness(createHarness());

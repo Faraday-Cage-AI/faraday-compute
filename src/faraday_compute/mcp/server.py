@@ -45,7 +45,7 @@ from . import (
     variants,
     workflows,
 )
-from .operator import Operator, Page, Problem, Start, Stop
+from .operator import Operator, Page, Problem, Start, Stop, SubmissionDeclined
 
 
 async def find_open_models(op, args):
@@ -426,6 +426,8 @@ async def call(op, name, arguments):
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=text)], structured_content=result
         )
+    except SubmissionDeclined as error:
+        return failure(str(error))
     except Problem as error:
         message = str(error)
     except httpx.HTTPError:
@@ -441,7 +443,12 @@ async def call(op, name, arguments):
         message = "Could not verify the operator response."
     if name in WRITES:
         if isinstance(args, (Start, Stop)):
-            if name == "start_inference_study":
+            if name == "start_training":
+                message += (
+                    f" Check training_status with run_id {args.run_id} in the same workspace "
+                    "and compute target before retrying."
+                )
+            elif name == "start_inference_study":
                 message += " Check the prepared job in inference_study before retrying."
             elif name == "start_inference":
                 message += " Check each quoted ID with inference_status before retrying."

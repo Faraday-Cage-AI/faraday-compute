@@ -135,3 +135,54 @@ test("the search shortcut asks for a connection, then searches pages and records
     await input.fill("zzz-no-such-record");
     await expect(palette.getByText("No matching records.")).toBeVisible();
 });
+
+test("a gateway pause reopens training without replaying a write", async ({
+    page,
+    baseURL,
+}) => {
+    const origin = new URL(baseURL ?? "").origin;
+    const methods: string[] = [];
+    let checks = 0;
+    await page.route(origin + "/v1/**", async (route) => {
+        const req = route.request();
+        methods.push(req.method());
+        if (req.method() !== "GET") return route.abort();
+        if (new URL(req.url()).pathname === "/v1/session") {
+            if (++checks === 1)
+                return route.fulfill({
+                    status: 502,
+                    headers: { "Retry-After": "60" },
+                    body: "private gateway response",
+                });
+            return route.fulfill({
+                json: {
+                    method: "cloudflare_access",
+                    email: "operator@example.com",
+                    tenant: "studio-e2e",
+                    role: "operator",
+                    expires_at: Math.floor(Date.now() / 1000) + 3600,
+                },
+            });
+        }
+        // The test server accepts only its local token for workspace reads.
+        return route.continue({
+            headers: { ...req.headers(), authorization: "Bearer " + token },
+        });
+    });
+    const now = Date.now();
+    await page.clock.install({ time: now });
+    await page.clock.pauseAt(now + 1000);
+    await page.goto(url("/training"));
+    await expect(page.getByText(/Checking again in 60 seconds/)).toBeVisible();
+    await page.clock.fastForward(59000);
+    expect(methods).toEqual(["GET"]);
+    await page.clock.fastForward(1000);
+    await page.clock.resume();
+    await expect(page.getByRole("tab", { name: /^Runs/ })).toBeVisible();
+    await expect(
+        page.getByRole("button", { name: "Refresh workspace" }),
+    ).toBeEnabled();
+    expect(page.url()).toContain("/studio/training");
+    expect(checks).toBe(2);
+    expect(methods.every((method) => method === "GET")).toBe(true);
+});
