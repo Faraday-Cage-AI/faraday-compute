@@ -1,0 +1,422 @@
+package compute
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+// SageMaker resource kinds the lifecycle manages. Staging inputs and archives in
+// S3 and the independent stop schedule belong to managed-run orchestration.
+const (
+	TrainingJob    = "TrainingJob"
+	Endpoint       = "Endpoint"
+	EndpointConfig = "EndpointConfig"
+	Model          = "Model"
+)
+
+// APIError is a SageMaker or AWS API refusal, reduced to what decisions need.
+// Its text is the error code only: AWS messages can include resource names
+// and customer paths.
+type APIError struct {
+	Code       string
+	HTTPStatus int
+	// Retries is how many times the SDK retried before giving up. A refusal
+	// that took retries may follow an earlier attempt that was accepted.
+	Retries int
+}
+
+func (e *APIError) Error() string { return "aws: " + e.Code }
+
+var (
+	throttling = map[string]bool{"Throttling": true, "ThrottlingException": true, "TooManyRequestsException": true, "RequestLimitExceeded": true}
+	transient  = map[string]bool{
+		"Throttling": true, "ThrottlingException": true, "TooManyRequestsException": true, "RequestLimitExceeded": true,
+		"ServiceUnavailable": true, "ServiceUnavailableException": true, "InternalFailure": true, "InternalError": true,
+	}
+)
+
+// Identity is the caller as AWS sees it.
+type Identity struct {
+	Account string
+	ARN     string
+	// Method is how the credentials were obtained (container-role, iam-role,
+	// assume-role-with-web-identity, ...). Only automatically renewed workload
+	// credentials are accepted.
+	Method string
+}
+
+// BucketInfo is the security posture of the artifact bucket.
+type BucketInfo struct {
+	Region                string
+	BlockPublicAcls       bool
+	IgnorePublicAcls      bool
+	BlockPublicPolicy     bool
+	RestrictPublicBuckets bool
+	// Encryption lists the default SSE algorithms, one per rule.
+	Encryption []string
+}
+
+// Instance describes a pool of workers of an endpoint or training job.
+type Instance struct{ Current int }
+
+// SMResource is a described SageMaker resource.
+type SMResource struct {
+	ARN             string
+	Status          string
+	SecondaryStatus string
+	FailureReason   string
+	Tags            map[string]string
+
+	// Training jobs.
+	InstanceType     string
+	InstanceCount    int
+	KeepAliveSeconds int
+	TrainingPlanARN  string
+	WarmPool         *WarmPool
+	BillableSeconds  *int64
+
+	// Endpoints.
+	Instances []Instance
+}
+
+// WarmPool is a training job's retained worker.
+type WarmPool struct {
+	Status      string
+	ReusedByJob string
+}
+
+// SageMakerAPI is the AWS account as the lifecycle sees it.
+type SageMakerAPI interface {
+	Identity(ctx context.Context) (Identity, error)
+	// Bucket reads the artifact bucket. With a non-empty expectedOwner the
+	// calls carry ExpectedBucketOwner, so a bucket owned by anyone else fails
+	// with an AccessDenied *APIError.
+	Bucket(ctx context.Context, expectedOwner string) (BucketInfo, error)
+	// Describe returns the resource with its tags, or nil when it does not exist.
+	Describe(ctx context.Context, kind, name string) (*SMResource, error)
+	Create(ctx context.Context, kind, name string, request json.RawMessage, tags map[string]string) error
+	StopTrainingJob(ctx context.Context, name string) error
+	Delete(ctx context.Context, kind, name string) error
+	// EndWarmPool sets the training job's keep-alive period to zero.
+	EndWarmPool(ctx context.Context, name string) error
+}
+
+// SageMakerConfig is the operator-approved placement.
+type SageMakerConfig struct {
+	AccountID       string
+	Region          string
+	Bucket          string
+	WorkloadRoleARN string
+	// InstanceTypes are the instance types a run may be billed on.
+	InstanceTypes []string
+	WritesEnabled bool
+	// CustomerOwned makes bucket reads assert the account owns the bucket.
+	CustomerOwned bool
+}
+
+// SageMakerProvider runs managed training and serving on SageMaker.
+type SageMakerProvider struct {
+	API    SageMakerAPI
+	Config SageMakerConfig
+}
+
+func (s *SageMakerProvider) Target() Target { return SageMaker }
+
+var renewable = map[string]bool{"container-role": true, "iam-role": true, "assume-role-with-web-identity": true}
+
+// problem names the fixed code for a failed read.
+func problem(err error) string {
+	var ae *APIError
+	switch {
+	case errors.Is(err, ErrUnreachable):
+		return "unreachable"
+	case errors.As(err, &ae) && transient[ae.Code]:
+		return "unreachable"
+	case errors.As(err, &ae) && (ae.Code == "AccessDenied" || ae.Code == "AccessDeniedException"):
+		return "access_denied"
+	}
+	return "unreadable"
+}
+
+// checkIdentity proves the credentials are renewed workload credentials of the
+// configured account and role. It returns a fixed code, "" when good.
+func (s *SageMakerProvider) checkIdentity(ctx context.Context) string {
+	id, err := s.API.Identity(ctx)
+	if err != nil {
+		return problem(err)
+	}
+	if !renewable[id.Method] {
+		return "credentials_not_renewable"
+	}
+	role := s.Config.WorkloadRoleARN[strings.LastIndex(s.Config.WorkloadRoleARN, "/")+1:]
+	pattern := regexp.MustCompile("^arn:aws:sts::" + regexp.QuoteMeta(s.Config.AccountID) + ":assumed-role/" + regexp.QuoteMeta(role) + "/[^/]+$")
+	if id.Account != s.Config.AccountID || !pattern.MatchString(id.ARN) {
+		return "identity_mismatch"
+	}
+	return ""
+}
+
+// Verify reads the account identity and the artifact bucket. It allocates
+// nothing and reports fixed codes only.
+func (s *SageMakerProvider) Verify(ctx context.Context) []Check {
+	result := func(name, code string) Check { return Check{Name: name, OK: code == "", Detail: code} }
+	checks := []Check{result("workload_identity", s.checkIdentity(ctx))}
+	owner := ""
+	if s.Config.CustomerOwned {
+		owner = s.Config.AccountID
+	}
+	bucket, err := s.API.Bucket(ctx, owner)
+	if err != nil {
+		code := problem(err)
+		ownerCode := code
+		if code == "access_denied" && owner != "" {
+			ownerCode = "bucket_owner_mismatch"
+		}
+		return append(checks,
+			result("bucket_owner", ownerCode),
+			result("bucket_region", code),
+			result("public_access_block", code),
+			result("encryption", code))
+	}
+	region := ""
+	if bucket.Region != s.Config.Region {
+		region = "bucket_region_mismatch"
+	}
+	block := ""
+	if !(bucket.BlockPublicAcls && bucket.IgnorePublicAcls && bucket.BlockPublicPolicy && bucket.RestrictPublicBuckets) {
+		block = "public_access_not_blocked"
+	}
+	encryption := ""
+	if len(bucket.Encryption) == 0 {
+		encryption = "not_encrypted"
+	}
+	for _, algorithm := range bucket.Encryption {
+		if algorithm != "AES256" && algorithm != "aws:kms" {
+			encryption = "not_encrypted"
+		}
+	}
+	return append(checks, result("bucket_owner", ""), result("bucket_region", region),
+		result("public_access_block", block), result("encryption", encryption))
+}
+
+func (s *SageMakerProvider) tags(c Contract) map[string]string {
+	return map[string]string{LabelRun: c.RunID, LabelRole: string(c.Role), AnnotationHash: c.Digest()}
+}
+
+func (s *SageMakerProvider) owned(c Contract, r *SMResource, arn string) error {
+	if r.Tags[LabelRun] != c.RunID || r.Tags[LabelRole] != string(c.Role) || r.Tags[AnnotationHash] != c.Digest() {
+		return ErrOwnership
+	}
+	if arn != "" && r.ARN != arn {
+		return ErrOwnership
+	}
+	return nil
+}
+
+func (s *SageMakerProvider) Find(ctx context.Context, c Contract) (*Receipt, error) {
+	r, err := s.API.Describe(ctx, c.Kind, c.Name)
+	if err != nil || r == nil {
+		return nil, err
+	}
+	if err := s.owned(c, r, ""); err != nil {
+		return nil, err
+	}
+	return &Receipt{Kind: c.Kind, Name: c.Name, UID: r.ARN}, nil
+}
+
+// Create submits one create. Only a definitive refusal is reported as such:
+// quota on the first try, or throttling. Conflicts, transient and network
+// errors are ambiguous, because AWS may have accepted the request.
+func (s *SageMakerProvider) Create(ctx context.Context, c Contract) error {
+	if !s.Config.WritesEnabled {
+		return ErrDisabled
+	}
+	if code := s.checkIdentity(ctx); code != "" {
+		if code == "unreachable" {
+			return fmt.Errorf("%w: identity check: %w", ErrRejected, ErrUnreachable)
+		}
+		return fmt.Errorf("%w: identity check: %s", ErrInvalid, code)
+	}
+	err := s.API.Create(ctx, c.Kind, c.Name, c.Spec, s.tags(c))
+	var ae *APIError
+	if err == nil || !errors.As(err, &ae) {
+		return err // accepted, or a network failure whose outcome is unknown
+	}
+	switch {
+	case (c.Kind == TrainingJob || c.Kind == Endpoint) && ae.Code == "ResourceLimitExceeded" && ae.HTTPStatus == 400 && ae.Retries == 0:
+		return fmt.Errorf("%w: quota: %w", ErrRejected, err)
+	case throttling[ae.Code]:
+		return fmt.Errorf("%w: %w", ErrRejected, err)
+	case transient[ae.Code], ae.Code == "ConflictException", ae.Code == "ResourceInUse", ae.Code == "ResourceLimitExceeded":
+		// ResourceLimitExceeded only gets here after SDK retries: an earlier
+		// attempt may have been accepted, so it is not a refusal.
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrInvalid, err)
+}
+
+// endpointFailure reduces a failure reason to a fixed code. AWS errors can
+// include private resource names, so the text itself is never kept.
+func endpointFailure(reason string) string {
+	t := strings.ToLower(reason)
+	has := func(words ...string) bool {
+		for _, w := range words {
+			if strings.Contains(t, w) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case has("quota", "resource limit", "resourcelimitexceeded"):
+		return "quota_exceeded"
+	case has("insufficient capacity", "insufficientcapacity", "insufficientinstancecapacity", "capacityerror", "not enough capacity"):
+		return "capacity_unavailable"
+	case has("download") && has("model", "s3"):
+		return "model_download_failed"
+	case has("health check", "healthcheck"):
+		return "health_check_failed"
+	}
+	return "startup_failed"
+}
+
+var trainingStage = map[string]string{
+	"Starting": "allocating", "Pending": "allocating", "Downloading": "loading_data",
+	"Training": "optimizing", "Uploading": "saving_weights",
+}
+
+func (s *SageMakerProvider) approvedInstance(t string) bool {
+	for _, a := range s.Config.InstanceTypes {
+		if a == t {
+			return true
+		}
+	}
+	return false
+}
+
+// requestedInstanceType reads ResourceConfig.InstanceType from a training request.
+func requestedInstanceType(spec json.RawMessage) string {
+	var req struct {
+		ResourceConfig struct{ InstanceType string }
+	}
+	_ = json.Unmarshal(spec, &req)
+	return req.ResourceConfig.InstanceType
+}
+
+func (s *SageMakerProvider) Observe(ctx context.Context, c Contract, r Receipt) (State, error) {
+	res, err := s.API.Describe(ctx, r.Kind, r.Name)
+	if err != nil {
+		return State{}, err
+	}
+	if res == nil {
+		return State{Phase: PhaseAbsent}, nil
+	}
+	if err := s.owned(c, res, r.UID); err != nil {
+		return State{}, err
+	}
+	switch r.Kind {
+	case TrainingJob:
+		return s.observeTraining(c, res)
+	case Endpoint:
+		return s.observeEndpoint(res), nil
+	}
+	return State{Phase: PhaseRunning}, nil
+}
+
+func (s *SageMakerProvider) observeTraining(c Contract, res *SMResource) (State, error) {
+	if res.TrainingPlanARN != "" || res.KeepAliveSeconds > 0 || res.WarmPool != nil {
+		return State{}, fmt.Errorf("%w: expected on-demand training without a retained worker", ErrPlacement)
+	}
+	if res.Status == "Completed" {
+		if want := requestedInstanceType(c.Spec); want != "" && (res.InstanceType != want || res.InstanceCount != 1) {
+			return State{}, fmt.Errorf("%w: could not verify the selected GPU for training", ErrPlacement)
+		}
+		st := State{Phase: PhaseSucceeded}
+		if s.approvedInstance(res.InstanceType) && res.InstanceCount == 1 && res.BillableSeconds != nil && *res.BillableSeconds >= 0 {
+			st.Usage = &Usage{Instance: res.InstanceType, Seconds: *res.BillableSeconds}
+		}
+		return st, nil
+	}
+	stage, ok := trainingStage[res.SecondaryStatus]
+	if !ok {
+		stage = "allocating"
+	}
+	if res.Status == "InProgress" || res.Status == "Stopping" {
+		return State{Phase: PhaseRunning, Detail: stage}, nil
+	}
+	return State{Phase: PhaseFailed, Detail: stage}, nil
+}
+
+func (s *SageMakerProvider) observeEndpoint(res *SMResource) State {
+	switch res.Status {
+	case "InService":
+		return State{Phase: PhaseRunning, Detail: "ready"}
+	case "Creating", "Updating", "SystemUpdating":
+		// Desired capacity alone does not mean a worker was allocated.
+		for _, i := range res.Instances {
+			if i.Current > 0 {
+				return State{Phase: PhasePending, Detail: "loading_model"}
+			}
+		}
+		return State{Phase: PhasePending, Detail: "allocating"}
+	}
+	return State{Phase: PhaseFailed, Detail: endpointFailure(res.FailureReason)}
+}
+
+// Remove stops or deletes the resource and returns false: only a later call
+// that sees it absent (or a terminated warm pool) confirms the shutdown.
+func (s *SageMakerProvider) Remove(ctx context.Context, c Contract, r Receipt) (bool, error) {
+	res, err := s.API.Describe(ctx, r.Kind, r.Name)
+	if err != nil {
+		return false, err
+	}
+	if res == nil {
+		return true, nil
+	}
+	if err := s.owned(c, res, r.UID); err != nil {
+		return false, err
+	}
+	var act func() error
+	switch {
+	case r.Kind == TrainingJob:
+		switch res.Status {
+		case "Completed", "Failed", "Stopped":
+			// A finished job may still hold a separately billed warm pool. Never
+			// follow ReusedByJob or touch another job's worker.
+			switch {
+			case res.WarmPool == nil:
+				return res.KeepAliveSeconds == 0, nil
+			case res.WarmPool.Status == "Terminated":
+				return true, nil
+			case res.WarmPool.Status != "Available" || res.KeepAliveSeconds == 0 || res.WarmPool.ReusedByJob != "":
+				return false, nil
+			}
+			act = func() error { return s.API.EndWarmPool(ctx, r.Name) }
+		case "Stopping":
+			return false, nil
+		default:
+			act = func() error { return s.API.StopTrainingJob(ctx, r.Name) }
+		}
+	case r.Kind == Endpoint && res.Status == "Deleting":
+		return false, nil
+	default:
+		act = func() error { return s.API.Delete(ctx, r.Kind, r.Name) }
+	}
+	if code := s.checkIdentity(ctx); code != "" {
+		return false, fmt.Errorf("identity check before shutdown: %s", code)
+	}
+	if err := act(); err != nil {
+		var ae *APIError
+		if errors.As(err, &ae) && (transient[ae.Code] || ae.Code == "ConflictException" || ae.Code == "ResourceInUse" || ae.Code == "ValidationException") {
+			// AWS may refuse while the resource is still provisioning. The
+			// journal keeps the obligation, so ask again later.
+			return false, nil
+		}
+		return false, err
+	}
+	return false, nil
+}
