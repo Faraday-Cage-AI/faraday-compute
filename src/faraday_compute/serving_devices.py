@@ -2,7 +2,12 @@
 
 # Count physical cards, never model replicas. The instance rate includes every card.
 # https://docs.aws.amazon.com/ec2/latest/instancetypes/ac.html
-SHARDED_HOSTS = {"ml.g7e.12xlarge": 2, "ml.g6e.12xlarge": 4}
+SHARDED_HOSTS = {
+    "ml.g5.12xlarge": 4,
+    "ml.g6.12xlarge": 4,
+    "ml.g7e.12xlarge": 2,
+    "ml.g6e.12xlarge": 4,
+}
 
 
 def decoder_map(config, count: int) -> dict[str, int]:
@@ -44,3 +49,26 @@ def verify_shards(model, count: int) -> None:
             devices.add(param.device.index)
     if devices != set(range(count)):
         raise RuntimeError("Each GPU must hold decoder layers")
+
+
+def pack_next_experts(config, count: int, precision: str) -> bool:
+    """Only the reviewed 80B-A3B layout supports host-side expert packing."""
+    if config.model_type != "qwen3_next" or precision == "native":
+        return False
+    dimensions = {
+        "num_hidden_layers": 48,
+        "hidden_size": 2048,
+        "moe_intermediate_size": 512,
+        "num_experts": 512,
+        "num_experts_per_tok": 10,
+        "decoder_sparse_step": 1,
+    }
+    if (
+        count != 4
+        or precision != "int8"
+        or getattr(config, "mlp_only_layers", None) != []
+        or getattr(config, "tie_word_embeddings", True) is not False
+        or any(getattr(config, k, None) != v for k, v in dimensions.items())
+    ):
+        raise ValueError("Qwen3 Next expert packing requires the 80B-A3B layout and four GPUs")
+    return True

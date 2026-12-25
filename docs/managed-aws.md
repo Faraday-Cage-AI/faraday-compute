@@ -701,14 +701,14 @@ means the estimate exceeds the supported training devices.
 
 For hosting, run `faraday managed size-model /path/to/snapshot --hosting`.
 This sizes an uncompressed S3 prefix without training output copies. Use a
-separate serving profile for `ml.g7e.12xlarge` (2 cards) or `ml.g6e.12xlarge`
-(4 cards). Set `compute.gpu_count` to match every instance in the pool.
+separate serving profile for `ml.g7e.12xlarge` (2 cards) or one of
+`ml.g6e.12xlarge`, `ml.g5.12xlarge` and `ml.g6.12xlarge` (4 cards). Set `compute.gpu_count` to match every instance in the pool.
 The hourly rate covers one whole host. Training submissions remain disabled
 on these pools. Existing signed profiles retain their prior worker settings.
 
 The worker keeps contiguous blocks of Llama, Qwen3 or Qwen3 Next text decoders
 on each card and checks the actual placement before accepting traffic.
-It requires native weights and ordinary batches. Leave continuous batching,
+Use an uncompressed source checkpoint and ordinary batches. Leave continuous batching,
 prefix reuse and session defaults off. Size for the full BF16 model, then
 verify placement, memory and output on the requested machines. Layer sizes
 can differ, especially with mixture-of-experts checkpoints.
@@ -718,6 +718,17 @@ For a merged Qwen3 decoder, an operator can select `serving_precision` of
 and output layers in BF16. The worker checks each projection shape per GPU.
 An unsupported kernel fails startup. Compare the same held-out tasks at
 native and packed precision before promoting an endpoint.
+
+For Qwen3 Next 80B-A3B, `serving_precision: int8` and a four-GPU
+serving profile pack only the routed expert weights. The worker reads
+the verified BF16 checkpoint on the host, transfers one packed layer at
+a time and checks the placement of every block and its scales before
+accepting requests. Activations, attention and the shared weights stay in
+BF16. Allow room for the uncompressed checkpoint on disk and in host
+memory. The sizing command reports dense BF16 requirements even when an
+operator plans to pack the experts. Validate the exact batch, context,
+time limits and devices in an isolated deployment before enabling traffic.
+Profile changes still require their own review and authorization.
 
 ### Run multiple prompts on one GPU
 

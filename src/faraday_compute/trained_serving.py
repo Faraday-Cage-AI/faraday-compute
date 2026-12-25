@@ -157,6 +157,7 @@ class TrainedModel:
         self.tokenizer = AutoTokenizer.from_pretrained(
             weights, local_files_only=True, trust_remote_code=False
         )
+        pack_experts = False
         placement = {}
         if (
             limits.gpu_count == 1
@@ -169,7 +170,7 @@ class TrainedModel:
         if limits.gpu_count > 1:
             from transformers import AutoConfig
 
-            from .serving_devices import decoder_map, verify_shards
+            from .serving_devices import decoder_map, pack_next_experts, verify_shards
 
             if not torch.cuda.is_available() or torch.cuda.device_count() != limits.gpu_count:
                 raise RuntimeError("Requested CUDA devices unavailable")
@@ -177,9 +178,13 @@ class TrainedModel:
                 weights, local_files_only=True, trust_remote_code=False
             )
             placement["device_map"] = decoder_map(config, limits.gpu_count)
+            pack_experts = pack_next_experts(config, limits.gpu_count, limits.serving_precision)
+            if pack_experts and not torch.cuda.is_bf16_supported():
+                raise RuntimeError("Packed experts require BF16 on each GPU")
         self.model = AutoModelForCausalLM.from_pretrained(
             weights,
-            **placement,
+            # Load on the host when the uncompressed experts exceed total device memory.
+            **({} if pack_experts else placement),
             local_files_only=True,
             trust_remote_code=False,
             use_safetensors=True,
@@ -190,9 +195,13 @@ class TrainedModel:
             else torch.float32,
         )
         self.model.eval()
+        if pack_experts:
+            from .efficiency.next_experts import distribute
+
+            self.model = distribute(self.model.requires_grad_(False), placement["device_map"])
         if limits.gpu_count > 1:
             verify_shards(self.model, limits.gpu_count)
-        if limits.serving_precision != "native":
+        if limits.serving_precision != "native" and not pack_experts:
             from .efficiency.precision import prepare_decoder, quantize_decoder
 
             bits = {"int4": 4, "int8": 8}[limits.serving_precision]
