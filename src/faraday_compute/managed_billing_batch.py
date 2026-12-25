@@ -12,7 +12,7 @@ from .config import Settings
 from .connectors import strict_json
 from .db import DatabaseError
 from .inference_budget import dollars
-from .managed_aws_billing import DAY, _query, _review, _stage, _window
+from .managed_aws_billing import DAY, _job, _query, _receipt_scope, _review, _stage, _window
 from .managed_charge_review import read_ledger
 from .managed_files import read_file
 from .store import Conflict
@@ -103,17 +103,36 @@ def _today():
     return datetime.now(UTC).date()
 
 
-def _eligibility(journal, db, item, today):
-    if item.status != "needs_evidence":
+def _operation_rows(journal, db, receipts):
+    # Read exactly the selected, finished SageMaker stages. Decode individually so
+    # one invalid operation cannot mask other holds or appear eligible.
+    keys = [
+        (r.item.run_id, _job(r.hold["stage"]))
+        for r in receipts
+        if r.item.status == "needs_evidence" and r.profile.compute.backend == "aws-sagemaker"
+    ]
+    if not keys:
+        return {}
+    marks = ",".join("(?,?)" for _ in keys)
+    rows = db.execute(
+        "SELECT o.run_id, o.name, o.body FROM managed_operations o "
+        "JOIN managed_runs r ON r.id=o.run_id "
+        f"WHERE r.tenant=? AND (o.run_id, o.name) IN ({marks})",
+        (journal.tenant, *(value for key in keys for value in key)),
+    )
+    return {(row["run_id"], row["name"]): row for row in rows}
+
+
+def _eligibility(journal, operations, receipt, today):
+    if receipt.item.status != "needs_evidence":
         return "pending"
-    run, _ = journal._row(db, item.run_id)
-    profile = journal.saved_profile(db, run)
-    if profile.compute.backend != "aws-sagemaker":
+    if receipt.profile.compute.backend != "aws-sagemaker":
         return "other_provider"
     try:
-        scope = _stage(
-            journal, db, run, profile, "training" if item.kind == "training" else "serving"
-        )
+        stage = receipt.hold["stage"]
+        key = (receipt.item.run_id, _job(stage))
+        op = journal._decode_operation(operations.get(key), *key)
+        scope = _receipt_scope(receipt.run, receipt.profile, stage, receipt.hold, op)
     except (ValueError, KeyError, TypeError, AttributeError):
         # Some holds were never dispatched. Never invent a billable resource.
         return "check_receipt"
@@ -130,10 +149,14 @@ def review_page(journal, query: Query):
     try:
         with journal.store.connection() as db:
             db.execute("BEGIN")
-            page = compute_holds.read_page(journal, db, query)
+            page, receipts = compute_holds.read_snapshot(journal, db, query)
+            operations = _operation_rows(journal, db, receipts)
             items = [
-                Item(**item.model_dump(), billing_status=_eligibility(journal, db, item, today))
-                for item in page.items
+                Item(
+                    **receipt.item.model_dump(),
+                    billing_status=_eligibility(journal, operations, receipt, today),
+                )
+                for receipt in receipts
             ]
             result = Page(**page.model_dump(exclude={"items"}), items=items)
             if not result.matches_window(query.after):

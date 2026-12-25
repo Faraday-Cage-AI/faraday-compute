@@ -89,6 +89,9 @@ class ManagedStore:
             "SELECT * FROM managed_profiles WHERE name=? AND tenant=?",
             (run["profile"], self.tenant),
         ).fetchone()
+        return self._decode_profile(row, run)
+
+    def _decode_profile(self, row, run):
         if row is None:
             raise Conflict("The saved model's storage configuration is unavailable")
         body = json.loads(row["body"])
@@ -103,6 +106,9 @@ class ManagedStore:
         row = db.execute(
             "SELECT * FROM managed_runs WHERE id=? AND tenant=?", (identifier, self.tenant)
         ).fetchone()
+        return self._decode_run(row, identifier)
+
+    def _decode_run(self, row, identifier):
         if not row:
             raise KeyError(identifier)
         try:
@@ -120,6 +126,33 @@ class ManagedStore:
         except (KeyError, ValueError, TypeError):
             raise Conflict("Managed run integrity check failed") from None
         return {**body, "digest": digest}, row["create_digest"]
+
+    def runs_with_profiles(self, db, identifiers):
+        """Load only the requested runs and validate each run's saved profile binding."""
+        ids = tuple(dict.fromkeys(identifiers))
+        if not ids:
+            return {}
+        marks = ",".join("?" for _ in ids)
+        rows = db.execute(
+            f"SELECT * FROM managed_runs WHERE tenant=? AND id IN ({marks})",
+            (self.tenant, *ids),
+        )
+        runs = {r["id"]: self._decode_run(r, r["id"])[0] for r in rows}
+        if len(runs) != len(ids):
+            raise Conflict("Managed run is unavailable")
+        names = tuple(dict.fromkeys(run["profile"] for run in runs.values()))
+        marks = ",".join("?" for _ in names)
+        profiles = {
+            p["name"]: p
+            for p in db.execute(
+                f"SELECT * FROM managed_profiles WHERE tenant=? AND name IN ({marks})",
+                (self.tenant, *names),
+            )
+        }
+        return {
+            key: (run, self._decode_profile(profiles.get(run["profile"]), run))
+            for key, run in runs.items()
+        }
 
     def get(self, identifier, db=None):
         if db is None:
@@ -558,6 +591,10 @@ class ManagedStore:
         row = db.execute(
             "SELECT body FROM managed_operations WHERE run_id=? AND name=?", (identifier, name)
         ).fetchone()
+        return self._decode_operation(row, identifier, name)
+
+    @staticmethod
+    def _decode_operation(row, identifier, name):
         if not row:
             return None
         try:

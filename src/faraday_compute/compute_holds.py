@@ -1,13 +1,16 @@
 """Workspace-scoped budget receipts. Never read provider operations or return billing keys."""
 
 import sqlite3
+from dataclasses import dataclass
 from typing import Annotated, Literal, get_args
 
 from pydantic import AwareDatetime, Field, model_validator
 
+from .db import Row
 from .inference_budget import dollars
 from .learning_models import Contract, Name
 from .ledger_pages import Amount, Amounts, Cursor, check_totals
+from .managed_models import ManagedProfile
 from .managed_store import TERMINAL, TRANSITIONS
 from .store import Conflict
 
@@ -49,6 +52,14 @@ class Page(Contract):
         return self
 
 
+@dataclass(frozen=True, repr=False)
+class _Receipt:
+    item: Item
+    run: dict
+    profile: ManagedProfile
+    hold: Row
+
+
 def check_hold(row):
     stage, held = row["stage"], row["held_micro"]
     if (
@@ -68,9 +79,7 @@ def hold_status(phase, cleanup_complete):
     return "needs_evidence" if cleanup_complete is True else "needs_cleanup"
 
 
-def _item(journal, db, row, status):
-    run, _ = journal._row(db, row["run_id"])
-    profile = journal.saved_profile(db, run)
+def _item(run, profile, row, status):
     if profile.project != row["project"]:
         raise ValueError()
     kind = row["stage"]
@@ -89,6 +98,11 @@ def _item(journal, db, row, status):
 
 
 def read_page(journal, db, query):
+    return read_snapshot(journal, db, query)[0]
+
+
+def read_snapshot(journal, db, query) -> tuple[Page, list[_Receipt]]:
+    """Keep the private inputs alongside the public page for same-transaction checks."""
     # Count every outstanding stage, including earlier billing periods. Load and
     # validate full receipts only for this page, never the operator's ARN report.
     rows = db.execute(
@@ -107,7 +121,7 @@ def read_page(journal, db, query):
     )
     counts = dict.fromkeys(get_args(Status), 0)
     amounts = counts.copy()
-    items = []
+    selected = []
     last = next_after = None
     for row in rows:
         if not row["project"] or (row["phase"] not in TERMINAL and row["phase"] not in TRANSITIONS):
@@ -120,20 +134,26 @@ def read_page(journal, db, query):
         amounts[status] += row["held_micro"]
         if row["cursor"] <= query.after or (query.status and status != query.status):
             continue
-        if len(items) == query.limit:
+        if len(selected) == query.limit:
             next_after = last
             continue
-        items.append(_item(journal, db, row, status))
+        selected.append((row, status))
         last = row["cursor"]
-    return Page(
+    runs = journal.runs_with_profiles(db, (row["run_id"] for row, _ in selected))
+    receipts = []
+    for row, status in selected:
+        run, profile = runs[row["run_id"]]
+        receipts.append(_Receipt(_item(run, profile, row, status), run, profile, row))
+    page = Page(
         project=query.project,
         profile=query.profile,
         status=query.status,
         total=Amounts(count=sum(counts.values()), held_usd=dollars(sum(amounts.values()))),
         by_status={s: Amounts(count=counts[s], held_usd=dollars(amounts[s])) for s in counts},
-        items=items,
+        items=[receipt.item for receipt in receipts],
         next_after=next_after,
     )
+    return page, receipts
 
 
 def read(journal, query: Query):
