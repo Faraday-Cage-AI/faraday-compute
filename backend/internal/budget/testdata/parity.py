@@ -27,7 +27,9 @@ if os.environ.get("PARITY_NOW"):
 
 url, command = sys.argv[1], sys.argv[2]
 with tempfile.TemporaryDirectory() as data:
-    settings = Settings(data_dir=Path(data), token="x" * 40, database_url=url, database_schema="home")
+    settings = Settings(
+        data_dir=Path(data), token="x" * 40, database_url=url, database_schema="home"
+    )
     store = Store(settings)
     ledger = BudgetLedger(store)
     if command == "read":
@@ -44,8 +46,12 @@ with tempfile.TemporaryDirectory() as data:
     elif command == "create":
         out = ledger.create(
             InferenceBudget(
-                name=sys.argv[3], project="proj", max_usd="7.50", reserve_per_request_usd="1.25",
-                max_concurrency=3, approval_ref="python",
+                name=sys.argv[3],
+                project="proj",
+                max_usd="7.50",
+                reserve_per_request_usd="1.25",
+                max_concurrency=3,
+                approval_ref="python",
             )
         )
     else:
