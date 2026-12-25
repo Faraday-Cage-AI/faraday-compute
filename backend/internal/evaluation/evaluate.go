@@ -280,7 +280,12 @@ func Evaluate(ctx context.Context, p Params, cases []Case, datasetSHA256 string,
 			bodies[i] = Request{Model: p.Model, Messages: []Message{{Role: "user", Content: c.Input}}, MaxTokens: p.MaxTokens}
 		}
 		begin := p.Clock()
-		replies, err := complete(ctx, bodies)
+		// The completer sees the request timeout as a deadline on its context;
+		// Request carries no limit of its own. Python passes the same limit to
+		// each upstream call.
+		reqCtx, cancel := context.WithTimeout(ctx, time.Duration(p.RequestTimeoutSeconds)*time.Second)
+		replies, err := complete(reqCtx, bodies)
+		cancel()
 		elapsed := (p.Clock() - begin) * 1000
 		for range group {
 			latencies = append(latencies, elapsed)

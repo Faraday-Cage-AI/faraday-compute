@@ -243,6 +243,9 @@ func TestEvaluateMatchesPython(t *testing.T) {
 			if err := back.Check(); err != nil {
 				t.Fatalf("own report does not check: %v", err)
 			}
+			if got, want := withoutRaw(back), withoutRaw(rep); !reflect.DeepEqual(got, want) {
+				t.Fatalf("own report reads back as %+v, wrote %+v", got, want)
+			}
 		})
 	}
 }

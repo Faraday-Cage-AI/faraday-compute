@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -157,6 +158,17 @@ func TestPassingEvaluationPromotesTheCheckpoint(t *testing.T) {
 	}
 	if e.ArtifactSHA256 != artifact || !e.Report.GatePassed {
 		t.Fatalf("recorded %+v", e)
+	}
+	// What was recorded reads back whole: usage and runtime are not lost on
+	// the way in or out of the database.
+	if rep.Tokens.Prompt != 50 || rep.Tokens.Completion != 30 {
+		t.Fatalf("the evaluation counted %+v tokens", rep.Tokens)
+	}
+	if got, want := withoutRaw(e.Report), withoutRaw(rep); !reflect.DeepEqual(got, want) {
+		t.Fatalf("recorded report %+v, evaluated %+v", got, want)
+	}
+	if s := status(t, db, run); s.Latest == nil || !reflect.DeepEqual(withoutRaw(s.Latest.Report), withoutRaw(rep)) {
+		t.Fatalf("looked-up report %+v, evaluated %+v", s.Latest, rep)
 	}
 	// The same key and report is the same evaluation.
 	again, created, err := record(t, db, run, "k1", rep)
@@ -488,4 +500,9 @@ func TestAFailureRacingAPromotionNeverLeavesAReleaseOnAFailure(t *testing.T) {
 			t.Fatalf("round %d: the failure must be the newest evaluation: %+v", i, s)
 		}
 	}
+}
+
+func withoutRaw(r Report) Report {
+	r.Raw = nil
+	return r
 }

@@ -130,6 +130,40 @@ func ParseReport(raw []byte) (Report, error) {
 	if f, ok := v.obj["schema_version"]; ok && f.kind == kInt && f.i.IsInt64() {
 		r.SchemaVersion = int(f.i.Int64())
 	}
+	// Optional fields. Harbor receipts may leave them out or shape them
+	// differently, so one that is absent or malformed reads as zero. None of
+	// them decides a release; Raw keeps the document as received.
+	if x, ok := v.obj["evaluation_elapsed_ms"]; ok {
+		switch {
+		case x.kind == kFloat && !math.IsNaN(x.f) && !math.IsInf(x.f, 0):
+			r.EvaluationElapsedMS = x.f
+		case x.kind == kInt:
+			r.EvaluationElapsedMS, _ = new(bigFloat).SetInt(x.i).Float64()
+		}
+	}
+	if x, ok := v.obj["usage_incomplete"]; ok && x.kind == kBool {
+		r.UsageIncomplete = x.b
+	}
+	optionalCount := func(f *value) int {
+		if f.kind == kInt && f.i.IsInt64() && f.i.Int64() >= 0 && f.i.Int64() <= math.MaxInt32 {
+			return int(f.i.Int64())
+		}
+		return 0
+	}
+	if x, ok := v.obj["batch_size"]; ok {
+		r.BatchSize = optionalCount(x)
+	}
+	if x, ok := v.obj["batches"]; ok {
+		r.Batches = optionalCount(x)
+	}
+	if f, ok := v.obj["tokens"]; ok && f.kind == kObject {
+		if x, ok := f.obj["prompt"]; ok {
+			r.Tokens.Prompt = optionalCount(x)
+		}
+		if x, ok := f.obj["completion"]; ok {
+			r.Tokens.Completion = optionalCount(x)
+		}
+	}
 	if f, ok := v.obj["latency_ms"]; ok && f.kind == kObject {
 		for key, dst := range map[string]*float64{"p50": &r.LatencyMS.P50, "p95": &r.LatencyMS.P95} {
 			if x, ok := f.obj[key]; ok {

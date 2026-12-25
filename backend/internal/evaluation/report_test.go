@@ -31,6 +31,9 @@ func TestHarborReportsPassTheSameChecks(t *testing.T) {
 	if r.LatencyMS.P50 != 3000.5 || r.LatencyMS.P95 != 7000.25 {
 		t.Fatalf("latency %+v", r.LatencyMS)
 	}
+	if r.EvaluationElapsedMS != 81234 || r.Tokens.Prompt != 100 || r.Tokens.Completion != 40 {
+		t.Fatalf("runtime %v, tokens %+v", r.EvaluationElapsedMS, r.Tokens)
+	}
 	failing := strings.NewReplacer(`"passed": 19`, `"passed": 17`, `"score": 0.95`, `"score": 0.85`, `"gate_passed": true`, `"gate_passed": false`).Replace(harborReport)
 	f, err := ParseReport([]byte(failing))
 	if err != nil {
