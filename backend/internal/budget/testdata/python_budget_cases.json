@@ -1,0 +1,203 @@
+{
+ "usd": [
+  {
+   "json": "\"5\"",
+   "text": "5"
+  },
+  {
+   "json": "\"5.00\"",
+   "text": "5.00"
+  },
+  {
+   "json": "\"1.50\"",
+   "text": "1.50"
+  },
+  {
+   "json": "\"1.5000000\"",
+   "text": "1.5000000"
+  },
+  {
+   "json": "\"05\"",
+   "text": "5"
+  },
+  {
+   "json": "\"00.50\"",
+   "text": "0.50"
+  },
+  {
+   "json": "\"5.\"",
+   "text": "5"
+  },
+  {
+   "json": "\".5\"",
+   "text": "0.5"
+  },
+  {
+   "json": "\"+5\"",
+   "text": "5"
+  },
+  {
+   "json": "\"-0\"",
+   "text": "-0"
+  },
+  {
+   "json": "\" 5 \"",
+   "text": "5"
+  },
+  {
+   "json": "\"1e1\"",
+   "text": "1E+1"
+  },
+  {
+   "json": "\"1.5e0\"",
+   "text": "1.5"
+  },
+  {
+   "json": "\"0.000001\"",
+   "text": "0.000001"
+  },
+  {
+   "json": "\"0.0000010\"",
+   "text": "0.0000010"
+  },
+  {
+   "json": "\"0.0000001\"",
+   "error": "decimal_max_places"
+  },
+  {
+   "json": "\"1000000\"",
+   "text": "1000000"
+  },
+  {
+   "json": "\"1000000000\"",
+   "text": "1000000000"
+  },
+  {
+   "json": "\"1000000000.000001\"",
+   "error": "less_than_equal"
+  },
+  {
+   "json": "\"1000000.01\"",
+   "text": "1000000.01"
+  },
+  {
+   "json": "\"-1\"",
+   "error": "greater_than_equal"
+  },
+  {
+   "json": "\"NaN\"",
+   "error": "finite_number"
+  },
+  {
+   "json": "\"inf\"",
+   "error": "finite_number"
+  },
+  {
+   "json": "\"\"",
+   "error": "decimal_parsing"
+  },
+  {
+   "json": "\"  \"",
+   "error": "decimal_parsing"
+  },
+  {
+   "json": "\"1,5\"",
+   "error": "decimal_parsing"
+  },
+  {
+   "json": "\"x\"",
+   "error": "decimal_parsing"
+  },
+  {
+   "json": "\"0\"",
+   "text": "0"
+  },
+  {
+   "json": "\"0.00\"",
+   "text": "0.00"
+  },
+  {
+   "json": "\"123456789.123456\"",
+   "text": "123456789.123456"
+  },
+  {
+   "json": "5",
+   "text": "5"
+  },
+  {
+   "json": "5.00",
+   "text": "5"
+  },
+  {
+   "json": "1.50",
+   "text": "1.5"
+  },
+  {
+   "json": "1e1",
+   "text": "10"
+  },
+  {
+   "json": "0.0000010",
+   "text": "0.000001"
+  },
+  {
+   "json": "5e-7",
+   "error": "decimal_max_places"
+  },
+  {
+   "json": "5.1234567",
+   "error": "decimal_max_places"
+  },
+  {
+   "json": "1.0000000",
+   "text": "1"
+  },
+  {
+   "json": "1000000000",
+   "text": "1000000000"
+  },
+  {
+   "json": "1000000000.000001",
+   "error": "less_than_equal"
+  },
+  {
+   "json": "0",
+   "text": "0"
+  }
+ ],
+ "configs": [
+  {
+   "config": {
+    "name": "alpha",
+    "project": "p",
+    "max_usd": "5",
+    "reserve_per_request_usd": "1",
+    "max_concurrency": 4,
+    "approval_ref": "approval"
+   },
+   "digest": "cfe90c755fafb6dda1f4afb71c07c1528024d2922e9af39eb8380799035e0572"
+  },
+  {
+   "config": {
+    "name": "beta-1",
+    "project": "proj-2",
+    "max_usd": "10.50",
+    "reserve_per_request_usd": "0.25",
+    "max_concurrency": 1,
+    "approval_ref": "ticket ü 12"
+   },
+   "digest": "b4a931018531148a1cd067f43da005c582a7d73d20853e36b60a054fdc9fa6b2"
+  },
+  {
+   "config": {
+    "name": "gamma",
+    "project": "x",
+    "max_usd": "1000000",
+    "reserve_per_request_usd": "0.000001",
+    "max_concurrency": 128,
+    "approval_ref": "a b"
+   },
+   "digest": "a2a71062bdd8b16bcd2b69cda04a39d7e73d234a9bcffbf7aa2c0d501a419ceb"
+  }
+ ]
+}

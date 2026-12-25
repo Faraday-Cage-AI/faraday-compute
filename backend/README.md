@@ -130,7 +130,8 @@ model's layout.
 
 Authorization runs before dispatch. When adding handlers, check their own
 resource permissions and recheck grants in the transaction that consumes
-capacity. Model dispatch still runs in Python.
+capacity. Model dispatch for the endpoint kinds listed under
+[Inference routing](#inference-routing-streaming-and-metering) still runs in Python.
 
 For SDK and Studio testing, route `POST /v1/traces`, `POST /v1/trace-outcomes`,
 authenticated `GET /v1/traces` and `GET /v1/traces/{uuid}` to Go. Go reproduces
@@ -160,6 +161,111 @@ For the upgrade and concurrency test, activate the repository Python
 environment and set `FARADAY_TEST_DATABASE_URL` to a disposable PostgreSQL 17
 instance before running `go test -race ./...` here. The fixture creates and
 drops a database and the Python migrator can create a cluster-wide group role.
+
+## Budgets and usage accounting
+
+`internal/budget` ports `inference_budget.py` and `workspace_budget.py`; the
+routes are in `cmd/operator/budgets.go`. Go serves `POST/GET /v1/inference/budgets`,
+`GET /v1/inference/budgets/{name}` with `/events`, `/holds` and `/state`,
+`POST /v1/inference/requests/{uuid}/charge`, and `GET/POST /v1/workspace-budget`
+with `/notice` and `/preview`. Money is integer microdollars; JSON carries
+Python's `str(Decimal)` text, and the stored config digest is reproduced exactly.
+
+- **Holds.** Admission runs inside `DB.Write`, so every writer in a workspace
+  serializes on the schema lock and concurrent reservations add up. A hold is
+  never released on a token estimate. Only a charge that carries
+  `expected_revision` and `evidence_ref` settles it.
+- **Duplicate and stale settlement.** A second settlement of the same revision
+  gets 409 "Charge revision changed" and changes nothing. A pending request
+  cannot be settled. A charge above the reservation, or one that pushes the
+  budget over its limit, pauses the budget. Resume is blocked until overruns
+  are reconciled.
+- **Daily index.** A writer checks that `inference_budget_days` is complete and
+  rebuilds it from receipts when it is not. Reads fall back to receipts, so a
+  partial index never creates headroom.
+
+Still on Python:
+`/v1/workspace-budget/{storage,compute-holds,request-holds,aws-billing,email}`,
+`/v1/managed-runs/budget-sessions`, `/v1/managed-runs/inference-budget`, and the
+Stripe billing routes. Known deviations: `GET /v1/workspace-budget` omits the
+`compute_profile` overlay (it needs the managed profile, which Go does not read yet; FAR-78 did not
+port it), so a save with a non-null `expected_profile_sha256` returns 409; USD strings with underscores, which
+Python accepts, get 422.
+
+Tests need `FARADAY_TEST_DATABASE_URL` and the Python environment on `PATH`
+(they run real Python against the same database). Regenerate
+`internal/budget/testdata/python_budget_cases.json` with `gen_python_cases.py`
+there, and `cmd/operator/testdata/budget_validation.json` with
+`gen_budget_validation.py`.
+
+## Inference routing, streaming and metering
+
+`cmd/operator/inference_*.go` ports `InferenceService`, `HTTPCompleter`,
+`completion_stream.py`, the application-credential and alias checks and the
+queue wait (FAR-76). Go serves:
+
+- `POST /v1/chat/completions`, with and without `stream`, for direct HTTP
+  endpoints and for model names that point at one; operator tokens, signed-in
+  members and application credentials; `Idempotency-Key`,
+  `X-Faraday-Alias-Digest`, `X-Faraday-Queue-Seconds`; and a caller's own
+  provider key (`X-Faraday-Provider`, `X-Faraday-Provider-Key`, non-streaming
+  only, canonical OpenAI and Anthropic endpoints only).
+- `GET /v1/inference/endpoints`, `GET /v1/inference/endpoints/{name}`,
+  `POST /v1/inference/endpoints/{name}/budget`, `GET /v1/inference/requests` and
+  `GET /v1/inference/requests/{id}` (an application credential reads only its
+  own request, as a receipt).
+
+Everything else stays on Python: `GET /v1/models`, model-name CRUD and rollouts,
+setups, monitors, readiness and recovery, batches and coalescing. Calls the Go
+operator cannot serve are refused with 501 `python_only` **before anything is
+reserved**: AWS and SageMaker endpoints, managed GPU endpoints, endpoints with a
+trace policy and model names with a release rollout. Route those to Python.
+
+How a hold is kept:
+
+- **Admission is one transaction.** Endpoint and budget checks, the monthly
+  funds check, the budget reservation, the application allowance and the
+  `pending` request row commit together under the workspace writer lock. A
+  refusal leaves nothing behind, so a refused call never needs a release.
+- **A request settles once.** Settlement is `UPDATE ... WHERE status='pending'`
+  in a transaction that also writes the token estimate, so a second settlement
+  gets 409 and changes nothing. A hold is not released by a token estimate; only
+  a reviewed charge (`POST /v1/inference/requests/{id}/charge`) does. A failed
+  or interrupted call keeps its hold because its usage is unknown.
+- **A caller cannot cancel accounting.** Dispatch and settlement run on a context
+  detached from the connection. A disconnect during a stream stops the provider
+  read and settles the request as `interrupted` (`client_disconnected`); a stream
+  that outlives `timeout_seconds` settles `interrupted` (`stream_timeout`); a
+  malformed, truncated or tool-calling stream settles `failed`
+  (`stream_invalid_response`). A stream that finished validly stays `completed`
+  even if the client leaves afterwards.
+- **No retry.** A provider is called at most once per request. Only refusals
+  that happen before dispatch (`endpoint_busy`, `budget_busy`) are retried by the
+  `X-Faraday-Queue-Seconds` wait, and the wait is bounded per process (32 waiting
+  calls, 2 per caller).
+- **One runner per request ID.** A session advisory lock on
+  `faraday:{schema}:inference:{id}` is held from admission to settlement, the
+  same key Python uses, so recovery in either operator can tell a live runner
+  from an abandoned request.
+- **Streams.** At most eight per process. Events go through a bounded queue
+  (32); an idle stream sends `: waiting` every ten seconds; the closing error
+  event replaces the oldest queued event if the reader is slow.
+
+Known deviations from Python: the upstream timeout bounds the whole exchange
+instead of each socket operation; the destination is dialed directly without
+proxy, redirect or keep-alive, as in Python, but DNS and connect failures report
+`URLError` for every cause; a server shutdown mid-stream reports
+`client_disconnected`; and `lookup` reports a damaged credential record as 401
+rather than 403.
+
+`inference_test.go` runs the whole path against a scripted upstream (provider
+errors, timeouts, malformed and truncated streams, disconnects, concurrency
+limits, every hold settling once). `inference_parity_test.go` compares chat
+validation and token cost with tables recorded from Python; regenerate them with
+`.venv/bin/python backend/cmd/operator/testdata/gen_inference_cases.py`.
+`tests/operator_contract.py` also sends the same chat, stream, read, credential
+and budget-binding requests to FastAPI and Go against a fake provider and
+compares responses, the provider's view of the request and every database row.
 
 ## Python–Go contract tests
 
@@ -241,8 +347,9 @@ revocation creates no duplicate audit event.
 `internal/jobs` keeps background work in the `jobs` table of each workspace
 schema (migration `0007_job_claims`, which `faraday db migrate` applies; the Go
 server will not start without it). Nothing serves jobs over HTTP yet, and the
-operator starts no runner. The Go ports of billing (FAR-74), compute discovery
-(FAR-75) and the execution contract (FAR-77) register handlers on a `Runner`.
+operator starts no runner. The Go ports of compute discovery
+(FAR-75) and the execution contract (FAR-77) register handlers on a `Runner`;
+billing (FAR-74) settles synchronously and registers none.
 
 - **Claims and leases.** `Claim` takes the oldest runnable job of the requested
   kinds and gives it a lease and a new `generation`. `Heartbeat` extends the
@@ -275,3 +382,165 @@ lease, retry on another worker, and then drive the dead worker's late
 `Complete`, `Heartbeat`, `Fail` and `Release`, including 25 rounds where both
 claimants commit at once. Exactly one commit lands, always the newer
 generation.
+
+Work that still lives in Python runs through `internal/pyexec`: one short-lived,
+isolated worker per job, a versioned request, a strict stream of progress and
+result events, and coded failures. See `docs/execution-contract.md`. Register
+`pyexec.Adapter.Handlers()` with a `jobs.Runner` to run `python.cpu_trial` and
+`python.harbor_check` jobs. Its integration tests need
+`FARADAY_TEST_DATABASE_URL` and `uv sync --python 3.12 --locked --extra harbor`
+(or `FARADAY_EXEC_PYTHON`), and skip without them.
+
+## Compute discovery and provider lifecycle
+
+`internal/compute` is the provider side of managed runs for the local,
+Kubernetes and SageMaker targets: which targets can take work (catalog), whether
+a customer's account is usable (connection check), and how a run's provider
+resources are created and removed (provision and shutdown). Like the job queue
+it has no HTTP route yet, and the operator starts no runner or provider. It
+needs migration `0008_compute_operations`.
+
+Providers are small interfaces (`KubeAPI`, `SageMakerAPI`, `Supervisor`) so the
+lifecycle is tested against in-memory fakes. `Kubectl` implements `KubeAPI` with
+kubectl, as Python does. There is no AWS SDK client or local process supervisor
+in Go yet; until they exist the lifecycle can only be driven against fakes.
+
+- **Catalog.** `Registry.Catalog` lists the three targets with `available`, a
+  fixed `reason` and the names of the checks each one runs. A cloud-only host
+  (`Policy.CloudOnly`) makes local and Kubernetes compute unavailable with the
+  text Studio already shows. This is the provider part of Python's
+  `/v1/managed-runs/catalog`; allowance, holds and model lists belong to run
+  admission.
+- **Connection check.** `Registry.Verify` reads the account and storage and
+  allocates nothing. SageMaker reports `workload_identity`, `bucket_owner`,
+  `bucket_region`, `public_access_block` and `encryption`; Kubernetes reports
+  `network_policy`, `tenant_namespace` and `shared_volume`. Details are fixed
+  codes, never provider text, because provider errors name customer resources.
+  Only one check runs at a time; a second caller gets `ErrBusy`.
+- **Journal.** Every resource is a row in `compute_operations`, keyed by run,
+  kind and provider name (a run's ConfigMap, NetworkPolicy and Job share one
+  name), written before the provider is called. The contract digest is
+  stored with it, so a retry with a different contract (including a different
+  deadline) is refused. A removed row never changes again.
+- **No duplicate allocation.** `Manager.Provision` finds the named resource
+  first. It creates only when no create is recorded, after committing
+  `dispatching`. A create whose outcome is unknown (lost reply, timeout, an AWS
+  error after SDK retries) is never repeated: the next attempt only looks for
+  the name and otherwise waits (`ErrOutcomeUnknown`). Only a definitive refusal
+  (SageMaker quota on the first try, throttling, an unreachable cluster before
+  any write) clears that and allows a later create after a backoff. A recorded
+  resource that disappears is `ErrMissing`, never recreated. Many workers asking
+  at once make one create.
+- **Ownership.** The operator stamps the run, role and contract digest on what
+  it creates (Kubernetes labels and annotation, SageMaker tags) and a spec cannot
+  set them, its namespace or its name. A resource with another identity is
+  `ErrOwnership` and is neither adopted nor deleted. Kubernetes deletes carry a
+  UID precondition and compare live objects with the contract, ignoring API
+  defaulting and quantity spelling (`1Gi` equals `1024Mi`).
+- **Cleanup.** `ProvisionAll` stops on a "not yet" error and keeps what exists.
+  Any other failure shuts the run down and returns a `ProvisionError` that says
+  whether cleanup was confirmed. `Shutdown` first records a run-level stop that
+  makes `Begin` refuse every operation of the run, then marks every operation,
+  so nothing new is created, even by a provision job that has not started. It then
+  removes newest first, finds a resource whose create reply was lost, and
+  reports done only when the provider confirms: a delete
+  request alone never counts. An unconfirmed create that cannot be found stays
+  held until its deadline plus `CleanupGrace`. A stop that races a create in
+  flight removes what the create then makes. A resource the cluster changed
+  before its receipt was recorded (admission, defaulting) is still removed.
+- **Jobs.** `Handlers` registers `compute.provision` and `compute.shutdown` on a
+  `jobs.Runner`. A provision job that fails for good queues its own shutdown job,
+  which repeats until cleanup is confirmed. Keep the contracts, deadline
+  included, in the job payload so a retry on another worker sends the same
+  bytes.
+
+Not ported here: staging inputs and archives in S3, SageMaker's independent
+stop schedule, Kubernetes job usage evidence and run budgets and holds. They
+belong to managed-run orchestration. The Python `/v1/cluster/*` plan driver is
+marked replace in the route inventory and is not ported.
+
+The tests in `internal/compute` need `FARADAY_TEST_DATABASE_URL` and `python3`
+with psycopg, like the jobs tests. They cover lost replies, retries from a fresh
+process, rejection and backoff, concurrent provisioning, a stop during a create,
+foreign resources, failed provisioning with cleanup, and the same flows through
+the job runner. Removing both duplicate-create guards in `Manager` and the
+journal makes the duplicate-allocation tests fail.
+
+## Managed training orchestration
+
+`internal/runs` takes one managed training run from admission to a registered
+checkpoint. Like jobs and compute it has no HTTP route yet and the operator
+starts no runner: register `Orchestrator.Handlers()` with a `jobs.Runner`
+beside `compute.Handlers`, and call `Resume` when the operator starts. It needs
+migration `0009_managed_orchestration`.
+
+It adds no new way to spend money or allocate compute. Money stays in
+`managed_compute_holds` and `managed_events`, the tables both operators' budgets
+read. The provider is only reached through `compute.Manager`.
+
+- **Plan.** A `Plan` (project, profile, target, the cap in USD, the deadline, the
+  training binding of method, dataset, base model and step limit, and the provider
+  resource) is checked and sealed by its digest. The same request key and plan
+  return the same run; the same key with another plan is `ErrKeyReused`.
+- **Admission.** One transaction checks the monthly caps (`Monthly.RequireFunds`,
+  under the workspace write lock), inserts the run, inserts the hold and queues the
+  job that drives the run. All three exist or none does. A refused plan holds
+  nothing. A budget now takes the project of a run in `run_orders` when there is no
+  `managed_runs` row, so project caps count these holds.
+- **Phases.** `queued`, `staging`, `training`, `verifying`, `artifact_ready`, and
+  `stopping` to `stopped` or `failed`, plus `attention`: the phases and moves of the
+  Python controller. A move names the revision it read and the job claim that owns
+  the run, so a worker that lost its lease writes nothing, and a finished run never
+  changes (a trigger).
+- **Submission.** The training contract is derived from the stored run only (name
+  `fc-<run>-training`, the deadline fixed at admission), so every retry sends the same
+  bytes. `Manager.Provision` finds what an earlier attempt created. A crash between
+  the provider accepting the job and the run moving to `training` is repaired by
+  the next worker finding the named resource: there is one create.
+- **Progress.** An optional `ProgressSource` is read while training. Progress only
+  moves forward, is written without changing the revision, and is ignored when
+  inconsistent.
+- **Cancellation.** `Cancel` records the request and does nothing else. The driver
+  moves the run to `stopping`, `Manager.Shutdown` removes what exists and confirms it,
+  and only then does the run end as `stopped`. A run canceled before submission
+  never reaches a provider. A resource that carries another identity sends the run
+  to `attention`, hold kept; `Cancel` again, after a person fixed it, goes back to
+  cleanup.
+- **Finalization.** `FolderVerifier` checks `<root>/<run>/output`: the training
+  receipt's own digest, its binding against the plan, its training evidence against
+  the authorized inputs and step limit, and the adapter files against the digests it
+  lists (links, extra files and changed files are refused). Cleanup is confirmed before
+  the checkpoint exists. One transaction, the one that finishes the job, then moves the
+  run to `artifact_ready`, inserts `run_checkpoints` and settles the hold.
+- **Charges.** A hold is settled once, by one conditional update that names the
+  revision it read, with a `charge_reconciled` event. A run that cost nothing is
+  settled at the end: a local synthetic worker, or any run that never created a
+  provider resource. A cloud run keeps its hold with `charge: pending_billing_evidence`
+  until `Reconcile` is called with the invoice; provider-reported usage is recorded in
+  the run's result but is not billing. A second settlement is `ErrSettled`.
+- **Drivers.** A drive job that spent its attempts waiting on a provider leaves the
+  run where it is; `Resume` queues a new one (the next `drive_epoch`, because a
+  finished job's dedupe key cannot be queued again).
+
+The tests in `internal/runs` need `FARADAY_TEST_DATABASE_URL` and `python3` with
+psycopg. They run a real CPU training job (gradient descent that writes a
+safetensors adapter and a training receipt) through the job runner to a registered
+checkpoint, and kill the worker right after the provider accepted the job and
+again just before the checkpoint is committed, for the local and a cloud-style
+provider. Another worker finishes each run; the provider sees one create, the hold
+is settled at most once, and the dead worker's late transition and commit are
+refused. They also cover repeated and conflicting requests, project caps, a lost
+create reply, cancellation before submission, during training and with a foreign
+resource, failed and tampered training, the deadline, progress and `Resume`.
+
+Not ported here: the Python trainer (the tests' worker stands in for it), staging
+of datasets and base models (`Stager` is the seam), an AWS client, serving and
+candidate evaluation (FAR-79), and HTTP routes. The download routes still read
+`managed_runs`, so a checkpoint registered by Go is not served until they read
+`run_checkpoints`. Both operators' monthly workspace budget (`workspace_budget.py`
+and `internal/budget`) take a Go run's project and phase from `run_orders`, so its
+hold counts against the workspace and project caps whoever admits the next run. The
+Python views that are scoped by compute profile or that join `managed_runs` (the
+profile allowance, `/v1/workspace-budget/compute-holds`, archive reserves and the
+charge review) do not see a Go run. Do not admit runs with both operators for one
+workspace until they do.

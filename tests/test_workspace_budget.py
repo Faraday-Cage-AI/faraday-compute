@@ -649,3 +649,33 @@ def test_budget_notices_follow_charges_and_recovery_without_reloading(setup, set
         with pytest.raises(Conflict, match="Incomplete"):
             service.complete(chat())
         assert len(service.requests()) == 1
+
+
+def test_holds_of_runs_admitted_by_the_go_operator_count_under_their_project(setup):
+    """The Go operator keeps a run in run_orders, not managed_runs. Its hold still counts."""
+    service, _, _ = setup
+    store = service.store
+    change(store, "10", projects=[{"project": "pilot", "limit_usd": "4"}])
+    with store.connection() as db:
+        db.execute("BEGIN")
+        db.execute(
+            "INSERT INTO run_orders(id,request_key,plan_digest,plan,project,deadline) "
+            "VALUES(?,?,?,CAST(? AS jsonb),?,now() + interval '1 hour')",
+            ("a" * 32, "go-run", "b" * 64, "{}", "pilot"),
+        )
+        db.execute(
+            "INSERT INTO managed_compute_holds VALUES(?,?,?,?,NULL,0)",
+            ("a" * 32, "training", 3_000_000, 3_000_000),
+        )
+        report = monthly.snapshot(db, include_projects=True)
+        pilot = next(p for p in report["projects"] if p["project"] == "pilot")
+        assert pilot["held_usd"] == "3.000000" and report["active_compute_held_usd"] == "3.000000"
+        with pytest.raises(Conflict, match=r"Monthly project budget has \$1\.000000 available"):
+            monthly.require_funds(db, {"pilot": 2_000_000})
+        monthly.require_funds(db, {"pilot": 1_000_000})
+        db.execute(
+            "UPDATE run_orders SET phase='failed', finished_at=now() WHERE id=?", ("a" * 32,)
+        )
+        report = monthly.snapshot(db, include_projects=True)
+        assert report["active_compute_held_usd"] == "0.000000"
+        assert report["finished_compute_held_usd"] == "3.000000"
