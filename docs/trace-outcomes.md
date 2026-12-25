@@ -74,6 +74,9 @@ supply `outcome_transport`; outcome bodies are never sent to the capture callbac
   credentials, including a replacement credential, may attach outcomes even if
   another producer recorded the trace. They receive a receipt, not read access.
 - A credential's total and per-minute limits count new **traces plus outcomes**.
+  The per-minute counter resets at the next UTC minute. A rate-limited request
+  returns HTTP 429 with `Retry-After` rounded up to the next second, from 1 to
+  60 seconds. Retry the same record after that delay.
   Identical outcome retries count once, even when the total allowance is exhausted.
   Revoked or expired credentials cannot retry. No permission or route is expanded.
 - Outcomes use the original trace's expiry. Late results never extend retention.

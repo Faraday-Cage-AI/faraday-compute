@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Faraday-Cage-AI/faraday-compute/backend/internal/database"
 )
@@ -27,6 +28,13 @@ func TestContractServer(t *testing.T) {
 	api, err := newAPI(db)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if raw := os.Getenv("CONTRACT_TRACE_TIME"); raw != "" {
+		fixed, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		api.traceClock = func() time.Time { return fixed }
 	}
 	if err := api.bootstrap(t.Context()); err != nil {
 		t.Fatal(err)

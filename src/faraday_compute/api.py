@@ -448,10 +448,11 @@ def create_app(
     @api.exception_handler(TraceCredentialError)
     @api.exception_handler(InferenceCredentialError)
     def credential_error(_, exc):
+        delay = exc.retry_after if isinstance(exc, TraceCredentialError) else 60
         return JSONResponse(
             status_code=exc.status,
             content={"detail": str(exc)},
-            headers={"Retry-After": "60"} if exc.status == 429 else {},
+            headers={"Retry-After": str(delay)} if exc.status == 429 else {},
         )
 
     @api.exception_handler(FileNotFoundError)

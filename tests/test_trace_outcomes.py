@@ -397,6 +397,7 @@ def test_trace_and_outcomes_share_quota_and_duplicate_is_free(inbox, monkeypatch
     with pytest.raises(TraceCredentialError) as limited:
         service.outcomes.record(observation(data), "producer", key["id"])
     assert limited.value.status == 429
+    assert limited.value.retry_after == 60 - quota_time.second
     assert len(service.get(parent["id"])["outcomes"]["items"]) == 1
     # Advance the quota clock explicitly so crossing a real minute cannot bypass
     # the rejection above. Exercise the actual reset without editing stored usage.
