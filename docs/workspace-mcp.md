@@ -1320,8 +1320,8 @@ additions persist in the new version. Use its ID with `check_dataset` and
    Pacing is included in task latency. The case report records
    `pacing_wait_ms` separately. At 10 calls per minute, 74 calls need at
    least 438 seconds between the first and last starts. Leave time for other
-   models, inference and verification. The plan blocks an endpoint whose
-   pacing alone would exhaust the run deadline.
+   models, inference and verification. The plan blocks comparisons where
+   pacing across all batches alone would exhaust the run deadline.
 
    For an uploaded dataset with multiple acceptable answers, set
    `blind_review: true`, `split: "dev"`, `protocol: "direct_answer"` and two

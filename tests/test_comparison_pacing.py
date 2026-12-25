@@ -8,6 +8,7 @@ from test_environments import environment as environment
 
 from faraday_compute import environment_execution
 from faraday_compute.environment_execution import ComparisonExecution
+from faraday_compute.environment_schedule import pacing_expiry
 from faraday_compute.mcp.benchmarks import Benchmark
 
 
@@ -27,6 +28,9 @@ def test_pacing_is_optional_and_bound_to_approval(benchmark):
     limited = choices(requests_per_minute={"baseline": 10})
     plan = service.plan(manifest["id"], limited)
     assert "requests_per_minute" not in old["spec"]
+    unpaced = Benchmark(environment_id=manifest["id"], **old["spec"], requests_per_minute={})
+    assert "requests_per_minute" not in unpaced.model_dump(mode="json")
+    assert "requests_per_minute" in Benchmark.model_json_schema()["properties"]
     assert plan["spec"]["requests_per_minute"] == {"baseline": 10}
     assert plan["approval_digest"] != old["approval_digest"]
     assert plan["budgets"] == old["budgets"]
@@ -115,3 +119,33 @@ def test_pacing_does_not_catch_up_or_delay_another_endpoint(benchmark, monkeypat
         assert pace(first, 10)
         starts.append(clock.current)
     assert all(x - y >= 60 for x, y in zip(starts[10:], starts[:-10], strict=True))
+
+
+@pytest.mark.parametrize("seconds,blocked", [(60, True), (90, True), (91, False)])
+def test_final_deadline_covers_sequential_model_batches(benchmark, seconds, blocked):
+    service, manifest, calls, _ = benchmark
+    # Both models need four calls at 4 rpm. Each fits in 45s in isolation.
+    spec = choices(
+        models=["baseline", "candidate"],
+        requests_per_minute={"baseline": 4, "candidate": 4},
+        deadline_seconds=seconds,
+        split="test",
+    )
+    plan = service.plan(manifest["id"], spec)
+    limits = [i["endpoint"] for i in plan["issues"] if i["code"] == "comparison_rate_deadline"]
+    assert limits == (["candidate"] if blocked else [])
+    assert not plan["test_used"] and not calls and not service.inference.requests()
+
+
+def test_pacing_keeps_clocks_across_interleaved_batches():
+    schedule = [
+        {"model": name, "maximum_requests": 2} for name in ("baseline", "candidate", "baseline")
+    ]
+    settings = dict(
+        models=["baseline", "candidate"],
+        requests_per_minute={"baseline": 6, "candidate": 12},
+    )
+    # Dispatch at 0,10 / 10,15 / 20,30. Neither resetting the baseline
+    # clock nor summing two independent 30 and 5 second limits is correct.
+    assert pacing_expiry(schedule, choices(**settings, deadline_seconds=30)) == "baseline"
+    assert pacing_expiry(schedule, choices(**settings, deadline_seconds=31)) is None

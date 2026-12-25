@@ -3,7 +3,14 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field, JsonValue, StrictBool, field_validator, model_validator
+from pydantic import (
+    Field,
+    JsonValue,
+    StrictBool,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from .learning_models import Contract, Digest, Name
 from .source_models import SourcePolicy
@@ -80,8 +87,6 @@ class EnvironmentBenchmark(Contract):
     prompt_search: StrictBool = False
     blind_review: StrictBool = Field(
         default=False,
-        # Keep old approval and frozen rule digests stable when review is off.
-        exclude_if=lambda value: not value,
         description="Require output capture for a blind comparison of two models on a dataset.",
     )
     split: Literal["dev", "test"] = "dev"
@@ -100,7 +105,6 @@ class EnvironmentBenchmark(Contract):
     requests_per_minute: dict[Name, Annotated[int, Field(strict=True, ge=1, le=60000)]] = Field(
         default_factory=dict,
         max_length=4,
-        exclude_if=lambda value: not value,
         description="Optional per-endpoint pacing within this comparison. "
         "Counts every tool step. Waiting counts toward latency and the run deadline.",
     )
@@ -115,6 +119,16 @@ class EnvironmentBenchmark(Contract):
     personal_providers: list[Literal["openai", "anthropic"]] = Field(
         default_factory=list, max_length=2
     )
+
+    @model_serializer(mode="wrap")
+    def preserve_benchmark_approvals(self, handler):
+        # Keep existing approvals and nested evaluation rules stable on Pydantic 2.10+.
+        data = handler(self)
+        if not self.blind_review:
+            data.pop("blind_review", None)
+        if not self.requests_per_minute:
+            data.pop("requests_per_minute", None)
+        return data
 
     @model_validator(mode="after")
     def unique_models(self):
