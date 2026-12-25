@@ -37,7 +37,7 @@ class Benchmark(EnvironmentReview):
 
 
 class History(Page):
-    kind: Literal["training", "benchmark"]
+    kind: Literal["training", "benchmark", "recorded"]
     dataset_id: Digest | None = None
 
 
@@ -308,7 +308,8 @@ async def compare_results(op, args):
 
 
 async def list_runs(op, args):
-    """Find saved training jobs or benchmarks. For benchmarks pass dataset_id for all pages
+    """Find saved training jobs, benchmarks or recorded cloud training evidence.
+    Recorded runs are read-only and cannot be served. For benchmarks pass dataset_id for all pages
     of model scores, latency, tokens and reviewed charges. Compare only matching non-null
     comparison_group values. No model calls.
     """
@@ -321,6 +322,33 @@ async def list_runs(op, args):
         if page["dataset_id"] != args.dataset_id or page["model_requests_made"] != 0:
             raise Problem("Check the dataset history in Studio.")
         return page
+    if args.kind == "recorded":
+        page = await op.request("training-records?limit=100")
+        rows = []
+        for item in page["items"]:
+            spec = item["spec"]
+            rows.append(
+                {
+                    **fields(
+                        item, "id origin controller_managed serving_available release_eligible"
+                    ),
+                    **fields(
+                        spec,
+                        "name model method adapter evidence_kind accelerator optimizer_steps "
+                        "completed_at train_examples test_examples billable_seconds "
+                        "training_compute_estimate_usd hosting_outcome",
+                    ),
+                    "evaluation": fields(
+                        spec["evaluation"], "metric total baseline_passed trained_passed errors"
+                    ),
+                }
+            )
+        return {
+            **args.select(rows),
+            "operator_limit": 100,
+            "invalid_records": len(page["errors"]),
+            "truncated": page["next_cursor"] is not None,
+        }
     if args.kind == "training":
         records = await op.request("managed-runs")
         rows = [training.summary(r) for r in records["items"]]
