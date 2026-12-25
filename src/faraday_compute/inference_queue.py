@@ -21,6 +21,7 @@ class _Waiter:
     batch_key: tuple | None = None
     regroup: bool = False
     rows: int = 1
+    private_width: int = 0
 
 
 class InferenceQueue:
@@ -48,11 +49,13 @@ class InferenceQueue:
         if endpoint in self.next_probe:
             self.next_probe[endpoint] = time.monotonic() + self.probe_seconds
         first = None
+        waking = 0
         for waiter in self.waiting:
             if waiter.endpoint != endpoint or waiter.wake.is_set():
                 continue
             if first is None:
                 first = waiter
+                waking = 1
                 waiter.wake.set()
                 if waiter.batch_key is None:
                     break
@@ -62,17 +65,24 @@ class InferenceQueue:
             if first.batch_key == waiter.batch_key:
                 first.regroup = waiter.regroup = True
                 waiter.wake.set()
+                waking += 1
+                if waking < first.private_width:
+                    continue
             break
 
     async def pause(self, slot, deadline):
         # A waiting explicit batch occupies its owner's whole queue allowance.
         # Count every row against the shared bound, including cancelled callers
         # until their cleanup has run.
+        owned = [w for w in self.waiting if w.owner == slot.owner]
+        limit = self.per_owner
+        # A busy worker can turn away the whole group before reservation.
+        # Allow one complete burst only while the entire owner queue matches.
+        if slot.private_width and all(w.batch_key == slot.batch_key for w in owned):
+            limit = max(limit, slot.private_width)
         if (
             sum(w.rows for w in self.waiting) + slot.rows > self.max_waiting
-            or sum(w.rows for w in self.waiting if w.owner == slot.owner)
-            + min(slot.rows, self.per_owner)
-            > self.per_owner
+            or sum(w.rows for w in owned) + min(slot.rows, limit) > limit
         ):
             self.reject("The waiting list is full. No model call was made.")
         slot.wake.clear()
@@ -158,10 +168,17 @@ class InferenceQueue:
         if key:
             width = await self.batches.width(service, body, options["application"])
             key = (*key, width) if width > 1 else None
+        private_width = (
+            min(width, 8)
+            if key and options["application"] and body.model.startswith("orders-")
+            else 0
+        )
         if key and window == "auto":
             # Keep the stable "auto" grouping key. The leader owns each deadline.
-            window = self.batches.window_ms(key, time.monotonic())
-        slot = _Waiter(owner, target.model, batch_key=key)
+            # Independent edge auth and SQL checks can stagger one burst.
+            # Full groups dispatch immediately, even with a wider deadline.
+            window = 180 if private_width else self.batches.window_ms(key, time.monotonic())
+        slot = _Waiter(owner, target.model, batch_key=key, private_width=private_width)
 
         check = self.admission_check(principal, deadline)
         collect = key is not None
