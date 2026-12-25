@@ -83,6 +83,11 @@
     {@const s = r.spec}
     {@const e = s.evaluation}
     {@const below = belowBaseModel(s)}
+    {@const observations = r.measurements ?? []}
+    {@const rows = [
+        ...(e.benchmarks ?? []),
+        ...observations.map((o) => o.benchmark),
+    ]}
     <div class="flex flex-col gap-4">
         <div class="flex flex-wrap gap-2">
             <Badge variant="success">Training completed</Badge>
@@ -91,7 +96,19 @@
                 <StatusBadge status={s.evidence_kind} />
             {/if}
         </div>
-        {#if s.task}
+        {#if r.measurement_error}
+            <p role="alert" class="text-sm text-destructive">
+                A benchmark failed verification and is hidden.
+            </p>
+        {/if}
+        {#if s.task && observations.length}
+            <details class="text-sm">
+                <summary class="cursor-pointer font-medium">
+                    Original run notes
+                </summary>
+                <p class="mt-1 text-muted-foreground">{s.task}</p>
+            </details>
+        {:else if s.task}
             <p class="text-sm">{s.task}</p>
         {/if}
         <dl class="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -102,7 +119,7 @@
                 </div>
             {/each}
         </dl>
-        {#if e.benchmarks?.length}
+        {#if rows.length}
             <section class="flex min-w-0 flex-col gap-2">
                 <h3 class="text-sm font-medium">Held-out tasks</h3>
                 <div class="overflow-x-auto rounded-lg border">
@@ -117,7 +134,7 @@
                             </tr>
                         </thead>
                         <tbody>
-                            {#each e.benchmarks as row (JSON.stringify(row))}
+                            {#each rows as row (row)}
                                 <tr class="border-t">
                                     <th
                                         class="max-w-52 p-2 text-left font-medium"
@@ -136,6 +153,9 @@
                                             }[row.variant]} · {row.scope} · {row.gpu_count}
                                             GPU{row.gpu_count === 1 ? "" : "s"} ·
                                             batch {row.batch_size}
+                                            <span class="block">
+                                                {row.instance_type}
+                                            </span>
                                         </span>
                                     </th>
                                     <td class="p-2 whitespace-nowrap">
@@ -161,6 +181,42 @@
                     Latency covers each task. Compute estimates cover the timed
                     pass and exclude startup. Endpoint times include the network
                     round trip.
+                </p>
+            </section>
+        {/if}
+        {#if observations.length}
+            <section class="flex flex-col gap-2">
+                <h3 class="text-sm font-medium">Follow-up runs</h3>
+                <div class="divide-y rounded-lg border">
+                    {#each observations as item (item)}
+                        {@const b = item.benchmark}
+                        <div
+                            class="flex flex-wrap items-baseline justify-between gap-2 p-3 text-xs"
+                        >
+                            <div class="min-w-0">
+                                <p class="font-medium break-words">
+                                    {b.model.split("/").at(-1)} · {b.precision.toUpperCase()}
+                                    · {b.instance_type}
+                                </p>
+                                <p class="mt-1 text-muted-foreground">
+                                    {timestamp(item.observed_at)} · {recordSeconds(
+                                        item.compute_seconds,
+                                    )}
+                                    {item.cost_basis === "billable"
+                                        ? "billed"
+                                        : "from request to removal"}
+                                    {#if item.startup_seconds != null}
+                                        · {recordSeconds(item.startup_seconds)} startup{/if}
+                                </p>
+                            </div>
+                            <p class="font-medium tabular-nums">
+                                ${Number(item.compute_estimate_usd).toFixed(5)} est.
+                            </p>
+                        </div>
+                    {/each}
+                </div>
+                <p class="text-xs text-muted-foreground">
+                    Each estimate includes the timed pass above.
                 </p>
             </section>
         {/if}

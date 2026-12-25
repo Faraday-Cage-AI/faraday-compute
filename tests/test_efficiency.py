@@ -415,3 +415,18 @@ def test_chunked_projection_is_bit_exact(monkeypatch, bits, rows):
         assert result.dtype == reference.dtype
         assert torch.equal(result, reference)
     assert torch.equal(x, original)
+
+
+@pytest.mark.parametrize("devices", [0, 2])
+def test_host_packing_requires_exactly_one_visible_device(monkeypatch, devices):
+    from types import SimpleNamespace
+
+    torch = pytest.importorskip("torch")
+    from faraday_compute.efficiency.precision import quantize_decoder
+
+    model = SimpleNamespace(
+        training=False, device=torch.device("cpu"), config=SimpleNamespace(model_type="qwen3")
+    )
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: devices)
+    with pytest.raises(ValueError, match="Packed inference"):
+        quantize_decoder(model, 4, stage_from_host=True)

@@ -147,6 +147,58 @@ class TrainingRecord(StrictModel):
         return self
 
 
+class BenchmarkReceipt(StrictModel):
+    """A completed, external observation. Never starts compute or qualifies a release."""
+
+    resource_name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9-]{0,62}$")
+    source_receipt_sha256: Digest
+    parent_artifact_sha256: Digest
+    candidate_sha256: Digest
+    observed_at: AwareDatetime
+    compute_seconds: Seconds
+    compute_estimate_usd: USD
+    cost_basis: Literal["billable", "provision_to_removal"]
+    startup_seconds: Seconds | None = None
+    benchmark: RecordedBenchmark
+
+    @model_validator(mode="after")
+    def clock(self):
+        b = self.benchmark
+        if not self.compute_seconds or self.compute_seconds + 1 < b.elapsed_seconds + (
+            self.startup_seconds or 0
+        ):
+            raise ValueError("Pass and startup must fit the measured compute window")
+        if self.compute_estimate_usd < b.active_compute_estimate_usd:
+            raise ValueError("Total compute must cover the timed pass")
+        if b.scope == "endpoint" and (
+            self.startup_seconds is None or self.cost_basis != "provision_to_removal"
+        ):
+            raise ValueError("Record endpoint startup and the full window through removal")
+        if b.scope == "worker" and self.cost_basis != "billable":
+            raise ValueError("Use billable time for worker benchmarks")
+        return self
+
+    def check_parent(self, spec):
+        b = self.benchmark
+        evaluation = spec.evaluation
+        if (
+            self.parent_artifact_sha256 != spec.artifact_sha256
+            or self.observed_at < spec.completed_at
+        ):
+            raise Conflict("Benchmark must follow the recorded training artifact")
+        if (
+            b.dataset_sha256 != evaluation.dataset_sha256
+            or b.total != evaluation.total
+            or b.passed > b.total
+        ):
+            raise Conflict("Benchmark must cover the recorded held-out split")
+        if b.variant in ("packed", "trained"):
+            if b.model != spec.model or self.candidate_sha256 != spec.artifact_sha256:
+                raise Conflict("Use the recorded adapter for a trained or packed comparison")
+        elif b.variant == "base" and b.model != spec.model:
+            raise Conflict("Different models must be recorded as references")
+
+
 class TrainingRecords:
     def __init__(self, settings):
         self.settings = settings
@@ -182,6 +234,77 @@ class TrainingRecords:
             "files_verified_now": False,
         }
 
+    def _measurement_id(self, identifier, detail):
+        return sha(
+            encode([self.settings.tenant, identifier, detail.benchmark.scope, detail.resource_name])
+        )[:32]
+
+    def _measurements(self, db, records):
+        if not records:
+            return
+        by_id = {record["id"]: record for record in records}
+        keys = ",".join("?" for _ in by_id)
+        rows = db.execute(
+            f"SELECT * FROM recorded_measurements WHERE tenant=? "
+            f"AND record_id IN ({keys}) ORDER BY rowid",
+            (self.settings.tenant, *by_id),
+        ).fetchall()
+        for row in rows:
+            record = by_id[row["record_id"]]
+            try:
+                body = json.loads(row["body"])
+                receipt = BenchmarkReceipt.model_validate(body["receipt"])
+                if (
+                    body["record_id"] != record["id"]
+                    or body["tenant"] != self.settings.tenant
+                    or row["id"] != self._measurement_id(record["id"], receipt)
+                    or sha(encode(body)) != row["digest"]
+                ):
+                    raise ValueError()
+                receipt.check_parent(TrainingRecord.model_validate(record["spec"]))
+            except (TypeError, ValueError, KeyError):
+                record["measurement_error"] = True
+                continue
+            record.setdefault("measurements", []).append(receipt.model_dump(mode="json"))
+
+    def measure(self, identifier, receipt: BenchmarkReceipt, actor="local-operator"):
+        key = self._measurement_id(identifier, receipt)
+        tenant = self.settings.tenant
+        item = receipt.model_dump(mode="json")
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT * FROM training_records WHERE id=? AND tenant=?", (identifier, tenant)
+            ).fetchone()
+            if row is None:
+                raise KeyError(identifier)
+            parent = self.decode(row)
+            receipt.check_parent(TrainingRecord.model_validate(parent["spec"]))
+            self._measurements(db, [parent])
+            if parent.get("measurement_error"):
+                raise Conflict("Benchmark receipt integrity check failed")
+            measurements = parent.get("measurements", [])
+            for prior in measurements:
+                if self._measurement_id(identifier, BenchmarkReceipt.model_validate(prior)) == key:
+                    if prior != item:
+                        raise Conflict("This resource already has a different benchmark receipt")
+                    return prior
+            if len(measurements) >= 12:
+                raise Conflict("A recorded run can have up to twelve follow-up measurements")
+            body = {
+                "tenant": tenant,
+                "record_id": identifier,
+                "receipt": item,
+                "imported_at": now(),
+                "imported_by": actor,
+            }
+            db.execute(
+                "INSERT INTO recorded_measurements(id,tenant,record_id,digest,body) "
+                "VALUES (?,?,?,?,?)",
+                (key, tenant, identifier, sha(encode(body)), json.dumps(body)),
+            )
+        return item
+
     def get(self, identifier):
         with self.store.connection() as db:
             row = db.execute(
@@ -190,7 +313,9 @@ class TrainingRecords:
             ).fetchone()
             if row is None:
                 raise KeyError(identifier)
-            return self.decode(row)
+            result = self.decode(row)
+            self._measurements(db, [result])
+            return result
 
     def create(self, spec, actor="local-operator"):
         identifier = self.identity(spec)
@@ -211,6 +336,7 @@ class TrainingRecords:
                 saved = self.decode(previous)
                 if saved["spec"] != body["spec"]:
                     raise Conflict("This cloud job already has a different immutable record")
+                self._measurements(db, [saved])
                 return saved
             db.execute(
                 "INSERT INTO training_records VALUES(?,?,?,?)",
@@ -234,6 +360,7 @@ class TrainingRecords:
                     items.append(self.decode(row))
                 except Conflict:
                     errors.append({"id": row["id"], "detail": "Record failed integrity checks"})
+            self._measurements(db, items)
         return {
             "items": items,
             "errors": errors,
@@ -262,6 +389,15 @@ def training_record_router(service):
     @router.post("", status_code=201)
     def create(body: TrainingRecord, request: Request):
         return call(service.create, body, request.state.principal.get("email") or "operator-token")
+
+    @router.post("/{identifier}/measurements", status_code=201)
+    def measure(identifier: UUID, body: BenchmarkReceipt, request: Request):
+        return call(
+            service.measure,
+            identifier.hex,
+            body,
+            request.state.principal.get("email") or "operator-token",
+        )
 
     @router.get("/{identifier}")
     def detail(identifier: UUID):
