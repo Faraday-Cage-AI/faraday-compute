@@ -28,6 +28,33 @@ var (
 	dbCounter    atomic.Int64
 )
 
+// TestMain drops the shared template once every test is done. It is set even
+// when the migration failed after the database was created.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if err := dropTemplate(); err != nil {
+		fmt.Fprintln(os.Stderr, "drop template database:", err)
+		code = 1
+	}
+	os.Exit(code)
+}
+
+func dropTemplate() error {
+	base := os.Getenv("FARADAY_TEST_DATABASE_URL")
+	if base == "" || templateName == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c, err := pgx.Connect(ctx, base)
+	if err != nil {
+		return err
+	}
+	defer c.Close(ctx)
+	_, err = c.Exec(ctx, "DROP DATABASE IF EXISTS "+pgx.Identifier{templateName}.Sanitize()+" WITH (FORCE)")
+	return err
+}
+
 func adminURL(t *testing.T) string {
 	t.Helper()
 	url := os.Getenv("FARADAY_TEST_DATABASE_URL")
