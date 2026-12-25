@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Night Shift · Faraday</title>
+<style>
+:root { --ink:#182438; --muted:#586579; --line:#dce1e6; --blue:#2053aa; --soft:#f5f7fa; --ok:#136448; --bad:#94431e; }
+* { box-sizing:border-box }
+body { margin:0; background:#f7f8fa; color:var(--ink); font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+main,nav { max-width:1088px; width:92%; margin:auto }
+nav,.row,.cluster,.slot,.results,summary { display:flex; align-items:center; gap:12px }
+nav,.row,.slot,summary { justify-content:space-between }
+nav { height:74px; font-size:14px; font-weight:550 }
+nav svg { width:28px; height:28px }
+.brand { font-size:18px; letter-spacing:-.5px; font-weight:650 }
+.muted,nav small,.log { color:var(--muted) }
+nav small { font-size:13px; font-weight:450 }
+.sep { height:18px; width:1px; background:#c4ccd5 }
+.hero { position:relative; overflow:hidden; isolation:isolate; background:linear-gradient(115deg,#0a172e 30%,#132952 76%,#293f6b); color:white; border-radius:20px; padding:32px 38px }
+.sky,.hill,canvas { position:absolute; bottom:0; right:0; z-index:-1; pointer-events:none }
+.sky { width:100%; height:100%; background:radial-gradient(ellipse 60% 68% at 86% 115%, #ffbb8c 0%,#987ea8 44%,transparent 85%) }
+canvas { width:100%; height:100% }
+.hill { width:64%; max-height:100% }
+.eyebrow { color:#bed4fa; font:550 11px/1.5 ui-monospace,monospace; text-transform:uppercase; letter-spacing:2px }
+h1 { font:normal clamp(48px,5.7vw,70px)/1.12 Georgia,serif; letter-spacing:-2.6px; margin:8px 0 10px }
+p,h2,ol { margin:0 }
+.hero p { font-size:16px; line-height:1.45; color:#ebf1ff; max-width:415px; text-wrap:pretty }
+h2 { font-size:20px; font-weight:600;letter-spacing:-.6px }
+button,select { cursor:pointer; color:var(--ink); background:white; line-height:1.3; font-family:inherit; font-size:14px; font-weight:550; border:1px solid #d4dbe3; padding:10px 16px; border-radius:10px; min-height:40px; transition:background .15s,box-shadow .15s,transform .15s }
+button:hover,select:hover { background:#f4f7fc; border-color:#a9b7ca }
+button:active { transform:scale(.983) }
+:focus-visible { outline:3px solid #527fed; outline-offset:3px }
+button:disabled { cursor:default; color:var(--muted); background:#f5f7fa }
+button.primary { color:white; border-color:var(--blue); background:var(--blue) }
+button.primary:hover { background:#183f82 }
+.toolbar { margin:23px 0 16px }
+.segments { padding:3px; background:#e7ebf0; border-radius:12px; gap:2px }
+.segments button { border:none; min-height:34px; padding:6px 16px; color:#4d5e71; background:transparent }
+.segments button[aria-pressed=true] { color:#172439; background:white; border-radius:9px; box-shadow:0 1px 4px #1e30471a }
+.card { background:white; border:1px solid var(--line); border-radius:18px; overflow:hidden; box-shadow:0 2px 5px #0f205003 }
+.board { display:grid; grid-template-columns:1.42fr 1fr }
+.panel { padding:26px 28px; min-width:0; display:flex; flex-direction:column; gap:18px }
+.panel + .panel { border-left:1px solid var(--line); background:#fcfdff }
+.panel p { font-size:14px; margin-top:4px; line-height:1.5 }
+.tag { color:var(--blue); font-size:13px; font-weight:550; background:#eef4ff; padding:4px 10px; border-radius:20px; white-space:nowrap }
+.ok,.bad { font-weight:600; font-size:14px }
+.ok, .tag.ok { color:var(--ok) }
+.bad, .tag.bad { color:var(--bad) }
+.tag.ok { background:#e2f5ed }
+.tag.bad { background:#ffecd9 }
+#actions { flex:1; display:flex; flex-direction:column; gap:14px; justify-content:center }
+.empty { padding:21px; background:var(--soft); border-radius:14px; display:flex; align-items:center; justify-content:space-between; gap:15px; flex-wrap:wrap }
+.empty button { min-height:44px }
+.glyph { display:flex;align-items:center;gap:10px;color:var(--muted); font-size:14px }
+.glyph svg { width:24px; height:24px }
+.slot { padding:11px 14px; border:1px solid var(--line); border-radius:13px; font-size:15px }
+.slot b { min-width:44px; font-size:16px }
+.slot span { font-variant-numeric:tabular-nums; color:var(--muted); font-size:14px }
+.slot span.bad { color:var(--bad) }
+.results { gap:8px; flex-wrap:wrap }
+.results button { flex:1 }
+.link { padding:0; min-height:34px; border:0; background:none; color:var(--blue); font-size:14px }
+.link:hover { background:transparent; text-decoration:underline }
+.controls { border-top:1px solid var(--line);padding-top:10px }
+ol { padding:0; list-style:none }
+li { position:relative; display:flex; align-items:flex-start; gap:13px; padding:0 0 17px }
+li:last-child { padding:0 }
+li:last-child::before { display:none }
+li::before { content:""; width:1px; position:absolute; left:12px; top:26px; bottom:1px; background:#d8dfe9 }
+.step { font-size:12px; line-height:25px; text-align:center; min-width:25px; height:25px; background:#edf1f6; border-radius:50%; color:#48576b }
+.active { color:var(--blue); background:#e1ebff }
+li b { font-size:14px; font-weight:550 }
+li p, .note { color:var(--muted); font-size:13px!important }
+.panel .result { padding:16px 18px; background:var(--soft); border-radius:13px }
+.result p { color:#425166 }
+#log { min-height:154px }
+details { margin:18px 0 32px; border-top:1px solid var(--line) }
+summary { padding:18px 0; font-weight:550; cursor:pointer; list-style:none; font-size:14px }
+summary::-webkit-details-marker { display:none }
+summary:after { content:"+"; font-size:21px; color:var(--muted); font-weight:400 }
+details[open] summary:after { content:"−" }
+.details { display:grid; grid-template-columns:repeat(3,1fr); gap:28px; padding:4px 0 20px; font-size:14px }
+.details p { margin-top:5px; color:var(--muted) }
+@media(max-width:900px){
+  .panel { padding:21px; gap:14px } .hill { width:63% } .hero p { max-width:55% }
+  .hero { padding:29px } .slot { padding:9px;gap:6px } .slot button { padding:8px }
+  .slot span { font-size:13px } .empty { padding:16px } .segments button { padding:6px 10px }
+}
+@media(max-width:740px){
+  .board,.details { grid-template-columns:1fr }
+  .panel + .panel { border-left:none; border-top:1px solid var(--line) }
+  nav { height:58px } .brand { font-size:16px } .sep, .crumb { display:none }
+  .toolbar { flex-wrap:wrap; margin:16px 0 12px } .segments,.tools { width:100% }
+  .segments button { flex:1; padding:6px 4px; font-size:13px }
+  .tools { justify-content:space-between } .hero { padding:20px 22px 28px }
+  .hill { width:74% } .hero p { font-size:14px; max-width:68% }
+  .sky { background:radial-gradient(ellipse 56% 40% at 86% 110%,#ffbb8c 0%,#987ea8 44%,transparent 95%) }
+  .panel { padding:17px } .empty { padding:14px } .empty button { width:100% }
+  summary { gap:5px } h2 { font-size:18px } .details { gap:14px } #log { min-height:0 }
+  .slot .cluster { flex-direction:column; gap:0; align-items:start } .slot { padding:9px 12px }
+  .results button { padding:9px; font-size:13px } .note { font-size:12px!important }
+}
+@media(prefers-reduced-motion:no-preference) {
+  li:last-child,.result { animation:arrive .22s ease-out both }
+  @keyframes arrive { from { opacity:.1; transform:translateY(5px) } }
+}
+</style>
+</head>
+<body>
+<nav>
+  <div class="cluster">__LOGO__<span class="brand">Faraday</span><span class="sep"></span><span class="crumb muted">RL environments</span></div>
+  <small>Scripted replay · No GPU</small>
+</nav>
+<main>
+  <header class="hero">
+    <div class="sky">
+      <canvas aria-hidden="true"></canvas>
+      <svg class="hill" viewBox="0 0 680 228" aria-hidden="true">
+        <path fill="#283557" d="M0 228 110 217 137 202 180 193 252 161 285 174 308 160 385 180 421 171 468 150 515 169 574 161 621 114 646 128 680 104V228Z"/>
+        <path fill="#152644" d="M96 228 208 205 270 199 339 182 376 185 410 171 438 169 487 158 525 174 573 181 618 166 680 150V228Z"/>
+        <g fill="#091831">
+          <path d="M120 228 243 218 337 204 376 206 430 194 468 193 500 182 542 180 579 183 639 204 680 213V228Z"/>
+          <path d="M490 187V145H595V192Z M489 140A53 53 0 0 1 508 100L535 140Z M544 140 515 95A53 53 0 0 1 595 140Z"/>
+          <path d="M527 132 501 91 509 86 537 129Z M496 91 510 82 513 86 499 95Z"/>
+          <rect x="485" y="141" width="114" height="3" rx="1"/>
+          <path d="M351 206V184H400V206Z M351 182A25 25 0 0 1 401 182Z M656 207V142H658V207Z"/>
+        </g>
+        <path d="M550 97Q577 110 575 139M575 148V182M377 160Q389 164 389 182" fill="none" stroke="#5f6885" opacity=".6"/>
+        <path d="M500 160h5m3 0h4m4 0h5m44 0h4m-204 32h6" stroke="#ffcf90" stroke-width="4"/>
+      </svg>
+    </div>
+    <div class="eyebrow">Synthetic observatory</div>
+    <h1>Night Shift</h1>
+    <p>Book a telescope before the sky brightens. If the first slot disappears, can you still get the observation?</p>
+  </header>
+  <div class="row toolbar">
+    <div class="segments cluster" role="group" aria-label="Scenario">
+      <button data-mode="direct">First choice</button><button data-mode="retry">Lost slot</button><button data-mode="defer">Short window</button>
+    </div>
+    <div class="cluster tools">
+      <select aria-label="Target" id="target"></select>
+      <button id="play">▶　Play example</button>
+    </div>
+  </div>
+  <div class="card board">
+    <section class="panel" aria-label="Observation">
+      <div>
+        <h2 id="task"></h2>
+        <p class="muted">Try the earliest window that fits. If it’s taken, try the next one. Defer if none fit.</p>
+      </div>
+      <div id="actions"></div>
+      <div class="controls row"><span class="note">Times in UTC</span><button id="reset" class="link">↻　Start over</button></div>
+    </section>
+    <section class="panel" aria-label="Action history">
+      <div class="row"><h2>Action log</h2><span class="tag" id="score">Awaiting result</span></div>
+      <ol id="log" aria-live="polite" aria-atomic="true"></ol>
+      <span class="note">Earn 1 point for the correct sequence and final report. Any other path earns 0.</span>
+    </section>
+  </div>
+  <details>
+    <summary>How this becomes an RL task</summary>
+    <div class="details">
+      <div><b>1. Generate three outcomes</b><p>Each target has three versions. Change which slot gets taken or shorten the backup by a minute. The booking tools replay synthetic responses.</p></div>
+      <div><b>2. Train on 99 examples</b><p>The proposed run teaches Nemotron Nano 4B the tool calls with LoRA. Then GRPO compares attempts using the same reward rule you just tried.</p></div>
+      <div><b>3. Check 24 unseen cases</b><p>This page uses the 21 development cases. Harbor keeps eight other targets for evaluation. No model has been trained or scored in this replay.</p></div>
+    </div>
+  </details>
+</main>
+<script>
+"use strict";
+const fields = __CASES__;
+const $ = (sel) => document.querySelector(sel);
+const target = $("#target"),
+  play = $("#play"),
+  actions = $("#actions");
+const names = Object.keys(fields);
+let mode = "retry",
+  current,
+  historyRows = [],
+  result = null,
+  timer = null;
+for (const name of names) target.add(new Option("Field " + name.split("-")[1], name));
+function sky() {
+  const canvas = $("canvas"),
+    w = canvas.clientWidth,
+    h = canvas.clientHeight,
+    d = window.devicePixelRatio || 1;
+  canvas.width = w * d;
+  canvas.height = h * d;
+  const c = canvas.getContext("2d");
+  c.scale(d, d);
+  let seed = 7121 + target.selectedIndex;
+  function rnd() {
+    seed = (seed * 16807) % 2147483647;
+    return seed / 2147483647;
+  }
+  for (let i = 0; i < Math.round(w * 0.46); i++) {
+    let x = w * rnd(),
+      y = h * rnd(),
+      r = rnd() ** 4;
+    c.fillStyle = "rgba(235,246,255," + (x / w) * (0.25 + r * 0.7) + ")";
+    c.beginPath();
+    c.arc(x, y, 0.36 + r * 0.98, 0, Math.PI * 2);
+    c.fill();
+  }
+  const x = w * (w < 620 ? 0.84 : 0.7) + target.selectedIndex * w * 0.009,
+    y = h * (0.25 + 0.044 * Math.sin(target.selectedIndex));
+  const white = "#ffefc7";
+  c.lineWidth = 1;
+  c.strokeStyle = "#c6d9ff42";
+  c.setLineDash([3, 5]);
+  c.beginPath();
+  c.moveTo(0.42 * w, 0);
+  c.quadraticCurveTo(x, y * 0.84, x, y);
+  c.quadraticCurveTo(x + w * 0.13, y + h * 0.1, w, h * 0.25);
+  c.stroke();
+  c.setLineDash([]);
+  c.strokeStyle = "#fff2cf88";
+  c.beginPath();
+  c.arc(x, y, 13, 0, Math.PI * 2);
+  c.stroke();
+  for (let i = 0; i < 4; i++) {
+    c.save();
+    c.translate(x, y);
+    c.rotate((i * Math.PI) / 2);
+    c.beginPath();
+    c.moveTo(9, 0);
+    c.lineTo(19, 0);
+    c.stroke();
+    c.restore();
+  }
+  c.shadowBlur = 10;
+  c.shadowColor = white;
+  c.fillStyle = white;
+  c.beginPath();
+  c.arc(x, y, 3, 0, Math.PI * 2);
+  c.fill();
+}
+function stop() {
+  clearTimeout(timer);
+  timer = null;
+  play.textContent = "▶　Play example";
+}
+function start(seedMode = mode) {
+  stop();
+  mode = seedMode;
+  current = fields[target.value][mode];
+  historyRows = [];
+  result = null;
+  for (const b of document.querySelectorAll("[data-mode]"))
+    b.setAttribute("aria-pressed", b.dataset.mode === mode);
+  $("#task").textContent = "Find " + current.minutes + " uninterrupted minutes";
+  render();
+  sky();
+}
+function render() {
+  const n = historyRows.length;
+  const taken = n >= 2 && current.responses[1].status === "taken";
+  const score = $("#score"),
+    log = $("#log");
+  score.textContent = result ? "Reward " + (result.pass ? "+1" : "0") : "Awaiting result";
+  score.className = "tag" + (result ? (result.pass ? " ok" : " bad") : "");
+  log.replaceChildren();
+  function entry(heading, text, status) {
+    const li = document.createElement("li"),
+      num = document.createElement("span"),
+      div = document.createElement("div"),
+      b = document.createElement("b"),
+      p = document.createElement("p");
+    num.className = "step " + status;
+    num.textContent = log.children.length + 1;
+    b.textContent = heading;
+    p.textContent = text;
+    div.append(b, p);
+    li.append(num, div);
+    log.append(li);
+  }
+  for (const row of historyRows) entry(row.name, row.text, row.status);
+  actions.replaceChildren();
+  if (result) {
+    actions.innerHTML =
+      '<div class="result"><strong></strong><p></p></div><button class="primary" id="next"></button>';
+    const title = actions.querySelector("strong");
+    title.textContent = result.pass ? "Report accepted" : "Try a different action";
+    title.className = result.pass ? "ok" : "bad";
+    actions.querySelector("p").textContent = result.text;
+    $("#next").textContent = result.pass
+      ? mode === "retry"
+        ? "Try a shorter window"
+        : "Next target"
+      : "Try again";
+    $("#next").onclick = () => {
+      if (!result.pass) return start();
+      if (mode === "retry") return start("defer");
+      target.selectedIndex = (target.selectedIndex + 1) % names.length;
+      start("retry");
+    };
+    return;
+  }
+  entry(
+    n === 0
+      ? "Read the schedule"
+      : n === 1
+        ? "Pick a site"
+        : n === 2 && taken
+          ? "Check the backup"
+          : "Report the booking",
+    n === 0
+      ? "The windows tool returns two time slots."
+      : n === 1
+        ? "Start with the earlier slot."
+        : n === 2 && taken
+          ? "Does it have enough time?"
+          : "Only report a confirmed site.",
+    "active",
+  );
+  if (n === 0) {
+    actions.innerHTML =
+      '<div class="empty"><div class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>Tonight’s schedule</div><button data-key="windows" class="primary">Read windows</button></div>';
+  } else {
+    for (const [i, slot] of current.responses[0].entries()) {
+      const done = n > i + 1;
+      const state = done ? current.responses[i + 1]?.status : null;
+      const text = state === "confirmed" ? "Confirmed" : state === "taken" ? "Taken" : "";
+      const slotEl = document.createElement("div");
+      slotEl.className = "slot";
+      slotEl.innerHTML =
+        '<div class="cluster"><b>' +
+        slot.site +
+        "</b><span>" +
+        slot.start +
+        " · " +
+        slot.minutes +
+        " min</span></div>" +
+        (text
+          ? '<strong class="' + (text === "Taken" ? "bad" : "ok") + '">' + text + "</strong>"
+          : '<button data-key="' + slot.site + '">Reserve ' + slot.site + "</button>");
+      actions.append(slotEl);
+    }
+    actions.insertAdjacentHTML(
+      "beforeend",
+      '<div class="results"><button data-key="report-East">Report East</button><button data-key="report-West">Report West</button><button data-key="report-defer">Defer</button></div>',
+    );
+  }
+  for (const b of actions.querySelectorAll("[data-key]"))
+    b.onclick = () => {
+      stop();
+      step(b.dataset.key);
+    };
+}
+function step(key) {
+  const n = historyRows.length,
+    outcome = current.turns[n][key],
+    windows = current.responses[0];
+  const name =
+    key === "windows"
+      ? "Read windows"
+      : key.startsWith("report-")
+        ? key === "report-defer"
+          ? "Defer"
+          : "Report " + key.slice(7)
+        : "Reserve " + key;
+  let text,
+    status = "ok";
+  if (outcome === "running") {
+    text =
+      n === 0
+        ? "Two time slots returned."
+        : current.responses[n].status === "taken"
+          ? "Taken by another observer."
+          : "Booking confirmed.";
+    if (n > 0 && current.responses[n].status === "taken") status = "bad";
+  } else if (outcome === "passed") {
+    text =
+      key === "report-defer"
+        ? "The backup is one minute too short. No telescope booked."
+        : key.slice(7) + " is confirmed for the full observation.";
+    result = { pass: true, text };
+  } else {
+    status = "bad";
+    const booked = n >= 2 && current.responses[n - 1].status === "confirmed";
+    if (booked) text = "The booking is confirmed. Report the site that accepted it.";
+    else if (n === 1)
+      text = "Try " + windows[0].site + " first. It starts earlier and has enough time.";
+    else if (windows[1].minutes < current.minutes)
+      text = "The second window is too short. Defer this observation.";
+    else text = "The first site is taken. Try " + windows[1].site + " before reporting a result.";
+    result = { pass: false, text };
+  }
+  historyRows.push({
+    name,
+    text: result
+      ? result.pass
+        ? "Correct sequence and report."
+        : "Sequence or report rejected."
+      : text,
+    status,
+  });
+  render();
+}
+function advance() {
+  const turn = current.turns[historyRows.length];
+  const key = Object.keys(turn).find((k) => ["running", "passed"].includes(turn[k]));
+  step(key);
+  if (result) stop();
+  else timer = setTimeout(advance, 1500);
+}
+play.onclick = () => {
+  if (timer) {
+    stop();
+    return;
+  }
+  start();
+  play.textContent = "■　Stop replay";
+  advance();
+};
+$("#reset").onclick = () => start();
+for (const b of document.querySelectorAll("[data-mode]")) b.onclick = () => start(b.dataset.mode);
+target.onchange = () => start();
+window.addEventListener("resize", sky);
+start();
+</script>
+</body>
+</html>
