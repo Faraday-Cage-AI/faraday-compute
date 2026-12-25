@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Faraday-Cage-AI/faraday-compute/backend/internal/budget"
 	"github.com/Faraday-Cage-AI/faraday-compute/backend/internal/compute"
 	"github.com/Faraday-Cage-AI/faraday-compute/backend/internal/database"
 	"github.com/Faraday-Cage-AI/faraday-compute/backend/internal/runs"
@@ -266,7 +267,7 @@ func (r *managedRig) saveProfile(name string, edit func(body object)) string {
 	r.t.Helper()
 	body := object{
 		"name": name, "tenant": "demo", "project": "claims", "max_reserved_usd": "20.000000", "max_active_runs": jsonInt(2),
-		"compute": object{"backend": "kubernetes", "shared_root": r.sim.root},
+		"compute": object{"backend": "kubernetes", "shared_root": r.sim.root, "full_hourly_usd": "2.00", "per_run_overhead_usd": "0.50"},
 		"models": []any{object{"name": "base", "sha256": sha([]byte("base-weights")), "kind": "causal-lm",
 			"methods": []any{"sft"}, "license_ref": "apache-2.0"}},
 	}
@@ -794,6 +795,120 @@ func TestManagedBudgetAndConcurrencyLimitsHoldBackDispatch(t *testing.T) {
 	r.wait(hex32(runID), "artifact_ready")
 }
 
+// The profile's allowance is one budget for every run it funds, not a limit on
+// each request: what earlier runs still hold or were charged comes off it, and
+// that includes finished runs whose hold awaits the provider's billing.
+func TestManagedProfileAllowanceCoversEveryRunItFunds(t *testing.T) {
+	r := newManagedRig(t, true)
+	digest := r.saveProfile("cluster", nil) // USD 20 for the profile, two runs at a time
+	money := func(m object) { m["max_training_usd"] = "15.00" }
+	second := "0a1b2c3d-0000-4000-8000-000000000002"
+	third := "0a1b2c3d-0000-4000-8000-000000000003"
+	// Both are reviewed while nothing is committed, so only the check made
+	// under the admission lock can keep the second one out.
+	_, first := r.review(digest, r.body(runID, money))
+	_, secondHeaders := r.review(digest, r.body(second, money))
+	r.must(202, "POST", "/v1/managed-runs", r.body(runID, money), first)
+	got := r.must(409, "POST", "/v1/managed-runs", r.body(second, money), secondHeaders)
+	if !strings.Contains(str(got["detail"]), "insufficient uncommitted funds") || !strings.Contains(str(got["detail"]), "Available USD 5.000000") {
+		t.Fatalf("%v", got)
+	}
+	if n := r.count("SELECT count(*) FROM run_orders") + r.count("SELECT count(*) FROM managed_compute_holds"); n != 2 {
+		t.Fatalf("a refused run left rows: %d", n)
+	}
+	// A new quote sees the same allowance.
+	r.must(409, "POST", "/v1/managed-runs/prepare", r.body(third, money), pin(digest))
+	blocked := r.must(200, "POST", "/v1/managed-runs/prepare?include_blocked=true", r.body(third, money), pin(digest))
+	if blocked["blocked"] != true || blocked["approval"] != nil {
+		t.Fatalf("%v", blocked)
+	}
+	// A run that fits in what is left is quoted.
+	r.must(200, "POST", "/v1/managed-runs/prepare", r.body(third, func(m object) { m["max_training_usd"] = "5.00" }), pin(digest))
+
+	// A finished run keeps counting while it holds money or has been charged.
+	r.wait(hex32(runID), "artifact_ready")
+	committed := r.count("SELECT COALESCE(SUM(held_micro + COALESCE(charge_micro, 0)), 0)::bigint FROM managed_compute_holds")
+	if committed == 0 {
+		t.Fatal("a finished run left nothing committed")
+	}
+	over := budget.Dollars(20_000_000 - int64(committed) + 1)
+	if got := r.must(409, "POST", "/v1/managed-runs/prepare", r.body(third, func(m object) { m["max_training_usd"] = over }), pin(digest)); !strings.Contains(str(got["detail"]), "insufficient uncommitted funds") {
+		t.Fatalf("%v", got)
+	}
+}
+
+// A reservation must pay for the whole time limit. A 24-hour deadline behind a
+// few dollars would let the provider train after the money is gone.
+func TestManagedReservationMustCoverTheTrainingDeadline(t *testing.T) {
+	r := newManagedRig(t, true)
+	digest := r.saveProfile("cluster", nil) // USD 2.00 an hour and USD 0.50 per run
+	prepare := func(status int, limit string, seconds int) object {
+		return r.must(status, "POST", "/v1/managed-runs/prepare", r.body(runID, func(m object) {
+			m["max_training_usd"], m["training_timeout_seconds"] = limit, seconds
+		}), pin(digest))
+	}
+	if got := prepare(422, "20.00", 86400); !strings.Contains(str(got["detail"]), "USD 48.500000") {
+		t.Fatalf("%v", got)
+	}
+	prepare(422, "4.49", 7200)
+	prepare(200, "4.50", 7200)
+	prepare(200, "2.50", 3600)
+	prepare(422, "2.49", 3600)
+	_, headers := r.review(digest, r.body(runID, func(m object) { m["max_training_usd"], m["training_timeout_seconds"] = "4.50", 7200 }))
+	// A longer deadline cannot ride on a quote for a shorter one: the cost
+	// check refuses it, and so would the approval, which is bound to the plan.
+	r.must(422, "POST", "/v1/managed-runs", r.body(runID, func(m object) { m["max_training_usd"], m["training_timeout_seconds"] = "4.50", 86400 }), headers)
+	if n := r.count("SELECT count(*) FROM run_orders") + r.sim.totalCreates(); n != 0 {
+		t.Fatalf("a refused run left %d rows or creates", n)
+	}
+}
+
+func TestManagedProfileRatesFeedTheDeadlineCost(t *testing.T) {
+	cloud := savedProfile{hourlyMicro: 2_000_000, overheadMicro: 500_000, cleanupSeconds: 1800}
+	if got := cloud.trainingCost(7200); got != 5_500_000 {
+		t.Fatalf("cost with cleanup funded: %d", got)
+	}
+	if got := (savedProfile{hourlyMicro: 1}).trainingCost(1); got != 1 {
+		t.Fatalf("a partial microdollar rounds up: %d", got)
+	}
+	parse := func(compute object) error {
+		body := object{"name": "p", "tenant": "demo", "project": "claims", "max_reserved_usd": "20", "compute": compute,
+			"models": []any{object{"name": "base", "methods": []any{"sft"}}}}
+		encoded, err := encode(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = parseProfile("demo", sha(encoded), string(encoded))
+		return err
+	}
+	cluster := func(change func(object)) object {
+		c := object{"backend": "kubernetes", "shared_root": "/shared", "full_hourly_usd": "2.00"}
+		if change != nil {
+			change(c)
+		}
+		return c
+	}
+	if err := parse(cluster(nil)); err != nil {
+		t.Fatal(err)
+	}
+	// A cloud profile without a reviewed rate cannot price a deadline.
+	for _, c := range []object{cluster(func(c object) { delete(c, "full_hourly_usd") }), cluster(func(c object) { c["full_hourly_usd"] = "0" }), cluster(func(c object) { c["per_run_overhead_usd"] = "-1" })} {
+		if err := parse(c); err == nil {
+			t.Fatalf("accepted %v", c)
+		}
+	}
+	// SageMaker funds the cleanup window the profile declares.
+	sage := cluster(func(c object) { c["backend"] = "aws-sagemaker"; c["aws"] = object{"cleanup_seconds": jsonInt(3600)} })
+	var found savedProfile
+	body := object{"name": "p", "tenant": "demo", "project": "claims", "max_reserved_usd": "20", "compute": sage,
+		"models": []any{object{"name": "base", "methods": []any{"sft"}}}}
+	encoded, _ := encode(body)
+	found, err := parseProfile("demo", sha(encoded), string(encoded))
+	if err != nil || found.cleanupSeconds != 3600 {
+		t.Fatalf("%v %v", found.cleanupSeconds, err)
+	}
+}
+
 func TestManagedStopFollowsCancellationToCleanup(t *testing.T) {
 	r := newManagedRig(t, true)
 	digest := r.saveProfile("cluster", nil)
@@ -937,4 +1052,27 @@ func TestManagedRoutesStayWithTheirOwners(t *testing.T) {
 			t.Errorf("%s was taken", path)
 		}
 	}
+}
+
+// A retry that changes anything the run was approved with is refused, the step
+// limit included, whether it arrives first or races the original.
+func TestManagedRetryWithAnotherStepLimitIsRefused(t *testing.T) {
+	r := newManagedRig(t, true)
+	digest := r.saveProfile("cluster", nil)
+	body := r.body(runID, nil)
+	_, headers := r.review(digest, body)
+	r.must(202, "POST", "/v1/managed-runs", body, headers)
+	longer := r.body(runID, func(m object) { m["recipe"] = object{"method": "sft", "max_steps": 6} })
+	if got := r.must(409, "POST", "/v1/managed-runs", longer, headers); got["detail"] == nil {
+		t.Fatalf("%v", got)
+	}
+	// With no approval at all a changed retry still cannot read the old run.
+	r.must(409, "POST", "/v1/managed-runs", longer, pin(digest))
+	if run := r.must(202, "POST", "/v1/managed-runs", body, headers); run["id"] != hex32(runID) {
+		t.Fatalf("%v", run)
+	}
+	if n := r.count("SELECT count(*) FROM run_orders"); n != 1 {
+		t.Fatalf("%d runs", n)
+	}
+	r.wait(hex32(runID), "artifact_ready")
 }

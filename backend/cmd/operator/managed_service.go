@@ -235,8 +235,12 @@ type savedProfile struct {
 	target                                     compute.Target
 	maxReserved                                string
 	maxActive                                  int
-	models                                     []object
-	body                                       object
+	// What one second of the training stage may cost: the reviewed full hourly
+	// rate, the fixed overhead per run and the cleanup time funded on the stage.
+	hourlyMicro, overheadMicro int64
+	cleanupSeconds             int
+	models                     []object
+	body                       object
 }
 
 func backendTarget(backend string) (compute.Target, bool) {
@@ -259,6 +263,24 @@ func profileDecimal(v any) string {
 		return t.String()
 	}
 	return ""
+}
+
+// profileMicro reads an optional USD amount of a stored profile, rounding up.
+func profileMicro(v any) (int64, error) {
+	text := profileDecimal(v)
+	if text == "" {
+		return 0, nil
+	}
+	return budget.CeilMicro(text)
+}
+
+// trainingCost is the most the training stage can cost when it runs to its
+// deadline: its window and the cleanup time at the reviewed rate, plus the
+// overhead, each rounded up as stage_amounts does. A reservation below this
+// would let the provider keep training after the money is gone.
+func (p savedProfile) trainingCost(deadlineSeconds int) int64 {
+	window := int64(deadlineSeconds + p.cleanupSeconds)
+	return (window*p.hourlyMicro+3599)/3600 + p.overheadMicro
 }
 
 // parseProfile checks the stored row the way ManagedStore.saved_profile does and
@@ -289,6 +311,22 @@ func parseProfile(tenant, digestColumn, text string) (savedProfile, error) {
 		}
 	}
 	p.target, ok = backendTarget(p.backend)
+	var rateErr error
+	if p.hourlyMicro, rateErr = profileMicro(compute_["full_hourly_usd"]); rateErr != nil || ok && p.target != compute.Local && p.hourlyMicro < 1 {
+		return savedProfile{}, conflict(profileIntegrity)
+	}
+	if p.overheadMicro, rateErr = profileMicro(compute_["per_run_overhead_usd"]); rateErr != nil {
+		return savedProfile{}, conflict(profileIntegrity)
+	}
+	if p.target == compute.SageMaker {
+		// SageMakerCompute.cleanup_seconds defaults to 30 minutes.
+		p.cleanupSeconds = 1800
+		if n, ok := obj(compute_["aws"])["cleanup_seconds"].(json.Number); ok {
+			if v, err := n.Int64(); err == nil && v >= 1800 && v <= 3600 {
+				p.cleanupSeconds = int(v)
+			}
+		}
+	}
 	models, _ := body["models"].([]any)
 	for _, m := range models {
 		if model, ok := m.(object); ok && validText(model["name"], 128) {

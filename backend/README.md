@@ -578,10 +578,16 @@ require the header, prepare accepts it, and a mismatch is 409.
   `Registry.Verify`; allocates, reserves and records nothing. A second check at
   once is 409.
 - **Quote (prepare).** Admins and members. Checks the model and method the
-  profile approves, the profile's reserve limit, source consent for the dataset
-  (`approvedSource`, hashing the files) and that the data belongs to the profile's
-  project, then asks the workspace budget (`FundingBlocks`) and the profile's
-  `max_active_runs`. Nothing is held. A blocked quote is 409, or 200 with
+  profile approves, the profile's reserve limit, that the reservation pays for
+  the whole training time limit (the deadline plus the profile's cleanup time at
+  its `full_hourly_usd`, plus `per_run_overhead_usd`, as Python's
+  `training_pricing` does; a longer deadline than the money covers is 422),
+  source consent for the dataset (`approvedSource`, hashing the files) and that
+  the data belongs to the profile's project, then asks the workspace budget
+  (`FundingBlocks`), the profile's `max_active_runs` and what is left of its
+  `max_reserved_usd`. That allowance is one budget for every run the profile
+  funds: holds and recorded charges of earlier runs, finished runs with a pending
+  hold included, come off it. Nothing is held. A blocked quote is 409, or 200 with
   `blocked` and no approval when `include_blocked=true`. A good quote carries an
   approval: an HMAC over the workspace, the reviewer, the run ID, the plan digest
   and an expiry (15 minutes), sent back in `X-Faraday-Approval`.
@@ -592,8 +598,10 @@ require the header, prepare accepts it, and a mismatch is 409.
   provider; the same ID with another request is 409. Otherwise the approval must
   be unexpired (409 when not). Admission is `Orchestrator.Admit`, and its `Guard`
   runs under the workspace write lock before any money is held: it reads the
-  profile and source consent again and counts the profile's active runs, so
-  concurrent submissions and a limit lowered after review cannot slip through.
+  profile and source consent again, counts the profile's active runs and
+  its committed allowance, so concurrent submissions and a limit lowered after
+  review cannot slip through. A retry that changes the name, model, method,
+  source, step limit, spending limit or time limit is 409.
   The run, its hold and its drive job exist together or not at all.
 - **Follow.** `GET /{id}` shows the phase, request, compute and progress without
   host paths or provider documents. `/events` is the audit trail, `/metrics`

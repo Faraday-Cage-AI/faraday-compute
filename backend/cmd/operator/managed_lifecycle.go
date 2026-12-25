@@ -180,6 +180,25 @@ func pinned(r *http.Request, required bool) (string, error) {
 	return values[0], nil
 }
 
+// profileAllowance refuses a run that would take the profile past its
+// max_reserved_usd. Everything the profile's runs still hold or were charged
+// counts, finished runs with a pending hold included, as
+// ManagedStore.allowance_blocks counts it.
+func (a *api) profileAllowance(ctx context.Context, q database.Queries, profile savedProfile, hold int64) (blocked, err error) {
+	var committed int64
+	err = q.QueryRow(ctx, `SELECT COALESCE(SUM(h.held_micro + COALESCE(h.charge_micro, 0)), 0)::bigint
+		FROM managed_compute_holds h JOIN run_orders o ON o.id = h.run_id
+		WHERE o.plan->>'profile' = $1`, profile.name).Scan(&committed)
+	if err != nil {
+		return nil, err
+	}
+	limit, _ := budget.CeilMicro(profile.maxReserved)
+	if committed+hold > limit {
+		return conflict("Compute budget has insufficient uncommitted funds. Available USD " + budget.Dollars(max(0, limit-committed)) + ", requested USD " + budget.Dollars(hold)), nil
+	}
+	return nil, nil
+}
+
 func (a *api) activeRuns(ctx context.Context, q database.Queries, profile string) (int, error) {
 	var n int
 	err := q.QueryRow(ctx, `SELECT count(*) FROM run_orders
@@ -418,6 +437,10 @@ func (a *api) buildPlan(ctx context.Context, q database.Queries, ws workspace, p
 		return runs.Plan{}, nil, apiError{422, "Set a positive training spending limit in dollars"}
 	} else if want > limit {
 		return runs.Plan{}, nil, conflict("The spending limit is above what the compute profile may reserve")
+	} else if cost := profile.trainingCost(req.timeout()); cost > want {
+		// Python's training_pricing refuses the same request: the hold must pay
+		// for the whole time limit, or training could outlast its money.
+		return runs.Plan{}, nil, apiError{422, "The training time limit costs up to USD " + budget.Dollars(cost) + ", more than the spending limit. Raise the limit or shorten the time limit"}
 	}
 	reference := object{"kind": req.Source.Kind, "id": req.Source.ID}
 	source, err := approvedSource(ctx, q, ws, a.sources(ws), object{"request": object{"source": reference, "recipe": object{"method": req.Recipe.Method}}}, verify)
@@ -502,7 +525,11 @@ func (a *api) prepareRun(w http.ResponseWriter, r *http.Request, ws workspace, p
 		if active >= profile.maxActive {
 			blocks = append(blocks, conflict("The compute profile is already running its maximum number of runs"))
 		}
-		return nil
+		blocked, err := a.profileAllowance(ctx, q, profile, hold)
+		if blocked != nil {
+			blocks = append(blocks, blocked)
+		}
+		return err
 	})
 	if err != nil {
 		managedFail(w, err)
@@ -615,7 +642,15 @@ func (a *api) createRun(w http.ResponseWriter, r *http.Request, ws workspace, p 
 			if active >= current.maxActive {
 				return conflict("The compute profile is already running its maximum number of runs")
 			}
-			return nil
+			hold, err := plan.Check()
+			if err != nil {
+				return apiError{422, err.Error()}
+			}
+			blocked, err := a.profileAllowance(ctx, q, current, hold)
+			if blocked != nil {
+				return blocked
+			}
+			return err
 		},
 	})
 	if err != nil {
@@ -638,6 +673,7 @@ func (a *api) repeatRun(w http.ResponseWriter, existing runs.Order, req runReque
 	}
 	if binding["name"] != req.Name || binding["model"] != req.Model || binding["method"] != req.Recipe.Method ||
 		!sameValue(binding["source"], object{"kind": req.Source.Kind, "id": req.Source.ID}) ||
+		!sameValue(binding["max_steps"], jsonInt(int64(*req.Recipe.MaxSteps))) ||
 		existing.Plan.MaxTrainingUSD != req.MaxTrainingUSD || existing.Plan.DeadlineSeconds != req.timeout() {
 		managedFail(w, runs.ErrKeyReused)
 		return
