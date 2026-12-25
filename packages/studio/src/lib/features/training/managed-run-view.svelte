@@ -554,7 +554,7 @@
         {/if}
 
         {#if files}
-            <ManagedRunFiles {files} />
+            {#key files}<ManagedRunFiles {files} />{/key}
         {/if}
         {#if activity}
             <section aria-label="Recorded activity" class="flex flex-col gap-2">

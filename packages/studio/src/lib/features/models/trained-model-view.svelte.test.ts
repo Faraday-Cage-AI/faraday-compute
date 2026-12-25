@@ -434,7 +434,7 @@ it("lists the verified model files and gives a command for large ones", async ()
         })
         .click();
     await expect
-        .element(page.getByText(/^curl --fail/))
+        .element(page.getByText(/curl -q --fail/))
         .toHaveTextContent(
             `/v1/managed-runs/${id}/files/merged/model.safetensors`,
         );
@@ -730,7 +730,7 @@ it("shows the shortfall on saved weights without enabling training or reserving 
 const exportPath = "/v1/managed-runs/" + id + "/adapter-review";
 const filePath = "/v1/managed-runs/" + id + "/adapter/";
 const exportModel = { ...trainedModel(), base_sha256: "1".repeat(64) };
-async function adapterReport(bytes = 3) {
+async function adapterReport(bytes = 3, digest?: string) {
     const { sha256 } = await import("#lib/features/training/files.ts");
     const checkpoint = {
         base_sha256: exportModel.base_sha256,
@@ -741,7 +741,7 @@ async function adapterReport(bytes = 3) {
             },
             "adapter_model.safetensors": {
                 bytes,
-                sha256: await sha256(new Blob(["ABC"])),
+                sha256: digest ?? (await sha256(new Blob(["ABC"]))),
             },
         },
     };
@@ -831,13 +831,11 @@ it("blocks a mismatched approval and offers a command for large LoRA files", asy
             name: "Download command adapter_model.safetensors",
         })
         .click();
+    await expect.element(page.getByText(/curl -q --fail/)).toBeVisible();
     await expect
-        .element(page.getByText(/curl --fail --no-clobber/))
-        .toBeVisible();
-    await expect
-        .element(page.getByText(/curl --fail --no-clobber/))
+        .element(page.getByText(/curl -q --fail/))
         .toHaveTextContent(
-            "$FARADAY_URL" + prefix + filePath + "adapter_model.safetensors",
+            "$url" + prefix + filePath + "adapter_model.safetensors",
         );
     expect(h.calls.some((c) => c.path.includes(filePath))).toBe(false);
     expect(h.downloads).toHaveLength(0);
@@ -1023,4 +1021,108 @@ it("reviews a limited AWS retry without publishing or retraining an ungraded mod
         )
         .toBe(true);
     expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("saves a large LoRA file through the signed-in workspace without a token in the UI", async () => {
+    const { sha256 } = await import("#lib/features/training/files.ts");
+    const workspace = "ws-acde1234abcd4321";
+    const prefix = "/w/" + workspace;
+    const name = "adapter_model.safetensors";
+    const payload = new Uint8Array(33 * 1024 ** 2);
+    payload[0] = 17;
+    payload[payload.length - 1] = 21;
+    const blob = new Blob([payload]);
+    const expected = await sha256(blob);
+    const report = await adapterReport(blob.size, expected);
+    // Exercise Chromium's real staged write. Only the picker and the operator are doubles.
+    const root = await navigator.storage.getDirectory();
+    const output = crypto.randomUUID();
+    const handle = await root.getFileHandle(output, { create: true });
+    const choose = vi.fn(async () => handle);
+    vi.stubGlobal("showSaveFilePicker", choose);
+    let damaged = true;
+    try {
+        const { h } = await show({
+            record: exportModel,
+            setup(h) {
+                h.studio.workspaceId = workspace;
+            },
+            route(url) {
+                if (url === prefix + path) return response(200, exportModel);
+                if (url === prefix + exportPath) return response(200, report);
+                if (url === prefix + filePath + name) {
+                    if (damaged) payload[0] = 19;
+                    return new Response(damaged ? new Blob([payload]) : blob);
+                }
+            },
+        });
+        await page.getByRole("button", { name: "Export LoRA" }).click();
+        const save = page.getByRole("button", { name: "Save to disk " + name });
+        await save.click();
+        await expect
+            .element(page.getByText(/Size or checksum mismatch/))
+            .toBeVisible();
+        expect((await handle.getFile()).size).toBe(0);
+        damaged = false;
+        await save.click();
+        await expect
+            .element(page.getByText("Saved and verified"))
+            .toBeVisible();
+        expect(await sha256(await handle.getFile())).toBe(expected);
+        expect(choose).toHaveBeenCalledWith({ suggestedName: name });
+        await save.click();
+        await expect
+            .element(page.getByText(/already has content/))
+            .toBeVisible();
+        expect(
+            h.calls.filter((call) => call.path === prefix + filePath + name),
+        ).toHaveLength(2);
+        expect(h.downloads).toHaveLength(0);
+        expect(writesOf(h.calls)).toHaveLength(0);
+        expect(await sha256(await handle.getFile())).toBe(expected);
+    } finally {
+        await root.removeEntry(output);
+    }
+}, 30000);
+
+it("cancel aborts a pending transfer and discards the unverified copy", async () => {
+    const idPath = "/v1/managed-runs/" + id;
+    const name = "model-00002.safetensors";
+    const weight = idPath + "/files/merged/" + name;
+    const manifest = {
+        model: {
+            files: {
+                [name]: { bytes: 64 * 1024 ** 2, sha256: "d".repeat(64) },
+            },
+        },
+        adapter: { files: {} },
+    };
+    const reply = deferred<Response>();
+    const abort = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    vi.stubGlobal("showSaveFilePicker", async () => ({
+        getFile: async () => ({ size: 0 }),
+        createWritable: async () => ({ abort, close }),
+    }));
+    const { h } = await show({
+        route(url) {
+            if (url === idPath + "/artifact") return response(200, manifest);
+            if (url === weight) return reply.wait();
+        },
+    });
+    await page.getByRole("button", { name: "Model files" }).click();
+    await page
+        .getByRole("button", { name: "Save to disk merged/" + name })
+        .click();
+    await expect.poll(() => reply.requested).toBe(true);
+    await page
+        .getByRole("button", { name: "Cancel download merged/" + name })
+        .click();
+    expect(
+        h.calls.find((c) => c.path === weight)?.options.signal?.aborted,
+    ).toBe(true);
+    reply.resolve(new Response("partial"));
+    await expect.element(page.getByText("Download canceled")).toBeVisible();
+    expect(abort).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
 });

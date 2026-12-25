@@ -33,8 +33,9 @@ The run detail shows recorded stages, completed optimizer steps/loss, held-out
 evaluation scores, exported model files and a **Try model** action once evaluation
 passes. It never invents percent completion or live loss charts. Try model opens
 the existing inference client with streaming off; it does not send a request.
-Model files are verified before download. Large weights use an authenticated
-download command so the browser does not buffer gigabytes in memory.
+Model files are verified before download. For large weights, **Save to disk**
+streams each file with your current sign-in on supported browsers. You can
+also [copy a verified download command](model-inventory.md#saved-models).
 
 If a start response is interrupted, Studio checks the original run ID once.
 When the run exists, Studio opens it. Otherwise, **Upload and train** shows

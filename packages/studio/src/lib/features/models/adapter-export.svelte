@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onMount } from "svelte";
-    import { workspacePath } from "#lib/api/fetch.ts";
+    import WeightDownload from "#lib/features/training/weight-download.svelte";
+    import WeightCommand from "#lib/features/training/weight-command.svelte";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import CodeBlock from "#lib/components/studio/code-block.svelte";
     import { copyText } from "#lib/features/developer/clipboard.ts";
@@ -49,14 +50,7 @@
         if (!ready() || !reviewed) return;
         const info = reviewed.checkpoint.files[name];
         const path = "/v1/managed-runs/" + model.id + "/adapter/" + name;
-        if (info.bytes > managedDownloadLimit) {
-            command =
-                'curl --fail --no-clobber --header "Authorization: Bearer $FARADAY_API_TOKEN" "$FARADAY_URL' +
-                workspacePath(studio.workspaceId, path) +
-                '" --output ' +
-                name;
-            return;
-        }
+        if (info.bytes > managedDownloadLimit) return;
         try {
             const blob = await studio.api<Blob>(path, {
                 blob: true,
@@ -113,10 +107,6 @@
         </p>
         {#each names as name (name)}
             {@const file = report.checkpoint.files[name]}
-            {@const label =
-                file.bytes > managedDownloadLimit
-                    ? "Download command"
-                    : "Download"}
             <div
                 class="flex min-w-0 flex-wrap items-center justify-between gap-1"
             >
@@ -126,20 +116,30 @@
                         {archiveSize(file.bytes)}
                     </p>
                 </div>
-                <ActionButton
-                    size="sm"
-                    variant="outline"
-                    aria-label="{label} {name}"
-                    action={() => download(name)}
-                >
-                    {label}
-                </ActionButton>
+                {#if file.bytes > managedDownloadLimit}
+                    <WeightDownload
+                        path={"/v1/managed-runs/" +
+                            model.id +
+                            "/adapter/" +
+                            name}
+                        info={file}
+                        label={name}
+                        current={() => ready() && report === preview}
+                        showCommand={(text) => (command = text)}
+                    />
+                {:else}
+                    <ActionButton
+                        size="sm"
+                        variant="outline"
+                        aria-label="Download {name}"
+                        action={() => download(name)}
+                    >
+                        Download
+                    </ActionButton>
+                {/if}
             </div>
         {/each}
-        {#if command}<CodeBlock
-                code={command}
-                class="break-all whitespace-pre-wrap"
-            />{/if}
+        {#if command}<WeightCommand {command} />{/if}
         <details class="min-w-0 text-xs">
             <summary class="cursor-pointer font-medium">
                 SHA-256 checksums
