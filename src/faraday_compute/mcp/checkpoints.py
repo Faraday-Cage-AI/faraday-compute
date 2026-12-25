@@ -2,10 +2,11 @@
 
 from uuid import UUID
 
-from pydantic import StrictBool
+from pydantic import Field, StrictBool
 
 from ..learning_models import Contract, Digest, Name
 from ..lora_transfer import AdapterReview
+from ..models import Slug
 from ..source_data import encode, sha
 from .checkpoint_io import BLOCK, FILES, Checkpoint, transfer
 from .checkpoint_s3 import S3Store, transfer_s3
@@ -15,6 +16,17 @@ from .operator import Problem
 class Route(Contract):
     run_id: UUID
     destination: Name
+
+
+class Quote(Contract):
+    run_id: UUID
+    destination: Name | None = Field(
+        default=None, description="Omit to check compatibility without creating an approval."
+    )
+    expected_workspace: str | None = Field(default=None, pattern=r"^(home|ws-[0-9a-f]{16})$")
+    expected_tenant: Slug | None = None
+    expected_artifact_sha256: Digest | None = None
+    expected_checkpoint_sha256: Digest | None = None
 
 
 class Approval(Contract):
@@ -37,10 +49,7 @@ async def _source_digest(op, args):
     return info["artifact_sha256"]
 
 
-async def _inspect(op, args, *, for_copy=False):
-    store = op.checkpoint_stores.get(args.destination)
-    if store is None or store.source != op.target:
-        raise Problem("Choose a checkpoint destination listed for this source target.")
+async def _source_pair(op, args, *, for_copy):
     expected = await _source_digest(op, args)
     path = f"managed-runs/{args.run_id}/adapter"
     review = None
@@ -71,14 +80,10 @@ async def _inspect(op, args, *, for_copy=False):
         base_sha256=binding["base_model_sha256"],
         files={key: artifact["adapter"]["files"][key] for key in FILES},
     )
-    if checkpoint.base_sha256 not in store.bases or checkpoint.size > store.max_bytes:
-        raise Problem("The destination does not accept this base model or checkpoint size.")
     receipt = {
         "run_id": str(args.run_id),
         "tenant": op.tenant,
         "source": op.target,
-        "destination": args.destination,
-        "transport": "s3" if isinstance(store, S3Store) else "sftp",
         "artifact_sha256": digest,
         "base_sha256": checkpoint.base_sha256,
         "checkpoint_sha256": checkpoint.digest,
@@ -102,16 +107,91 @@ async def _inspect(op, args, *, for_copy=False):
             permitted_use=review.permitted_use,
             file_details=checkpoint.model_dump()["files"],
         )
-    return store, checkpoint, receipt
+    return checkpoint, receipt
+
+
+def _route(name, store):
+    return {"destination": name, "transport": "s3" if isinstance(store, S3Store) else "sftp"}
+
+
+async def _inspect(op, args, *, for_copy=False):
+    store = op.checkpoint_stores.get(args.destination)
+    if store is None or store.source != op.target:
+        raise Problem("Choose a checkpoint destination listed for this source target.")
+    checkpoint, receipt = await _source_pair(op, args, for_copy=for_copy)
+    if checkpoint.destination_blockers(store):
+        raise Problem("The destination does not accept this base model or checkpoint size.")
+    return store, checkpoint, receipt | _route(args.destination, store)
+
+
+def _options(op, checkpoint, receipt):
+    # Never open a remote store or put paths, account IDs or credentials in this response.
+    options = []
+    for name, store in sorted(op.checkpoint_stores.items()):
+        if store.source != op.target:
+            continue
+        blockers = checkpoint.destination_blockers(store)
+        options.append(
+            {
+                **_route(name, store),
+                "max_bytes": store.max_bytes,
+                "blockers": blockers,
+                "compatible": not blockers,
+            }
+        )
+    if not options:
+        guidance = (
+            "No destination is configured for this source. A trusted operator can add an S3 "
+            "or SFTP entry under checkpoint_stores in FARADAY_MCP_TARGETS_FILE and restart "
+            "faraday-mcp. The Studio account connector does not load host files."
+        )
+    elif not any(x["compatible"] for x in options):
+        guidance = (
+            "No destination accepts this base and size. Review the blockers with the operator."
+        )
+    else:
+        guidance = (
+            "Choose a compatible destination and request a fresh quote. Remote access is untested."
+        )
+    return {
+        **receipt,
+        "destinations": options,
+        "guidance": guidance,
+        "destination_checked_remotely": False,
+        "setup_requirements": {
+            "source": op.target,
+            "bases": [checkpoint.base_sha256],
+            "minimum_max_bytes": checkpoint.size,
+        },
+    }
 
 
 async def quote_checkpoint_transfer(op, args):
-    """Check synthetic LoRA layers. Review the base, file hashes, use and destination.
-    Remote storage and network fees may apply. No dataset or base weights are included.
+    """Omit destination to inspect a synthetic LoRA pair and list compatible S3 or SFTP stores.
+    This creates no approval. Pass an explicit destination to request a transfer preview.
+    Remote storage and network fees may apply to the copy. Keep Studio's expected_* fields.
     """
-    _, _, receipt = await _inspect(op, args, for_copy=True)
+    if (args.expected_workspace is not None and args.expected_workspace != op.workspace) or (
+        args.expected_tenant is not None and args.expected_tenant != op.tenant
+    ):
+        raise Problem("Use the original Studio workspace and tenant for this adapter.")
+    if args.destination is None:
+        checkpoint, receipt = await _source_pair(op, args, for_copy=True)
+    else:
+        _, checkpoint, receipt = await _inspect(op, args, for_copy=True)
+    if (
+        args.expected_artifact_sha256 is not None
+        and args.expected_artifact_sha256 != receipt["artifact_sha256"]
+    ) or (
+        args.expected_checkpoint_sha256 is not None
+        and args.expected_checkpoint_sha256 != checkpoint.digest
+    ):
+        raise Problem("This checkpoint changed. Reopen the model in Studio and check again.")
+    if args.destination is None:
+        return _options(op, checkpoint, receipt)
+    route = Route(run_id=args.run_id, destination=args.destination)
     digest = sha(encode(receipt))
-    preview = op.remember("checkpoint", (args, digest))
+    preview = op.remember("checkpoint", (route, digest))
     return {**receipt, "preview_id": preview, "approval_digest": digest}
 
 

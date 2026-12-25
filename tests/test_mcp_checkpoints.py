@@ -16,6 +16,7 @@ from test_workspace_mcp import operator, refused, tool
 
 from faraday_compute.compute_policy import cloud_only
 from faraday_compute.mcp.checkpoint_io import FILES, Checkpoint, Store, transfer
+from faraday_compute.mcp.checkpoint_s3 import S3Store
 from faraday_compute.source_data import sha
 
 
@@ -56,14 +57,18 @@ def approval(quote):
     }
 
 
-def transfer_client(api, settings, tmp_path, store):
+def transfer_client(api, settings, tmp_path, store=None, **stores):
+    if store is not None:
+        stores["other"] = store
     config = tmp_path / "targets.json"
     config.write_text(
         json.dumps(
             {
                 "tenant": settings.tenant,
                 "targets": {},
-                "checkpoint_stores": {"other": store.model_dump(mode="json")},
+                "checkpoint_stores": {
+                    name: item.model_dump(mode="json") for name, item in stores.items()
+                },
             }
         )
     )
@@ -73,7 +78,7 @@ def transfer_client(api, settings, tmp_path, store):
         env={
             "FARADAY_URL": str(api.base_url),
             "FARADAY_API_TOKEN": settings.token,
-            "FARADAY_MCP_TARGETS_FILE": str(config),
+            **({"FARADAY_MCP_TARGETS_FILE": str(config)} if stores else {}),
         },
     )
     return Client(server)
@@ -121,6 +126,88 @@ def checkpoint_run(request, settings, tmp_path, output):
         assert not cloud.calls
 
 
+def test_transfer_discovery_never_contacts_a_store_or_creates_an_approval(
+    old_sagemaker_adapter, output, tmp_path
+):
+    runs, _, cloud, request = old_sagemaker_adapter
+    identifier, manifest, _ = saved_model((runs, request), output)
+    base = manifest["binding"]["base_model_sha256"]
+    size = sum(manifest["adapter"]["files"][name]["bytes"] for name in FILES)
+    pinned = dict(
+        run_id=identifier,
+        expected_tenant=runs.settings.tenant,
+        expected_workspace="home",
+        expected_artifact_sha256=manifest["sha256"],
+    )
+    # No credentials, reachable bucket or SSH listener required for compatibility.
+    store = S3Store(
+        source="default",
+        kind="s3",
+        region="us-east-1",
+        prefix="private-folder",
+        owner="012345678901",
+        bucket="private-adapters",
+        bases=[base],
+        max_bytes=size,
+    )
+    wrong = store.model_copy(update={"bases": ["f" * 64], "max_bytes": size - 1})
+
+    async def exercise(api):
+        async with transfer_client(api, runs.settings, tmp_path) as client:
+            empty = await tool(client, "quote_checkpoint_transfer", **pinned)
+            assert empty["destinations"] == [] and "FARADAY_MCP_TARGETS_FILE" in empty["guidance"]
+            assert empty["setup_requirements"] == {
+                "source": "default",
+                "bases": [base],
+                "minimum_max_bytes": size,
+            }
+            assert "approval_digest" not in empty and "preview_id" not in empty
+            assert empty["starts_compute"] is False and not empty["destination_checked_remotely"]
+            await refused(client, "checkpoint_status", run_id=identifier)
+            await refused(client, "transfer_checkpoint", run_id=identifier)
+        pinned["expected_checkpoint_sha256"] = empty["checkpoint_sha256"]
+        async with transfer_client(api, runs.settings, tmp_path, east=wrong) as client:
+            blocked = await tool(client, "quote_checkpoint_transfer", **pinned)
+            assert (
+                not blocked["destinations"][0]["compatible"]
+                and "No destination accepts" in blocked["guidance"]
+            )
+            await refused(client, "quote_checkpoint_transfer", **pinned, destination="east")
+        async with transfer_client(api, runs.settings, tmp_path, east=wrong, west=store) as client:
+            options = await tool(client, "quote_checkpoint_transfer", **pinned)
+            assert options["destinations"] == [
+                dict(
+                    destination="east",
+                    transport="s3",
+                    max_bytes=size - 1,
+                    compatible=False,
+                    blockers=["base_not_approved", "size_limit_exceeded"],
+                ),
+                dict(
+                    destination="west", transport="s3", max_bytes=size, compatible=True, blockers=[]
+                ),
+            ]
+            assert "approval_digest" not in options and "preview_id" not in options
+            assert not any(v in str(options) for v in (store.bucket, store.owner, store.prefix))
+            for field, bad in [
+                ("expected_workspace", "ws-0123456789abcdef"),
+                ("expected_tenant", "different"),
+                ("expected_artifact_sha256", "c" * 64),
+                ("expected_checkpoint_sha256", "d" * 64),
+            ]:
+                for selection in ({}, {"destination": "west"}):
+                    await refused(
+                        client, "quote_checkpoint_transfer", **(pinned | {field: bad} | selection)
+                    )
+            preview = await tool(client, "quote_checkpoint_transfer", **pinned, destination="west")
+            assert preview["checkpoint_sha256"] == empty["checkpoint_sha256"]
+            assert preview["preview_id"] and preview["approval_digest"]
+
+    with operator(runs.settings) as api:
+        asyncio.run(exercise(api))
+    assert not cloud.calls
+
+
 def test_real_mcp_copy_readback_and_reapproval(checkpoint_run, output, tmp_path):
     runs, _ = checkpoint_run
     settings = runs.settings
@@ -135,11 +222,28 @@ def test_real_mcp_copy_readback_and_reapproval(checkpoint_run, output, tmp_path)
                 found = await tool(c, "list_compute_targets")
                 assert found["targets"][0]["checkpoint_destinations"][0]["name"] == "other"
                 assert "private" not in str(found)
+                options = await tool(c, "quote_checkpoint_transfer", run_id=identifier)
+                assert options["destinations"] == [
+                    dict(
+                        destination="other",
+                        transport="sftp",
+                        max_bytes=store.max_bytes,
+                        compatible=True,
+                        blockers=[],
+                    )
+                ]
+                assert not list(root.iterdir()) and "private" not in str(options)
+                assert store.host not in str(options)
                 for extra in ({"host": "unknown"}, {"destination": "../other"}):
                     await refused(c, "quote_checkpoint_transfer", **(route | extra))
                 status = await tool(c, "checkpoint_status", **route)
                 assert status["state"] == "missing"
-                preview = await tool(c, "quote_checkpoint_transfer", **route)
+                preview = await tool(
+                    c,
+                    "quote_checkpoint_transfer",
+                    **route,
+                    expected_checkpoint_sha256=options["checkpoint_sha256"],
+                )
                 assert preview["artifact_sha256"] == manifest["sha256"]
                 assert preview["rank"] == 16 and preview["layers"] == 1
                 assert preview["file_details"] == manifest["adapter"]["files"]

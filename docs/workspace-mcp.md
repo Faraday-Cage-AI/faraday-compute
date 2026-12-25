@@ -819,6 +819,21 @@ inventory example. The client shows a preview and asks for `COPY` after each
 eligible run. Each copy needs its own approval. No new GPU or endpoint starts
 during the transfer. Activating a model on the receiving host is a separate step.
 
+To check where the adapter can go, open **Models → Export LoRA → Check
+transfer destinations** and choose **Copy MCP check**. Paste into your MCP
+client. You can also call `quote_checkpoint_transfer` with the source
+`compute_target` and `run_id`, leaving out `destination`. This rechecks access,
+the evaluation and both adapter files. It checks the base digest and byte
+limit against local policy. It never contacts a destination, starts compute or
+issues a transfer approval. Compatibility does not establish remote access.
+
+Keep the `expected_workspace`, `expected_tenant`, `expected_artifact_sha256`
+and `expected_checkpoint_sha256` values from Studio when requesting a quote.
+If no destination is listed, use `setup_requirements` to configure the source,
+approved base and minimum size in the operator’s `faraday-mcp` configuration
+above. Restart that server. The account connector (`faraday-studio-mcp`) does
+not read host configuration.
+
 1. Call `quote_checkpoint_transfer` with `compute_target`, `run_id` and
    `destination`. Review the workspace, base, artifact, size and destination.
 2. Call `transfer_checkpoint` on the same source with the returned `preview_id`,
@@ -827,7 +842,8 @@ during the transfer. Activating a model on the receiving host is a separate step
    then rechecks access. SFTP renames the temporary directory to `root/<checkpoint_sha256>`.
    The directory name binds both files and the base digest. A complete matching
    copy returns `verified`. A different or corrupt copy fails closed.
-3. Call `checkpoint_status` with the original quote inputs. It reads back the
+3. Call `checkpoint_status` with just the source `compute_target`, `run_id` and
+   `destination` on the same workspace. It reads back the
    files and returns `verified` or `missing`. A failed verification is an error.
    After a disconnect, check status before requesting another preview. Clean up
    abandoned `.partial-*` directories on the host only after confirming the

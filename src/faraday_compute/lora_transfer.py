@@ -40,8 +40,16 @@ class Checkpoint(Contract):
     def size(self):
         return sum(file.bytes for file in self.files.values())
 
+    def destination_blockers(self, store) -> list[str]:
+        blockers = []
+        if self.base_sha256 not in store.bases:
+            blockers.append("base_not_approved")
+        if self.size > store.max_bytes:
+            blockers.append("size_limit_exceeded")
+        return blockers
+
     def check(self, store):
-        if self.base_sha256 not in store.bases or self.size > store.max_bytes:
+        if self.destination_blockers(store):
             raise ValueError("Base or size outside the checkpoint destination policy")
 
 

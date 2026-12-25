@@ -209,7 +209,7 @@ READS = {
     "local_lora_status": (local_lora.Source, local_lora.local_lora_status),
     "quote_local_lora": (local_lora.Quote, local_lora.quote_local_lora),
     "next_step": (guide.Guide, guide.next_step),
-    "quote_checkpoint_transfer": (checkpoints.Route, checkpoints.quote_checkpoint_transfer),
+    "quote_checkpoint_transfer": (checkpoints.Quote, checkpoints.quote_checkpoint_transfer),
     "checkpoint_status": (checkpoints.Route, checkpoints.checkpoint_status),
     "compare_inference_runs": (study.shortlist.Criteria, study.compare_inference_runs),
     "inference_study": (study.Results, study.inference_study),
