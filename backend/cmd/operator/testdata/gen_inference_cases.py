@@ -10,18 +10,17 @@ settles for each usage and price combination).
 
 import itertools
 import json
+import re
 import sys
 from decimal import Decimal
 from pathlib import Path
 
-root = Path(__file__).resolve().parents[4]
-sys.path.insert(0, str(root / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "src"))
 from faraday_compute.chat_contract import ChatRequest
 from faraday_compute.validation import schema_fields, validation_details
 
+root = Path(__file__).resolve().parents[4]
 fields = schema_fields(json.loads((root / "docs/operator-inventory/openapi.json").read_text()))
-
-import re
 
 
 def expand(text):
@@ -35,13 +34,13 @@ TOOL = (
 )
 CALL = '{"id":"c1","type":"function","function":{"name":"f","arguments":"{}"}}'
 RESULT = '{"role":"tool","tool_call_id":"c1","content":"ok"}'
-ASSIST = '{"role":"assistant","content":null,"tool_calls":[%s]}' % CALL
+ASSIST = f'{{"role":"assistant","content":null,"tool_calls":[{CALL}]}}'
 
 
 def body(messages=U, **extra):
-    parts = ['"model":"m"', '"messages":[%s]' % messages]
-    parts += ['"%s":%s' % (k, v) for k, v in extra.items()]
-    return "{%s}" % ",".join(parts)
+    parts = ['"model":"m"', f'"messages":[{messages}]']
+    parts += [f'"{k}":{v}' for k, v in extra.items()]
+    return "{{{}}}".format(",".join(parts))
 
 
 chat = [
@@ -53,11 +52,11 @@ chat = [
     "5",
     '"x"',
     '{"model":"m"}',
-    '{"messages":[%s]}' % U,
-    '{"model":5,"messages":[%s]}' % U,
-    '{"model":"","messages":[%s]}' % U,
-    '{"model":"A b","messages":[%s]}' % U,
-    '{"model":"%s","messages":[%s]}' % ("a" * 64, U),
+    f'{{"messages":[{U}]}}',
+    f'{{"model":5,"messages":[{U}]}}',
+    f'{{"model":"","messages":[{U}]}}',
+    f'{{"model":"A b","messages":[{U}]}}',
+    '{{"model":"{}","messages":[{}]}}'.format("a" * 64, U),
     body(extra=1),
     body(messages=""),
     body(messages="1"),
@@ -70,8 +69,8 @@ chat = [
     body(messages='{"role":"user","content":5}'),
     body(messages='{"role":"user","content":null}'),
     body(messages='{"role":"user","content":"hi","x":1}'),
-    body(messages='{"role":"user","content":"%s"}' % "{{128001*x}}"),
-    body(messages='{"role":"user","content":"%s"}' % "{{128000*x}}"),
+    body(messages='{{"role":"user","content":"{}"}}'.format("{{128001*x}}")),
+    body(messages='{{"role":"user","content":"{}"}}'.format("{{128000*x}}")),
     body(messages='{"role":"system","content":"s"},' + U),
     body(messages=U + ',{"role":"system","content":"s"},' + U),
     body(messages='{"role":"assistant","content":"a"}'),
@@ -99,12 +98,12 @@ chat = [
     body(stream="false", stream_options='{"include_usage":true}'),
     body(stream_options="null"),
     body(stream_options="5"),
-    body(tools="[%s]" % TOOL),
+    body(tools=f"[{TOOL}]"),
     body(tools="[]"),
     body(tools="null"),
-    body(tools="[%s]" % ",".join([TOOL] * 2)),
-    body(tools="[%s]" % ",".join(TOOL.replace('"f"', '"f%d"' % i) for i in range(17))),
-    body(tools="[%s]" % ",".join(TOOL.replace('"f"', '"f%d"' % i) for i in range(16))),
+    body(tools="[{}]".format(",".join([TOOL] * 2))),
+    body(tools="[{}]".format(",".join(TOOL.replace('"f"', f'"f{i}"') for i in range(17)))),
+    body(tools="[{}]".format(",".join(TOOL.replace('"f"', f'"f{i}"') for i in range(16)))),
     body(tools='[{"type":"function"}]'),
     body(
         tools='[{"type":"other","function":{"name":"f","description":"d","parameters":{"type":"object"}}}]'
@@ -125,106 +124,107 @@ chat = [
         tools='[{"type":"function","function":{"name":"f","description":"d","parameters":{"type":"object"},"x":1}}]'
     ),
     body(
-        tools='[{"type":"function","function":{"name":"f","description":"d","parameters":{"type":"object","p":"%s"}}}]'
-        % "{{16000*x}}"
+        tools='[{{"type":"function","function":{{"name":"f","description":"d","parameters":{{"type":"object","p":"{}"}}}}}}]'.format(
+            "{{16000*x}}"
+        )
     ),
-    body(tools="[%s]" % TOOL, tool_choice='"auto"'),
-    body(tools="[%s]" % TOOL, tool_choice='"none"'),
-    body(tools="[%s]" % TOOL, tool_choice='"required"'),
+    body(tools=f"[{TOOL}]", tool_choice='"auto"'),
+    body(tools=f"[{TOOL}]", tool_choice='"none"'),
+    body(tools=f"[{TOOL}]", tool_choice='"required"'),
     body(tool_choice='"auto"'),
     body(tool_choice="null"),
-    body(tools="[%s]" % TOOL, parallel_tool_calls="false"),
-    body(tools="[%s]" % TOOL, parallel_tool_calls="true"),
+    body(tools=f"[{TOOL}]", parallel_tool_calls="false"),
+    body(tools=f"[{TOOL}]", parallel_tool_calls="true"),
     body(parallel_tool_calls="false"),
     body(parallel_tool_calls="null"),
-    body(tools="[%s]" % TOOL, stream="true"),
-    body(messages=",".join([U, ASSIST, RESULT, U]), tools="[%s]" % TOOL),
-    body(messages=",".join([U, ASSIST, RESULT]), tools="[%s]" % TOOL),
-    body(messages=",".join([U, ASSIST]), tools="[%s]" % TOOL),
-    body(messages=",".join([U, ASSIST, U]), tools="[%s]" % TOOL),
-    body(messages=",".join([U, RESULT]), tools="[%s]" % TOOL),
-    body(messages=",".join([U, ASSIST, RESULT, ASSIST, RESULT]), tools="[%s]" % TOOL),
-    body(messages=",".join([U, ASSIST, RESULT.replace("c1", "c2")]), tools="[%s]" % TOOL),
+    body(tools=f"[{TOOL}]", stream="true"),
+    body(messages=",".join([U, ASSIST, RESULT, U]), tools=f"[{TOOL}]"),
+    body(messages=",".join([U, ASSIST, RESULT]), tools=f"[{TOOL}]"),
+    body(messages=",".join([U, ASSIST]), tools=f"[{TOOL}]"),
+    body(messages=",".join([U, ASSIST, U]), tools=f"[{TOOL}]"),
+    body(messages=",".join([U, RESULT]), tools=f"[{TOOL}]"),
+    body(messages=",".join([U, ASSIST, RESULT, ASSIST, RESULT]), tools=f"[{TOOL}]"),
+    body(messages=",".join([U, ASSIST, RESULT.replace("c1", "c2")]), tools=f"[{TOOL}]"),
     body(messages=",".join([U, ASSIST]), stream="true"),
     body(messages=",".join([U, ASSIST])),
     body(messages=",".join([U, ASSIST, RESULT])),
     body(
         messages=",".join(
-            [U, '{"role":"assistant","content":"x","tool_calls":[%s]}' % CALL, RESULT]
+            [U, f'{{"role":"assistant","content":"x","tool_calls":[{CALL}]}}', RESULT]
         ),
-        tools="[%s]" % TOOL,
+        tools=f"[{TOOL}]",
     ),
     body(
-        messages=",".join([U, '{"role":"user","content":"x","tool_calls":[%s]}' % CALL, RESULT]),
-        tools="[%s]" % TOOL,
+        messages=",".join([U, f'{{"role":"user","content":"x","tool_calls":[{CALL}]}}', RESULT]),
+        tools=f"[{TOOL}]",
     ),
     body(
         messages=",".join(
             [
                 U,
-                '{"role":"assistant","content":null,"tool_calls":[%s,%s]}'
-                % (CALL, CALL.replace("c1", "c2")),
+                '{{"role":"assistant","content":null,"tool_calls":[{},{}]}}'.format(
+                    CALL, CALL.replace("c1", "c2")
+                ),
             ]
         ),
-        tools="[%s]" % TOOL,
+        tools=f"[{TOOL}]",
     ),
     body(messages=",".join([U, '{"role":"assistant","content":null,"tool_calls":[]}'])),
     body(
         messages=",".join([U, ASSIST.replace('"arguments":"{}"', '"arguments":"[]"'), RESULT]),
-        tools="[%s]" % TOOL,
+        tools=f"[{TOOL}]",
     ),
     body(
         messages=",".join([U, ASSIST.replace('"arguments":"{}"', '"arguments":"x"'), RESULT]),
-        tools="[%s]" % TOOL,
+        tools=f"[{TOOL}]",
     ),
     body(
         messages=",".join([U, ASSIST.replace('"arguments":"{}"', '"arguments":""'), RESULT]),
-        tools="[%s]" % TOOL,
+        tools=f"[{TOOL}]",
     ),
     body(
         messages=",".join([U, ASSIST.replace('"id":"c1"', '"id":"a b"'), RESULT]),
-        tools="[%s]" % TOOL,
+        tools=f"[{TOOL}]",
     ),
     body(
         messages=",".join(
             [U, ASSIST.replace('"type":"function","function"', '"type":"x","function"'), RESULT]
         ),
-        tools="[%s]" % TOOL,
+        tools=f"[{TOOL}]",
     ),
     body(
         messages=",".join(
             [U, ASSIST.replace('"name":"f","arguments"', '"name":"g","arguments"'), RESULT]
         ),
-        tools="[%s]" % TOOL,
+        tools=f"[{TOOL}]",
     ),
     body(
         messages=",".join(
             [U, ASSIST.replace('"arguments":"{}"', '"arguments":"{}","x":1'), RESULT]
         ),
-        tools="[%s]" % TOOL,
+        tools=f"[{TOOL}]",
     ),
     body(messages=",".join([U, '{"role":"tool","content":"ok"}'])),
     body(messages=",".join([U, '{"role":"tool","tool_call_id":"c1"}'])),
     body(messages=U.replace('"role":"user"', '"role":"user","tool_call_id":"c1"')),
-    body(messages='{"role":"user","content":"%s"}' % "{{100*é}}"),
-    body(messages='{"role":"user","content":"%s"}' % "{{70000*😀}}"),
-    '{"model":"m","model":"n","messages":[%s]}' % U,
-    '{"model":"m","messages":[%s],"messages":[%s]}' % (U, U),
-    '{"model":"m","messages":[%s],"max_tokens":1,"max_tokens":0}' % U,
+    body(messages='{{"role":"user","content":"{}"}}'.format("{{100*é}}")),
+    body(messages='{{"role":"user","content":"{}"}}'.format("{{70000*😀}}")),
+    f'{{"model":"m","model":"n","messages":[{U}]}}',
+    f'{{"model":"m","messages":[{U}],"messages":[{U}]}}',
+    f'{{"model":"m","messages":[{U}],"max_tokens":1,"max_tokens":0}}',
     # Syntax errors are reported by the route's body reader, not by this model.
-    '{"model":"m","messages":[%s],"tools":[{"type":"function","function":{"name":"f","description":"d","parameters":{"type":"object","p":NaN}}}]}'
-    % U,
-    '{"model":"m","messages":[%s],"max_tokens":-Infinity}' % U,
-    '{"model":NaN,"messages":[%s]}' % U,
+    f'{{"model":"m","messages":[{U}],"tools":[{{"type":"function","function":{{"name":"f","description":"d","parameters":{{"type":"object","p":NaN}}}}}}]}}',
+    f'{{"model":"m","messages":[{U}],"max_tokens":-Infinity}}',
+    f'{{"model":NaN,"messages":[{U}]}}',
     '{"model":"m","messages":NaN}',
-    '{"model":"m","messages":[%s],"stream":NaN}' % U,
-    '{"model":"m","messages":[%s],"max_tokens":NaN}' % U,
-    '{"model":"m","messages":[%s],"max_tokens":Infinity}' % U,
-    '{"model":"m","messages":[%s],"max_tokens":1e2}' % U,
-    '{"model":"m","messages":[%s],"max_tokens":1E400}' % U,
-    '{"model":"m","messages":[%s],"max_tokens":-0}' % U,
-    '{"model":"m","messages":[%s],"max_tokens":5.0}' % U,
-    '{"model":"m","messages":[%s],"zzz":1,"aaa":2}' % U,
+    f'{{"model":"m","messages":[{U}],"stream":NaN}}',
+    f'{{"model":"m","messages":[{U}],"max_tokens":NaN}}',
+    f'{{"model":"m","messages":[{U}],"max_tokens":Infinity}}',
+    f'{{"model":"m","messages":[{U}],"max_tokens":1e2}}',
+    f'{{"model":"m","messages":[{U}],"max_tokens":1E400}}',
+    f'{{"model":"m","messages":[{U}],"max_tokens":-0}}',
+    f'{{"model":"m","messages":[{U}],"max_tokens":5.0}}',
+    f'{{"model":"m","messages":[{U}],"zzz":1,"aaa":2}}',
 ]
 
 cases = []
