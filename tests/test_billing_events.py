@@ -104,6 +104,29 @@ def test_late_duplicate_and_concurrent_events_only_prompt_current_state(sandbox,
     assert not any(path == "/v1/customers" for path, _ in processor.calls)
 
 
+def test_refund_events_without_object_livemode_only_refresh_the_linked_account(sandbox, processor):
+    api, hook, headers, customer = sandbox
+    # Refunds use the enclosing event's mode. Some older payloads have no customer.
+    refund = {"object": "refund", "id": "re_private", "customer": customer, "amount": 1729}
+    for i, kind in enumerate(("refund.created", "refund.updated", "refund.failed")):
+        event = delivery(customer, f"evt_refund{i}", type=kind, data={"object": refund})
+        for _ in range(2):
+            assert send(hook, event).status_code == 204
+        assert api.get(REVISION, headers=headers).json()["revision"] == i + 1
+    for obj, code in (
+        ({"object": "refund"}, 204),
+        ({**refund, "customer": "cus_unknown"}, 204),
+        ({**refund, "livemode": True}, 400),
+        ({**refund, "object": "invoice"}, 400),
+    ):
+        event = delivery(customer, type="refund.updated", data={"object": obj})
+        assert send(hook, event).status_code == code
+    live = delivery(customer, type="refund.failed", livemode=True, data={"object": refund})
+    assert send(hook, live).status_code == 400
+    assert api.get(REVISION, headers=headers).json() == {"revision": 3}
+    assert not processor.calls
+
+
 def test_wrong_customer_workspace_realm_and_permissions(sandbox, access, processor):
     api, hook, headers, customer = sandbox
     space = api.post("/v1/workspaces", headers=headers, json={"name": "Other"}).json()["id"]

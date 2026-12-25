@@ -96,6 +96,7 @@ it("shows amounts, credit, authorizations and refunds separately on a phone", as
         has_contact: true,
         has_payment_method: true,
         credits: { jpy: 2500 },
+        next_invoice_debits: { usd: 300 },
         invoices: [
             {
                 ...row,
@@ -110,6 +111,12 @@ it("shows amounts, credit, authorizations and refunds separately on a phone", as
                 ...row,
                 amount_received: 1299,
                 amount_refunded: 199,
+                refund_activity: {
+                    pending: 100,
+                    requires_action: 200,
+                    failed: 300,
+                    canceled: 400,
+                },
                 status: "succeeded",
             },
             { ...row, amount_capturable: 3900, status: "requires_capture" },
@@ -118,10 +125,17 @@ it("shows amounts, credit, authorizations and refunds separately on a phone", as
         ],
     });
     for (const text of [
+        "Credit for next invoice",
         "¥2,500",
+        "Added to next invoice",
+        "$3.00",
         "$5.00 due",
         "$12.99 collected",
         "$1.99 refunded",
+        "$1.00 refund pending",
+        "$2.00 refund needs action",
+        "$3.00 refund failed",
+        "$4.00 refund canceled",
         "$39.00 on hold",
         "Card declined",
         "Payment method needed",
@@ -224,6 +238,42 @@ const watching = {
     more_invoices: false,
     more_payments: false,
 };
+
+it("rechecks an incomplete refund without charging or adding it to a future invoice", async () => {
+    const payment = {
+        created: 1730000000,
+        currency: "usd",
+        status: "succeeded",
+        amount_received: 650,
+        amount_refunded: null,
+    };
+    const h = show("admin", {
+        ...watching,
+        next_invoice_debits: { eur: 25 },
+        payments: [payment],
+    });
+    await expect.element(page.getByText("€0.25")).toBeVisible();
+    await expect
+        .element(page.getByText("Refund total unavailable"))
+        .toBeVisible();
+    await expect.element(page.getByText("$6.50 collected")).toBeVisible();
+    expect(page.getByText(/refunded/i).elements()).toHaveLength(0);
+    h.route = async (path) =>
+        view(path, {
+            ...watching,
+            next_invoice_debits: {},
+            payments: [{ ...payment, amount_refunded: 650 }],
+        });
+    await button("Refresh").click();
+    await expect.element(page.getByText("$6.50 refunded")).toBeVisible();
+    await expect
+        .element(page.getByText("Refund total unavailable"))
+        .not.toBeInTheDocument();
+    await expect
+        .element(page.getByText("Added to next invoice"))
+        .not.toBeInTheDocument();
+    expect(h.calls.every((c) => !c.options.method)).toBe(true);
+});
 
 it("refreshes from the provider only when the local billing revision changes", async () => {
     const h = show("admin", watching);

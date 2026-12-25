@@ -34,6 +34,9 @@ KINDS = {
     "payment_intent.canceled",
     "payment_intent.processing",
     "charge.refunded",
+    "refund.created",
+    "refund.updated",
+    "refund.failed",
     "setup_intent.succeeded",
 }
 
@@ -64,9 +67,18 @@ def _target(stripe, raw, signature, secret):
     if kind not in KINDS:
         return None
     obj = event["data"]["object"]
-    if obj["object"] != kind.split(".", 1)[0] or obj["livemode"] is not False:
+    if obj["object"] != kind.split(".", 1)[0]:
         raise ValueError
-    customer = obj["id"] if kind == "customer.updated" else obj["customer"]
+    if obj["object"] == "refund":
+        # Refund snapshots can omit livemode and customer. The signed event
+        # above must be in test mode. Never guess the workspace from a charge.
+        if obj.get("livemode", False) is not False:
+            raise ValueError
+        customer = obj.get("customer")
+    else:
+        if obj["livemode"] is not False:
+            raise ValueError
+        customer = obj["id"] if kind == "customer.updated" else obj["customer"]
     if customer is None:
         return None
     if not re.fullmatch(r"cus_[a-zA-Z0-9]{1,120}", customer):

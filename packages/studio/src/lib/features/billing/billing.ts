@@ -19,11 +19,18 @@ interface Invoice extends RecordBase {
     total: number;
     amount_remaining: number;
 }
+const refundLabels = {
+    requires_action: "refund needs action",
+    pending: "refund pending",
+    failed: "refund failed",
+    canceled: "refund canceled",
+};
 interface Payment extends RecordBase {
     declined?: boolean;
     amount_capturable: number;
     amount_received: number;
-    amount_refunded: number;
+    amount_refunded: number | null;
+    refund_activity?: Partial<Record<keyof typeof refundLabels, number>>;
 }
 
 export type Summary =
@@ -35,6 +42,7 @@ export type Summary =
           has_payment_method: boolean;
           has_contact: boolean;
           credits: Record<string, number>;
+          next_invoice_debits?: Record<string, number>;
           invoices: Invoice[];
           invoice_status?: "open";
           more_invoices: boolean;
@@ -64,6 +72,23 @@ export function amount(value: number, currency: string) {
             ? 2
             : (formatter.resolvedOptions().maximumFractionDigits ?? 2);
     return formatter.format(value / 10 ** digits);
+}
+
+export function refundLines(payment: Payment) {
+    if (payment.amount_refunded === null) return ["Refund total unavailable"];
+    const lines = payment.amount_refunded
+        ? [amount(payment.amount_refunded, payment.currency) + " refunded"]
+        : [];
+    for (const status of Object.keys(
+        refundLabels,
+    ) as (keyof typeof refundLabels)[]) {
+        const value = payment.refund_activity?.[status];
+        if (value)
+            lines.push(
+                amount(value, payment.currency) + " " + refundLabels[status],
+            );
+    }
+    return lines;
 }
 
 export function paymentLabel(payment: Payment) {
