@@ -221,7 +221,10 @@ target. Use up to six decimal places.
 With $3 recorded, $2 held and $1 reserved, the preview proposes a $16 monthly
 cap. Review `balance_target.tighter_limits` with the user. Each entry shows
 the project or compute allowance, its shortfall including any overage, and
-who can review it. The preview makes no reservation. If `change_required` is
+who can review it. Also check `balance_target.compute_check.status`.
+It compares the reported compute allowance with the target. If it says
+`unavailable`, ask the operator to verify that allowance even when the list
+is empty. The preview makes no reservation. If `change_required` is
 false the saved cap already matches and there is nothing to approve.
 
 - For the first budget, supply either `limit_usd` or `desired_balance_usd`.

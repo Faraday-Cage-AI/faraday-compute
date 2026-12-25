@@ -110,7 +110,8 @@ DIRECTORY_TOOLS = {
         (
             "Preview an admin budget change in USD without saving. Set limit_usd for a cap or "
             "desired_balance_usd to leave that much after charges, holds and reserves. "
-            "Check balance_target.tighter_limits for project and compute constraints. "
+            "Review balance_target.tighter_limits and compute_check. An unavailable "
+            "compute check needs operator review even if no tighter limits appear. "
             "Omitted settings and project caps stay unchanged. Remove a project limit "
             "with remove_projects or turn off automatic reserves with disable_archive_reserve. "
             "Use decimal strings. Review the current and proposed balances with the user."

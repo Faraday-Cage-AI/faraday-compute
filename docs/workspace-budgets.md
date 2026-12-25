@@ -14,6 +14,8 @@ target gives a $16 monthly limit. Changing the reset day updates the estimate.
 **Use $16.00 limit** fills the draft. Review the remaining amount, then choose
 **Save budget** to apply it. The monthly limit stays in place at the next
 reset. The available balance can change as jobs start and charges settle.
+The calculator shows any project or compute shortfall before you choose
+the limit. Ask an operator to check an unverified compute allowance.
 Project caps, compute allowances and endpoint limits still apply.
 
 The balance updates automatically while the page is visible. Choose **Refresh**
@@ -418,7 +420,10 @@ With $3 recorded, $2 held and $1 reserved, `proposed.limit_usd` is
 `"16.000000"`. Add `--reset-day 15` to preview a different billing cycle.
 Review `balance_target.tighter_limits` for project or compute limits that
 could still block $10 of new work. Each shortfall includes any existing
-overage on that limit. Check each one separately.
+overage on that limit. Check each one separately. When
+`balance_target.compute_check.status` is `unavailable`, the operator did
+not report a compute allowance. Confirm it before scheduling a run, even
+when `tighter_limits` is empty.
 
 The preview changes nothing. When `balance_target.change_required` is true,
 the output includes a `policy` object. Review the workspace, compute profile

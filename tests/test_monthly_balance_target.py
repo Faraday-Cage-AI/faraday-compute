@@ -82,6 +82,28 @@ def test_held_charges_and_storage_count_once_in_both_clients(access, setup, sett
     assert len(calls) == before
 
 
+def test_absent_profile_is_unknown_even_when_there_are_no_tighter_projects(
+    access, settings, monkeypatch
+):
+    monkeypatch.setenv("FARADAY_DATA_DIR", str(settings.data_dir))
+
+    async def go():
+        async with session(access, read_only=True) as client:
+            draft = await plan(client, desired_balance_usd="2")
+            target = draft["balance_target"]
+            assert not target["tighter_limits"]
+            assert target["compute_check"]["status"] == "unavailable"
+            assert target["compute_check"]["review_with"] == "operator"
+            assert "unverified" in target["compute_check"]["message"]
+            assert "unverified" in draft["effect"]
+            result = CliRunner().invoke(app, [*CMD, "2"])
+            assert result.exit_code == 0, result.output
+            assert json.loads(result.output)["balance_target"] == target
+            assert (await status(client))["revision"] == 0
+
+    asyncio.run(go())
+
+
 def test_read_only_estimate_on_first_cap_and_zero_balance(access):
     async def go():
         async with session(access, read_only=True) as client:
@@ -204,6 +226,7 @@ def test_overage_and_profile_balance_are_independent(access, setup):
             )
             workspace = target["proposed"]
             assert workspace["limit_usd"] == "1.060000"
+            assert target["balance_target"]["compute_check"]["status"] == "below_target"
             project, profile = target["balance_target"]["tighter_limits"]
             assert project["scope"] == "project" and project["over_limit_usd"] == "0.050000"
             assert project["shortfall_usd"] == "1.050000"

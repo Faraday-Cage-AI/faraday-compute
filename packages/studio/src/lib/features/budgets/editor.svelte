@@ -359,6 +359,7 @@
                         <BalanceTarget
                             {period}
                             {policy}
+                            profile={original.compute_profile}
                             close={(value) => {
                                 if (value !== undefined)
                                     draft.limit_usd = value;

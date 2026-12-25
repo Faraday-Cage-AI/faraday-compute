@@ -93,6 +93,8 @@ class TestConnectedOperator:
         draft = call("workspace-budget", "--desired-balance-usd", "100", "--workspace", self.space)
         assert draft["workspace"] == self.space
         assert draft["policy"]["expected_profile_sha256"] == runs.profile_sha256()
+        small = call("workspace-budget", "--desired-balance-usd", "0.01", "--workspace", self.space)
+        assert small["balance_target"]["compute_check"]["status"] == "covers_target"
         assert draft["balance_target"]["tighter_limits"][-1]["scope"] == "compute_profile"
         assert ACCOUNT not in str(draft)
         assert workspace_budget.read(runs.store)["revision"] == 1

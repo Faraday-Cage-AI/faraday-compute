@@ -74,6 +74,8 @@ async def preview(op, space, edit, enabled):
             "before you save. Each tighter limit applies separately to its project or compute "
             "profile. Endpoint allowances still apply. No money is reserved."
         )
+        if target["compute_check"]["status"] == "unavailable":
+            plan["effect"] += " " + target["compute_check"]["message"]
         if not target["change_required"]:
             enabled = False
             plan["effect"] = "The saved budget already matches. " + plan["effect"]

@@ -217,11 +217,25 @@ def calculate(row, usage, edit):
             raise PreviewError(
                 "Could not verify the calculated balance. Check the usage in Studio."
             )
+        compute = row.get("compute_profile")
+        tighter = list(_tighter_limits(proposed, compute))
+        # The Go operator and some local ledgers omit the profile. A missing
+        # allowance is not evidence that a compute reservation will fit.
+        if compute:
+            short = any(item["scope"] == "compute_profile" for item in tighter)
+            check = dict(status="below_target" if short else "covers_target")
+        else:
+            check = dict(
+                status="unavailable",
+                review_with="operator",
+                message="Compute allowance unverified. Ask your operator before a run.",
+            )
         result["balance_target"] = dict(
             change_required=policy != current,
             desired_balance_usd=proposed["available_usd"],
             committed_usd=dollars(micro(policy.limit_usd) - _money(proposed["available_usd"])),
-            tighter_limits=list(_tighter_limits(proposed, row.get("compute_profile"))),
+            tighter_limits=tighter,
+            compute_check=check,
         )
     return policy, result
 
