@@ -1,0 +1,282 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func fixture(t *testing.T, handler http.HandlerFunc) (*origin, *httptest.Server) {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range []string{"admission", "inflight"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	up := httptest.NewServer(handler)
+	t.Cleanup(up.Close)
+	o := newOrigin(dir, up.Listener.Addr().String())
+	o.wait = time.Second
+	o.poll = 5 * time.Millisecond
+	public := httptest.NewServer(o)
+	t.Cleanup(public.Close)
+	return o, public
+}
+
+func exclusive(t *testing.T, o *origin, name string) *os.File {
+	t.Helper()
+	f, err := os.Open(filepath.Join(o.dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.Close() })
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func requireBusy(t *testing.T, o *origin) {
+	t.Helper()
+	f, err := os.Open(filepath.Join(o.dir, "inflight"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
+		t.Fatalf("restart was not blocked by the active response: %v", err)
+	}
+}
+
+func waitFor(t *testing.T, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for handoff")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func checkRejected(t *testing.T, r *http.Response) {
+	t.Helper()
+	defer r.Body.Close()
+	if r.StatusCode != 503 || r.Header.Get("Retry-After") == "" || r.Header.Get("X-Faraday-Request-Accepted") != "false" || r.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("missing explicit non-acceptance: %d %v", r.StatusCode, r.Header)
+	}
+}
+
+func TestReadSpansRestartAndKeepsWorkspace(t *testing.T) {
+	var calls atomic.Int64
+	o, p := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Host != "studio.example" || r.URL.RequestURI() != "/w/ws-0123456789abcdef/v1/data/workspace?name=a%2Bb" || r.Header.Get("Cf-Access-Jwt-Assertion") != "test-assertion" || r.Header.Get("Cookie") != "session=example" || r.Header.Get("Authorization") != "Bearer example" {
+			t.Error("request identity, host or workspace changed")
+		}
+		w.Header().Set("X-Faraday-Authentication", "company")
+		w.WriteHeader(403)
+	})
+	gate := exclusive(t, o, "admission")
+	stop := exclusive(t, o, "inflight")
+	req, err := http.NewRequest("GET", p.URL+"/w/ws-0123456789abcdef/v1/data/workspace?name=a%2Bb", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = "studio.example"
+	req.Header.Set("Cf-Access-Jwt-Assertion", "test-assertion")
+	req.Header.Set("Cookie", "session=example")
+	req.Header.Set("Authorization", "Bearer example")
+	done := make(chan *http.Response, 1)
+	go func() {
+		r, err := p.Client().Do(req)
+		if err != nil {
+			t.Error(err)
+		}
+		done <- r
+	}()
+	waitFor(t, func() bool { return len(o.slots) == 1 })
+	gate.Close() // Even if the launcher exits mid-release, both locks must be free.
+	if lease, err := o.acquire(); !errors.Is(err, syscall.EWOULDBLOCK) || lease != nil {
+		t.Fatal("crossed the exclusive lock")
+	}
+	if calls.Load() != 0 {
+		t.Fatal("request forwarded before readiness")
+	}
+	stop.Close()
+	r := <-done
+	if r == nil {
+		t.Fatal("missing response")
+	}
+	defer r.Body.Close()
+	if r.StatusCode != 403 || r.Header.Get("X-Faraday-Authentication") != "company" || calls.Load() != 1 {
+		t.Error("operator denial changed or repeated")
+	}
+}
+
+func TestDrainWaitsForStreamAndRejectsNewWrites(t *testing.T) {
+	var calls atomic.Int64
+	finish := make(chan struct{})
+	o, p := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != "POST" || r.Header.Get("Idempotency-Key") != "once" || r.Header.Get("X-Faraday-CSRF") != "1" {
+			t.Error("submission headers lost")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "first")
+		w.(http.Flusher).Flush()
+		select {
+		case <-finish:
+		case <-r.Context().Done():
+			return
+		}
+		io.WriteString(w, "last")
+	})
+	req, err := http.NewRequest("POST", p.URL+"/v1/chat/completions", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Idempotency-Key", "once")
+	req.Header.Set("X-Faraday-CSRF", "1")
+	res, err := p.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	first := make([]byte, 5)
+	if _, err = io.ReadFull(res.Body, first); err != nil || string(first) != "first" {
+		t.Fatal("stream was buffered")
+	}
+	gate := exclusive(t, o, "admission")
+	requireBusy(t, o)
+	for _, method := range []string{"POST", "PUT", "PATCH", "DELETE", "GET"} {
+		next, err := http.NewRequest(method, p.URL+"/v1/jobs", strings.NewReader("sensitive"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := p.Client().Do(next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkRejected(t, resp)
+	}
+	requireBusy(t, o)
+	close(finish)
+	body, err := io.ReadAll(res.Body)
+	if err != nil || string(body) != "last" {
+		t.Fatal("stream interrupted")
+	}
+	waitFor(t, func() bool { return len(o.slots) == 0 })
+	lock := exclusive(t, o, "inflight")
+	lock.Close()
+	gate.Close()
+	if calls.Load() != 1 {
+		t.Fatal("a rejected write reached the operator")
+	}
+}
+
+func TestUnknownSubmissionIsNeverReplayed(t *testing.T) {
+	var calls atomic.Int64
+	_, p := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" {
+			w.WriteHeader(200)
+			return
+		}
+		calls.Add(1)
+		if data, err := io.ReadAll(r.Body); err != nil || string(data) != "upload" {
+			t.Error("lost upload")
+		}
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		c.Close() // Lost acknowledgement after the upstream consumed a write.
+	})
+	warm, err := p.Client().Get(p.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	warm.Body.Close()
+	req, err := http.NewRequest("POST", p.URL+"/v1/jobs", strings.NewReader("upload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Idempotency-Key", "one-job")
+	r, err := p.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Body.Close()
+	if calls.Load() != 1 || r.StatusCode != 502 || r.Header.Get("X-Faraday-Request-Accepted") != "" {
+		t.Fatal("uncertain submission was replayed or marked safe to repeat")
+	}
+}
+
+func TestQueueBoundDeadlineAndCancellation(t *testing.T) {
+	o, p := fixture(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected operator call") })
+	o.slots = make(chan struct{}, 1)
+	gate := exclusive(t, o, "admission")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		req, _ := http.NewRequestWithContext(ctx, "GET", p.URL+"/v1/workspaces", nil)
+		r, err := p.Client().Do(req)
+		if r != nil {
+			r.Body.Close()
+		}
+		done <- err
+	}()
+	waitFor(t, func() bool { return len(o.slots) == 1 })
+	full, err := p.Client().Get(p.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRejected(t, full)
+	cancel()
+	if !errors.Is(<-done, context.Canceled) {
+		t.Error("request was not canceled")
+	}
+	waitFor(t, func() bool { return len(o.slots) == 0 })
+	r, err := p.Client().Head(p.URL + "/v1/session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRejected(t, r)
+	gate.Close()
+}
+
+func TestLocksFailClosedAndNoForwardProxy(t *testing.T) {
+	o, p := fixture(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected operator call") })
+	if err := os.Remove(filepath.Join(o.dir, "inflight")); err != nil {
+		t.Fatal(err)
+	}
+	r, err := p.Client().Get(p.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRejected(t, r)
+	f, err := net.Dial("tcp", p.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	f.SetDeadline(time.Now().Add(time.Second))
+	io.WriteString(f, "GET http://example.invalid/ HTTP/1.1\r\nHost: example.invalid\r\nConnection: close\r\n\r\n")
+	raw, err := io.ReadAll(f)
+	if err != nil || !strings.HasPrefix(string(raw), "HTTP/1.1 400") {
+		t.Fatal("unexpected request target accepted")
+	}
+}

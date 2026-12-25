@@ -4,6 +4,7 @@
 !README.md
 !LICENSE
 !hatch_build.py
+!backend/cmd/studio-handoff/main.go
 !deploy/
 deploy/**
 !deploy/install-kubectl.py
