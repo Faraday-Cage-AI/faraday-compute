@@ -150,13 +150,20 @@ func (a *api) scoped(r *http.Request, ws workspace, token string) (principal, *d
 	return principal{}, &denial{403, "This credential only submits telemetry or checks its own access"}
 }
 
-func traceStatus(w http.ResponseWriter, p principal) {
+func (a *api) traceTime() time.Time {
+	if a.traceClock != nil {
+		return a.traceClock().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (a *api) traceStatus(w http.ResponseWriter, p principal) {
 	c := p.trace
 	if c == nil {
 		reject(w, 403, "Use the service's scoped application credential")
 		return
 	}
-	now := time.Now().UTC()
+	now := a.traceTime()
 	limit, _ := c.policy["records_per_minute"].(json.Number)
 	total, _ := c.policy["max_records"].(json.Number)
 	rate, e1 := limit.Int64()

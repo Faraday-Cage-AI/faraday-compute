@@ -29,9 +29,10 @@ class TraceCredentialSpec(Contract):
 
 
 class TraceCredentialError(ValueError):
-    def __init__(self, status, message):
+    def __init__(self, status, message, *, retry_after: int = 60):
         super().__init__(message)
         self.status = status
+        self.retry_after = retry_after
 
 
 class TraceCredentials:
@@ -270,10 +271,15 @@ class TraceCredentials:
         if row["used"] >= spec.max_records:
             raise TraceCredentialError(409, "Credential capture limit reached; ask the operator")
         at = now()
-        window = datetime.fromisoformat(at).astimezone(UTC).strftime("%Y-%m-%dT%H:%M")
+        current = datetime.fromisoformat(at).astimezone(UTC)
+        window = current.strftime("%Y-%m-%dT%H:%M")
         count = row["window_used"] if row["window"] == window else 0
         if count >= spec.records_per_minute:
-            raise TraceCredentialError(429, "Credential rate limit reached; retry next minute")
+            raise TraceCredentialError(
+                429,
+                "Credential rate limit reached; retry next minute",
+                retry_after=60 - current.second,
+            )
         db.execute(
             'UPDATE trace_credentials SET used=used+1,last_used_at=?,"window"=?,'
             "window_used=? WHERE id=?",

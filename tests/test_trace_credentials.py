@@ -226,9 +226,11 @@ def test_limits_are_atomic_and_retries_do_not_consume_capacity(settings):
     assert svc.record(body, actor, key["id"])["id"] == receipts[0]["id"]
 
 
-def test_per_minute_limit_resets_and_returns_retry_hint(settings, monkeypatch):
+@pytest.mark.parametrize(("second", "wait"), [(0, 60), (12, 48), (59, 1)])
+def test_per_minute_limit_resets_and_returns_retry_hint(settings, monkeypatch, second, wait):
     monkeypatch.setattr(
-        "faraday_compute.trace_credentials.now", lambda: "2026-12-09T00:00:00+00:00"
+        "faraday_compute.trace_credentials.now",
+        lambda: f"2026-12-09T00:00:{second:02d}.999000+00:00",
     )
     with TestClient(create_app(settings)) as client:
         key = client.post(
@@ -245,7 +247,9 @@ def test_per_minute_limit_resets_and_returns_retry_hint(settings, monkeypatch):
         )
         body = capture(key).model_dump(mode="json")
         denied = client.post("/v1/traces", headers=headers, json=body)
-        assert denied.status_code == 429 and denied.headers["retry-after"] == "60"
+        assert denied.status_code == 429 and denied.headers["retry-after"] == str(wait)
+        available = client.get("/v1/trace-credentials/self", headers=headers).json()
+        assert available["retry_after_seconds"] == wait and available["minute_remaining"] == 0
         monkeypatch.setattr(
             "faraday_compute.trace_credentials.now", lambda: "2026-12-09T00:01:00+00:00"
         )

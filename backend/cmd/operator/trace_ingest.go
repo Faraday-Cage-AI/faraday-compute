@@ -31,22 +31,22 @@ const (
 // ingestError carries the status, message and headers of a Python HTTPException
 // or credential error out of a transaction.
 type ingestError struct {
-	status int
-	detail string
-	retry  bool
+	status     int
+	detail     string
+	retryAfter int
 }
 
 func (e *ingestError) Error() string { return e.detail }
 
 func credentialError(status int, detail string) *ingestError {
-	return &ingestError{status: status, detail: detail, retry: status == 429}
+	return &ingestError{status: status, detail: detail}
 }
 
 var badTraceCredential = credentialError(401, "Trace credential is invalid, expired or revoked")
 
 func writeAPIError(w http.ResponseWriter, e *ingestError) {
-	if e.retry {
-		w.Header().Set("Retry-After", "60")
+	if e.retryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(e.retryAfter))
 	}
 	reject(w, e.status, e.detail)
 }
@@ -131,19 +131,22 @@ func policyLimit(c credential, key string) int64 {
 	return v
 }
 
-// consume records one use. It must run in the same transaction as the insert.
-func consume(ctx context.Context, q database.Queries, c credential) error {
+// consumeTrace records one use. It must run in the same transaction as the insert.
+func (a *api) consumeTrace(ctx context.Context, q database.Queries, c credential) error {
 	if int64(c.used) >= policyLimit(c, "max_records") {
 		return credentialError(409, "Credential capture limit reached; ask the operator")
 	}
-	now := time.Now().UTC()
+	now := a.traceTime()
 	window := now.Format("2006-01-02T15:04")
 	count := 0
 	if c.window == window {
 		count = c.windowUsed
 	}
 	if int64(count) >= policyLimit(c, "records_per_minute") {
-		return credentialError(429, "Credential rate limit reached; retry next minute")
+		return &ingestError{
+			status: 429, detail: "Credential rate limit reached; retry next minute",
+			retryAfter: 60 - now.Second(),
+		}
 	}
 	_, err := q.Exec(ctx, `UPDATE trace_credentials SET used=used+1,last_used_at=$1,"window"=$2,window_used=$3 WHERE id=$4`, timestamp(now), window, count+1, c.id)
 	return err
@@ -273,7 +276,7 @@ func (a *api) captureTrace(w http.ResponseWriter, r *http.Request, ws workspace,
 				}
 			}
 			if p.method == "trace_credential" {
-				if err := consume(ctx, q, cred); err != nil {
+				if err := a.consumeTrace(ctx, q, cred); err != nil {
 					return err
 				}
 			}
@@ -457,7 +460,7 @@ func (a *api) recordOutcome(w http.ResponseWriter, r *http.Request, ws workspace
 		}
 		sum := digest(envelope)
 		if p.method == "trace_credential" {
-			if err := consume(ctx, q, cred); err != nil {
+			if err := a.consumeTrace(ctx, q, cred); err != nil {
 				return err
 			}
 		}

@@ -1422,7 +1422,14 @@ def test_scoped_ingest(operator, settings, another_database):
         query="UPDATE home.trace_credentials SET spec='{}' WHERE id=%s",
         params=(damaged["id"],),
     )
-    with TestClient(create_app(python)) as reference, go_client(operator, go, False) as candidate:
+    # The clients run sequentially. Use one quota window even if their HTTP
+    # requests straddle a real minute boundary. Only the Go test binary reads it.
+    fixed = datetime.now(UTC).replace(second=59, microsecond=800000).isoformat()
+    with (
+        patch("faraday_compute.trace_credentials.now", return_value=fixed),
+        TestClient(create_app(python)) as reference,
+        go_client(operator, go, False, environ={"CONTRACT_TRACE_TIME": fixed}) as candidate,
+    ):
         ingest = Ingest(reference, candidate, python, go)
 
         def post(token, body, status, path="/v1/traces", **kwargs):
@@ -1493,7 +1500,8 @@ def test_scoped_ingest(operator, settings, another_database):
         post(limited["token"], {**base, "trace_id": str(uuid4())}, 409)
         post(slow["token"], {**base, "trace_id": str(uuid4())}, 201)
         limited_rate = post(slow["token"], {**base, "trace_id": str(uuid4())}, 429)
-        assert ("retry-after", "60") in limited_rate["headers"]
+        assert ("retry-after", "1") in limited_rate["headers"]
+        assert not limited_rate["added"] and not limited_rate["removed"]
 
         # Unusable credentials write nothing.
         for dead in (revoked, expired, damaged):

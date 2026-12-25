@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Faraday-Cage-AI/faraday-compute/backend/internal/database"
@@ -23,6 +24,7 @@ type api struct {
 	token, tenant, rootSchema string
 	company                   *company
 	mode                      string
+	traceClock                func() time.Time
 	retentionMu               sync.Mutex
 	retentions                map[string]*retention
 	dataDir                   string
@@ -249,7 +251,7 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "POST" && revokeRoute.MatchString(path):
 		a.revoke(w, r, ws, p)
 	case r.Method == "GET" && path == "/v1/trace-credentials/self":
-		traceStatus(w, p)
+		a.traceStatus(w, p)
 	case r.Method == "GET" && path == "/v1/inference/credentials/self":
 		a.inferenceStatus(w, r, ws, p)
 	case credentialPath.MatchString(path):
