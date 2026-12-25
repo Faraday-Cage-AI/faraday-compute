@@ -58,11 +58,38 @@ For a private AWS deployment, see the [Neon staging and verification steps](../d
 
 ## Migrate
 
-`faraday db migrate` applies numbered SQL files from
-`src/faraday_compute/migrations/{control,workspace}/` under a database-wide
-advisory lock, so concurrent runs wait for each other. It records each version,
-refuses an edited, already-released workspace migration, and brings every
-workspace schema to the latest version.
+Use a direct owner connection and keep writers stopped through the upgrade.
+First rehearse against an isolated copy of the installation with the same roles.
+
+```sh
+faraday db migrate --rehearse --runtime-role faraday_compute
+```
+
+Rehearsal executes the release SQL and grants in a transaction, checks every
+registered workspace and rolls back even on success. The output counts the
+control migrations and workspaces that would change. Rehearsal takes real
+database locks. Keep external calls, explicit transaction control and changes
+to existing sequences out of migration SQL. PostgreSQL cannot roll back all
+such effects. Verify the backup and recovery window before applying changes.
+
+```sh
+faraday db migrate --runtime-role faraday_compute
+```
+
+The installer applies numbered files from
+`src/faraday_compute/migrations/{control,workspace}/` in one transaction.
+The SQL catalog, schema versions, role grants and workspace upgrades commit
+together. A failed workspace rolls the whole transaction back. Registration
+waits while the installer enumerates and upgrades workspaces. A lock wait
+over ten seconds aborts the transaction. Rehearsal exits immediately if
+another installer owns the migration lock. Investigate active writers before
+retrying. If the connection fails during commit, confirm the installed
+versions before retrying.
+
+The installer refuses unknown versions and edits to previously registered
+workspace SQL. After upgrading, switch to the runtime login and run
+`faraday db check-runtime`. An older application can reject the new schema
+even when the migration only adds tables. Rehearse the recovery path too.
 
 The server checks the control version and required workspace migrations at
 startup. It checks home and every named workspace, including when the release

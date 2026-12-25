@@ -2,6 +2,7 @@
 
 import secrets
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from threading import Barrier
 
 import psycopg
@@ -23,7 +24,8 @@ def isolated_role(database_url, monkeypatch):
             owner.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role)))
 
 
-def test_parallel_role_creation_on_fresh_cluster(database_url, isolated_role):
+@pytest.mark.parametrize("atomic", [False, True])
+def test_parallel_role_creation_on_fresh_cluster(database_url, isolated_role, atomic):
     owner, role = isolated_role
     # Each process has its own database's migration lock. Make both lookups
     # miss before either tries the real CREATE against the shared catalog.
@@ -37,8 +39,9 @@ def test_parallel_role_creation_on_fresh_cluster(database_url, isolated_role):
 
     def start():
         with Concurrent.connect(database_url, autocommit=True) as conn:
-            db._ensure_runtime_role(conn)
-            db._ensure_runtime_role(conn)
+            with conn.transaction() if atomic else nullcontext():
+                db._ensure_runtime_role(conn)
+                db._ensure_runtime_role(conn)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         first, second = pool.submit(start), pool.submit(start)
