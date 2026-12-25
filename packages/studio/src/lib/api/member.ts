@@ -1,4 +1,8 @@
-import { defaultFetch, type FetchFunction } from "./fetch.ts";
+import {
+    defaultFetch,
+    studioReadTimeout,
+    type FetchFunction,
+} from "./fetch.ts";
 
 /**
  * A failed member request. `status` is the HTTP status, or undefined when no readable
@@ -18,7 +22,7 @@ export class MemberRequestError extends Error {
     }
 }
 
-export const memberReadTimeout = 15000;
+export const memberReadTimeout = studioReadTimeout;
 export const memberWriteTimeout = 150000;
 
 /**

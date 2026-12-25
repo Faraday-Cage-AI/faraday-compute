@@ -1,3 +1,4 @@
+import { studioReadTimeout } from "./fetch.ts";
 import type { ApiClient } from "./request.ts";
 
 type Snapshot = Record<string, { status: number; body: unknown }>;
@@ -13,7 +14,7 @@ export function startSnapshot(client: ApiClient) {
             cache: "no-store",
             redirect: "error",
             headers: { "X-Requested-With": "XMLHttpRequest" },
-            signal: AbortSignal.timeout(25000),
+            signal: AbortSignal.timeout(studioReadTimeout),
         })
         .then(async (result) => {
             if (!result.ok) return result;

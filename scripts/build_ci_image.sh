@@ -9,8 +9,8 @@ if docker build --progress=plain --build-arg DOCKER_LIBRARY=public.ecr.aws/docke
 fi
 
 # Never mask compilation, test or authentication failures. Retry only a rate-limited
-# pull of the two pinned base images, once, from the original registry.
-if ! grep -Eq 'https://public\.ecr\.aws/v2/docker/library/(python|node)/manifests/sha256:[0-9a-f]+.*429' "$log"; then
+# pull of the pinned base images, once, from the original registry.
+if ! grep -Eq 'https://public\.ecr\.aws/v2/docker/library/(python|node|golang)/manifests/sha256:[0-9a-f]+.*429' "$log"; then
   exit 1
 fi
 echo 'ECR rate-limited the base manifest. Retrying the same digest on Docker Hub.'

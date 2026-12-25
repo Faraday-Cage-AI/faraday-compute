@@ -22,7 +22,7 @@ function ok(body: unknown, status = 200): Response {
 }
 
 describe("member client", () => {
-    it("reads same-origin with the cookie session, no cache, no redirects and a 15 s timeout", async () => {
+    it("reads same-origin with the cookie session, no cache, no redirects and a 30 s timeout", async () => {
         const timeout = vi.spyOn(AbortSignal, "timeout");
         const send = vi.fn(async () => ok({ id: "grant" }));
         const result = await memberClient(send).read("/v1/session");
@@ -41,7 +41,7 @@ describe("member client", () => {
         expect(init.method).toBeUndefined();
         expect(init.signal).toBeInstanceOf(AbortSignal);
         expect(timeout).toHaveBeenCalledWith(memberReadTimeout);
-        expect(memberReadTimeout).toBe(15000);
+        expect(memberReadTimeout).toBe(30000);
     });
 
     it("posts JSON with the caller's headers and a 150 s timeout", async () => {
