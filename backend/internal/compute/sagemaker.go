@@ -246,6 +246,14 @@ func StagedInputPrefix(runID, channel string) string {
 	return "runs/" + runID + "/inputs/" + channel
 }
 
+// StagedInputs says where a training job reads its inputs: the artifact bucket.
+func (s *SageMakerProvider) StagedInputs(c Contract) (string, bool) {
+	if c.Kind != TrainingJob {
+		return "", false
+	}
+	return "s3://" + s.Config.Bucket, true
+}
+
 // request is what is sent to SageMaker: the contract's own request, with the
 // run's staged inputs as its only input channels.
 func (s *SageMakerProvider) request(c Contract) (json.RawMessage, error) {

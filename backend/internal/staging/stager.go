@@ -44,6 +44,9 @@ func (s *Stager) log() *slog.Logger {
 // InputPrefix is where a run's input of one kind is staged.
 func InputPrefix(runID string, kind Kind) string { return "runs/" + runID + "/inputs/" + string(kind) }
 
+// Location is where the inputs are staged, as a provider names it.
+func (s *Stager) Location() string { return s.Store.Location() }
+
 // fileKey is where one staged file lives: under the "files/" folder the provider
 // is given as the job's input.
 func fileKey(runID string, kind Kind, name string) string {

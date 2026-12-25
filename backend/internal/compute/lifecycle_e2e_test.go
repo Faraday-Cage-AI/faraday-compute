@@ -146,7 +146,7 @@ func newE2E(t *testing.T) *e2e {
 	e.api = &gate{SageMakerAPI: e.sm, failDelete: map[string]bool{}}
 	root := t.TempDir()
 	sources, models := filepath.Join(root, "sources"), filepath.Join(root, "models")
-	e.store = &staging.DirStore{Root: filepath.Join(root, "store"), Owner: e2eAccount, AtRestEncrypted: true}
+	e.store = &staging.DirStore{Root: filepath.Join(root, "store"), Owner: e2eAccount, AtRestEncrypted: true, Bucket: "artifacts"}
 	ok(t, os.MkdirAll(e.store.Root, 0o700))
 	e.chaos = &chaos{ObjectStore: e.store}
 
@@ -685,5 +685,36 @@ func TestUncertainDispatchKeepsTheHoldUntilTheProviderConfirms(t *testing.T) {
 	}
 	if e.sm.Has(compute.Schedule, jobName(o.ID)) {
 		t.Fatal("the schedule was left behind")
+	}
+}
+
+// A job that reads staged inputs is never created unless the operator staged
+// them, in the bucket the job reads from. Nothing paid is reached, and the hold
+// is released.
+func TestTrainingJobIsNeverCreatedWithoutInputsStagedWhereItReads(t *testing.T) {
+	for name, set := range map[string]func(e *e2e){
+		"no stager": func(e *e2e) { e.o.Stager = nil },
+		"another bucket": func(e *e2e) {
+			other := &staging.DirStore{Root: t.TempDir(), Owner: e2eAccount, AtRestEncrypted: true, Bucket: "elsewhere"}
+			e.o.Stager = &staging.Stager{Source: e.o.Stager.(*staging.Stager).Source, Store: other, Owner: e2eAccount}
+		},
+		"a store that does not say where it is": func(e *e2e) {
+			other := &staging.DirStore{Root: t.TempDir(), Owner: e2eAccount, AtRestEncrypted: true}
+			e.o.Stager = &staging.Stager{Source: e.o.Stager.(*staging.Stager).Source, Store: other, Owner: e2eAccount}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newE2E(t)
+			set(e)
+			e.run("w1")
+			o := e.admit("unstaged")
+			o = e.wait(o.ID, runs.Failed)
+			if e.sm.Calls() != 0 {
+				t.Fatalf("the provider was reached %d times", e.sm.Calls())
+			}
+			if h := e.hold(o.ID); h.Held != 0 || h.Charge == nil || *h.Charge != 0 {
+				t.Fatalf("hold = %+v, want released at no charge", h)
+			}
+		})
 	}
 }

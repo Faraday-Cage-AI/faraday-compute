@@ -366,3 +366,16 @@ func TestStagedInputsAreWhereTheProviderLooksForThem(t *testing.T) {
 		}
 	}
 }
+
+// The stager says where it stages, so a run can be refused when a job would
+// read somewhere else.
+func TestStagerSaysWhereItStages(t *testing.T) {
+	w := newWorld(t)
+	if got := w.stager(w.store).Location(); got != "" {
+		t.Fatalf("a store that does not say where it is reported %q", got)
+	}
+	w.store.Bucket = "artifacts"
+	if got := w.stager(w.store).Location(); got != "s3://artifacts" {
+		t.Fatalf("location = %q", got)
+	}
+}

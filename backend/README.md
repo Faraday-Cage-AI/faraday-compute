@@ -602,8 +602,12 @@ verified on every `Put` and read back.
   training request cannot name its own `InputDataConfig` (it is refused before
   anything is created); the provider adds one channel per staged input,
   `s3://<bucket>/runs/<run>/inputs/<dataset|base_model>/files/`, the place staging
-  writes them. A guard-read failure (a timeout on the schedule) is a retryable read
-  error, never a refused run.
+  writes them. The run is also refused, before anything is created, unless its
+  `Stager` stages in the place the job reads (`Stager.Location()` equals
+  `s3://<bucket>`, from the provider's `StagedInputs`): no stager, or a store that
+  is elsewhere or does not say where it is, fails the run and releases the hold.
+  A guard-read failure (a timeout on the schedule) is a retryable read error, never
+  a refused run.
 
 **Checkpoint archive.** `Archiver` implements `runs.Archiver`. After cleanup is
 confirmed and before the checkpoint is registered it builds a deterministic gzip

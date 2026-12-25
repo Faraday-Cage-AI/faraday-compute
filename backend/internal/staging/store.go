@@ -63,6 +63,9 @@ type Posture struct {
 
 // ObjectStore is private storage for staged inputs and archives.
 type ObjectStore interface {
+	// Location names where the store keeps objects, in the form a provider
+	// reads them from ("s3://bucket"). Empty means it does not say.
+	Location() string
 	Posture(ctx context.Context) (Posture, error)
 	// Head returns nil, nil for an object that does not exist.
 	Head(ctx context.Context, key string) (*ObjectInfo, error)
@@ -99,6 +102,17 @@ type DirStore struct {
 	// AtRestEncrypted is the operator's declaration that the volume is encrypted.
 	// A directory cannot prove it, so the store reports exactly this.
 	AtRestEncrypted bool
+	// Bucket is the bucket this directory stands for. A provider reads staged
+	// inputs from "s3://<Bucket>"; leave it empty for a store no provider reads.
+	Bucket string
+}
+
+// Location is the bucket the directory stands for, as a provider names it.
+func (d *DirStore) Location() string {
+	if d.Bucket == "" {
+		return ""
+	}
+	return "s3://" + d.Bucket
 }
 
 func (d *DirStore) path(key string) (string, error) {

@@ -23,6 +23,14 @@ type Stager interface {
 	Stage(ctx context.Context, o Order) error
 }
 
+// Located is a Stager that says where it stages: the storage location a
+// provider's jobs read their inputs from (for example "s3://bucket"). A
+// provider whose jobs read staged inputs is only used with a Stager that
+// stages exactly there.
+type Located interface {
+	Location() string
+}
+
 // Archive is the private, verified archive of a published checkpoint.
 type Archive struct {
 	// Key names the archive in the checkpoint store. It is derived from the
@@ -196,6 +204,14 @@ func reasonOf(err error) string {
 }
 
 func (o *Orchestrator) submit(ctx context.Context, c jobs.Claim, ord Order) (*jobs.Outcome, error) {
+	// A job that reads staged inputs is never created unless the inputs are
+	// staged, in the place the job reads them from.
+	if where, reads := o.Compute.StagedInputs(ord.Contract()); reads {
+		located, ok := o.Stager.(Located)
+		if !ok || where == "" || located.Location() != where {
+			return o.fail(ctx, c, ord, "The training inputs are not staged where the job reads them")
+		}
+	}
 	if o.Stager != nil {
 		if err := o.Stager.Stage(ctx, ord); err != nil {
 			if errors.Is(err, ErrTransient) || ctx.Err() != nil {

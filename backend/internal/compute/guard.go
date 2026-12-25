@@ -177,3 +177,21 @@ func (m *Manager) guardInterval() time.Duration {
 	}
 	return 30 * time.Second
 }
+
+// StagedInputs is implemented by a provider whose jobs read their inputs from
+// storage the operator staged. It says where, so the orchestrator can prove the
+// inputs were staged in that place before the job is created.
+type StagedInputs interface {
+	// StagedInputs reports the storage location (for example "s3://bucket")
+	// the contract's resource reads its inputs from, and whether it reads any.
+	StagedInputs(c Contract) (location string, ok bool)
+}
+
+// StagedInputs reports where a contract's resource reads its staged inputs,
+// when it reads any.
+func (m *Manager) StagedInputs(c Contract) (string, bool) {
+	if si, ok := m.Providers[c.Target].(StagedInputs); ok {
+		return si.StagedInputs(c)
+	}
+	return "", false
+}
