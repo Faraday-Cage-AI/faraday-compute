@@ -25,10 +25,11 @@ from unittest import mock
 root = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(root / "src"))
 
-from faraday_compute import checkpoint_comparison as cc
-from faraday_compute import evaluator, release_gates, workflow_comparisons as wc
-from faraday_compute import workflow_evaluations as we
-from faraday_compute.store import Conflict
+from faraday_compute import checkpoint_comparison as cc  # noqa: E402
+from faraday_compute import evaluator, release_gates  # noqa: E402
+from faraday_compute import workflow_comparisons as wc  # noqa: E402
+from faraday_compute import workflow_evaluations as we  # noqa: E402
+from faraday_compute.store import Conflict  # noqa: E402
 
 rng = random.Random(20261224)
 out = {}
@@ -41,21 +42,87 @@ def sha(text):
 # --- score_answer ---------------------------------------------------------
 def score_cases():
     texts = [
-        "1", "1.0", "1e0", "10", "1E1", "-0", "0", "-0.0", "0.0", "true", "false", "null", "NaN",
-        "Infinity", "-Infinity", "[]", "{}", "[1,2]", "[ 1 , 2 ]", "[2,1]", '"a"', '"\\u0061"',
-        '"\\ud800"', '"\\ud801"', '"\\ud83d\\ude00"', '"\\ud83d"', '"\U0001F600"',
-        '{"a":1,"b":2}', '{"b":2,"a":1}', '{"a":1,"a":2}', '{"a":2}', '{"a": 1.0}', '{"a":true}',
-        '{"a":1}', "\t1\n", "\x1c1", "1 ", "01", "1.", ".5", "+1", "1e", "1e+", '{"a":}', "[1,]",
-        '"a\tb"', '"a\\tb"', "'a'", "123456789012345678901234567890", "1e999", "-1e999",
-        "1" * 4301, "9" * 4300, '[{"a":[1,{"b":null}]}]', '[{"a":[1,{"b":null}]}]  ', "\ufeff1",
-        "tru", "nul", "[1] [2]", '{"k":"v"}\n', "1\x00", '{"a":NaN}', '{"a":NaN}', "-NaN",
-        "Infinity ", "0.1", "0.10", "1e-5", "0.00001", "100", "1e2", "1E2", "1.5e3", "1500",
+        "1",
+        "1.0",
+        "1e0",
+        "10",
+        "1E1",
+        "-0",
+        "0",
+        "-0.0",
+        "0.0",
+        "true",
+        "false",
+        "null",
+        "NaN",
+        "Infinity",
+        "-Infinity",
+        "[]",
+        "{}",
+        "[1,2]",
+        "[ 1 , 2 ]",
+        "[2,1]",
+        '"a"',
+        '"\\u0061"',
+        '"\\ud800"',
+        '"\\ud801"',
+        '"\\ud83d\\ude00"',
+        '"\\ud83d"',
+        '"\U0001f600"',
+        '{"a":1,"b":2}',
+        '{"b":2,"a":1}',
+        '{"a":1,"a":2}',
+        '{"a":2}',
+        '{"a": 1.0}',
+        '{"a":true}',
+        '{"a":1}',
+        "\t1\n",
+        "\x1c1",
+        "1 ",
+        "01",
+        "1.",
+        ".5",
+        "+1",
+        "1e",
+        "1e+",
+        '{"a":}',
+        "[1,]",
+        '"a\tb"',
+        '"a\\tb"',
+        "'a'",
+        "123456789012345678901234567890",
+        "1e999",
+        "-1e999",
+        "1" * 4301,
+        "9" * 4300,
+        '[{"a":[1,{"b":null}]}]',
+        '[{"a":[1,{"b":null}]}]  ',
+        "\ufeff1",
+        "tru",
+        "nul",
+        "[1] [2]",
+        '{"k":"v"}\n',
+        "1\x00",
+        '{"a":NaN}',
+        '{"a":NaN}',
+        "-NaN",
+        "Infinity ",
+        "0.1",
+        "0.10",
+        "1e-5",
+        "0.00001",
+        "100",
+        "1e2",
+        "1E2",
+        "1.5e3",
+        "1500",
     ]
     cases = []
     for metric in ("exact_match", "contains", "json_match"):
         for a in texts:
             for e in texts[::7] + ["1", '{"a":1}', "[1,2]", "x"]:
                 cases.append((metric, a, e))
+
     # random structured values written in different styles
     def value(depth=0):
         r = rng.random()
@@ -163,9 +230,7 @@ class Script:
 
 def chat(content, finish="stop", usage=(5, 3), **extra):
     reply = {
-        "choices": [
-            {"finish_reason": finish, "message": {"role": "assistant", "content": content}}
-        ]
+        "choices": [{"finish_reason": finish, "message": {"role": "assistant", "content": content}}]
     }
     if usage is not None:
         reply["usage"] = {"prompt_tokens": usage[0], "completion_tokens": usage[1]}
@@ -222,7 +287,10 @@ def run_evaluate(name, rows, replies, **params):
 
 
 def eval_rows(n, expected="yes"):
-    return [{"id": f"c{i}", "input": f"prompt {'x' * (i * 3 % 17)} {i}", "expected": expected} for i in range(n)]
+    return [
+        {"id": f"c{i}", "input": f"prompt {'x' * (i * 3 % 17)} {i}", "expected": expected}
+        for i in range(n)
+    ]
 
 
 R = {}
@@ -235,7 +303,9 @@ evaluations.append(
     run_evaluate("one wrong", rows5, {**{r["id"]: ok for r in rows5}, "c2": bad}, min_score=0.9)
 )
 evaluations.append(
-    run_evaluate("one wrong lax bar", rows5, {**{r["id"]: ok for r in rows5}, "c2": bad}, min_score=0.8)
+    run_evaluate(
+        "one wrong lax bar", rows5, {**{r["id"]: ok for r in rows5}, "c2": bad}, min_score=0.8
+    )
 )
 evaluations.append(
     run_evaluate(
@@ -387,7 +457,9 @@ evaluations.append(
         "unicode prompts",
         [
             {"id": f"c{i}", "input": p, "expected": "yes"}
-            for i, p in enumerate(["é" * 40, "x", "日本語" * 20, "😀" * 10, "a\tb\n" * 5, 'q"\\' * 9, "mm"])
+            for i, p in enumerate(
+                ["é" * 40, "x", "日本語" * 20, "😀" * 10, "a\tb\n" * 5, 'q"\\' * 9, "mm"]
+            )
         ],
         {f"c{i}": ok for i in range(7)},
         batch_size=3,
@@ -407,11 +479,27 @@ out["lower_bound"] = [
     [p, c, we.group_lower_bound(p, c)] for c in range(1, 80) for p in range(0, c + 1)
 ]
 quotients = []
-for b in list(range(1, 70)) + [97, 128, 200, 250, 256, 333, 500, 512, 625, 999, 1000, 1024, 4096, 65536]:
+for b in list(range(1, 70)) + [
+    97,
+    128,
+    200,
+    250,
+    256,
+    333,
+    500,
+    512,
+    625,
+    999,
+    1000,
+    1024,
+    4096,
+    65536,
+]:
     for a in range(0, b + 1):
         if b <= 24 or a % 7 == 0 or a == b or a == b - 1:
             quotients.append([a, b, str(Decimal(a) / Decimal(b))])
 out["quotient"] = quotients
+
 
 # --- paired summary -------------------------------------------------------
 def random_trials(groups, models, nones, passes):
@@ -433,7 +521,14 @@ def random_trials(groups, models, nones, passes):
 paired = []
 for name, groups, models, nones, passes, overheads in [
     ("two models", 30, ["a", "b"], 0.0, {"a": 0.5, "b": 0.7}, {"a": 0.001, "b": 0.0004}),
-    ("three models", 24, ["a", "b", "c"], 0.0, {"a": 0.6, "b": 0.65, "c": 0.3}, {"a": 0.0, "b": 0.002, "c": 0.001}),
+    (
+        "three models",
+        24,
+        ["a", "b", "c"],
+        0.0,
+        {"a": 0.6, "b": 0.65, "c": 0.3},
+        {"a": 0.0, "b": 0.002, "c": 0.001},
+    ),
     ("too few groups", 19, ["a", "b"], 0.0, {"a": 0.5, "b": 0.7}, {"a": 0.001, "b": 0.001}),
     ("missing times", 25, ["a", "b"], 0.2, {"a": 0.5, "b": 0.7}, {"a": 0.001, "b": 0.001}),
     ("unknown overhead", 25, ["a", "b"], 0.0, {"a": 0.5, "b": 0.7}, {"a": None, "b": 0.001}),
@@ -446,9 +541,7 @@ for name, groups, models, nones, passes, overheads in [
         for g in grouped.values():
             g["b"] = [list(t) for t in g["a"]]
         overheads = {"a": 0.0, "b": 0.0}
-    tuples = {
-        g: {m: [tuple(t) for t in ts] for m, ts in by.items()} for g, by in grouped.items()
-    }
+    tuples = {g: {m: [tuple(t) for t in ts] for m, ts in by.items()} for g, by in grouped.items()}
     result = wc.paired_summary(tuples, models[0], overheads)
     paired.append(
         {
@@ -481,7 +574,7 @@ def make_report(models, tasks, reps, requests, break_it=None):
                         "elapsed_ms": round(rng.uniform(50, 3000), 2),
                     }
                 )
-                for k in range(requests):
+                for _ in range(requests):
                     amount = rng.choice([0.001, "0.0020", 0.0003, "0.01", 1, "0"])
                     evidence.append(
                         {
@@ -506,9 +599,7 @@ def make_report(models, tasks, reps, requests, break_it=None):
 
 
 def charges_of(report):
-    return [
-        [k[0], k[1], k[2], v] for k, v in sorted(wc.trial_charges(report).items(), key=str)
-    ]
+    return [[k[0], k[1], k[2], v] for k, v in sorted(wc.trial_charges(report).items(), key=str)]
 
 
 charge_cases = []
@@ -641,7 +732,9 @@ def assess_case(name, models, tasks, criteria, usable=True, costs=None, complete
             }
         )
         for task, passed in m["results"].items():
-            cases.append({"model": m["name"], "task_id": task, "passed": bool(passed), "phase": "measured"})
+            cases.append(
+                {"model": m["name"], "task_id": task, "passed": bool(passed), "phase": "measured"}
+            )
     report = {
         "id": "run-1",
         "plan": {
@@ -656,7 +749,9 @@ def assess_case(name, models, tasks, criteria, usable=True, costs=None, complete
     service = we.WorkflowEvaluations.__new__(we.WorkflowEvaluations)
     service.environments = SimpleNamespace(
         approval_digest=lambda plan: record["base_approval_digest"],
-        artifacts=SimpleNamespace(load=lambda kind, ident: {"files": {"test.tasks.jsonl": "t" * 64}}),
+        artifacts=SimpleNamespace(
+            load=lambda kind, ident: {"files": {"test.tasks.jsonl": "t" * 64}}
+        ),
         eligibility=SimpleNamespace(inspect=lambda manifest, db: {"usable": usable}),
     )
     service.get = lambda identifier, db=None: record
@@ -664,7 +759,9 @@ def assess_case(name, models, tasks, criteria, usable=True, costs=None, complete
         "rows": [
             {
                 "endpoint": m["name"],
-                "scenarios": [{"name": "expected", "usd_per_passing_task": (costs or {}).get(m["name"])}],
+                "scenarios": [
+                    {"name": "expected", "usd_per_passing_task": (costs or {}).get(m["name"])}
+                ],
             }
             for m in models
         ]
@@ -680,9 +777,7 @@ def assess_case(name, models, tasks, criteria, usable=True, costs=None, complete
         "name": name,
         "criteria": criteria,
         "tasks": record["task_set"]["tasks"],
-        "metrics": [
-            {**m, "cost": (costs or {}).get(m["model"])} for m in metrics
-        ],
+        "metrics": [{**m, "cost": (costs or {}).get(m["model"])} for m in metrics],
         "cases": cases,
         "usable": usable,
         "has_costs": costs is not None,
@@ -708,17 +803,30 @@ def tasks_for(n, groups, tools=("search", "email", "calendar")):
     ]
 
 
-def results_for(tasks, fail=(), ):
+def results_for(
+    tasks,
+    fail=(),
+):
     return {t["id"]: (0 if i in fail else 1) for i, t in enumerate(tasks)}
 
 
 T = tasks_for(10, 5)
 assessments = [
     assess_case("all pass", [{"name": "a", "results": results_for(T)}], T, crit()),
-    assess_case("below rate", [{"name": "a", "results": results_for(T, fail={0, 1, 2})}], T, crit()),
-    assess_case("exactly at rate", [{"name": "a", "results": results_for(T, fail={0, 1})}], T, crit()),
     assess_case(
-        "two models", [{"name": "a", "results": results_for(T)}, {"name": "b", "results": results_for(T, fail={4})}], T, crit()
+        "below rate", [{"name": "a", "results": results_for(T, fail={0, 1, 2})}], T, crit()
+    ),
+    assess_case(
+        "exactly at rate", [{"name": "a", "results": results_for(T, fail={0, 1})}], T, crit()
+    ),
+    assess_case(
+        "two models",
+        [
+            {"name": "a", "results": results_for(T)},
+            {"name": "b", "results": results_for(T, fail={4})},
+        ],
+        T,
+        crit(),
     ),
     assess_case(
         "incomplete model",
@@ -726,9 +834,14 @@ assessments = [
         T,
         crit(max_rollout_p95_ms=500.0),
     ),
-    assess_case("source unusable", [{"name": "a", "results": results_for(T)}], T, crit(), usable=False),
     assess_case(
-        "too few groups", [{"name": "a", "results": results_for(T)}], T, crit(min_independent_groups=6)
+        "source unusable", [{"name": "a", "results": results_for(T)}], T, crit(), usable=False
+    ),
+    assess_case(
+        "too few groups",
+        [{"name": "a", "results": results_for(T)}],
+        T,
+        crit(min_independent_groups=6),
     ),
     assess_case(
         "group confidence",
@@ -760,12 +873,18 @@ assessments = [
         T,
         crit(
             min_pass_rate="0.5",
-            tool_slices=[{"tool": "search", "min_pass_rate": "0.9"}, {"tool": "email", "min_pass_rate": "0.5"}],
+            tool_slices=[
+                {"tool": "search", "min_pass_rate": "0.9"},
+                {"tool": "email", "min_pass_rate": "0.5"},
+            ],
         ),
     ),
     assess_case(
         "latency",
-        [{"name": "a", "results": results_for(T), "p95": 450.0}, {"name": "b", "results": results_for(T), "p95": 900.5}],
+        [
+            {"name": "a", "results": results_for(T), "p95": 450.0},
+            {"name": "b", "results": results_for(T), "p95": 900.5},
+        ],
         T,
         crit(max_rollout_p95_ms=500.0),
     ),
@@ -781,7 +900,11 @@ assessments = [
         T,
         crit(
             max_cost_per_pass_usd="0.05",
-            cost_plan={"run_id": "00000000-0000-0000-0000-000000000009", "revision": 1, "digest": "c" * 64},
+            cost_plan={
+                "run_id": "00000000-0000-0000-0000-000000000009",
+                "revision": 1,
+                "digest": "c" * 64,
+            },
         ),
         costs={"a": "0.04", "b": "0.050001"},
     ),
@@ -791,7 +914,11 @@ assessments = [
         T,
         crit(
             max_cost_per_pass_usd="0.05",
-            cost_plan={"run_id": "00000000-0000-0000-0000-000000000009", "revision": 1, "digest": "c" * 64},
+            cost_plan={
+                "run_id": "00000000-0000-0000-0000-000000000009",
+                "revision": 1,
+                "digest": "c" * 64,
+            },
         ),
         costs={"a": None},
     ),
@@ -815,6 +942,7 @@ assessments = [
     ),
 ]
 out["assess"] = assessments
+
 
 # --- checkpoint comparison and gates --------------------------------------
 def scores(**kw):
@@ -852,12 +980,22 @@ for name, kw in [
     ("too many", scores(total=1001)),
     ("overflow", scores(passed=8, errors=3)),
     ("cost without passes", scores(passed=0)),
-    ("no cost no passes", scores(passed=0, estimated_usd_per_correct=None, estimated_usd_per_correct_with_startup=None)),
+    (
+        "no cost no passes",
+        scores(
+            passed=0, estimated_usd_per_correct=None, estimated_usd_per_correct_with_startup=None
+        ),
+    ),
     ("startup below", scores(estimated_usd_per_correct_with_startup="0.001")),
     ("startup without cost", scores(estimated_usd_per_correct=None)),
     ("bad cost text", scores(estimated_usd_per_correct="1e-3")),
     ("twelve places", scores(estimated_usd_per_correct="0.123456789012")),
-    ("eleven places", scores(estimated_usd_per_correct="0.12345678901", estimated_usd_per_correct_with_startup="0.2")),
+    (
+        "eleven places",
+        scores(
+            estimated_usd_per_correct="0.12345678901", estimated_usd_per_correct_with_startup="0.2"
+        ),
+    ),
     ("negative cost", scores(estimated_usd_per_correct="-0.1")),
 ]:
     _, valid = try_scores(kw)
@@ -914,12 +1052,53 @@ def observation_json(o):
     }
 
 
-S = lambda **kw: cc.Scores(**scores(**kw))
+def S(**kw):
+    return cc.Scores(**scores(**kw))
+
+
 compares = [
     comparison("equal", obs(), obs(model_sha256="9" * 64)),
-    comparison("improved", obs(), obs(model_sha256="9" * 64, scores=S(passed=10, p50_ms=90.5, p95_ms=150.25, estimated_usd_per_correct="0.01", estimated_usd_per_correct_with_startup="0.02"))),
-    comparison("regressed", obs(), obs(model_sha256="9" * 64, scores=S(passed=3, p50_ms=500.0, p95_ms=700.0, estimated_usd_per_correct="0.5", estimated_usd_per_correct_with_startup="0.6"))),
-    comparison("unknown costs", obs(), obs(model_sha256="9" * 64, scores=S(estimated_usd_per_correct=None, estimated_usd_per_correct_with_startup=None, p50_ms=None, p95_ms=None))),
+    comparison(
+        "improved",
+        obs(),
+        obs(
+            model_sha256="9" * 64,
+            scores=S(
+                passed=10,
+                p50_ms=90.5,
+                p95_ms=150.25,
+                estimated_usd_per_correct="0.01",
+                estimated_usd_per_correct_with_startup="0.02",
+            ),
+        ),
+    ),
+    comparison(
+        "regressed",
+        obs(),
+        obs(
+            model_sha256="9" * 64,
+            scores=S(
+                passed=3,
+                p50_ms=500.0,
+                p95_ms=700.0,
+                estimated_usd_per_correct="0.5",
+                estimated_usd_per_correct_with_startup="0.6",
+            ),
+        ),
+    ),
+    comparison(
+        "unknown costs",
+        obs(),
+        obs(
+            model_sha256="9" * 64,
+            scores=S(
+                estimated_usd_per_correct=None,
+                estimated_usd_per_correct_with_startup=None,
+                p50_ms=None,
+                p95_ms=None,
+            ),
+        ),
+    ),
     comparison("same weights", obs(), obs()),
     comparison("no scores", obs(scores=None), obs(model_sha256="9" * 64)),
     comparison("both unscored", obs(scores=None), obs(model_sha256="9" * 64, scores=None)),
@@ -933,16 +1112,52 @@ compares = [
     comparison("different graders", obs(), obs(model_sha256="9" * 64, grader_sha256="8" * 64)),
     comparison("unverified", obs(), obs(model_sha256="9" * 64, receipt_verified=False)),
     comparison("no verdict", obs(gate_passed=None), obs(model_sha256="9" * 64)),
-    comparison("many reasons", obs(test_sha256=None, grader_sha256=None, scores=None), obs(settings_sha256="8" * 64)),
-    comparison("cost precision", obs(scores=S(estimated_usd_per_correct="0.10", estimated_usd_per_correct_with_startup="0.2000")), obs(model_sha256="9" * 64, scores=S(estimated_usd_per_correct="0.0500", estimated_usd_per_correct_with_startup="0.1"))),
-    comparison("cost zero", obs(scores=S(estimated_usd_per_correct="0.5", estimated_usd_per_correct_with_startup="0.5")), obs(model_sha256="9" * 64, scores=S(estimated_usd_per_correct="0.5", estimated_usd_per_correct_with_startup="0.5"))),
-    comparison("thirds", obs(scores=S(passed=1, total=3, p50_ms=0.1, p95_ms=0.3)), obs(model_sha256="9" * 64, scores=S(passed=2, total=3, p50_ms=0.2, p95_ms=0.30000001))),
+    comparison(
+        "many reasons",
+        obs(test_sha256=None, grader_sha256=None, scores=None),
+        obs(settings_sha256="8" * 64),
+    ),
+    comparison(
+        "cost precision",
+        obs(
+            scores=S(
+                estimated_usd_per_correct="0.10", estimated_usd_per_correct_with_startup="0.2000"
+            )
+        ),
+        obs(
+            model_sha256="9" * 64,
+            scores=S(
+                estimated_usd_per_correct="0.0500", estimated_usd_per_correct_with_startup="0.1"
+            ),
+        ),
+    ),
+    comparison(
+        "cost zero",
+        obs(
+            scores=S(estimated_usd_per_correct="0.5", estimated_usd_per_correct_with_startup="0.5")
+        ),
+        obs(
+            model_sha256="9" * 64,
+            scores=S(estimated_usd_per_correct="0.5", estimated_usd_per_correct_with_startup="0.5"),
+        ),
+    ),
+    comparison(
+        "thirds",
+        obs(scores=S(passed=1, total=3, p50_ms=0.1, p95_ms=0.3)),
+        obs(model_sha256="9" * 64, scores=S(passed=2, total=3, p50_ms=0.2, p95_ms=0.30000001)),
+    ),
 ]
 out["compare"] = compares
 
 
 def report_of(**kw):
-    base = {"gate_passed": True, "dataset_sha256": "a" * 64, "metric": "exact_match", "total": 10, "score": 0.9}
+    base = {
+        "gate_passed": True,
+        "dataset_sha256": "a" * 64,
+        "metric": "exact_match",
+        "total": 10,
+        "score": 0.9,
+    }
     base.update(kw)
     return base
 
@@ -966,5 +1181,7 @@ for name, report, baseline in [
     gates.append({"name": name, "report": report, "baseline": baseline, "want": want})
 out["gate"] = gates
 
-Path(__file__).with_name("python_cases.json").write_text(json.dumps(out, sort_keys=True, separators=(",", ":")) + "\n")
+Path(__file__).with_name("python_cases.json").write_text(
+    json.dumps(out, sort_keys=True, separators=(",", ":")) + "\n"
+)
 print({k: len(v) for k, v in out.items()})
