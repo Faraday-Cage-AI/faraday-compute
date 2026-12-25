@@ -118,18 +118,22 @@ def _edit_period(row, day, at):
 def _entries(db, start):
     """Count outstanding holds of any age and the final amount of each charge
     posted or corrected since the reset. A correction replaces a charge.
+
+    A run the Go operator admitted has no managed_runs row; its project and phase
+    come from run_orders.
     """
     from .managed_store import TERMINAL
 
     rows = db.execute(
         """
-        SELECT json_extract(p.body, '$.project') AS project,
+        SELECT COALESCE(json_extract(p.body, '$.project'), o.project) AS project,
                CASE WHEN h.stage='serving' AND
                    json_extract(r.body, '$.serving_from.evaluation_only') IS NOT NULL
                    THEN 'evaluation' ELSE h.stage END AS kind,
-               h.held_micro, h.charge_micro, r.phase
+               h.held_micro, h.charge_micro, COALESCE(r.phase, o.phase)
         FROM managed_compute_holds h
         LEFT JOIN managed_runs r ON r.id=h.run_id
+        LEFT JOIN run_orders o ON o.id=h.run_id
         LEFT JOIN managed_profiles p ON p.name=r.profile AND p.tenant=r.tenant
         WHERE h.held_micro>0 OR (h.run_id,h.stage) IN (
             SELECT run_id, json_extract(detail, '$.stage')
