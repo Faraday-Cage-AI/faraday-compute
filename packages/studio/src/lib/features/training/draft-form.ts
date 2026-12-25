@@ -1,3 +1,4 @@
+import { ApiError } from "#lib/api/index.ts";
 import {
     FormState,
     type FieldSpec,
@@ -9,7 +10,6 @@ import {
     draftModels,
     learningDraftModelChoices,
     learningDraftModelHint,
-    learningDraftModelValue,
     loadLearningDraftModels,
     manualDraftModel,
     type DraftModels,
@@ -31,10 +31,12 @@ import {
     type TrainingMethod,
 } from "./methods.ts";
 import { openLearningDraft } from "./open.ts";
+import { matchesSave, uncertainSave, learningDraftSpec } from "./draft-save.ts";
+export { learningDraftSpec } from "./draft-save.ts";
 
-/** The note the form shows after a failed save, as the draft may have saved anyway. */
+/** Preserve edits when a different revision is already saved. */
 export const saveCheckNote =
-    "If a response was interrupted, close this form and reopen the saved draft from Drafts before retrying. Your choices remain in this form until you close it.";
+    "Copy your changes before closing this form. Reopen the latest revision in Training → Drafts.";
 import type { LearningDraft } from "./types.ts";
 
 export interface LearningDraftFormOptions {
@@ -190,18 +192,6 @@ export function learningDraftFieldUpdate(
     };
 }
 
-/** The spec the form saves. Throws when a manual model choice is empty. */
-export function learningDraftSpec(values: Record<string, unknown>) {
-    const source = values.source ? String(values.source).split(":") : null;
-    return {
-        name: values.name,
-        method: values.method,
-        max_steps: values.max_steps,
-        source: source ? { kind: source[0], id: source[1] } : null,
-        model_choice: learningDraftModelValue(values),
-    };
-}
-
 /**
  * Opens the form that saves a new learning draft or a draft's new revision. Saving goes
  * to Training's Drafts tab and opens the saved draft. An edit sends the revision it
@@ -214,6 +204,8 @@ export function openNewLearningDraft(
     if (!studio.requireConnection()) return false;
     const { method = "sft", datasetId = "", previous = null } = options;
     const epoch = studio.epoch;
+    const workspaceId = studio.workspaceId;
+    const tenant = studio.workspace?.tenant;
     const id = previous?.id || crypto.randomUUID();
     const sources = preparedSources(studio, datasetId);
     let spec = startingSpec(
@@ -235,7 +227,11 @@ export function openNewLearningDraft(
     const models = draftModels(studio);
     const state = new FormState();
     const current = () =>
-        studio.epoch === epoch && studio.connected && studio.form === request;
+        studio.epoch === epoch &&
+        studio.connected &&
+        studio.workspaceId === workspaceId &&
+        studio.workspace?.tenant === tenant &&
+        studio.form === request;
     let sequence = 0;
     let stepsEdited = Boolean(previous);
 
@@ -282,38 +278,130 @@ export function openNewLearningDraft(
         }
     }
 
+    // Preserve both the request ID and the submitted choices across a lost reply.
+    let base = previous;
+    let pending: ReturnType<typeof learningDraftSpec> | null = null;
+    const path = `/v1/training-drafts/${encodeURIComponent(id)}`;
+
     async function save(values: Record<string, unknown>): Promise<void> {
-        if (epoch !== studio.epoch)
+        if (!current() || !tenant)
             throw new Error("Reconnect before saving this draft.");
-        const body = learningDraftSpec(values);
-        try {
-            const saved = previous
-                ? await studio.api<DraftRecord>(
-                      `/v1/training-drafts/${encodeURIComponent(id)}`,
-                      {
+        state.values[saveCheckKey] = false;
+        const body = pending ?? learningDraftSpec(values);
+        const matches = (draft: DraftRecord | null | undefined) =>
+            matchesSave(draft, tenant, id, base, body);
+        let saved: DraftRecord | undefined;
+        if (!pending) {
+            try {
+                saved = base
+                    ? await studio.api<DraftRecord>(path, {
                           method: "PATCH",
                           body: JSON.stringify({
-                              expected_digest: previous.digest,
+                              expected_digest: base.digest,
                               spec: body,
                           }),
-                      },
-                  )
-                : await studio.post<DraftRecord>("/v1/training-drafts", {
-                      id,
-                      spec: body,
-                  });
-            if (epoch !== studio.epoch) return;
+                      })
+                    : await studio.post<DraftRecord>("/v1/training-drafts", {
+                          id,
+                          spec: body,
+                      });
+            } catch (error) {
+                if (!current()) return;
+                if (!uncertainSave(error)) {
+                    if (
+                        base &&
+                        error instanceof ApiError &&
+                        error.status === 409
+                    )
+                        state.values[saveCheckKey] = true;
+                    throw error;
+                }
+            }
+        }
+        if (!current()) return;
+        let checked = false;
+        if (!saved || !matches(saved)) {
+            checked = true;
+            pending = body;
+            state.values.check_pending = true;
+            try {
+                saved = await studio.api<DraftRecord>(path);
+            } catch (error) {
+                if (!current()) return;
+                if (
+                    !base &&
+                    error instanceof ApiError &&
+                    error.status === 404
+                ) {
+                    pending = null;
+                    state.values.check_pending = false;
+                    throw new Error(
+                        "No saved draft found yet. Save again to retry with the same draft ID.",
+                        { cause: error },
+                    );
+                }
+                throw new Error(
+                    "Couldn’t confirm the save. Check again when connected. Your choices are still here.",
+                    { cause: error },
+                );
+            }
+            if (!current()) return;
+            if (
+                base &&
+                saved?.tenant === tenant &&
+                saved.id === id &&
+                saved.digest === base.digest &&
+                saved.revision === base.revision
+            ) {
+                pending = null;
+                state.values.check_pending = false;
+                throw new Error(
+                    "The previous revision is still saved. Save again to retry this edit.",
+                );
+            }
+            if (!matches(saved)) {
+                state.values[saveCheckKey] = true;
+                throw new Error(
+                    "The saved draft doesn’t match the choices you submitted.",
+                );
+            }
+        }
+        pending = null;
+        state.values.check_pending = false;
+        base = saved;
+        // Also protect edits made while refreshing the rest of the workspace.
+        function checkEdits() {
+            if (
+                JSON.stringify(learningDraftSpec(state.values)) !==
+                JSON.stringify(body)
+            )
+                throw new Error(
+                    "Your earlier choices were saved. Save again to include your latest edits.",
+                );
+        }
+        checkEdits();
+        try {
             await studio.refresh();
-            if (epoch !== studio.epoch) return;
+            if (!current()) return;
             studio.managed.tab = "drafts";
             if (studio.page !== "training") await goToTraining();
-            if (epoch !== studio.epoch) return;
-            openLearningDraft(studio, { id: saved.id, name: saved.spec?.name });
-            studio.notify("Learning draft saved.");
-        } catch (error) {
-            if (epoch === studio.epoch) state.values[saveCheckKey] = true;
-            throw error;
+        } catch {
+            if (!current()) return;
+            checkEdits();
+            studio.notify(
+                "Draft saved. Reopen it from Training → Drafts after reconnecting.",
+                true,
+            );
+            return;
         }
+        if (!current()) return;
+        checkEdits();
+        openLearningDraft(studio, { id, name: saved.spec.name });
+        studio.notify(
+            checked
+                ? "Learning draft verified. No training started."
+                : "Learning draft saved.",
+        );
     }
 
     const request: FormRequest = {
@@ -337,7 +425,8 @@ export function openNewLearningDraft(
             if (name === "max_steps") stepsEdited = true;
             if (name === "model_choice") applyStepLimit();
         },
-        submitLabel: "Save learning draft",
+        submitLabel: (values) =>
+            values.check_pending ? "Check saved draft" : "Save learning draft",
         onSubmit: (values) => save(values),
     };
     if (!studio.openForm(request)) return false;

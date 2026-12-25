@@ -9,12 +9,19 @@ After creating a job plan, use **Stage inputs** to download its training partiti
 commands for mounted private volumes. [Pin and stage model/data inputs](training-inputs.md)
 before submitting the job.
 
-In Studio, choose **New learning draft** in Training, **Teach this workflow** in
+In Studio, choose **New draft** in **Training → Drafts**, **Teach this workflow** in
 an environment, or **Train with these examples** in a dataset. Name the draft and
 choose SFT, workflow SFT, DPO, reward training, GRPO or workflow RL. Data and the
 base-model choice can be left for later. Save, close the tab, and resume it from
 Training. **Edit choices** saves a new revision. The draft lives on the operator's
 persistent volume, shared by the UI, API and local CLI.
+
+If a save reply is lost, Studio checks that exact draft and revision in your
+workspace. If the connection is still down, keep the form open and choose
+**Check saved draft** once you reconnect. This only reads the saved choices.
+If you changed a field in the meantime, **Save learning draft** applies the new
+edit to the confirmed revision. If the saved choices differ, copy your edits
+before reopening the latest revision. Saving and checking a draft cost $0.
 
 ### Add examples to an existing draft
 
