@@ -286,6 +286,8 @@ func (m *Manager) Observe(ctx context.Context, runID, kind, name string) (State,
 		if err := m.verifyRunning(ctx, op); err != nil {
 			return State{}, err
 		}
+	} else {
+		m.checks.forget(guardKey{op.Contract.RunID, op.Contract.Kind, op.Contract.Name})
 	}
 	return state, nil
 }
@@ -331,6 +333,9 @@ func (m *Manager) Shutdown(ctx context.Context, runID string) (bool, error) {
 			errs = append(errs, fmt.Errorf("%s: %w", op.Contract.Name, err))
 		}
 		done = done && gone && err == nil
+	}
+	if done && len(errs) == 0 {
+		m.checks.forgetRun(runID)
 	}
 	return done, errors.Join(errs...)
 }

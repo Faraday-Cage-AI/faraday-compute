@@ -3,6 +3,7 @@ package compute
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -288,5 +289,174 @@ func TestSageMakerUsageEvidence(t *testing.T) {
 				t.Fatalf("usage = %+v, want %+v", st.Usage, tc.usage)
 			}
 		})
+	}
+}
+
+// A timeout on any one read of the schedule, whichever step makes it (the
+// lookup, the check after the create, the read-back), says nothing about the
+// schedule. The paid create is not sent behind an unread guard, the error is one
+// to retry, and the next attempt finishes with one schedule and one job.
+func TestGuardReadTimeoutIsRetriedAndNeverTearsTheRunDown(t *testing.T) {
+	failedSomewhere := false
+	for nth := 1; nth <= 6; nth++ {
+		r := newRig(t)
+		c := trainingJob(t, "g12", after(time.Hour))
+		reads := 0
+		r.sm.DescribeHook = func(kind, name string) error {
+			if kind != Schedule {
+				return nil
+			}
+			reads++
+			if reads == nth {
+				return errors.New("context deadline exceeded")
+			}
+			return nil
+		}
+		_, err := r.m.Provision(t.Context(), c)
+		if err != nil {
+			failedSomewhere = true
+			if !Retryable(err) || errors.Is(err, ErrGuard) || errors.Is(err, ErrGuardLost) {
+				t.Fatalf("read %d: got %v, want a retryable read failure and not a refused guard", nth, err)
+			}
+			if n := r.sm.AttemptsOf(TrainingJob, c.Name); n != 0 {
+				t.Fatalf("read %d: the paid job was sent %d times behind an unread guard", nth, n)
+			}
+			if _, err := r.m.Provision(t.Context(), c); err != nil {
+				t.Fatalf("read %d: retry: %v", nth, err)
+			}
+		}
+		if r.sm.CreatedOf(Schedule, c.Name) != 1 || r.sm.CreatedOf(TrainingJob, c.Name) != 1 || r.sm.AttemptsOf(TrainingJob, c.Name) != 1 {
+			t.Fatalf("read %d: schedules %d, jobs %d", nth, r.sm.CreatedOf(Schedule, c.Name), r.sm.CreatedOf(TrainingJob, c.Name))
+		}
+	}
+	if !failedSomewhere {
+		t.Fatal("no read of the schedule ever failed")
+	}
+}
+
+// A read that fails while a job is running is also only "look again".
+func TestGuardReadTimeoutWhileRunningIsNotGuardLoss(t *testing.T) {
+	r := newRig(t)
+	r.m.GuardInterval = time.Nanosecond
+	c := trainingJob(t, "g13", after(time.Hour))
+	if _, err := r.m.Provision(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	r.sm.DescribeHook = func(kind, name string) error {
+		if kind == Schedule {
+			return errors.New("context deadline exceeded")
+		}
+		return nil
+	}
+	time.Sleep(time.Millisecond)
+	_, err := r.m.Observe(t.Context(), "g13", c.Kind, c.Name)
+	if err == nil || errors.Is(err, ErrGuardLost) || errors.Is(err, ErrGuard) {
+		t.Fatalf("got %v, want a read failure that is not a lost guard", err)
+	}
+}
+
+// What the operator remembers about guards ends with the run: a long-lived
+// process does not keep an entry for every run it ever drove.
+func TestFinishedRunsLeaveNoGuardCheckBehind(t *testing.T) {
+	r := newRig(t)
+	r.m.GuardInterval = time.Hour
+	size := func() int {
+		r.m.checks.mu.Lock()
+		defer r.m.checks.mu.Unlock()
+		return len(r.m.checks.last)
+	}
+	done := trainingJob(t, "g14", after(time.Hour))
+	if _, err := r.m.Provision(t.Context(), done); err != nil {
+		t.Fatal(err)
+	}
+	if size() != 1 {
+		t.Fatalf("entries after arming = %d", size())
+	}
+	secs := int64(60)
+	r.sm.Mutate(TrainingJob, done.Name, func(res *SMResource) {
+		res.Status, res.InstanceType, res.InstanceCount, res.BillableSeconds = "Completed", "ml.g6.xlarge", 1, &secs
+	})
+	if _, err := r.m.Observe(t.Context(), "g14", done.Kind, done.Name); err != nil {
+		t.Fatal(err)
+	}
+	if size() != 0 {
+		t.Fatalf("entries after the job finished = %d", size())
+	}
+
+	stopped := trainingJob(t, "g15", after(time.Hour))
+	if _, err := r.m.Provision(t.Context(), stopped); err != nil {
+		t.Fatal(err)
+	}
+	r.sm.Mutate(TrainingJob, stopped.Name, func(res *SMResource) { res.Status = "Stopped" })
+	shutdownUntilDone(t, r.m, "g15")
+	if size() != 0 {
+		t.Fatalf("entries after confirmed cleanup = %d", size())
+	}
+
+	// An entry that expired is dropped when it is looked at, not kept.
+	k := guardKey{"g16", TrainingJob, "x"}
+	r.m.checks.mark(k)
+	time.Sleep(2 * time.Millisecond)
+	if r.m.checks.fresh(k, time.Millisecond) || size() != 0 {
+		t.Fatalf("an expired entry was kept (%d)", size())
+	}
+}
+
+// A training job trains on its run's staged inputs and nothing else: the
+// request that is sent carries exactly those channels.
+func TestTrainingJobIsSentWithOnlyItsRunsStagedInputs(t *testing.T) {
+	r := newRig(t)
+	c := trainingJob(t, "g17", after(time.Hour))
+	if _, err := r.m.Provision(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	var req struct {
+		ResourceConfig  struct{ InstanceType string }
+		InputDataConfig []struct {
+			ChannelName string
+			DataSource  struct {
+				S3DataSource struct{ S3DataType, S3Uri, S3DataDistributionType string }
+			}
+		}
+	}
+	must(t, json.Unmarshal(r.sm.RequestOf(TrainingJob, c.Name), &req))
+	if req.ResourceConfig.InstanceType != "ml.g6.xlarge" {
+		t.Fatalf("the rest of the request was changed: %+v", req)
+	}
+	got := map[string]string{}
+	for _, ch := range req.InputDataConfig {
+		got[ch.ChannelName] = ch.DataSource.S3DataSource.S3Uri
+		if ch.DataSource.S3DataSource.S3DataType != "S3Prefix" {
+			t.Fatalf("channel %s: %+v", ch.ChannelName, ch.DataSource)
+		}
+	}
+	want := map[string]string{
+		"dataset":    "s3://artifacts/runs/g17/inputs/dataset/files/",
+		"base_model": "s3://artifacts/runs/g17/inputs/base_model/files/",
+	}
+	if len(got) != 2 || got["dataset"] != want["dataset"] || got["base_model"] != want["base_model"] {
+		t.Fatalf("input channels = %v, want %v", got, want)
+	}
+}
+
+// A request that names its own inputs could train on data nobody approved or
+// staged. It is refused before the stop schedule or the job is created.
+func TestRequestThatNamesItsOwnInputsIsRefusedBeforeAnythingIsCreated(t *testing.T) {
+	r := newRig(t)
+	n := 0
+	for name, spec := range map[string]string{
+		"another bucket": `{"ResourceConfig":{"InstanceType":"ml.g6.xlarge","InstanceCount":1},"StoppingCondition":{"MaxRuntimeInSeconds":1800},"InputDataConfig":[{"ChannelName":"x","DataSource":{"S3DataSource":{"S3Uri":"s3://other/data/"}}}]}`,
+		"empty channels": `{"ResourceConfig":{"InstanceType":"ml.g6.xlarge","InstanceCount":1},"StoppingCondition":{"MaxRuntimeInSeconds":1800},"InputDataConfig":[]}`,
+		"not an object":  `[]`,
+	} {
+		n++
+		c := trainingJob(t, fmt.Sprintf("g18-%d", n), after(time.Hour))
+		c.Spec = json.RawMessage(spec)
+		if _, err := r.m.Provision(t.Context(), c); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%s: got %v, want ErrInvalid", name, err)
+		}
+		if r.sm.Count() != 0 || r.sm.Calls() != 0 {
+			t.Fatalf("%s: %d resources, %d create calls; want nothing", name, r.sm.Count(), r.sm.Calls())
+		}
 	}
 }

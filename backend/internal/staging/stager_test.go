@@ -3,6 +3,7 @@ package staging
 import (
 	"context"
 	"errors"
+	"github.com/Faraday-Cage-AI/faraday-compute/backend/internal/compute"
 	"io"
 	"log/slog"
 	"os"
@@ -351,4 +352,17 @@ func (l *lying) Head(ctx context.Context, key string) (*ObjectInfo, error) {
 		h.SHA256 = strings.Repeat("f", 64)
 	}
 	return h, err
+}
+
+// The provider names the staged inputs of a run; staging writes them. The two
+// must agree on where they are, or a job would train on nothing.
+func TestStagedInputsAreWhereTheProviderLooksForThem(t *testing.T) {
+	for kind, channel := range map[Kind]string{Dataset: compute.ChannelDataset, BaseModel: compute.ChannelBaseModel} {
+		if got, want := InputPrefix(runID, kind), compute.StagedInputPrefix(runID, channel); got != want {
+			t.Fatalf("%s: staging writes under %q, the provider reads %q", kind, got, want)
+		}
+		if got := fileKey(runID, kind, "x"); got != compute.StagedInputPrefix(runID, channel)+"/files/x" {
+			t.Fatalf("%s: file key %q", kind, got)
+		}
+	}
 }

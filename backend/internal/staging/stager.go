@@ -44,6 +44,12 @@ func (s *Stager) log() *slog.Logger {
 // InputPrefix is where a run's input of one kind is staged.
 func InputPrefix(runID string, kind Kind) string { return "runs/" + runID + "/inputs/" + string(kind) }
 
+// fileKey is where one staged file lives: under the "files/" folder the provider
+// is given as the job's input.
+func fileKey(runID string, kind Kind, name string) string {
+	return InputPrefix(runID, kind) + "/files/" + name
+}
+
 func markerKey(runID string, kind Kind) string { return InputPrefix(runID, kind) + ".manifest.json" }
 
 // marker is the completion record of one staged input.
@@ -177,7 +183,7 @@ func (s *Stager) complete(ctx context.Context, runID string, kind Kind, sha stri
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		head, err := s.Store.Head(ctx, InputPrefix(runID, kind)+"/files/"+n)
+		head, err := s.Store.Head(ctx, fileKey(runID, kind, n))
 		if err != nil {
 			return false, err
 		}
@@ -190,7 +196,7 @@ func (s *Stager) complete(ctx context.Context, runID string, kind Kind, sha stri
 }
 
 func (s *Stager) copyFile(ctx context.Context, runID string, kind Kind, f SourceFile) error {
-	key := InputPrefix(runID, kind) + "/files/" + f.Name
+	key := fileKey(runID, kind, f.Name)
 	if head, err := s.Store.Head(ctx, key); err != nil {
 		return err
 	} else if head != nil && head.SHA256 == f.SHA256 && head.Bytes == f.Bytes {

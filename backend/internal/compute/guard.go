@@ -50,7 +50,41 @@ func (g *guardChecks) fresh(k guardKey, interval time.Duration) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	t, ok := g.last[k]
-	return ok && time.Since(t) < interval
+	if ok && time.Since(t) >= interval {
+		// Expired entries are dropped, not kept for a verification that may
+		// never come (the run may be over).
+		delete(g.last, k)
+		return false
+	}
+	return ok
+}
+
+// forgetRun drops every entry of a run. A finished or cleaned-up run needs no
+// more guard checks, and a long-lived operator must not keep one per run.
+func (g *guardChecks) forgetRun(run string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for k := range g.last {
+		if k.run == run {
+			delete(g.last, k)
+		}
+	}
+}
+
+// guardFailure keeps a verdict about the guard or the resource as it is and
+// turns anything else, a failed read, into "could not look". Not being able to
+// read the provider says nothing about the guard: it must be retried, never
+// treated as a final refusal that tears the run down.
+func guardFailure(err error) error {
+	if err == nil {
+		return nil
+	}
+	for _, verdict := range []error{ErrGuard, ErrGuardLost, ErrDeadline, ErrStopped} {
+		if errors.Is(err, verdict) {
+			return err
+		}
+	}
+	return readFailure(err)
 }
 
 func (g *guardChecks) mark(k guardKey) {
@@ -77,7 +111,7 @@ func (m *Manager) arm(ctx context.Context, g Guarded, paid Contract, now time.Ti
 		return err
 	}
 	if guard == nil {
-		return g.VerifyGuard(ctx, paid, nil, nil, false, now)
+		return guardFailure(g.VerifyGuard(ctx, paid, nil, nil, false, now))
 	}
 	receipt, err := m.Provision(ctx, *guard)
 	if err != nil {
@@ -86,7 +120,7 @@ func (m *Manager) arm(ctx context.Context, g Guarded, paid Contract, now time.Ti
 		}
 		return fmt.Errorf("%w: creating the guard: %w", ErrGuard, err)
 	}
-	if err := g.VerifyGuard(ctx, paid, guard, &receipt, true, now); err != nil {
+	if err := guardFailure(g.VerifyGuard(ctx, paid, guard, &receipt, true, now)); err != nil {
 		if errors.Is(err, ErrGuardLost) {
 			// Just created or found, and already wrong: never dispatch.
 			return fmt.Errorf("%w: %w", ErrGuard, err)
@@ -129,7 +163,7 @@ func (m *Manager) verifyRunning(ctx context.Context, op Op) error {
 		}
 		gc, gr = &gop.Contract, gop.Receipt
 	}
-	if err := g.VerifyGuard(ctx, op.Contract, gc, gr, true, op.Now); err != nil {
+	if err := guardFailure(g.VerifyGuard(ctx, op.Contract, gc, gr, true, op.Now)); err != nil {
 		m.checks.forget(k)
 		return err
 	}

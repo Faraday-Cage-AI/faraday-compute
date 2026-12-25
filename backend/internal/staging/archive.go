@@ -140,7 +140,11 @@ func (a *Archiver) archive(ctx context.Context, o runs.Order, art runs.Artifact)
 		return runs.Archive{}, fmt.Errorf("%w: the archive did not verify after it was written", ErrArchive)
 	}
 	if err := a.readBack(ctx, out, art, receipt); err != nil {
-		_ = a.Store.Delete(context.WithoutCancel(ctx), out.Key)
+		// Only an archive that was read and found wrong is removed. A read that
+		// failed says nothing about the object; it is kept and tried again.
+		if errors.Is(err, ErrArchive) {
+			_ = a.Store.Delete(context.WithoutCancel(ctx), out.Key)
+		}
 		return runs.Archive{}, err
 	}
 	return out, a.record(ctx, o.ID, art, out)
@@ -277,12 +281,21 @@ func (a *Archiver) readBack(ctx context.Context, arch runs.Archive, art runs.Art
 	defer r.Close()
 	whole := sha256.New()
 	counted := &countReader{r: io.TeeReader(&ctxReader{ctx, r}, whole)}
+	// damaged is the verdict for content that does not parse or match. If the
+	// store itself failed while reading, that failure is what happened, not a
+	// bad archive: it is returned as it is so the step is retried.
+	damaged := func(format string, args ...any) error {
+		if counted.err != nil {
+			return counted.err
+		}
+		return fmt.Errorf("%w: "+format, append([]any{ErrArchive}, args...)...)
+	}
 	// A buffered reader that gzip reads exactly: it takes no more than the one
 	// stream, so anything left behind it is data after the archive.
 	br := bufio.NewReader(counted)
 	gz, err := gzip.NewReader(br)
 	if err != nil {
-		return fmt.Errorf("%w: the archive is not readable", ErrArchive)
+		return damaged("the archive is not readable")
 	}
 	gz.Multistream(false)
 	tr := tar.NewReader(gz)
@@ -298,7 +311,7 @@ func (a *Archiver) readBack(ctx context.Context, arch runs.Archive, art runs.Art
 			break
 		}
 		if err != nil {
-			return fmt.Errorf("%w: the archive is damaged", ErrArchive)
+			return damaged("the archive is damaged")
 		}
 		if h.Typeflag != tar.TypeReg || seen[h.Name] {
 			return fmt.Errorf("%w: the archive holds a link, a special file or a duplicate", ErrArchive)
@@ -310,7 +323,7 @@ func (a *Archiver) readBack(ctx context.Context, arch runs.Archive, art runs.Art
 		if h.Name == receiptMember {
 			got, err := io.ReadAll(io.LimitReader(tr, int64(len(receipt))+1))
 			if err != nil {
-				return fmt.Errorf("%w: the archive is damaged", ErrArchive)
+				return damaged("the archive is damaged")
 			}
 			if !bytes.Equal(got, receipt) {
 				return fmt.Errorf("%w: the receipt in the archive differs", ErrArchive)
@@ -324,7 +337,7 @@ func (a *Archiver) readBack(ctx context.Context, arch runs.Archive, art runs.Art
 		h2 := sha256.New()
 		n, err := io.Copy(h2, tr)
 		if err != nil {
-			return fmt.Errorf("%w: the archive is damaged", ErrArchive)
+			return damaged("the archive is damaged")
 		}
 		if n != f.Bytes || hex.EncodeToString(h2.Sum(nil)) != f.SHA256 {
 			return fmt.Errorf("%w: %s differs from the verified file", ErrArchive, h.Name)
@@ -336,7 +349,7 @@ func (a *Archiver) readBack(ctx context.Context, arch runs.Archive, art runs.Art
 	// Whatever follows the last member must be padding, and the stream must end.
 	tail, err := io.ReadAll(io.LimitReader(gz, 1<<20+1))
 	if err != nil || len(tail) > 1<<20 || len(bytes.Trim(tail, "\x00")) != 0 {
-		return fmt.Errorf("%w: the archive has data after its last file", ErrArchive)
+		return damaged("the archive has data after its last file")
 	}
 	if _, err := br.Peek(1); !errors.Is(err, io.EOF) {
 		if err != nil {
@@ -351,12 +364,16 @@ func (a *Archiver) readBack(ctx context.Context, arch runs.Archive, art runs.Art
 }
 
 type countReader struct {
-	r io.Reader
-	n int64
+	r   io.Reader
+	n   int64
+	err error // the first read failure other than the end of the object
 }
 
 func (c *countReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	c.n += int64(n)
+	if err != nil && err != io.EOF && c.err == nil {
+		c.err = err
+	}
 	return n, err
 }

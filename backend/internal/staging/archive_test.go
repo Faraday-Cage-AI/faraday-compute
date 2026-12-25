@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -407,4 +408,77 @@ func TestArchiveNeedsAVerifiedCheckpoint(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 	var _ context.Context = t.Context()
+}
+
+// cutRead serves the archive and then fails part way through, as a connection
+// reset does.
+type cutRead struct {
+	ObjectStore
+	on    bool
+	after int64
+}
+
+type cutReader struct {
+	io.ReadCloser
+	left int64
+}
+
+func (c *cutReader) Read(p []byte) (int, error) {
+	if c.left <= 0 {
+		return 0, errNetwork
+	}
+	if int64(len(p)) > c.left {
+		p = p[:c.left]
+	}
+	n, err := c.ReadCloser.Read(p)
+	c.left -= int64(n)
+	return n, err
+}
+
+func (c *cutRead) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+	r, err := c.ObjectStore.Get(ctx, key)
+	if err != nil || !c.on || !strings.HasSuffix(key, archiveName) {
+		return r, err
+	}
+	return &cutReader{ReadCloser: r, left: c.after}, nil
+}
+
+// A connection that dies while a correct archive is being read back says
+// nothing about the archive: it is kept, the step is retried, and the next
+// attempt publishes it.
+func TestReadFailureWhileCheckingAnArchiveNeverDeletesIt(t *testing.T) {
+	for _, after := range []int64{0, 5, 100, 300} {
+		w := newWorld(t)
+		out := newOutput(t, w)
+		store := &cutRead{ObjectStore: w.store, on: true, after: after}
+		_, err := out.archiver(store).Archive(t.Context(), w.order, out.art)
+		if !errors.Is(err, runs.ErrTransient) || errors.Is(err, ErrArchive) {
+			t.Fatalf("cut after %d bytes: got %v, want a retryable error and not ErrArchive", after, err)
+		}
+		if kept, herr := w.store.Head(t.Context(), ArchiveKey(w.order.ID, out.art.SHA256)); herr != nil || kept == nil {
+			t.Fatalf("cut after %d bytes: the correct archive was deleted (%v)", after, herr)
+		}
+		store.on = false
+		got, err := out.archiver(store).Archive(t.Context(), w.order, out.art)
+		must(t, err)
+		if head, _ := w.store.Head(t.Context(), got.Key); head == nil || head.SHA256 != got.SHA256 {
+			t.Fatalf("cut after %d bytes: head %+v, archive %+v", after, head, got)
+		}
+	}
+}
+
+// The same failure on a published archive found by a later attempt keeps it too.
+func TestReadFailureOnAnExistingArchiveIsRetriedNotReplaced(t *testing.T) {
+	w := newWorld(t)
+	out := newOutput(t, w)
+	first, err := out.archiver(w.store).Archive(t.Context(), w.order, out.art)
+	must(t, err)
+	store := &cutRead{ObjectStore: w.store, on: true, after: 100}
+	if _, err := out.archiver(store).Archive(t.Context(), w.order, out.art); !errors.Is(err, runs.ErrTransient) {
+		t.Fatalf("got %v, want a retryable error", err)
+	}
+	head, _ := w.store.Head(t.Context(), first.Key)
+	if head == nil || head.SHA256 != first.SHA256 {
+		t.Fatalf("the published archive changed: %+v", head)
+	}
 }

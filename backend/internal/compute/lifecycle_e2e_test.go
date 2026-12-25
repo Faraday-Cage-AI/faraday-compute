@@ -425,6 +425,23 @@ func TestManagedRunFromAdmissionToPublishedCheckpoint(t *testing.T) {
 	if st := e.scheduleState(o.ID); st != "ENABLED" {
 		t.Fatalf("guard state while training = %q", st)
 	}
+	// The job trains on this run's staged inputs, and on nothing else.
+	var sent struct {
+		InputDataConfig []struct {
+			ChannelName string
+			DataSource  struct{ S3DataSource struct{ S3Uri string } }
+		}
+	}
+	ok(t, json.Unmarshal(e.sm.RequestOf(compute.TrainingJob, jobName(o.ID)), &sent))
+	if len(sent.InputDataConfig) != 2 {
+		t.Fatalf("input channels = %+v", sent.InputDataConfig)
+	}
+	for _, ch := range sent.InputDataConfig {
+		want := "s3://artifacts/" + staging.InputPrefix(o.ID, staging.Kind(ch.ChannelName)) + "/files/"
+		if ch.DataSource.S3DataSource.S3Uri != want {
+			t.Fatalf("channel %s reads %q, want %q", ch.ChannelName, ch.DataSource.S3DataSource.S3Uri, want)
+		}
+	}
 
 	e.finish(o)
 	o = e.wait(o.ID, runs.ArtifactReady)

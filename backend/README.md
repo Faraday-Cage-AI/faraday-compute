@@ -598,6 +598,12 @@ verified on every `Put` and read back.
   missing files. A repeat verifies and skips what is already there. Final verdicts
   (not approved, input changed, bad digest, bad store posture) fail the run before any
   provider call; everything else is a transient error and is retried.
+- A SageMaker training job trains on its run's staged inputs and nothing else. A
+  training request cannot name its own `InputDataConfig` (it is refused before
+  anything is created); the provider adds one channel per staged input,
+  `s3://<bucket>/runs/<run>/inputs/<dataset|base_model>/files/`, the place staging
+  writes them. A guard-read failure (a timeout on the schedule) is a retryable read
+  error, never a refused run.
 
 **Checkpoint archive.** `Archiver` implements `runs.Archiver`. After cleanup is
 confirmed and before the checkpoint is registered it builds a deterministic gzip

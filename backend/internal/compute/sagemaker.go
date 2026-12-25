@@ -232,6 +232,63 @@ func (s *SageMakerProvider) Verify(ctx context.Context) []Check {
 		result("public_access_block", block), result("encryption", encryption))
 }
 
+// The inputs of a training job are the run's own staged, verified inputs and
+// nothing else. A request cannot name its own: the operator adds one channel per
+// staged input, so a job cannot start on data that was not approved and staged.
+const (
+	ChannelDataset   = "dataset"
+	ChannelBaseModel = "base_model"
+)
+
+// StagedInputPrefix is the object-store prefix a run's staged input is under.
+// Staging writes its files below it, in "files/".
+func StagedInputPrefix(runID, channel string) string {
+	return "runs/" + runID + "/inputs/" + channel
+}
+
+// request is what is sent to SageMaker: the contract's own request, with the
+// run's staged inputs as its only input channels.
+func (s *SageMakerProvider) request(c Contract) (json.RawMessage, error) {
+	if c.Kind != TrainingJob {
+		return c.Spec, nil
+	}
+	var req map[string]json.RawMessage
+	if err := json.Unmarshal(c.Spec, &req); err != nil || req == nil {
+		return nil, fmt.Errorf("%w: a training request must be a JSON object", ErrInvalid)
+	}
+	if _, named := req["InputDataConfig"]; named {
+		return nil, fmt.Errorf("%w: a training job trains on its run's staged inputs; a request cannot name its own", ErrInvalid)
+	}
+	if s.Config.Bucket == "" {
+		return nil, fmt.Errorf("%w: no artifact bucket is configured for staged inputs", ErrInvalid)
+	}
+	type s3Source struct {
+		S3DataType             string
+		S3Uri                  string
+		S3DataDistributionType string
+	}
+	type channel struct {
+		ChannelName string
+		DataSource  struct{ S3DataSource s3Source }
+	}
+	var channels []channel
+	for _, name := range []string{ChannelDataset, ChannelBaseModel} {
+		ch := channel{ChannelName: name}
+		ch.DataSource.S3DataSource = s3Source{
+			S3DataType:             "S3Prefix",
+			S3Uri:                  "s3://" + s.Config.Bucket + "/" + StagedInputPrefix(c.RunID, name) + "/files/",
+			S3DataDistributionType: "FullyReplicated",
+		}
+		channels = append(channels, ch)
+	}
+	raw, err := json.Marshal(channels)
+	if err != nil {
+		return nil, err
+	}
+	req["InputDataConfig"] = raw
+	return json.Marshal(req)
+}
+
 func (s *SageMakerProvider) tags(c Contract) map[string]string {
 	return map[string]string{LabelRun: c.RunID, LabelRole: string(c.Role), AnnotationHash: c.Digest()}
 }
@@ -270,7 +327,11 @@ func (s *SageMakerProvider) Create(ctx context.Context, c Contract) error {
 		}
 		return fmt.Errorf("%w: identity check: %s", ErrInvalid, code)
 	}
-	err := s.API.Create(ctx, c.Kind, c.Name, c.Spec, s.tags(c))
+	request, err := s.request(c)
+	if err != nil {
+		return err
+	}
+	err = s.API.Create(ctx, c.Kind, c.Name, request, s.tags(c))
 	var ae *APIError
 	if err == nil || !errors.As(err, &ae) {
 		return err // accepted, or a network failure whose outcome is unknown
@@ -507,6 +568,10 @@ func atExpression(deadline time.Time) string {
 func (s *SageMakerProvider) Guard(paid Contract) (*Contract, error) {
 	if !s.Paid(paid) {
 		return nil, nil
+	}
+	// Refuse a request that could not be sent before anything is created for it.
+	if _, err := s.request(paid); err != nil {
+		return nil, err
 	}
 	if s.Config.CleanupRoleARN == "" || s.Config.CleanupSeconds < 60 {
 		return nil, fmt.Errorf("%w: no stop schedule role is configured for this account", ErrGuard)
