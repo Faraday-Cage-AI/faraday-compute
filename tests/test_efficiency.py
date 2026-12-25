@@ -386,3 +386,32 @@ def test_grouped_cache_reuses_only_prefill_between_materialized_blocks(offline_m
         assert [x["kv_reuse"] for x in result["batches"]] == [40, 80, 80]
         assert result["answers"] == expected["answers"]
         assert result["prompt_tokens"] == expected["prompt_tokens"]
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("rows", [1, 3, 16])
+def test_chunked_projection_is_bit_exact(monkeypatch, bits, rows):
+    torch = pytest.importorskip("torch")
+    from faraday_compute.efficiency import precision
+
+    # Include a constant row, a non-contiguous source and a short final block.
+    x = torch.linspace(-3, 4, 256 * 16).reshape(256, 16).T.to(torch.bfloat16)
+    x[1] = 0
+    original = x.clone()
+    which = "groups_of_64" if bits == 4 else "symmetric"
+    encode = getattr(precision, which)
+    expected = encode(x)
+    sizes = []
+
+    def observe(block):
+        sizes.append(block.shape[0])
+        return encode(block)
+
+    monkeypatch.setattr(precision, "_PACK_ELEMENTS", rows * 256)
+    monkeypatch.setattr(precision, which, observe)
+    actual = precision.pack_projection(x, bits)
+    assert max(sizes) <= rows and sum(sizes) == 16
+    for result, reference in zip(actual, expected, strict=True):
+        assert result.dtype == reference.dtype
+        assert torch.equal(result, reference)
+    assert torch.equal(x, original)

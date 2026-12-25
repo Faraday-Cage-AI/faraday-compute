@@ -27,8 +27,43 @@ def groups_of_64(weight):
     return packed.contiguous(), params.contiguous()
 
 
+# One 32B MLP projection can need 500 MiB for a single FP32 intermediate.
+# Limit the working set independently of the width of the decoder.
+_PACK_ELEMENTS = 2**21
+
+
+def pack_projection(weight, bits):
+    """Build final row-aligned codes and scales without full-size float temporaries."""
+    import torch
+
+    n, k = weight.shape
+    if bits not in (4, 8) or not n or not k or k % 64:
+        raise ValueError("Expected a nonempty projection with complete groups")
+    rows = max(1, _PACK_ELEMENTS // k)
+    pack = groups_of_64 if bits == 4 else symmetric
+    if n <= rows:
+        return pack(weight)
+    if bits == 4:
+        values = weight.new_empty((n, k // 2), dtype=torch.uint8)
+        scales = weight.new_empty((k // 64, n, 2), dtype=torch.bfloat16)
+    else:
+        values = weight.new_empty((n, k), dtype=torch.int8)
+        scales = weight.new_empty((n, 1), dtype=torch.float32)
+    for start in range(0, n, rows):
+        r = slice(start, start + rows)
+        encoded, scale = pack(weight[r])
+        values[r].copy_(encoded)
+        if bits == 4:
+            scales[:, r].copy_(scale)
+        else:
+            scales[r].copy_(scale)
+    return values, scales
+
+
 def quantize_decoder(model, bits):
     """Replace decoder projections in place once. Call only before accepting traffic."""
+    import gc
+
     import torch
     from torch import nn
 
@@ -49,11 +84,10 @@ def quantize_decoder(model, bits):
             self.out_features = n
             if layer.bias is not None or layer.weight.dtype != torch.bfloat16 or k % 128 or n % 16:
                 raise ValueError("Incompatible decoder projection")
+            weight, scale = pack_projection(layer.weight, bits)
             if bits == 4:
-                packed, scale = groups_of_64(layer.weight)
-                weight = torch._convert_weight_to_int4pack(packed, 8)
+                weight = torch._convert_weight_to_int4pack(weight, 8)
             else:
-                weight, scale = symmetric(layer.weight)
                 weight = weight.t()
                 scale = scale.t()
             self.register_buffer("packed", weight)
@@ -83,12 +117,17 @@ def quantize_decoder(model, bits):
     if not targets or len(targets) != len(model.model.layers) * 7:
         raise ValueError("Unexpected Qwen3 projection layout")
     with torch.no_grad():
-        for owner, name in targets:
+        for index, (owner, name) in enumerate(targets, start=1):
             layer = getattr(owner, name)
             if layer.weight.device.type != "cuda":
                 raise ValueError("Packed inference requires CUDA weights on every layer")
             with torch.cuda.device(layer.weight.device):
                 setattr(owner, name, PackedLinear(layer).eval())
+            # Dispatch hooks can keep a cycle around the old BF16 module.
+            # Collect once per decoder block before packing the next one.
+            del layer
+            if index % 7 == 0:
+                gc.collect()
     # Fail startup if this build cannot execute the selected kernel.
     with torch.inference_mode():
         checked = set()
