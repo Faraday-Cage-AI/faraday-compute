@@ -182,11 +182,15 @@ class Session:
 
 @pytest.fixture
 def aws_managed(settings, tmp_path, request):
-    settings = replace(settings, apply_enabled=True)
     base = tmp_path / "base"
     base.mkdir()
     for name in ("config.json", "tokenizer_config.json", "tokenizer.json", "model.safetensors"):
         (base / name).write_text("synthetic integrity fixture")
+    yield from aws_managed_with_base(settings, base, getattr(request, "param", 4))
+
+
+def aws_managed_with_base(settings, base, max_concurrency=4):
+    settings = replace(settings, apply_enabled=True)
     digest = inspect_model(base)["sha256"]
     body = profile(settings).model_dump(mode="json")
     body["models"][0]["sha256"] = digest
@@ -209,7 +213,7 @@ def aws_managed(settings, tmp_path, request):
             "max_artifact_bytes": 1024 * 1024,
         },
     )
-    inference = create_budget(settings, max_concurrency=getattr(request, "param", 4))
+    inference = create_budget(settings, max_concurrency=max_concurrency)
     runs = ManagedRuns(settings, ManagedProfile.model_validate(body), inference)
     target = runs.files.model_folder(runs.profile.models[0].model_dump())
     target.parent.mkdir(parents=True)

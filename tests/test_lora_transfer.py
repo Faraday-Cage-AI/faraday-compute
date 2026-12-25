@@ -245,3 +245,43 @@ def test_conv1d_layout_uses_the_base_orientation(tmp_path):
     assert check_layout(base, src, identity(base, src), rank=16) == (16, 1)
     with pytest.raises(ValueError, match="PEFT"):
         check_layout(base, src, identity(base, src), rank=4)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/opt/ml/input/data/model/",
+        "/opt/ml/input/data/model/../model",
+        "/opt/ml/input/data/model-copy",
+        "vendor/model",
+        "/private/worker/model",
+        "/model",
+        "",
+    ],
+)
+def test_historical_import_does_not_interpret_other_base_references(tmp_path, path):
+    base, src, dest = tmp_path / "base", tmp_path / "src", tmp_path / "into"
+    layout(base, src, base_model_name_or_path=path)
+    dest.mkdir(mode=0o700)
+    with pytest.raises(ValueError, match="PEFT"):
+        import_adapter(src, base, dest, identity(base, src).digest)
+    assert not list(dest.iterdir())
+
+
+def test_legacy_mount_is_opt_in_and_does_not_change_identity_or_layout_checks(tmp_path):
+    base, src, dest = tmp_path / "base", tmp_path / "src", tmp_path / "into"
+    layout(base, src, base_model_name_or_path="/opt/ml/input/data/model")
+    pair = identity(base, src)
+    with pytest.raises(ValueError, match="PEFT"):
+        check_layout(base, src, pair)
+    assert check_layout(base, src, pair, allow_sagemaker_mount=True) == (16, 1)
+    with pytest.raises(ValueError, match="PEFT"):
+        check_layout(base, src, pair, rank=8, allow_sagemaker_mount=True)
+    dest.mkdir(mode=0o700)
+    (base / "tokenizer.json").write_text('{"different":true}')
+    with pytest.raises(ValueError, match="digest|checkpoint"):
+        import_adapter(src, base, dest, pair.digest)
+    tensors(base / "model.safetensors", {LAYER + ".weight": (8, 13)})
+    with pytest.raises(ValueError, match="PEFT"):
+        import_adapter(src, base, dest, identity(base, src).digest)
+    assert not list(dest.iterdir())
