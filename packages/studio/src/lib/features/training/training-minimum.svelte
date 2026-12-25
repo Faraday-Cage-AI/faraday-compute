@@ -1,10 +1,12 @@
 <script lang="ts">
     import { resolve } from "$app/paths";
+    import { budgetMoney } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { sameOwner, supportsSavedServing } from "./customer-compute.ts";
     import { onDestroy } from "svelte";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import {
+        computeAmount,
         managedMicros,
         managedMoney,
         refreshBudgetCatalog,
@@ -21,10 +23,9 @@
     onDestroy(() => controller.abort());
     const minimum = $derived(catalog?.minimum_text_compute_usd);
     const available = $derived(catalog?.compute_allowance?.available_usd);
-    const money = (amount: unknown): amount is string =>
-        typeof amount === "string" && /^\d{1,16}(?:\.\d{1,6})?$/.test(amount);
+    const verified = $derived(computeAmount(available));
     const gap = $derived(
-        money(minimum) && money(available)
+        computeAmount(minimum) && computeAmount(available)
             ? managedMicros(minimum) - managedMicros(available)
             : 0n,
     );
@@ -48,30 +49,37 @@
     const monthly = $derived(blocks === null || blocks.length > 0);
     const admin = $derived(studio.workspace?.workspace_role === "admin");
     const canOpen = $derived(admin && studio.session && !studio.token);
+    const holds = $derived(catalog?.compute_holds);
     const reviewHolds = $derived(
         gap > 0n &&
             catalog?.execution === "aws-sagemaker" &&
-            !!catalog.compute_holds?.finished?.run_count,
+            Number.isSafeInteger(holds?.finished?.run_count) &&
+            (holds?.finished?.run_count ?? 0) > 0 &&
+            computeAmount(holds?.finished?.total_usd) &&
+            managedMicros(holds.finished.total_usd) > 0n,
     );
 </script>
 
-{#if current && catalog?.project && money(minimum)}
-    {#if gap > 0n || monthly}
+{#if current && catalog?.project && computeAmount(minimum)}
+    {#if !verified || gap > 0n || monthly}
         <aside
             aria-label="Training budget"
             class="my-3 flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border bg-muted/30 px-4 py-3 text-sm [overflow-wrap:anywhere]"
         >
             <div class="min-w-0 space-y-1 tabular-nums">
-                {#if gap > 0n}
+                {#if !verified}
+                    <p class="font-medium">Compute allowance unverified</p>
+                    <p class="text-xs">
+                        Recheck the balance before training. The minimum hold is {managedMoney(
+                            minimum,
+                        )}.
+                    </p>
+                {:else if gap > 0n}
                     <details>
                         <summary class="cursor-pointer font-medium">
-                            {#if gap < 10000n}
-                                Training budget short by less than $0.01
-                            {:else}
-                                Training budget short by ${(
-                                    Number(gap) / 1_000_000
-                                ).toFixed(2)}
-                            {/if}
+                            Compute allowance short by {budgetMoney(
+                                Number(gap) / 1_000_000,
+                            )}
                         </summary>
                         <p class="mt-1 text-xs">
                             Minimum training and evaluation hold {managedMoney(
@@ -80,6 +88,20 @@
                             · {managedMoney(available)} available
                         </p>
                     </details>
+                    <p class="text-xs">
+                        {#if reviewHolds}
+                            {canOpen
+                                ? "Review holds from finished runs on this profile."
+                                : "Ask an admin to review this profile’s finished runs."}
+                        {:else if computeAmount(holds?.active_usd) && managedMicros(holds.active_usd) > 0n}
+                            Active runs have funds on hold. Recheck when they
+                            finish.
+                        {:else}
+                            Ask the operator to review this compute profile.
+                            Changing the monthly budget won’t increase its
+                            allowance.
+                        {/if}
+                    </p>
                 {/if}
                 {#if blocks === null}
                     <p class="font-medium">Monthly budget check unavailable</p>
@@ -160,7 +182,7 @@
                 {/if}
             </div>
         </aside>
-    {:else if inProfile && money(available)}
+    {:else if inProfile}
         <p class="text-xs text-muted-foreground tabular-nums">
             Minimum compute hold for training and evaluation {managedMoney(
                 minimum,
