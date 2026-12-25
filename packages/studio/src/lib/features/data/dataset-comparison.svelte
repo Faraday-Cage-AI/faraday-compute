@@ -15,6 +15,7 @@
     } from "./eval-check.ts";
     import BenchmarkSetupControl from "./benchmark-setup.svelte";
     import BenchmarkReady from "./benchmark-ready.svelte";
+    import BenchmarkAccess from "./benchmark-access.svelte";
 
     let {
         dataset,
@@ -227,12 +228,18 @@
                             </p>
                         {/each}
                     </div>
+                    {#key report}
+                        <BenchmarkAccess
+                            models={estimate.spec.models ?? []}
+                            disabled={disabled || checking || pending}
+                        />
+                    {/key}
                     <div
                         class="flex flex-wrap items-center justify-between gap-2"
                     >
                         <p class="max-w-sm text-xs text-muted-foreground">
-                            Provider access hasn’t been tested. Save a separate
-                            copy of the tasks to review before approving spend.
+                            Save a separate copy of the tasks. You’ll review the
+                            run and approve spending separately.
                         </p>
                         <Button
                             size="sm"

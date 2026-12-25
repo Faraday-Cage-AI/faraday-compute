@@ -691,10 +691,12 @@ it("does not show another source's impact and lets operators retry a partial sca
     expect(h.calls.some((c) => c.path.endsWith("/withdraw"))).toBe(false);
 });
 
-async function previewFlow() {
+async function previewFlow(aws = false) {
     const h = await show();
     h.studio.endpoints = ["current", "new"].map((name) =>
-        endpoint(name, {}, { enabled: true }),
+        endpoint(name, aws ? { aws: { service: "bedrock" } } : {}, {
+            enabled: true,
+        }),
     );
     const base = "/v1/data/datasets/" + datasetId;
     const pin = "c".repeat(64);
@@ -790,6 +792,9 @@ it("prices the selected models before retention and keeps the verified split whe
     await preview.click();
     await expect.element(page.getByText("$0.08 maximum hold")).toBeVisible();
     await expect
+        .element(page.getByRole("button", { name: "Check AWS access" }))
+        .not.toBeInTheDocument();
+    await expect
         .element(page.getByRole("region", { name: "Benchmark estimate" }))
         .toHaveTextContent(
             "4 of 4 development tasks per model · up to 8 calls",
@@ -866,4 +871,54 @@ it("explains unavailable funding and rejects a partial or stale estimate", async
     expect(requests.every((r) => r.path.endsWith("/benchmark-preview"))).toBe(
         true,
     );
+});
+
+it("checks only the selected AWS names on demand and discards blocked or mismatched reports on change", async () => {
+    const { h, preview, requests } = await previewFlow(true);
+    const paths: string[] = [];
+    const base = h.route;
+    h.route = async (path, options) => {
+        if (!path.endsWith("/readiness")) return base(path, options);
+        paths.push(path);
+        const name = path.split("/").at(-2);
+        return h.response(200, {
+            model_requests_made: 0,
+            model: "fixture",
+            endpoint: paths.length > 2 ? "other" : name,
+            ready_for_smoke_test: true,
+            identity: { status: "verified" },
+            route: { status: "reachable" },
+            model_access: {
+                status: name === "current" ? "available" : "blocked",
+            },
+        });
+    };
+    await preview.click();
+    const button = page.getByRole("button", { name: "Check AWS access" });
+    await expect.element(button).toBeEnabled();
+    expect(paths).toHaveLength(0);
+    await button.click();
+    const list = page.getByRole("list", { name: "AWS access" });
+    await expect
+        .element(list)
+        .toHaveTextContent("current · fixture · AWS checks passed.");
+    await expect
+        .element(list)
+        .toHaveTextContent("new · fixture · Model access blocked.");
+    expect(paths.sort()).toEqual([
+        "/v1/inference/endpoints/current/readiness",
+        "/v1/inference/endpoints/new/readiness",
+    ]);
+    for (const call of h.calls.filter((c) => paths.includes(c.path))) {
+        expect(call.options.method).toBe("POST");
+        expect(call.options.body ?? null).toBeNull();
+    }
+    await button.click();
+    await expect.element(list).toHaveTextContent("Access unverified.");
+    await expect.element(list).not.toHaveTextContent("checks passed");
+    await page
+        .getByRole("combobox", { name: "Current model" })
+        .selectOptions("new");
+    await expect.element(list).not.toBeInTheDocument();
+    expect(requests).toHaveLength(1);
 });

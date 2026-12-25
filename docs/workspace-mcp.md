@@ -1221,7 +1221,9 @@ separate boolean `approve_retained_copy`.
   to require a previously reviewed split. Read `estimate.maximum_hold_usd`,
   `estimate.issues` and `estimate.worker_accepting`. A missing budget gives a
   null amount. This checks workspace limits without reserving funds or testing
-  provider availability. No run ID or approval digest is issued. To proceed,
+  provider availability. Use `endpoint_readiness` for each AWS endpoint to
+  check identity, model access and routing without a model call.
+  No run ID or approval digest is issued by an estimate. To proceed,
   ask before retaining the evaluation, use the returned `dev_sha256` as the
   retention pin, then call `plan_benchmark` again with only the new
   `environment_id` and the same settings. Review the current price and

@@ -95,8 +95,11 @@ are independent decisions.
 For an existing dataset, open **Compare models and costs**, choose the model
 or pair and select **Preview cost**. The maximum hold covers all selected
 calls, including models sharing one budget. A missing budget leaves the total
-unknown. The worker and budget checks do not contact the provider. **Save for
-review** pins this development split and creates a separate copy. Review the
+unknown. The worker and budget checks do not contact the provider. For AWS
+endpoints, **Check AWS access** verifies the role, model access and network
+route without sending tasks or invoking a model. A passing check still needs
+a live test. **Save for review** pins this development split and creates a
+separate copy. Review the
 updated plan before allowing any calls.
 
 The API equivalent of **Preview cost** is
