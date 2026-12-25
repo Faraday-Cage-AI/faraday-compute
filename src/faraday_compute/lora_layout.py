@@ -128,7 +128,7 @@ _DEFAULTS = {
 }
 
 
-def _config(data, rank):
+def _config(data, rank, *, allow_sagemaker_mount=False):
     config = strict_json(data.decode("utf-8"))
     if not isinstance(config, dict):
         raise ValueError()
@@ -159,6 +159,14 @@ def _config(data, rank):
         raise ValueError()
     if "peft_version" in config and not re.fullmatch(r"\d+\.\d+\.\d+", config.pop("peft_version")):
         raise ValueError()
+    # Earlier SageMaker workers recorded this fixed input channel. It is an
+    # inert label, never a path to open or resolve. Keep the original bytes
+    # bound to the checkpoint and validate shapes against the explicit base.
+    if (
+        allow_sagemaker_mount
+        and config.get("base_model_name_or_path") == "/opt/ml/input/data/model"
+    ):
+        del config["base_model_name_or_path"]
     for key, value in config.items():
         if (
             key not in _DEFAULTS
@@ -169,11 +177,11 @@ def _config(data, rank):
     return r, fan_in, set(targets)
 
 
-def _layout(base, adapter, checkpoint, rank):
+def _layout(base, adapter, checkpoint, rank, *, allow_sagemaker_mount):
     config = read_file(adapter / FILES[0])
     if sha(config) != checkpoint.files[FILES[0]].sha256:
         raise ValueError()
-    r, fan_in, targets = _config(config, rank)
+    r, fan_in, targets = _config(config, rank, allow_sagemaker_mount=allow_sagemaker_mount)
     base_config = strict_json(read_file(base / "config.json").decode())
     if not isinstance(base_config["model_type"], str) or fan_in != (
         base_config["model_type"] == "gpt2"
@@ -208,9 +216,9 @@ def _layout(base, adapter, checkpoint, rank):
     return r, layers
 
 
-def check_layout(base, adapter, checkpoint, *, rank=None):
+def check_layout(base, adapter, checkpoint, *, rank=None, allow_sagemaker_mount=False):
     try:
-        return _layout(base, adapter, checkpoint, rank)
+        return _layout(base, adapter, checkpoint, rank, allow_sagemaker_mount=allow_sagemaker_mount)
     except (ValueError, KeyError, AttributeError, TypeError, OSError, RecursionError):
         raise ValueError(
             "Cannot match this PEFT LoRA adapter to the approved base model. "

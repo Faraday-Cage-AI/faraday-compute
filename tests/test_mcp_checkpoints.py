@@ -14,6 +14,7 @@ from test_model_inventory import saved_model
 from test_training_artifact import output as output
 from test_workspace_mcp import operator, refused, tool
 
+from faraday_compute.compute_policy import cloud_only
 from faraday_compute.mcp.checkpoint_io import FILES, Checkpoint, Store, transfer
 from faraday_compute.source_data import sha
 
@@ -103,12 +104,27 @@ def copy_trained_adapter(settings, identifier, base, manifest):
         return asyncio.run(exercise())
 
 
-def test_real_mcp_copy_readback_and_reapproval(managed, output, tmp_path):
-    runs, _ = managed
+@pytest.fixture(params=["aws"] if cloud_only() else ["managed", "aws"])
+def checkpoint_run(request, settings, tmp_path, output):
+    # Use an approved compute shape on cloud-only machines. No worker starts.
+    if request.param == "managed":
+        local = request.getfixturevalue("managed")
+        layout(local[0].files.model_folder({"sha256": "a" * 64}), output[0] / "adapter")
+        yield local
+        return
+    from test_managed_sagemaker import aws_managed_with_base
+
+    base = tmp_path / "checkpoint-base"
+    layout(base, output[0] / "adapter")
+    for runs, _, cloud, job in aws_managed_with_base(settings, base):
+        yield runs, job
+        assert not cloud.calls
+
+
+def test_real_mcp_copy_readback_and_reapproval(checkpoint_run, output, tmp_path):
+    runs, _ = checkpoint_run
     settings = runs.settings
-    # Byte-only fixtures cannot pass an actual LoRA layout check.
-    layout(runs.files.model_folder({"sha256": "a" * 64}), output[0] / "adapter")
-    identifier, manifest, directory = saved_model(managed, output)
+    identifier, manifest, directory = saved_model(checkpoint_run, output)
     base = manifest["binding"]["base_model_sha256"]
     route = {"run_id": identifier, "destination": "other"}
     root = tmp_path / "models"
@@ -224,12 +240,14 @@ def test_invalid_source_policy_and_interruption(tmp_path):
     asyncio.run(exercise())
 
 
-def test_adapter_export_avoids_full_weight_scans_and_rechecks_access(managed, output, monkeypatch):
+def test_adapter_export_avoids_full_weight_scans_and_rechecks_access(
+    checkpoint_run, output, monkeypatch
+):
     from faraday_compute import training_artifact
     from faraday_compute.source_eligibility import SourceBlocked
 
-    runs, _ = managed
-    identifier, manifest, _ = saved_model(managed, output)
+    runs, _ = checkpoint_run
+    identifier, manifest, _ = saved_model(checkpoint_run, output)
     path = f"/v1/managed-runs/{identifier}/adapter"
 
     def unexpected(*args, **kwargs):
@@ -255,3 +273,56 @@ def test_adapter_export_avoids_full_weight_scans_and_rechecks_access(managed, ou
     monkeypatch.setattr(runs.drafts.eligibility, "require", revoked)
     with pytest.raises(SourceBlocked):
         runs.export_adapter(identifier)
+
+
+@pytest.fixture
+def old_sagemaker_adapter(settings, output, tmp_path):
+    from test_managed_sagemaker import aws_managed_with_base
+
+    base = tmp_path / "legacy-base"
+    layout(base, output[0] / "adapter", base_model_name_or_path="/opt/ml/input/data/model")
+    yield from aws_managed_with_base(settings, base)
+
+
+def test_sagemaker_receipt_round_trips_legacy_config_unchanged(
+    old_sagemaker_adapter, output, tmp_path
+):
+    from faraday_compute.lora_import import import_adapter
+
+    runs, _, cloud, request = old_sagemaker_adapter
+    identifier, manifest, folder = saved_model((runs, request), output)
+    base = manifest["binding"]["base_model_sha256"]
+    route = {"run_id": identifier, "destination": "other"}
+
+    async def exercise(api):
+        async with destination(tmp_path, base) as store:
+            async with transfer_client(api, runs.settings, tmp_path, store) as client:
+                quote = await tool(client, "quote_checkpoint_transfer", **route)
+                assert quote["base_sha256"] == base
+                assert quote["artifact_sha256"] == manifest["sha256"]
+                assert quote["file_details"] == manifest["adapter"]["files"]
+                assert quote["rank"] == 16 and quote["layers"] == 1
+                assert quote["starts_compute"] is False
+                result = await tool(client, "transfer_checkpoint", **approval(quote))
+                assert result["state"] == "copied"
+                assert (await tool(client, "checkpoint_status", **route))["state"] == "verified"
+                return quote["checkpoint_sha256"]
+
+    with operator(runs.settings) as api:
+        review = api.get(f"/v1/managed-runs/{identifier}/adapter-review")
+        assert review.status_code == 200
+        checkpoint = asyncio.run(exercise(api))
+        assert review.json()["checkpoint_sha256"] == checkpoint
+    dest = tmp_path / "import"
+    dest.mkdir(mode=0o700)
+    source = tmp_path / "models" / checkpoint
+    args = source, runs.files.model_folder({"sha256": base}), dest, checkpoint
+    preview = import_adapter(*args)
+    assert preview["state"] == "preview" and not list(dest.iterdir())
+    assert import_adapter(*args, preview["approval_digest"])["state"] == "imported"
+    assert import_adapter(*args)["state"] == "verified"
+    for name in FILES:
+        data = (dest / checkpoint / name).read_bytes()
+        assert data == (folder / "adapter" / name).read_bytes()
+        assert sha(data) == manifest["adapter"]["files"][name]["sha256"]
+    assert not cloud.calls

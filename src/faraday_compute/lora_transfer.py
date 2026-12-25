@@ -84,7 +84,13 @@ def review_adapter(runs, identifier, *, include_manifest=False):
         files={name: artifact["adapter"]["files"][name] for name in FILES},
     )
     base = ManagedFiles(runs.settings, profile).starting_folder(run)
-    rank, layers = check_layout(base, directory, pair, rank=run["request"]["recipe"]["lora_rank"])
+    rank, layers = check_layout(
+        base,
+        directory,
+        pair,
+        rank=run["request"]["recipe"]["lora_rank"],
+        allow_sagemaker_mount=profile.compute.backend == "aws-sagemaker",
+    )
     current = runs.journal.get(identifier)
     runs.artifact_access(current)
     if (

@@ -62,7 +62,9 @@ def import_adapter(source: Path, base: Path, into: Path, checkpoint_sha256: str,
     # review, never a digest discovered in the drop directory.
     base_digest = inspect_model(base)["sha256"]
     pair = _pair(source, base_digest, checkpoint_sha256)
-    rank, layers = check_layout(base, source, pair)
+    # The trusted digest above binds both exact adapter files and the full local
+    # base. A historical SageMaker input label cannot select a different base.
+    rank, layers = check_layout(base, source, pair, allow_sagemaker_mount=True)
     target = plain_path(into / pair.digest)
     if any(path.is_relative_to(target) for path in (source, base)):
         raise ValueError("Choose a separate destination")

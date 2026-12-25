@@ -94,7 +94,11 @@ Each run writes to `/outputs/PLAN_ID/`:
   from the adapter config and model card. For a managed run, verify the local base
   snapshot against `binding.base_model_sha256` in the manifest, then load the adapter
   on that explicit base with `PeftModel.from_pretrained`. Existing exports keep their
-  original bytes and may include a worker path. Check them before sharing.
+  original bytes. A reviewed SageMaker adapter may contain the fixed label
+  `/opt/ml/input/data/model` from an older worker. Faraday never resolves that
+  label. Review uses the saved run’s explicit base. Import checks the complete
+  local base and both files against the approved checkpoint digest. Other
+  non-null base paths and model names still fail the layout check.
 - `merged/`: merged model and tokenizer files for serving.
 - `training-report.json`: method, dataset hash, row count, steps, training loss and explicit status.
   Exported models have `completed_pending_evaluation`, not a quality or deployment approval.
