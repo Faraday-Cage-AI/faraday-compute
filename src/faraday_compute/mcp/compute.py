@@ -103,6 +103,24 @@ def schema(op, name, model):
     return result
 
 
+def _compute_next_step(catalog):
+    """Review only holds on this profile. Other workspace holds may be unrelated."""
+    holds = catalog.get("compute_holds")
+    if isinstance(holds, dict):
+        finished = holds.get("finished")
+        if (
+            catalog.get("execution") == "aws-sagemaker"
+            and isinstance(finished, dict)
+            and type(finished.get("run_count")) is int
+            and finished["run_count"] > 0
+            and training.compute_amount(finished.get("total_usd"))
+        ):
+            return "review_finished_holds"
+        if training.compute_amount(holds.get("active_usd")):
+            return "recheck_after_run"
+    return "contact_operator"
+
+
 def customer_preflight(catalog, cap):
     """Report managed GPU blockers before an upload. No quote or authority to launch."""
     compute = catalog.get("compute") or {}
@@ -112,10 +130,7 @@ def customer_preflight(catalog, cap):
         raise ValueError("Invalid capacity record")
     active = allowance.get("active_runs")
     limit = allowance.get("max_active_runs")
-    try:
-        available = money(allowance.get("available_usd", "0"))
-    except ValueError:
-        available = Decimal(0)
+    available = training.compute_amount(allowance.get("available_usd"))
     blocked = []
     if catalog.get("customer_setup_only"):
         blocked.append("customer_setup_only")
@@ -136,17 +151,23 @@ def customer_preflight(catalog, cap):
     if cap is None or cap <= 0:
         blocked.append("starts_disabled")
     text_cost = {}
-    if available == 0:
+    if available is None:
+        blocked.append("compute_allowance_unverified")
+        text_cost["compute_next_step"] = "recheck_allowance"
+    elif available == 0:
         blocked.append("no_compute_allowance")
+        text_cost["compute_next_step"] = _compute_next_step(catalog)
     if "minimum_text_compute_usd" in catalog:
         minimum = money(catalog["minimum_text_compute_usd"])
-        text_cost = {
-            "minimum_text_compute_usd": dollars(minimum),
-            "compute_available_usd": dollars(available),
-            "minimum_compute_shortfall_usd": dollars(max(Decimal(0), minimum - available)),
-        }
-        if 0 < available < minimum:
-            blocked.append("insufficient_text_compute")
+        text_cost["minimum_text_compute_usd"] = dollars(minimum)
+        if available is not None:
+            text_cost["compute_available_usd"] = dollars(available)
+            text_cost["minimum_compute_shortfall_usd"] = dollars(
+                max(Decimal(0), minimum - available)
+            )
+            if 0 < available < minimum:
+                blocked.append("insufficient_text_compute")
+                text_cost["compute_next_step"] = _compute_next_step(catalog)
         if cap is not None and 0 < cap < minimum:
             blocked.append("insufficient_text_host_limit")
             text_cost["minimum_host_shortfall_usd"] = dollars(minimum - cap)
@@ -214,9 +235,7 @@ async def describe(op):
                     "check": "local_lora_status",
                 }
             preflight = customer_preflight(catalog, op.max_hold)
-            if {"insufficient_text_compute", "no_compute_allowance"}.intersection(
-                preflight["blockers"]
-            ):
+            if preflight.get("compute_next_step") == "review_finished_holds":
                 preflight["studio_path"] = op.budget_path + "&review=compute"
             issue = training.budget_issue(catalog)
             monthly = preflight.get("minimum_text_budget_blocks", [])
@@ -325,7 +344,8 @@ async def list_compute_targets(op, args):
     Monthly blocks also count checkpoint storage. Never add shortfalls across limits.
     Check ready_for_studio_quote separately. host_blockers only limit this MCP client.
     Use inspect_only with quote_training for the actual job. A quote grants no permission.
-    Follow studio_path to review the workspace budgets.
+    Follow compute_next_step if compute blocks the quote. An unverified allowance
+    needs a fresh check. Follow studio_path when present to review workspace budgets.
     Choose one compute_target for each workflow. Discovery never copies data.
     Connection and catalog checks do not guarantee capacity.
     """

@@ -320,6 +320,16 @@ def compute_owner(op, catalog):
     return owner
 
 
+def compute_amount(value):
+    """Operator balances are decimal strings. Unknown is distinct from a verified zero."""
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,16}(?:\.[0-9]{1,6})?", value):
+        return None
+    try:
+        return money(value)
+    except ValueError:
+        return None
+
+
 def _known_cleanup(record, cleanup):
     if type(cleanup) is not int:
         return False
@@ -381,7 +391,7 @@ async def training_catalog(op, args):
                 catalog["minimum_text_budget_blocks"], minimum
             )
     seconds = (catalog.get("time_limits") or {}).get("serving_seconds")
-    balance = (catalog.get("compute_allowance") or {}).get("available_usd")
+    balance = compute_amount((catalog.get("compute_allowance") or {}).get("available_usd"))
     if (
         type(seconds) is int
         and 1 <= seconds <= 86400
@@ -392,7 +402,7 @@ async def training_catalog(op, args):
         and "run_overhead_usd" in rate
     ):
         preview = serving_preview_limit(
-            available=money(balance),
+            available=balance,
             seconds=seconds,
             rate=money(rate["hourly_usd"]),
             overhead=money(rate["run_overhead_usd"]),
@@ -495,9 +505,12 @@ async def prepare(op, options):
     except OperatorConflict as exc:
         # A conflict can also mean capacity or permissions. Only report the catalog fact.
         allowance = catalog.get("compute_allowance")
-        if not isinstance(allowance, dict) or allowance.get("available_usd") is None:
+        if not isinstance(allowance, dict):
             raise
-        available = dollars(money(allowance["available_usd"]))
+        balance = compute_amount(allowance.get("available_usd"))
+        if balance is None:
+            raise
+        available = dollars(balance)
         raise OperatorConflict(
             f"{exc} Available compute allowance at preview: USD {available}. "
             "No reservation was made. Use inspect_only to review all limits before retrying."

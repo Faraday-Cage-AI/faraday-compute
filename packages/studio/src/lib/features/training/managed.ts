@@ -175,6 +175,15 @@ export function capacityNotice(
     );
 }
 
+/** Only a verified decimal balance can clear an existing training warning. */
+export function computeAmount(value: unknown): value is string {
+    return (
+        typeof value === "string" &&
+        /^\d{1,16}(?:\.\d{1,6})?$/.test(value) &&
+        managedMicros(value) <= 1_000_000_000_000_000n
+    );
+}
+
 export function managedMicros(value: string | number): bigint {
     const [whole, fraction = ""] = String(value).split(".");
     if (!/^\d+$/.test(whole) || !/^\d{0,6}$/.test(fraction))
@@ -1504,6 +1513,8 @@ export async function refreshBudgetCatalog(
                 previous.available !== catalog.available ||
                 previous.minimum_text_compute_usd !==
                     catalog.minimum_text_compute_usd ||
+                (previous.minimum_text_compute_usd !== undefined &&
+                    !computeAmount(catalog.compute_allowance?.available_usd)) ||
                 (previous.minimum_text_budget_blocks !== undefined &&
                     catalog.minimum_text_budget_blocks === undefined)
             ) {

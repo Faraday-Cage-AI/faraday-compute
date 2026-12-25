@@ -44,6 +44,12 @@ run. Check them separately. A signed-in admin can open **Budgets** in a new
 tab. Choose **Recheck budget** on the upload to read the latest balances.
 The file stays in the form. You can still prepare examples and build evals.
 
+If the compute balance is unverified, recheck it before requesting a quote.
+For an actual shortfall, check holds on the selected compute profile. An
+admin can review reservations on finished AWS runs. For active reservations,
+check again when the runs finish. Otherwise ask the operator to review the
+profile allowance. Raising the monthly cap cannot increase that allowance.
+
 The minimum for new guided SFT and DPO runs covers 60 seconds of training,
 60 seconds of evaluation, cleanup and any per-run overhead. It assumes no
 inference requests. A monthly cap also includes the additional reserve for a

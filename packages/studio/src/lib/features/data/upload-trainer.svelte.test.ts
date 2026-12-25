@@ -1264,6 +1264,11 @@ it("rechecks the same profile without retargeting, sending or clearing the file"
     const { studio } = h;
     const current = studio.managed.catalog!;
     current.minimum_text_compute_usd = "1.565500";
+    current.compute_allowance = {
+        available_usd: "3.50",
+        active_runs: 0,
+        max_active_runs: 1,
+    };
     current.minimum_text_budget_blocks = [
         {
             reason: "workspace",
@@ -1288,9 +1293,22 @@ it("rechecks the same profile without retargeting, sending or clearing the file"
                 ...updated,
                 compute: { profile_sha256: "d".repeat(64) },
             });
+        if (reply === 3)
+            return h.response(200, {
+                ...updated,
+                compute_allowance: undefined,
+            });
+        if (reply === 4)
+            return h.response(200, {
+                ...updated,
+                compute_allowance: {
+                    ...updated.compute_allowance,
+                    available_usd: "1e3",
+                },
+            });
         return h.response(200, updated);
     };
-    for (let n = 0; n < 2; n++) {
+    for (let n = 0; n < 4; n++) {
         await recheck.click();
         await expect.element(recheck).toBeEnabled();
         expect(studio.managed.catalog).toBe(current);
@@ -1298,7 +1316,70 @@ it("rechecks the same profile without retargeting, sending or clearing the file"
     await recheck.click();
     await expect.element(recheck).not.toBeInTheDocument();
     await expect.element(name).toHaveValue("custom-name");
-    expect(reply).toBe(3);
+    expect(reply).toBe(5);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("distinguishes unknown compute, active holds and an operator shortfall before upload", async () => {
+    const { h } = show();
+    const { studio } = h;
+    const original = studio.managed.catalog!;
+    const info = page.getByRole("complementary", { name: "Training budget" });
+    const catalog = {
+        ...original,
+        minimum_text_compute_usd: "1.665500",
+        minimum_text_budget_blocks: [],
+    };
+    for (const available_usd of [
+        undefined,
+        "bad",
+        "1e2",
+        "0.0000001",
+        "1000000001",
+    ]) {
+        studio.managed.catalog = {
+            ...catalog,
+            compute_allowance: {
+                available_usd,
+                active_runs: 0,
+                max_active_runs: 1,
+            },
+        };
+        await expect
+            .element(info)
+            .toHaveTextContent("Compute allowance unverified");
+        await expect.element(info).not.toHaveTextContent("short by");
+    }
+    const short = {
+        ...catalog,
+        compute_allowance: {
+            available_usd: "1.546250",
+            active_runs: 0,
+            max_active_runs: 1,
+        },
+        compute_holds: {
+            active_usd: "0",
+            finished: {
+                run_count: 0,
+                items: [],
+                total_usd: "0",
+                training_usd: "0",
+                serving_usd: "0",
+            },
+        },
+    };
+    studio.managed.catalog = short;
+    await expect
+        .element(info)
+        .toHaveTextContent("Compute allowance short by $0.11925");
+    await expect.element(info).toHaveTextContent("Ask the operator");
+    await expect.element(info).not.toHaveTextContent("Review holds");
+    studio.managed.catalog = {
+        ...short,
+        compute_holds: { ...short.compute_holds, active_usd: "0.30" },
+    };
+    await expect.element(info).toHaveTextContent("Recheck when they finish");
+    await expect.element(info).not.toHaveTextContent("Ask the operator");
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 
@@ -1331,7 +1412,7 @@ it("shows an unfunded LoRA minimum before an upload without blocking data review
     };
     studio.managed.catalog = floor;
     const info = page.getByRole("complementary", { name: "Training budget" });
-    await page.getByText("Training budget short by $0.42").click();
+    await page.getByText("Compute allowance short by $0.4155").click();
     await expect.element(info).toHaveTextContent("$1.6655");
     await expect.element(info).toHaveTextContent("$1.25 available");
     const link = page.getByRole("link", { name: "Review holds in a new tab" });
@@ -1353,8 +1434,8 @@ it("shows an unfunded LoRA minimum before an upload without blocking data review
             available_usd: "1.665499",
         },
     };
-    await expect.element(info).toHaveTextContent("short by less than $0.01");
-    for (const value of ["1.665500", "1.7", "bad"]) {
+    await expect.element(info).toHaveTextContent("short by $0.000001");
+    for (const value of ["1.665500", "1.7"]) {
         studio.managed.catalog = {
             ...floor,
             compute_allowance: {

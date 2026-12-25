@@ -162,7 +162,8 @@ test("a compute shortfall opens only the linked workspace's current profile and 
     const warning = page.getByRole("complementary", {
         name: "Training budget",
     });
-    await expect(warning).toContainText("short by $1.17");
+    await expect(warning).toContainText("Compute allowance short by $1.1655");
+    await expect(warning).toContainText("Review holds from finished runs");
     const link = warning.getByRole("link", {
         name: "Review holds in a new tab",
     });

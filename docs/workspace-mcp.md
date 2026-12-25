@@ -124,6 +124,18 @@ review. A null list signals incomplete accounting. Older operators omit
 the check. Get a [fresh quote](workspace-budgets.md#check-training-limits-before-upload)
 for the actual compute, storage and inference limits.
 
+If compute blocks a quote, read `customer_preflight.compute_next_step`.
+
+| Value | What to do |
+| --- | --- |
+| `recheck_allowance` | Refresh the catalog. For `compute_allowance_unverified`, the balance and shortfall are unknown and omitted. |
+| `review_finished_holds` | Have an admin review outstanding charges from finished AWS runs on this profile. |
+| `recheck_after_run` | Check the balance after active runs finish. Final charges may still apply. |
+| `contact_operator` | Ask the operator to check the profile limit. Monthly caps are independent. |
+
+A verified zero balance still returns `no_compute_allowance`. Recheck each
+limit independently before requesting a quote.
+
 A read-only MCP connection can inspect a funded workspace. In
 `customer_preflight`, `host_blockers` apply to this connection and
 `operator_blockers` apply to Studio. `ready_for_studio_quote` checks only
