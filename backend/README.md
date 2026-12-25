@@ -635,3 +635,20 @@ Python gates that read `result.evaluation.gate_passed`
 `release_gates`). Those still look at the managed-run record, so a Go
 evaluation is not seen by Python until the MCP and remaining workflows (FAR-80,
 FAR-81) read `checkpoint_evaluations` and ask `Status.Releasable`.
+
+## Learning and decisions (FAR-81, partial)
+
+The Go operator records and reviews corrections, reads capabilities and bundles,
+previews scoped lessons, activates and retires evaluated revisions, resolves active
+context, and reads learning events, reports, decision policies and scorecards.
+Writes use the workspace transaction lock shared with Python. A correction can
+be reviewed once. Activation requires passing HTTP evidence from a customer
+suite bound to the same capability and digest.
+
+Run `pytest tests/operator_contract.py -k learning_workflows` from the repository
+root with a disposable `FARADAY_TEST_DATABASE_URL`. The test compares successful
+HTTP calls with the learning and decision entries in the route inventory and
+checks the shared records using Python. The six remaining operations in these
+groups are capability creation and ZIP export, load-test list and detail, and
+policy and scorecard creation. Python still serves those operations. No route
+has been retired. Invalid bodies can return a generic 422 detail in Go.

@@ -204,6 +204,8 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case strings.HasPrefix(path, "/v1/learning/") || strings.HasPrefix(path, "/v1/decisions/"):
+		a.learningRoutes(w, r, ws)
 	case r.Method == "POST" && path == "/v1/traces":
 		a.captureTrace(w, r, ws, p)
 	case r.Method == "POST" && path == "/v1/trace-outcomes":
