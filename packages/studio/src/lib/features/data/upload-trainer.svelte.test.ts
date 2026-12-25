@@ -400,6 +400,118 @@ function savedCluster(pairs = false, name = "company-examples", setup = false) {
     return { h, row, manifest, pick, check: button("Check evals and cost") };
 }
 
+function savedVersion(recipe = "format-v1") {
+    const saved = savedCluster();
+    const { h, row, manifest } = saved;
+    const snapshot = "9".repeat(64);
+    Object.assign(manifest.sources[0], { id: snapshot });
+    Object.assign(manifest.spec, { snapshot_ids: [snapshot] });
+    const source = {
+        ...structuredClone(manifest),
+        id: "a".repeat(64),
+        counts: { ...row.counts, train: row.counts.train - 2 },
+        files: { ...row.files, "train.sft.jsonl": "8".repeat(64) },
+    };
+    const revision = { source_dataset: source.id, recipe, added: 2 };
+    Reflect.deleteProperty(manifest, "reviewed_upload");
+    const child = { ...row, training_variants: revision };
+    Reflect.deleteProperty(child, "reviewed_upload");
+    const approval = { ...revision, approved_by: "reviewer" };
+    Object.assign(manifest, { training_variants: approval });
+    // The original may be outside the current page of the inventory.
+    h.studio.workspace!.artifacts = [child];
+    const route = h.route;
+    h.route = (url, opts) =>
+        url === "/v1/data/artifacts/datasets/" + source.id
+            ? Promise.resolve(h.response(200, source))
+            : route(url, opts);
+    return { ...saved, source, child, approval };
+}
+
+it.each([
+    ["format-v1", "2 synthetic examples"],
+    ["follow-up-v1", "2 follow-ups"],
+])(
+    "reopens a saved version with %s and checks only that version",
+    async (recipe, label) => {
+        const { h, pick, check, row } = savedVersion(recipe);
+        await expect
+            .element(page.getByRole("option", { name: new RegExp(label) }))
+            .toBeInTheDocument();
+        await pick();
+        await expect
+            .element(page.getByText(/Version dddddddd · Original aaaaaaaa/))
+            .toBeVisible();
+        await check.click();
+        await expect
+            .element(button("Start training on Google Cloud GKE"))
+            .toBeEnabled();
+        const calls = writesOf(h.calls);
+        expect(calls.map((c) => c.path)).toEqual([
+            "/v1/data/datasets/" + row.id + "/eval-check",
+            "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true",
+        ]);
+        expect(JSON.parse(String(calls[1].options.body)).dataset).toBe(row.id);
+        expect(button("Preview examples").query()).toBeNull();
+    },
+);
+
+it.each([
+    "withdrawal",
+    "snapshot",
+    "training",
+    "dev",
+    "test",
+    "approval",
+    "recipe",
+    "count",
+    "rights",
+    "rights reference",
+    "project",
+    "review",
+])("blocks saved additions after a change to %s", async (change) => {
+    const { h, source, pick, check, approval } = savedVersion();
+    if (change === "withdrawal") source.source_eligibility.usable = false;
+    if (change === "snapshot")
+        Object.assign(source.sources[0], { id: "6".repeat(64) });
+    if (change === "training") source.files["train.sft.jsonl"] = "1".repeat(64);
+    if (change === "dev") source.files["dev.eval.jsonl"] = "6".repeat(64);
+    if (change === "test") source.files["test.eval.jsonl"] = "6".repeat(64);
+    if (change === "approval") approval.approved_by = " ";
+    if (change === "recipe") approval.recipe = "follow-up-v1";
+    if (change === "count") source.counts.train--;
+    if (change === "rights")
+        source.sources[0].policy.allowed_uses = ["evaluation"];
+    if (change === "rights reference")
+        source.sources[0].policy.rights_ref = "other";
+    if (change === "project") source.policy.project = "other";
+    if (change === "review") source.reviewed_upload = false;
+    await pick();
+    await check.click();
+    await expect
+        .element(page.getByText(/Review source permissions|Saved data changed/))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("keeps unreviewed versions out of the saved picker", async () => {
+    const { h, child, row } = savedVersion("unknown");
+    h.studio.workspace!.artifacts = [child, { ...row, id: "f".repeat(64) }];
+    await expect.element(page.getByLabelText("Saved dataset")).toBeVisible();
+    expect(page.getByRole("option", { name: /dddddddd/ }).query()).toBeNull();
+});
+
+it("blocks saved pairs on a reviewed SFT only operator before any checks", async () => {
+    const { h, pick, check } = savedCluster(true);
+    h.studio.managed.catalog!.reviewed_sft_only = true;
+    await pick();
+    await expect
+        .element(page.getByText(/without preference pairs/))
+        .toBeVisible();
+    await expect.element(check).toBeDisabled();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
 it.each([
     ["customer-support-classification", "customer-support-cla"],
     ["orders--west---", "orders-west"],
