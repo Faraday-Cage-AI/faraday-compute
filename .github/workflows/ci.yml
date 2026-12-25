@@ -110,7 +110,8 @@ jobs:
         if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
         run: |
           if ! git diff --quiet HEAD^ HEAD -- deploy/operator.Dockerfile deploy/install-kubectl.py \
-              scripts/check_operator_layers.sh .dockerignore pyproject.toml uv.lock; then
+              deploy/compile_operator.py scripts/check_operator_layers.sh .dockerignore \
+              pyproject.toml uv.lock; then
             bash scripts/check_operator_layers.sh
           fi
       - name: Verify the pinned Kubernetes client without network or credentials

@@ -8,6 +8,7 @@ on:
       - "deploy/aws/studio/handoff/**"
       - "backend/cmd/studio-handoff/**"
       - "deploy/operator.Dockerfile"
+      - "deploy/compile_operator.py"
       - "deploy/aws/cloud_stack.py"
       - "deploy/aws/fleet_stack.py"
       - "deploy/modal/**"
