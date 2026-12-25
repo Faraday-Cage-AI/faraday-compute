@@ -161,6 +161,42 @@ environment and set `FARADAY_TEST_DATABASE_URL` to a disposable PostgreSQL 17
 instance before running `go test -race ./...` here. The fixture creates and
 drops a database and the Python migrator can create a cluster-wide group role.
 
+## Budgets and usage accounting
+
+`internal/budget` ports `inference_budget.py` and `workspace_budget.py`; the
+routes are in `cmd/operator/budgets.go`. Go serves `POST/GET /v1/inference/budgets`,
+`GET /v1/inference/budgets/{name}` with `/events`, `/holds` and `/state`,
+`POST /v1/inference/requests/{uuid}/charge`, and `GET/POST /v1/workspace-budget`
+with `/notice` and `/preview`. Money is integer microdollars; JSON carries
+Python's `str(Decimal)` text, and the stored config digest is reproduced exactly.
+
+- **Holds.** Admission runs inside `DB.Write`, so every writer in a workspace
+  serializes on the schema lock and concurrent reservations add up. A hold is
+  never released on a token estimate. Only a charge that carries
+  `expected_revision` and `evidence_ref` settles it.
+- **Duplicate and stale settlement.** A second settlement of the same revision
+  gets 409 "Charge revision changed" and changes nothing. A pending request
+  cannot be settled. A charge above the reservation, or one that pushes the
+  budget over its limit, pauses the budget. Resume is blocked until overruns
+  are reconciled.
+- **Daily index.** A writer checks that `inference_budget_days` is complete and
+  rebuilds it from receipts when it is not. Reads fall back to receipts, so a
+  partial index never creates headroom.
+
+Still on Python: `POST /v1/inference/endpoints/{name}/budget` (FAR-76),
+`/v1/workspace-budget/{storage,compute-holds,request-holds,aws-billing,email}`,
+`/v1/managed-runs/budget-sessions`, `/v1/managed-runs/inference-budget`, and the
+Stripe billing routes. Known deviations: `GET /v1/workspace-budget` omits the
+`compute_profile` overlay (FAR-78), so a save with a non-null
+`expected_profile_sha256` returns 409; USD strings with underscores, which
+Python accepts, get 422.
+
+Tests need `FARADAY_TEST_DATABASE_URL` and the Python environment on `PATH`
+(they run real Python against the same database). Regenerate
+`internal/budget/testdata/python_budget_cases.json` with `gen_python_cases.py`
+there, and `cmd/operator/testdata/budget_validation.json` with
+`gen_budget_validation.py`.
+
 ## Python–Go contract tests
 
 From the repository root, with Go, uv and a disposable Postgres admin connection
@@ -241,8 +277,9 @@ revocation creates no duplicate audit event.
 `internal/jobs` keeps background work in the `jobs` table of each workspace
 schema (migration `0007_job_claims`, which `faraday db migrate` applies; the Go
 server will not start without it). Nothing serves jobs over HTTP yet, and the
-operator starts no runner. The Go ports of billing (FAR-74), compute discovery
-(FAR-75) and the execution contract (FAR-77) register handlers on a `Runner`.
+operator starts no runner. The Go ports of compute discovery
+(FAR-75) and the execution contract (FAR-77) register handlers on a `Runner`;
+billing (FAR-74) settles synchronously and registers none.
 
 - **Claims and leases.** `Claim` takes the oldest runnable job of the requested
   kinds and gives it a lease and a new `generation`. `Heartbeat` extends the
@@ -275,3 +312,86 @@ lease, retry on another worker, and then drive the dead worker's late
 `Complete`, `Heartbeat`, `Fail` and `Release`, including 25 rounds where both
 claimants commit at once. Exactly one commit lands, always the newer
 generation.
+
+Work that still lives in Python runs through `internal/pyexec`: one short-lived,
+isolated worker per job, a versioned request, a strict stream of progress and
+result events, and coded failures. See `docs/execution-contract.md`. Register
+`pyexec.Adapter.Handlers()` with a `jobs.Runner` to run `python.cpu_trial` and
+`python.harbor_check` jobs. Its integration tests need
+`FARADAY_TEST_DATABASE_URL` and `uv sync --python 3.12 --locked --extra harbor`
+(or `FARADAY_EXEC_PYTHON`), and skip without them.
+
+## Compute discovery and provider lifecycle
+
+`internal/compute` is the provider side of managed runs for the local,
+Kubernetes and SageMaker targets: which targets can take work (catalog), whether
+a customer's account is usable (connection check), and how a run's provider
+resources are created and removed (provision and shutdown). Like the job queue
+it has no HTTP route yet, and the operator starts no runner or provider. It
+needs migration `0008_compute_operations`.
+
+Providers are small interfaces (`KubeAPI`, `SageMakerAPI`, `Supervisor`) so the
+lifecycle is tested against in-memory fakes. `Kubectl` implements `KubeAPI` with
+kubectl, as Python does. There is no AWS SDK client or local process supervisor
+in Go yet; until they exist the lifecycle can only be driven against fakes.
+
+- **Catalog.** `Registry.Catalog` lists the three targets with `available`, a
+  fixed `reason` and the names of the checks each one runs. A cloud-only host
+  (`Policy.CloudOnly`) makes local and Kubernetes compute unavailable with the
+  text Studio already shows. This is the provider part of Python's
+  `/v1/managed-runs/catalog`; allowance, holds and model lists belong to run
+  admission.
+- **Connection check.** `Registry.Verify` reads the account and storage and
+  allocates nothing. SageMaker reports `workload_identity`, `bucket_owner`,
+  `bucket_region`, `public_access_block` and `encryption`; Kubernetes reports
+  `network_policy`, `tenant_namespace` and `shared_volume`. Details are fixed
+  codes, never provider text, because provider errors name customer resources.
+  Only one check runs at a time; a second caller gets `ErrBusy`.
+- **Journal.** Every resource is a row in `compute_operations`, keyed by run,
+  kind and provider name (a run's ConfigMap, NetworkPolicy and Job share one
+  name), written before the provider is called. The contract digest is
+  stored with it, so a retry with a different contract (including a different
+  deadline) is refused. A removed row never changes again.
+- **No duplicate allocation.** `Manager.Provision` finds the named resource
+  first. It creates only when no create is recorded, after committing
+  `dispatching`. A create whose outcome is unknown (lost reply, timeout, an AWS
+  error after SDK retries) is never repeated: the next attempt only looks for
+  the name and otherwise waits (`ErrOutcomeUnknown`). Only a definitive refusal
+  (SageMaker quota on the first try, throttling, an unreachable cluster before
+  any write) clears that and allows a later create after a backoff. A recorded
+  resource that disappears is `ErrMissing`, never recreated. Many workers asking
+  at once make one create.
+- **Ownership.** The operator stamps the run, role and contract digest on what
+  it creates (Kubernetes labels and annotation, SageMaker tags) and a spec cannot
+  set them, its namespace or its name. A resource with another identity is
+  `ErrOwnership` and is neither adopted nor deleted. Kubernetes deletes carry a
+  UID precondition and compare live objects with the contract, ignoring API
+  defaulting and quantity spelling (`1Gi` equals `1024Mi`).
+- **Cleanup.** `ProvisionAll` stops on a "not yet" error and keeps what exists.
+  Any other failure shuts the run down and returns a `ProvisionError` that says
+  whether cleanup was confirmed. `Shutdown` first records a run-level stop that
+  makes `Begin` refuse every operation of the run, then marks every operation,
+  so nothing new is created, even by a provision job that has not started. It then
+  removes newest first, finds a resource whose create reply was lost, and
+  reports done only when the provider confirms: a delete
+  request alone never counts. An unconfirmed create that cannot be found stays
+  held until its deadline plus `CleanupGrace`. A stop that races a create in
+  flight removes what the create then makes. A resource the cluster changed
+  before its receipt was recorded (admission, defaulting) is still removed.
+- **Jobs.** `Handlers` registers `compute.provision` and `compute.shutdown` on a
+  `jobs.Runner`. A provision job that fails for good queues its own shutdown job,
+  which repeats until cleanup is confirmed. Keep the contracts, deadline
+  included, in the job payload so a retry on another worker sends the same
+  bytes.
+
+Not ported here: staging inputs and archives in S3, SageMaker's independent
+stop schedule, Kubernetes job usage evidence and run budgets and holds. They
+belong to managed-run orchestration. The Python `/v1/cluster/*` plan driver is
+marked replace in the route inventory and is not ported.
+
+The tests in `internal/compute` need `FARADAY_TEST_DATABASE_URL` and `python3`
+with psycopg, like the jobs tests. They cover lost replies, retries from a fresh
+process, rejection and backoff, concurrent provisioning, a stop during a create,
+foreign resources, failed provisioning with cleanup, and the same flows through
+the job runner. Removing both duplicate-create guards in `Manager` and the
+journal makes the duplicate-allocation tests fail.
