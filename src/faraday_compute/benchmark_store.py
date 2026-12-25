@@ -10,8 +10,10 @@ from .store import Conflict, now
 
 
 class BenchmarkService:
-    def __init__(self, settings: Settings):
-        self.learning = LearningService(settings)  # Enforce the existing tenant owner boundary.
+    def __init__(self, settings: Settings | LearningService):
+        self.learning = (
+            settings if isinstance(settings, LearningService) else LearningService(settings)
+        )
         self.store = self.learning.store
 
     def recorder(self, capability_id: str):

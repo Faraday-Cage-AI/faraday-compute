@@ -191,8 +191,10 @@ def score_report(report: dict, policy_record: dict) -> dict:
 
 
 class DecisionService:
-    def __init__(self, settings: Settings):
-        self.learning = LearningService(settings)
+    def __init__(self, settings: Settings | LearningService):
+        self.learning = (
+            settings if isinstance(settings, LearningService) else LearningService(settings)
+        )
         self.store = self.learning.store
 
     def _save(self, kind: str, content: dict) -> dict:

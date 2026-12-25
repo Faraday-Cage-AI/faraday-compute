@@ -45,7 +45,6 @@ from .inference_api import inference_router
 from .inference_credential_api import inference_credential_router
 from .inference_credentials import InferenceCredentialError
 from .kubernetes import ClusterError
-from .learning import LearningService
 from .learning_api import learning_router
 from .local_lora.datasets import DatasetLabs, dataset_router
 from .local_lora.issues import WORKER_HEADER, LocalWorkerConflict
@@ -585,7 +584,9 @@ def create_app(
     def release_check(model_id: str, evaluation_id: str, baseline_id: str | None = None):
         return service.release_check(model_id, evaluation_id, baseline_id)
 
-    api.include_router(learning_router(LearningService(settings)))
+    # Inference has already verified the learning owner for this workspace.
+    # Its Store checks out a fresh connection per operation.
+    api.include_router(learning_router(inference.learning))
     api.include_router(inference_router(inference, draining, traces))
     api.include_router(
         environment_router(
@@ -613,7 +614,7 @@ def create_app(
     api.include_router(model_inventory_router(managed))
     api.include_router(training_input_router(service))
     api.include_router(data_router(settings, environments, comparisons))
-    api.include_router(decision_router(DecisionService(settings)))
+    api.include_router(decision_router(DecisionService(inference.learning)))
     setup = ClusterSetup(settings)
 
     @api.get("/v1/cluster/check")

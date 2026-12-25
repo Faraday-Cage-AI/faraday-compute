@@ -254,3 +254,33 @@ def test_cli_demo_is_explicitly_simulated_and_does_not_overwrite(tmp_path, monke
 def test_correction_requires_explicit_scope(scope):
     with pytest.raises(ValueError):
         Correction.model_validate({**demo_inputs()[0].model_dump(), "scope": scope})
+
+
+def test_restart_opens_learning_once_per_workspace_and_keeps_records_separate(
+    settings, monkeypatch
+):
+    from faraday_compute.workspaces import WorkspaceDirectory
+
+    space = WorkspaceDirectory(settings).create(None, "Review team")["id"]
+    opened = []
+    initialize = LearningService.__init__
+
+    def track(self, settings):
+        initialize(self, settings)
+        opened.append(settings.tenant)
+
+    monkeypatch.setattr(LearningService, "__init__", track)
+    home = "/v1/learning/corrections"
+    other = f"/w/{space}"
+    with TestClient(create_app(settings)) as api:
+        api.headers["Authorization"] = f"Bearer {settings.token}"
+        response = api.post(other + home, json=demo_inputs()[0].model_dump())
+        assert response.status_code == 201
+        assert api.get(other + home).json()[0]["id"] == response.json()["id"]
+        assert api.get(home).json() == []
+        for prefix in ("", other):
+            for path in ("/v1/learning/load-tests", "/v1/decisions/policies"):
+                result = api.get(prefix + path)
+                assert result.status_code == 200
+                assert result.json() == []
+    assert opened == [settings.tenant, space]

@@ -21,7 +21,7 @@ from .portable_runtime import matching_lessons
 
 def learning_router(service: LearningService) -> APIRouter:
     router = APIRouter(prefix="/v1/learning", tags=["Company learning"])
-    load_runs = BenchmarkService(service.settings)
+    load_runs = BenchmarkService(service)
 
     @router.get("/load-tests")
     def list_load_tests():
