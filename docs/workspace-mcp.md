@@ -1210,6 +1210,22 @@ separate boolean `approve_retained_copy`.
   `dev_sha256`. To keep a separate evaluation copy, call `retain_evaluation` with
   that digest as `expected_dev_sha256`, the dataset ID and explicit copy approval.
   This also works when the dataset saved but the subsequent grader check failed.
+- To check costs before saving any tasks, use `list_endpoints` and call
+  `plan_benchmark` with a saved `dataset_id` and one to four endpoint names.
+
+  ```json
+  {"dataset_id":"<saved dataset ID>","models":["current","candidate"],"max_cases":5,"max_requests":10}
+  ```
+
+  This checks the development grader on temporary tasks. Pass `expected_dev_sha256`
+  to require a previously reviewed split. Read `estimate.maximum_hold_usd`,
+  `estimate.issues` and `estimate.worker_accepting`. A missing budget gives a
+  null amount. This checks workspace limits without reserving funds or testing
+  provider availability. No run ID or approval digest is issued. To proceed,
+  ask before retaining the evaluation, use the returned `dev_sha256` as the
+  retention pin, then call `plan_benchmark` again with only the new
+  `environment_id` and the same settings. Review the current price and
+  destinations before requesting separate approval to spend.
 
 ## Compare a CPU candidate
 

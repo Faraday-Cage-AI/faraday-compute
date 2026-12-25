@@ -92,7 +92,22 @@ the split, and prepares the selected benchmark. **Review benchmark** shows
 destinations and maximum holds. Submitting a benchmark and starting training
 are independent decisions.
 
-The operator API supports the same flow with one request. Omit `benchmark` to
+For an existing dataset, open **Compare models and costs**, choose the model
+or pair and select **Preview cost**. The maximum hold covers all selected
+calls, including models sharing one budget. A missing budget leaves the total
+unknown. The worker and budget checks do not contact the provider. **Save for
+review** pins this development split and creates a separate copy. Review the
+updated plan before allowing any calls.
+
+The API equivalent of **Preview cost** is
+`POST /v1/data/datasets/{dataset_id}/benchmark-preview`. Send the same
+`benchmark` object shown below, optionally with `expected_dev_sha256`, and
+omit `approve_retained_copy`. Read `estimate.maximum_hold_usd` and
+`estimate.issues`. This route only handles direct answers on development
+tasks and cannot issue a launch approval. Use the returned `dev_sha256`
+as `expected_dev_sha256` when you approve saving a copy.
+
+For **Save and build evals**, the API uses one request. Omit `benchmark` to
 save only the verified environment. If you ran a previous grader check, pass
 its `dev_sha256` as `expected_dev_sha256` to reject a changed split. The
 environment is content-addressed and may already be saved even if the endpoint
