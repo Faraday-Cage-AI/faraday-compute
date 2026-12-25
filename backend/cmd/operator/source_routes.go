@@ -51,6 +51,12 @@ func (a *api) sources(ws workspace) sourceStore {
 func (a *api) data(w http.ResponseWriter, r *http.Request, ws workspace, p principal) bool {
 	path := r.URL.Path
 	switch {
+	case path == "/v1/data/synthetic-examples":
+		if r.Method != "POST" {
+			methodNotAllowed(w, "POST")
+		} else {
+			syntheticPreview(w, r)
+		}
 	case r.Method == "POST" && path == "/v1/data/imports":
 		a.importSource(w, r, ws)
 	case r.Method == "POST" && path == "/v1/data/datasets":
