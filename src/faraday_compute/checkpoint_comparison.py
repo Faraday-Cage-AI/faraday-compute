@@ -241,6 +241,25 @@ def latest_recheck(runs, db, parent, *, base=False):
     return child
 
 
+def require_recovered_grade(runs, db, parent):
+    """Require an independent, completed test before changing a failed export's pool."""
+    child = latest_recheck(runs, db, parent)
+    if (
+        child
+        and child["phase"] in {"stopped", "evaluation_failed"}
+        and child["result"].get("cleanup_complete")
+    ):
+        profile = runs.artifact_access(child, db=db)
+        grade = _observation(runs, db, child, profile, parent["id"], True, False)
+        if (
+            grade.receipt_verified
+            and grade.scores
+            and grade.scores.total == parent["source"]["counts"]["test"]
+        ):
+            return
+    raise Conflict("Verify the recovered score or restore the original compute profile")
+
+
 def _duration(value):
     if type(value) in (float, int) and 0 <= value <= 1e12 and isfinite(value):
         return value

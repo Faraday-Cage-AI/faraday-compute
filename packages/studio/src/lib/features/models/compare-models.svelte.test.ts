@@ -2120,7 +2120,7 @@ it("rejects a repeated checkpoint before fetching the comparison", async () => {
     expect(h.calls).toHaveLength(0);
 });
 
-it("opens recovered grades on a pair and offers only the missing matched check", async () => {
+function recoveredPairScreen(rotated: boolean) {
     const result = report();
     result.latest = true;
     result.difference = null;
@@ -2158,6 +2158,12 @@ it("opens recovered grades on a pair and offers only the missing matched check",
                     b.id
             )
                 return checkQuote("checkpoint", false, false, {
+                    ...(rotated
+                        ? {
+                              profile_sha256: "d".repeat(64),
+                              source_profile_sha256: "1".repeat(64),
+                          }
+                        : {}),
                     matched_test: sharedTest,
                     metric: "exact_match",
                     remaining_checks: 1,
@@ -2184,23 +2190,35 @@ it("opens recovered grades on a pair and offers only the missing matched check",
         [a.id, b.id],
     );
     h.studio.workspace!.workspace_role = "admin";
-    h.studio.managed.catalog!.evaluation_only = {
-        checkpoint: true,
-        base: false,
-    };
-    await expect.element(button("Show originals")).toBeVisible();
-    await button("Match test settings").click();
-    await expect.element(button("Review baseline cost")).toBeVisible();
-    await expect
-        .element(button("Review candidate cost"))
-        .not.toBeInTheDocument();
-    await button("Review baseline cost").click();
-    await expect.element(startButton).toBeVisible();
-    await expect
-        .element(page.getByText(/Both checks ·/))
-        .not.toBeInTheDocument();
-    expect(writesOf(h.calls)).toHaveLength(0);
-});
+    h.studio.managed.catalog = sagemakerCatalog({
+        evaluation_only: { base: false, checkpoint: true },
+        compute: { profile_sha256: "d".repeat(64) },
+    });
+    return h;
+}
+
+it.each([false, true])(
+    "opens recovered scores and prices only the missing matched check (new AWS pool %s)",
+    async (rotated) => {
+        const h = recoveredPairScreen(rotated);
+        await expect.element(button("Show originals")).toBeVisible();
+        await button("Match test settings").click();
+        await expect.element(button("Review baseline cost")).toBeVisible();
+        await expect
+            .element(button("Review candidate cost"))
+            .not.toBeInTheDocument();
+        await button("Review baseline cost").click();
+        await expect.element(startButton).toBeVisible();
+        await expect
+            .element(page.getByText(/Both checks ·/))
+            .not.toBeInTheDocument();
+        if (rotated)
+            await expect
+                .element(page.getByText(/Uses the current AWS profile/))
+                .toBeVisible();
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);
 
 it("recomputes the default for a new pair but keeps an explicit score choice", async () => {
     const child = "1".repeat(32);

@@ -6,11 +6,12 @@ from .managed_weights import registered_model
 from .store import Conflict
 
 
-def check_destination(journal, db, parent, profile, source_pin):
+def check_destination(journal, db, parent, profile, source_pin, *, matched=False):
     """Keep the same workspace, AWS principals, data boundary and catalog entry.
 
-    This is an independent full-price check. Unfinished runs retain their
-    separate, one-use evaluation funding contract.
+    This is an independent full-price check. Only matched comparisons can
+    revisit a recovered capacity failure. First evaluations keep their
+    separate, one-use funding contract.
     """
     original = journal.saved_profile(db, parent)
     before, after = original.compute.aws, profile.compute.aws
@@ -39,7 +40,7 @@ def check_destination(journal, db, parent, profile, source_pin):
                 "cleanup_role_arn",
             )
         )
-        or parent["phase"] != "stopped"
+        or not (parent["phase"] == "stopped" or (matched and parent["phase"] == "failed"))
         or parent["source"]["evidence_kind"] != "synthetic"
         or registered_model(parent) not in [m.model_dump(mode="json") for m in profile.models]
         or (
@@ -88,7 +89,14 @@ def verify_child(journal, db, parent, child):
     ):
         raise Conflict("The private evaluation destination changed")
     profile = journal.saved_profile(db, child)
-    test = check_destination(journal, db, parent, profile, link.get("source_profile_sha256"))
+    test = check_destination(
+        journal,
+        db,
+        parent,
+        profile,
+        link.get("source_profile_sha256"),
+        matched="match_with" in link,
+    )
     workflow = child.get("workflow") or {}
     if (
         workflow.get("test_file_sha256") != test

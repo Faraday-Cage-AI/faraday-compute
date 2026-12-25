@@ -386,3 +386,126 @@ def test_plan_requires_every_export_to_be_eligible(aws_managed, old_pair, monkey
     with pytest.raises(Conflict):
         plan_checks(SavedServing(runs), [a, b])
     assert not cloud.calls
+
+
+@pytest.fixture
+def recovered_pair(aws_managed, monkeypatch):
+    """Same synthetic cases, different settings, and both kinds of capacity recovery."""
+    from test_base_check import failed_endpoint, start
+    from test_managed_sagemaker import review_session
+
+    runs, backend, cloud, req = aws_managed
+    runs.profile.max_reserved_usd = Decimal("30")
+    originals = []
+    for tokens, threshold, count in [(256, 0.9, 0), (32, 1.0, 4)]:
+        settings = req.evaluation.model_copy(
+            update={"max_tokens": tokens, "min_score": threshold, "max_samples": 10}
+        )
+        job = req.model_copy(update={"id": uuid4(), "evaluation": settings})
+        _, _, key = failed_endpoint(
+            (runs, backend, cloud, job), requests=count, weights=f"recovered-{tokens}"
+        )
+        originals.append(key)
+    a, b = originals
+    private = start(runs, a, "checkpoint")
+    grade(aws_managed, monkeypatch, private, True)
+    session = SavedServing(runs).submit(b, review_session(runs, b, requests=4), "operator")
+    _, endpoint = evaluating(aws_managed, monkeypatch, prepared=(session, None))
+    child = session["id"]
+    runs.controller.tick(child)
+    assert runs.get(child)["phase"] == "serving"
+    runs.stop(child, "operator")
+    runs.controller.tick(child)
+    cloud.objects.pop(endpoint)
+    for _ in range(6):
+        runs.controller.tick(child)
+    assert runs.journal.get(child)["result"]["cleanup_complete"]
+    cloud.calls.clear()
+    return a, b, private, child
+
+
+def test_match_recovered_grades_after_pool_change(aws_managed, recovered_pair, monkeypatch):
+    runs, _, cloud, _ = aws_managed
+    a, b, private, peer = recovered_pair
+    saved = SavedServing(runs)
+    old = runs.profile
+    originals = [runs.journal.get(i) for i in recovered_pair]
+    with runs.store.connection() as db:
+        previous = runs.journal.capacity(db, old)
+    stale = request_for(saved.quote_evaluation(a, "checkpoint", 900, match_with=b), b)
+    change_pool(runs)
+    with pytest.raises(Conflict):
+        saved.submit(a, stale, "reviewer")
+    for key in (a, b):
+        with pytest.raises(Conflict):
+            saved.quote_evaluation(key, "checkpoint", 900)
+        with pytest.raises(Conflict):
+            saved.quote(key, 900, 1)
+    q = saved.quote_evaluation(a, "checkpoint", 900, match_with=b)
+    assert q["remaining_checks"] == 1 and q["serving_requests"] == 0
+    assert q["remaining_hold_usd"] == q["max_serving_usd"]
+    assert q["matched_test"]["settings"]["max_tokens"] == 32
+    assert q["source_profile_sha256"] == originals[0]["profile_digest"]
+    assert q["profile_sha256"] == runs.profile_sha256()
+    body = request_for(q, b)
+    new = saved.submit(a, body, "reviewer")["id"]
+    assert saved.submit(a, body, "reviewer")["id"] == new
+    run = runs.journal.get(new)
+    assert "evaluation_funding" not in run and not run["request"]["serving_requests"]
+    assert run["serving_from"]["source_profile_sha256"] == originals[0]["profile_digest"]
+    assert run["profile_digest"] == runs.profile_sha256()
+    assert not cloud.calls
+    grade(aws_managed, monkeypatch, new, True)
+    report = compare_matched(runs, a, b)
+    assert report.comparison.difference.accuracy_points == 0
+    assert report.candidate.evaluation_run_id == peer
+    assert report.baseline.evaluation_run_id == new != private
+    with runs.store.connection() as db:
+        assert runs.journal.capacity(db, old) == previous
+        assert Decimal(runs.journal.capacity(db, runs.profile)["held_usd"]) == Decimal(
+            q["max_serving_usd"]
+        )
+    assert [runs.journal.get(i) for i in recovered_pair] == originals
+    assert not ModelInventory(runs).get(a)["serving"]["available"]
+
+
+def test_recovered_pair_requires_both_receipts_and_an_approved_destination(
+    aws_managed, recovered_pair, monkeypatch
+):
+    runs, _, cloud, _ = aws_managed
+    a, b, private, peer = recovered_pair
+    saved = SavedServing(runs)
+    change_pool(runs)
+    active = runs.profile
+
+    def quote():
+        return saved.quote_evaluation(a, "checkpoint", 900, match_with=b, include_blocked=True)
+
+    before = runs.list()
+    runs.profile = active.model_copy(deep=True, update={"max_reserved_usd": Decimal("0.01")})
+    blocked = quote()
+    assert blocked["action"] == "blocked" and "quote_sha256" not in blocked
+    for key in ("account_id", "region", "execution_role_arn", "bucket", "prefix"):
+        runs.profile = active.model_copy(deep=True)
+        aws = runs.profile.compute.aws
+        setattr(aws, key, getattr(aws, key) + "1")
+        with pytest.raises(Conflict):
+            quote()
+    runs.profile = active
+    body = request_for(quote(), b)
+    lookup = runs.journal.operation
+    for key in (private, peer):
+
+        def missing(db, identifier, stage, key=key):
+            return (
+                None
+                if (identifier, stage) == (key, "evaluation")
+                else lookup(db, identifier, stage)
+            )
+
+        monkeypatch.setattr(runs.journal, "operation", missing)
+        with pytest.raises(Conflict, match="recovered score"):
+            quote()
+        with pytest.raises(Conflict, match="recovered score"):
+            saved.submit(a, body, "reviewer")
+    assert not cloud.calls and before == runs.list()

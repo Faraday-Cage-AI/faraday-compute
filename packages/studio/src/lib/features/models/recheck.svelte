@@ -21,6 +21,7 @@
     import SessionPricing from "#lib/features/training/session-pricing.svelte";
     import type { SessionCosts } from "#lib/features/training/types.ts";
     import { modelChoice } from "./identity.ts";
+    import { recoveredGrade } from "./session.ts";
     import { canCheckPrivateExport, canServeTrainedModel } from "./status.ts";
     import { sha256 } from "#lib/features/training/files.ts";
     import type { TrainedModel } from "./types.ts";
@@ -209,7 +210,8 @@
                         q.first_evaluation ||
                         catalog?.execution !== "aws-sagemaker" ||
                         model.source.evidence_kind !== "synthetic" ||
-                        model.phase !== "stopped" ||
+                        (model.phase !== "stopped" &&
+                            !(match && recoveredGrade(model))) ||
                         target !== "checkpoint")) ||
                 q.target !== target ||
                 q.serving_seconds !== seconds ||
