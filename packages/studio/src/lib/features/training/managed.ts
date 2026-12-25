@@ -117,16 +117,18 @@ export function managedStatusLabel(run: Partial<ManagedRun>): string {
     const phase = run.phase ?? "";
     if (phase === "failed" && run.progress?.capacity_retry)
         return "GPU unavailable";
-    if (
-        (phase === "training" || phase === "candidate") &&
-        run.progress?.provider_status === "quota_wait"
-    )
-        return "Waiting for AWS quota";
+    const state = run.progress?.provider_status;
+    if (phase === "training" || phase === "candidate") {
+        if (state === "quota_wait") return "Waiting for AWS quota";
+        if (state === "allocating") return "Waiting for GPU";
+    }
+    if (phase === "training") {
+        if (state === "loading_data") return "Loading training data";
+        if (state === "saving_weights") return "Saving weights";
+    }
     if (phase === "staging")
         return run.serving_from ? "Checking weights" : "Preparing data";
     if (phase === "candidate") {
-        const state = run.progress?.provider_status;
-        if (state === "allocating") return "Waiting for GPU";
         if (state === "loading_model") return "Loading model";
         if (state === "ready") return "Model ready";
         return "Preparing model";

@@ -613,6 +613,28 @@ describe("managed run labels", () => {
         });
     });
 
+    it.each([
+        ["allocating", "Waiting for GPU"],
+        ["loading_data", "Loading training data"],
+        ["optimizing", "Training"],
+        ["saving_weights", "Saving weights"],
+    ])(
+        "shows the worker stage for %s and clears it when training ends",
+        (provider_status, label) => {
+            const run = {
+                ...record("training"),
+                progress: { provider_status },
+            };
+            expect(managedStatusLabel(run)).toBe(label);
+            expect(managedStatusLabel({ ...run, stop_requested: true })).toBe(
+                "Stopping",
+            );
+            expect(managedStatusLabel({ ...run, phase: "stopped" })).toBe(
+                "Stopped",
+            );
+        },
+    );
+
     it("labels stopping, unknown phases and status tones", () => {
         const stopping = { ...record("training"), stop_requested: true };
         expect(managedStatusLabel(stopping)).toBe("Stopping");

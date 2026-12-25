@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Lock, Thread
@@ -31,6 +32,7 @@ from test_inference import config
 from test_inference import wire as wire_fixture
 from test_inference_credentials import policy
 from test_managed_runs import managed as managed_fixture
+from test_managed_sagemaker import aws_managed as aws_managed
 from test_model_inventory import saved_model
 from test_source_eligibility import environment as environment_fixture
 from test_trace_credentials import specification
@@ -41,6 +43,7 @@ from test_training_artifact import output as output_fixture
 
 from faraday_compute import comparison_traces, db
 from faraday_compute.api import create_app
+from faraday_compute.compute_policy import cloud_only
 from faraday_compute.inference import InferenceService
 from faraday_compute.inference_budget import InferenceBudget
 from faraday_compute.inference_credentials import InferenceCredentials, InferenceCredentialSpec
@@ -3266,12 +3269,25 @@ def test_data_datasets(operator, settings, another_database):
                 assert not response["added"] and not response["removed"]
 
 
-def test_saved_model_downloads(operator, managed, output, another_database):
+@pytest.fixture(params=["aws_managed"] if cloud_only() else ["managed", "aws_managed"])
+def download_run(request):
+    """Keep the download contract active on cloud-only hosts without starting a worker."""
+    fixture = request.getfixturevalue(request.param)
+    if request.param == "managed":
+        yield fixture
+        return
+    runs, _, cloud, job = fixture
+    # Three saved models must fit the fixture's allowance, including cleanup.
+    yield runs, job.model_copy(update={"serving_seconds": 300, "max_serving_usd": Decimal("1")})
+    assert not cloud.calls
+
+
+def test_saved_model_downloads(operator, download_run, output, another_database):
     """Manifests and weights are verified, authorized and refused the same way in Go."""
-    runs, _ = managed
+    runs, _ = download_run
     settings = runs.settings
-    identifier, artifact, folder = saved_model(managed, output)
-    other, _, _ = saved_model(managed, output, name="second-model")
+    identifier, artifact, folder = saved_model(download_run, output)
+    other, _, _ = saved_model(download_run, output, name="second-model")
     python = settings
     go = replace(settings, database_url=another_database())
     db.database(go.database_url)
@@ -3398,7 +3414,7 @@ def test_saved_model_downloads(operator, managed, output, another_database):
         # Withdrawing approval during a transfer cuts the rest of the weights off. The
         # Python generator does the same; its test lives in test_model_inventory.
         (output[0] / "merged" / "model.safetensors").write_bytes(b"z" * (48 * 1024 * 1024))
-        big, _, _ = saved_model(managed, output, name="big-model")
+        big, _, _ = saved_model(download_run, output, name="big-model")
         advance_sequences(python, go)
         with psycopg.connect(python.database_url) as src, psycopg.connect(go.database_url) as dst:
             row = src.execute(
