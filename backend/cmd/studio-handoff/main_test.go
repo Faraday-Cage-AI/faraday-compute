@@ -50,7 +50,7 @@ func exclusive(t *testing.T, o *origin, name string) *os.File {
 	return f
 }
 
-func requireBusy(t *testing.T, o *origin) {
+func requireBusy(t *testing.T, o *origin, stage string) {
 	t.Helper()
 	f, err := os.Open(filepath.Join(o.dir, "inflight"))
 	if err != nil {
@@ -58,7 +58,7 @@ func requireBusy(t *testing.T, o *origin) {
 	}
 	defer f.Close()
 	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
-		t.Fatalf("restart was not blocked by the active response: %v", err)
+		t.Fatalf("%s: active stream did not block restart (in flight %d): %v", stage, len(o.slots), err)
 	}
 }
 
@@ -158,6 +158,7 @@ func checkStreamDrain(t *testing.T, consume bool) {
 		select {
 		case <-finish:
 		case <-r.Context().Done():
+			t.Error("upstream context canceled before the final chunk")
 			return
 		case <-time.After(6 * time.Second):
 			t.Error("stream never resumed")
@@ -175,13 +176,20 @@ func checkStreamDrain(t *testing.T, consume bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer res.Body.Close()
+	defer func() {
+		resume()
+		if t.Failed() {
+			body, err := io.ReadAll(res.Body)
+			t.Logf("remaining stream bytes %d, read error %v", len(body), err)
+		}
+		res.Body.Close()
+	}()
 	first := make([]byte, 5)
 	if _, err = io.ReadFull(res.Body, first); err != nil || string(first) != "first" {
 		t.Fatal("stream was buffered")
 	}
 	gate := exclusive(t, o, "admission")
-	requireBusy(t, o)
+	requireBusy(t, o, "first chunk")
 	for _, method := range []string{"POST", "PUT", "PATCH", "DELETE", "GET"} {
 		next, err := http.NewRequest(method, p.URL+"/v1/jobs", strings.NewReader("sensitive"))
 		if err != nil {
@@ -193,7 +201,7 @@ func checkStreamDrain(t *testing.T, consume bool) {
 		}
 		checkRejected(t, resp)
 	}
-	requireBusy(t, o)
+	requireBusy(t, o, "writes rejected")
 	resume()
 	body, err := io.ReadAll(res.Body)
 	if err != nil || string(body) != "last" {
