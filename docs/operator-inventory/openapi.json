@@ -22700,6 +22700,7 @@
   },
   "/v1/inference/aliases/{name}/rollout": {
    "get": {
+    "description": "Read release state and optionally locate one paid shadow check by request ID.",
     "operationId": "status_v1_inference_aliases__name__rollout_get",
     "parameters": [
      {
@@ -22709,6 +22710,23 @@
       "schema": {
        "title": "Name",
        "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "shadow_request_id",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "format": "uuid",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Shadow Request Id"
       }
      }
     ],
