@@ -1230,7 +1230,8 @@ leaves the job unchanged.
 
 ### Preview cleanup of private training saves
 
-In **Private storage**, open **Preview cleanup**. Choose a cutoff date,
+Viewers can read receipts and totals. As an operator or administrator,
+open **Preview cleanup** in **Private storage**. Choose a cutoff date,
 how many of the highest steps to keep (at least one) and, optionally, up to
 25 other step numbers. **Review saves** shows the potential reduction in
 recorded bytes, the protected count and the highest verified step. Expand

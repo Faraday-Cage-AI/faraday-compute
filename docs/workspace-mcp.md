@@ -2023,6 +2023,9 @@ and byte total in `training_steps.storage`. Read this total once per run.
 It includes receipts outside the current page and excludes serving archives.
 The receipt total is a record of saved bytes. A file check is separate.
 
+Viewers can list saves and totals. Verifying files and previewing cleanup
+require an operator or administrator.
+
 For a specific entry, use the same tool with `run_id` and `verify_step`
 containing its exact `step` and `review_sha256`. Studio can copy these
 arguments after a successful check.

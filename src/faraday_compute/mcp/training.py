@@ -1005,6 +1005,7 @@ async def training_status(op, args):
     Set include_step_storage for the total count and bytes from all private save receipts.
     Use before_step for older saves or verify_step with the exact step and review_sha256
     from a listing to check its files. Verification cannot start a worker or spend funds.
+    File verification and cleanup previews require an operator or admin.
     For a cleanup preview, send preview_step_cleanup alone with saved_before (YYYY-MM-DD
     exclusive UTC), optional keep_latest (default 1) and keep_steps. To page, repeat the
     selection with review_sha256 and next_before as before_step. No files are deleted.

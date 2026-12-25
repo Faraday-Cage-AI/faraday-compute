@@ -110,6 +110,14 @@ def test_directory_and_roles(access):
             assert await apply(guest, space, action="accept") == space
             capabilities = await read(guest, "capabilities", workspace_id=space)
             assert not capabilities["requires_approval"]
+            for check in (
+                {"verify_step": {"step": 1, "review_sha256": "a" * 64}},
+                {"preview_step_cleanup": {"saved_before": "2027-01-01"}},
+            ):
+                denied = await guest.call(
+                    "training_status", dict(workspace_id=space, run_id="b" * 32, **check)
+                )
+                assert denied.is_error and "include_steps" in denied.content[0].text
             for name in ("list_prompt_reviews", "compare_saved_reviews"):
                 assert name not in capabilities["workflows"]["evaluate"]
                 assert (await guest.call(name, dict(workspace_id=space))).is_error

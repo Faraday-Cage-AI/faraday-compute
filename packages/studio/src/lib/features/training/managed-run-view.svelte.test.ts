@@ -1373,7 +1373,7 @@ async function cleanupPanel(response = {}) {
     );
     await view.getByRole("button", { name: "View saves" }).click();
     await view.getByText(/Private storage · 1 GiB · 2 saves/).click();
-    await view.getByText("Preview cleanup").click();
+    await view.getByText("Preview cleanup", { exact: true }).click();
     await view
         .getByLabelText("Saved before (UTC)")
         .fill(cleanupBody.saved_before);
@@ -1451,4 +1451,38 @@ it.each([
         .toBeVisible();
     expect(view.getByText("Copy preview for MCP").query()).toBeNull();
     expect(view.getByText(/eligible ·/).query()).toBeNull();
+});
+
+it("keeps save totals available to viewers without offering operator checks", async () => {
+    const h = connectHarness(createHarness(), { workspace_role: "viewer" });
+    const view = await show(
+        h,
+        runId,
+        { [runId]: { ...managedRun("failed"), private_steps: true } },
+        (url) =>
+            url === stepsPath
+                ? Promise.resolve(h.response(200, retained))
+                : undefined,
+    );
+    await view.getByRole("button", { name: "View saves" }).click();
+    await view.getByText(/Private storage · 4 KiB · 1 save/).click();
+    await expect
+        .element(view.getByText(/An operator can verify files/))
+        .toBeVisible();
+    expect(
+        view.getByText("Preview cleanup", { exact: true }).query(),
+    ).toBeNull();
+    expect(
+        view.getByRole("button", { name: "Verify step 4" }).query(),
+    ).toBeNull();
+    await view.getByLabelText("USD per GiB-month").fill("0.025");
+    await expect.element(view.getByText(/\$0.0001 per month/)).toBeVisible();
+    h.studio.workspace!.workspace_role = "operator";
+    await expect
+        .element(view.getByText("Preview cleanup", { exact: true }))
+        .toBeVisible();
+    await expect
+        .element(view.getByRole("button", { name: "Verify step 4" }))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
 });
