@@ -16,7 +16,7 @@ from .environment_runtime import (
     act_tool,
     native_action,
 )
-from .environment_schedule import batches, selected_tasks
+from .environment_schedule import batches, pacing_expiry, selected_tasks
 from .inference import InferenceService
 from .inference_budget import micro
 from .inference_models import ChatRequest
@@ -146,6 +146,8 @@ class EnvironmentService:
         if set(spec.personal_providers) - {e["config"]["provider"] for e in endpoints}:
             raise ComparisonBlocked([issue("personal_provider")])
         reservations, issues, capture_contracts = {}, [], {}
+        if expired := pacing_expiry(schedule, spec):
+            issues.append(issue("comparison_rate_deadline", endpoint=expired))
         if len(tasks) < spec.concurrency:
             issues.append(issue("comparison_tasks"))
         for endpoint in endpoints:

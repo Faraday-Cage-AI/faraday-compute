@@ -3,7 +3,14 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field, JsonValue, StrictBool, field_validator, model_validator
+from pydantic import (
+    Field,
+    JsonValue,
+    StrictBool,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from .learning_models import Contract, Digest, Name
 from .source_models import SourcePolicy
@@ -80,8 +87,6 @@ class EnvironmentBenchmark(Contract):
     prompt_search: StrictBool = False
     blind_review: StrictBool = Field(
         default=False,
-        # Keep old approval and frozen rule digests stable when review is off.
-        exclude_if=lambda value: not value,
         description="Require output capture for a blind comparison of two models on a dataset.",
     )
     split: Literal["dev", "test"] = "dev"
@@ -97,6 +102,12 @@ class EnvironmentBenchmark(Contract):
     warmup_cases: int = Field(default=0, ge=0, le=5)
     seed: int = Field(default=0, ge=0, le=2**32 - 1)
     deadline_seconds: int = Field(default=600, ge=1, le=600)
+    requests_per_minute: dict[Name, Annotated[int, Field(strict=True, ge=1, le=60000)]] = Field(
+        default_factory=dict,
+        max_length=4,
+        description="Optional per-endpoint pacing within this comparison. "
+        "Counts every tool step. Waiting counts toward latency and the run deadline.",
+    )
     task_deadline_ms: int | None = Field(
         default=None,
         ge=1,
@@ -109,8 +120,20 @@ class EnvironmentBenchmark(Contract):
         default_factory=list, max_length=2
     )
 
+    @model_serializer(mode="wrap")
+    def preserve_benchmark_approvals(self, handler):
+        # Keep existing approvals and nested evaluation rules stable on Pydantic 2.10+.
+        data = handler(self)
+        if not self.blind_review:
+            data.pop("blind_review", None)
+        if not self.requests_per_minute:
+            data.pop("requests_per_minute", None)
+        return data
+
     @model_validator(mode="after")
     def unique_models(self):
+        if self.requests_per_minute.keys() - set(self.models):
+            raise ValueError("Set request rates only for selected endpoints")
         if self.blind_review and (
             self.split != "dev"
             or self.protocol != "direct_answer"

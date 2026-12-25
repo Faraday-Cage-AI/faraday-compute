@@ -1310,6 +1310,19 @@ additions persist in the new version. Use its ID with `check_dataset` and
 3. Use `list_endpoints` to select the exact names of the candidate and any
    configured frontier references. Call `plan_benchmark` with `environment_id`,
    `models` (one to four names), `max_cases`, `max_requests` and `protocol`.
+   For a rate-limited provider, include `"requests_per_minute": {"my-endpoint": 9}`
+   with an integer rate for each endpoint you want to pace. Choose a rate
+   below the available provider quota. All concurrent cases, batches and tool
+   steps for that endpoint in this run share the rate. Other runs, endpoint
+   aliases and external traffic can still consume the provider quota. The
+   approval covers these settings. No calls are retried.
+
+   Pacing is included in task latency. The case report records
+   `pacing_wait_ms` separately. At 10 calls per minute, 74 calls need at
+   least 438 seconds between the first and last starts. Leave time for other
+   models, inference and verification. The plan blocks comparisons where
+   pacing across all batches alone would exhaust the run deadline.
+
    For an uploaded dataset with multiple acceptable answers, set
    `blind_review: true`, `split: "dev"`, `protocol: "direct_answer"` and two
    endpoints with output capture for evaluation. Allow two requests per

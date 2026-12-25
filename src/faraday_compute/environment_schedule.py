@@ -1,6 +1,7 @@
 """Deterministic endpoint batches; repeat trials do not add independent examples."""
 
 import random
+from fractions import Fraction
 
 from .environment_checks import ComparisonBlocked, issue
 
@@ -42,3 +43,26 @@ def batches(tasks, spec):
                     }
                 )
     return result
+
+
+def pacing_expiry(schedule, spec):
+    """Find the first batch that cannot finish even with instantaneous replies."""
+    if not spec.requests_per_minute:
+        return None
+    # Both engines dispatch one batch at a time. Between batches, one
+    # endpoint's cooldown can overlap work on another. Exact arithmetic
+    # keeps a final dispatch precisely on the deadline out of the plan.
+    elapsed = 0
+    next_start = {}
+    for batch in schedule:
+        name = batch["model"]
+        rate = spec.requests_per_minute.get(name)
+        if not rate or not batch["maximum_requests"]:
+            continue
+        interval = Fraction(60, rate)
+        first = max(elapsed, next_start.get(name, 0))
+        elapsed = first + (batch["maximum_requests"] - 1) * interval
+        if elapsed >= spec.deadline_seconds:
+            return name
+        next_start[name] = elapsed + interval
+    return None
