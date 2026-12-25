@@ -346,7 +346,7 @@ def test_one_shot_request(tmp_path, monkeypatch):
             ("ws-" + "4" * 16, ep, "app"),
             (ws, endpoint(model_revision="4" * 64), "app"),
         ]:
-            with pytest.raises(OSError):
+            with pytest.raises((OSError, ValueError)):
                 gate._status(*bad, start=True)
         assert not requested()
         with ThreadPoolExecutor(4) as pool:
@@ -454,7 +454,42 @@ def test_operator_review_public_activation(settings, tmp_path, monkeypatch):
                     )
                     assert client.post(url, headers=h, json=body).status_code == 200
                 assert svc.endpoint(ep.name)["requests_used"] == 0
+                with monkeypatch.context() as busy:
+                    busy.setattr(
+                        "faraday_compute.inference_credentials.InferenceCredentials._usage",
+                        staticmethod(lambda *_: {"requests_remaining": 0, "available_usd": "0"}),
+                    )
+                    assert client.post(url, headers=h, json=body).status_code == 202
                 svc.credentials.revoke(app["id"], "test")
                 assert client.post(url, headers=h, json=body).status_code == 401
         finally:
             svc.close()
+
+
+def test_automatic_delivery_is_per_approval(monkeypatch, tmp_path):
+    from threading import Event
+
+    from faraday_compute import order_activation as gate
+
+    monkeypatch.setattr(order_session, "ROOT", tmp_path)
+    ws = "ws-" + "e" * 16
+    ep = endpoint()
+    called = Event()
+    jobs = []
+
+    def launch(sha, expires):
+        jobs.append(sha)
+        called.set()
+
+    with gate.arm(ws, ep, "service", lifetime=60, evidence=examples(), on_request=launch):
+        with (
+            pytest.raises(FileExistsError),
+            gate.arm(ws, ep, "other", lifetime=60, evidence=examples()),
+        ):
+            pass
+        assert not called.is_set()
+        for _ in range(4):
+            gate._status(ws, ep, "service", start=True)
+        assert called.wait(2)
+    assert jobs == [ep.model_revision]
+    assert not list(tmp_path.iterdir())

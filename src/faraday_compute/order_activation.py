@@ -5,8 +5,10 @@ import re
 import secrets
 import stat
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from decimal import Decimal
+from threading import Event
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -25,11 +27,11 @@ def _directory(tenant, endpoint, application):
     if endpoint.api_key_env != order_session.LOCAL_KEY or not application:
         raise ValueError("A private order endpoint and application are required")
     base = order_session._path(tenant, endpoint)
-    return base.with_suffix("." + content_digest(str(application)) + ".lease")
+    return base.with_suffix(".lease")
 
 
 @contextmanager
-def arm(tenant, endpoint, application, *, lifetime, evidence):
+def arm(tenant, endpoint, application, *, lifetime, evidence, on_request=None):
     """Call from the operator's bounded launcher. No app-supplied paths or GPU settings."""
     if type(lifetime) is not int or not 1 <= lifetime <= 900:
         raise ValueError("Expected a lease of at most 15 minutes")
@@ -40,13 +42,40 @@ def arm(tenant, endpoint, application, *, lifetime, evidence):
     directory.mkdir(mode=0o700)
     marker = directory / nonce
     try:
-        (directory / "approval").write_text(f"{expires} {nonce} {receipt}", encoding="ascii")
+        owner = content_digest(str(application))
+        (directory / "approval").write_text(
+            f"{expires} {nonce} {receipt} {owner}", encoding="ascii"
+        )
 
         def requested():
             return time.time() < expires and marker.is_dir()
 
-        yield requested
+        if on_request is None:
+            yield requested
+            return
+        # One watcher on the operator side. It can see only the pre-approved
+        # revision, never request headers, credentials or customer content.
+        closing = Event()
+
+        def consume():
+            while time.time() < expires and not closing.wait(0.025):
+                if requested():
+                    try:
+                        on_request(endpoint.model_revision, expires)
+                    except Exception:
+                        (directory / "failed").touch(mode=0o600)
+                        raise
+                    return
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            delivery = pool.submit(consume)
+            try:
+                yield requested
+            finally:
+                closing.set()
+                delivery.result()
     finally:
+        (directory / "failed").unlink(missing_ok=True)
         (directory / "approval").unlink(missing_ok=True)
         if marker.is_dir():
             marker.rmdir()
@@ -59,9 +88,11 @@ def _status(tenant, endpoint, application, *, start):
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
         raise ValueError("Untrusted session")
     approval = (directory / "approval").read_text(encoding="ascii")
-    match = re.fullmatch(r"([0-9]{1,12}) ([0-9a-f]{32}) [0-9a-f]{64}", approval)
+    match = re.fullmatch(r"([0-9]{1,12}) ([0-9a-f]{32}) [0-9a-f]{64} ([0-9a-f]{64})", approval)
     if not match or not time.time() < int(match[1]) <= time.time() + 900:
         raise ValueError("Approval expired")
+    if match[3] != content_digest(str(application)) or (directory / "failed").exists():
+        raise ValueError("Approval unavailable")
     marker = directory / match[2]
     if start:
         # Concurrent/retried requests share one dispatch. A new lease gets a fresh nonce.
@@ -94,17 +125,23 @@ def activation(service, principal, name, body=None):
         if body:
             if body.checkpoint_sha256 != endpoint.model_revision:
                 raise HTTPException(409, "Checkpoint revision changed")
-            usage = credentials._usage(db, application, spec)
-            budget = profile["budget"]
-            if (
-                not budget["can_dispatch"]
-                or not profile["requests_remaining"]
-                or not usage["requests_remaining"]
-                or Decimal(usage["available_usd"])
-                < Decimal(budget["config"]["reserve_per_request_usd"])
-            ):
-                raise HTTPException(429, "No funded requests available")
         try:
-            return _status(service.tenant, endpoint, application, start=body is not None)
+            current = _status(service.tenant, endpoint, application, start=False)
+        except (ValueError, OSError):
+            raise HTTPException(409, "No active operator approval for this session") from None
+        if not body or current["state"] != "armed":
+            return current
+        usage = credentials._usage(db, application, spec)
+        budget = profile["budget"]
+        if (
+            not budget["can_dispatch"]
+            or not profile["requests_remaining"]
+            or not usage["requests_remaining"]
+            or Decimal(usage["available_usd"])
+            < Decimal(budget["config"]["reserve_per_request_usd"])
+        ):
+            raise HTTPException(429, "No funded requests available")
+        try:
+            return _status(service.tenant, endpoint, application, start=True)
         except (ValueError, OSError):
             raise HTTPException(409, "No active operator approval for this session") from None
