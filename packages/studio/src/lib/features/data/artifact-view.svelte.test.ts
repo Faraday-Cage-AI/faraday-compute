@@ -464,6 +464,21 @@ it("groups matching runs, keeps partial scores separate and opens the exact miss
     });
 });
 
+it("points an empty benchmark history to training scores on this version", async () => {
+    const h = await show({ scores: [] });
+    await expect
+        .element(
+            page.getByText("Checkpoints show training scores and rechecks."),
+        )
+        .toBeVisible();
+    await page.getByRole("button", { name: "Compare checkpoints" }).click();
+    expect(h.studio.detail).toMatchObject({
+        view: "compare-models",
+        params: { dataset: datasetId },
+    });
+    expect(h.calls.some((c) => c.options.method === "POST")).toBe(false);
+});
+
 it("clears revoked scores and opens only the current dataset after a fresh read", async () => {
     const h = await show({ scores: [run] });
     const open = page.getByRole("button", { name: "Compare checkpoints" });

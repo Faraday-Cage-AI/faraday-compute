@@ -330,7 +330,8 @@ async def list_runs(op, args):
     """Find saved training jobs, benchmarks or recorded cloud training evidence.
     Recorded runs are read-only and cannot be served. For benchmarks pass dataset_id for all pages
     of model scores, latency, tokens and reviewed charges. Compare only matching non-null
-    comparison_group values. No model calls.
+    comparison_group values. An empty first page includes a list_models lookup
+    for training evaluations. Use compare_models with latest=true for rechecks. No model calls.
     """
     if args.dataset_id:
         if args.kind != "benchmark":
@@ -340,6 +341,18 @@ async def list_runs(op, args):
         )
         if page["dataset_id"] != args.dataset_id or page["model_requests_made"] != 0:
             raise Problem("Check the dataset history in Studio.")
+        # Training evaluations live in the checkpoint inventory. Empty benchmark
+        # history alone says nothing about the presence of graded checkpoints.
+        page.pop("checkpoint_lookup", None)
+        if args.offset == 0 and page["items"] == [] and page["next_offset"] is None:
+            page["checkpoint_lookup"] = {
+                "tool": "list_models",
+                "arguments": {
+                    "dataset_id": args.dataset_id,
+                    "kind": "causal-lm",
+                    "compute_target": op.target,
+                },
+            }
         return page
     if args.kind == "recorded":
         page = await op.request("training-records?limit=100")

@@ -302,6 +302,18 @@ def test_stdio_bounded_comparison_reports_only_saved_aggregates(settings, wire):
             data = await tool(client, "preview_synthetic", **RECIPE, count=10)
             saved = await tool(client, "save_data", **REVIEW, preview_id=data["preview_id"])
             env = saved["evaluation"]["environment_id"]
+            scope = dict(kind="benchmark", dataset_id=saved["dataset"]["id"])
+            history = await tool(client, "list_runs", **scope)
+            assert not history["items"] and history["model_requests_made"] == 0
+            lookup = history["checkpoint_lookup"]
+            assert lookup == {
+                "tool": "list_models",
+                "arguments": dict(
+                    dataset_id=scope["dataset_id"], kind="causal-lm", compute_target="default"
+                ),
+            }
+            assert not (await tool(client, lookup["tool"], **lookup["arguments"]))["items"]
+            assert "checkpoint_lookup" not in await tool(client, "list_runs", **scope, offset=1)
             args = dict(environment_id=env, models=models, max_cases=1, max_requests=2)
             await refused(client, "plan_benchmark", **args, personal_providers=["openai"])
             await refused(client, "plan_benchmark", **{**args, "max_requests": 1})
@@ -355,6 +367,7 @@ def test_stdio_bounded_comparison_reports_only_saved_aggregates(settings, wire):
             )
             assert page["items"][0]["id"] == run["id"] and page["model_requests_made"] == 0
             assert page["items"][0]["comparison_group"]
+            assert "checkpoint_lookup" not in page
             assert {r["model"] for r in page["items"][0]["rows"]} == set(models)
             assert "canary" not in str(page) and "task_id" not in str(page)
             assert len(wire["requests"]) == 2

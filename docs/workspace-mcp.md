@@ -1464,6 +1464,12 @@ For a saved dataset pass `kind="benchmark"` and `dataset_id` to see model
 scores across runs. Follow `next_offset` until it is null. This read-only
 view is also in **Evaluations → Datasets → View results**. Compare rows
 across runs only when their `comparison_group` values match and are non-null.
+Training evaluations are stored separately. When there are no benchmark runs,
+the first page includes `checkpoint_lookup`. Use its `list_models` arguments
+to look for checkpoints trained on this dataset. The lookup does not imply
+any exist. For two checkpoints, use `compare_models` with `latest=true` to
+include rechecks. In Studio choose **Compare checkpoints** on the same page.
+
 `benchmark_status` reports aggregate coverage, pass rates, latency, token
 estimates, holds and recorded charges. Missing charges remain unknown.
 Use `compare_results` with `run_id` and a `baseline` endpoint name for paired

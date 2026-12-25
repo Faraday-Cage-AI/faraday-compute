@@ -81,6 +81,16 @@
     });
 </script>
 
+{#snippet checkpoints()}
+    <Button
+        size="sm"
+        variant="outline"
+        onclick={() => openDatasetCheckpoints(studio, dataset)}
+    >
+        Compare checkpoints
+    </Button>
+{/snippet}
+
 {#if studio.connected && studio.epoch === epoch}
     <section
         aria-label="Model results"
@@ -88,14 +98,8 @@
     >
         <div class="flex flex-wrap items-center gap-2">
             <h3 class="mr-auto text-sm font-medium">Model results</h3>
-            {#if !failed && !loading && /^[a-f0-9]{64}$/.test(dataset)}
-                <Button
-                    size="sm"
-                    variant="outline"
-                    onclick={() => openDatasetCheckpoints(studio, dataset)}
-                >
-                    Compare checkpoints
-                </Button>
+            {#if !failed && !loading && runs.length && /^[a-f0-9]{64}$/.test(dataset)}
+                {@render checkpoints()}
             {/if}
             <Button
                 size="sm"
@@ -111,9 +115,19 @@
                 Couldn’t load the latest results.
             </p>
         {:else if !loading && !runs.length}
-            <p class="text-sm text-muted-foreground">
-                No benchmark runs saved for this dataset version.
-            </p>
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="text-sm text-muted-foreground">
+                    <p>No benchmark runs saved for this dataset version.</p>
+                    {#if /^[a-f0-9]{64}$/.test(dataset)}
+                        <p class="text-foreground">
+                            Checkpoints show training scores and rechecks.
+                        </p>
+                    {/if}
+                </div>
+                {#if /^[a-f0-9]{64}$/.test(dataset)}
+                    {@render checkpoints()}
+                {/if}
+            </div>
         {/if}
         {#if groups.some(comparableScores)}
             <label
