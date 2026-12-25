@@ -493,6 +493,46 @@ Only `uv run examples/managed_lora.py submit plan.json` starts paid training.
 Use `uv run examples/managed_lora.py status plan.json` to follow the same run.
 For demonstration-only training choose `--method sft_env`.
 
+### Play Night Shift before training
+
+Schedule a telescope when a slot can disappear between lookup and booking.
+Each of 48 synthetic targets has three versions. The first site accepts,
+the first site is taken and a backup fits, or the backup falls one minute
+short. The last case requires deferring the observation. A correct guess
+without the recorded tool calls earns zero.
+
+```sh
+uv run scripts/harbor_observatory.py --play > night-shift.html
+uv run scripts/harbor_observatory.py --tenant "$TENANT" --project "$PROJECT" > workflow.json
+uv run examples/managed_lora.py check-workflow workflow.json
+```
+
+Open the HTML file and select **Play example** or try the controls yourself.
+It embeds just the 21 development cases and the outcomes from Studio's
+replay grader. All actions are offline. An unsupported tool call ends the
+attempt. The JSON import contains the full set, including the 99 training
+cases and 24 held-out cases. All versions of a target stay in one split.
+To vary the windows, pass the same integer `--seed` to both generator calls.
+
+For a candidate such as
+[Nemotron Nano 4B v1.1](https://huggingface.co/nvidia/Llama-3.1-Nemotron-Nano-4B-v1.1),
+check a reviewed local tokenizer before spending compute. The check uses the
+managed prompt template and verifies that each action survives encoding and
+decoding, including the final report. It reads no weights and needs no GPU.
+
+```sh
+uv run --with transformers --with jinja2 scripts/harbor_observatory.py --check-tokenizer "$TOKENIZER_DIR"
+```
+
+A tokenizer check alone cannot establish model quality or GPU compatibility.
+The operator must verify the licensed weights and enable the model for
+`grpo_env` in the workspace. Follow the import and preview steps above with
+`--model "$MODEL_NAME" --requests 0` on the preview. Confirm the base
+model in the quote. The full Harbor gate needs 80 action requests across
+all 24 test cases. With 32 steps the first 16 teach the actions with LoRA
+and the next 16 use grouped rollouts. Inspect reward contrast and policy
+updates before interpreting the held-out score.
+
 ### Use the HTTP API
 
 1. Set `API` to the Studio origin and supply your operator token through `TOKEN`.
