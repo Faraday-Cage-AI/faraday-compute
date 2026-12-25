@@ -11,7 +11,7 @@ from . import compute_holds
 from .config import Settings
 from .connectors import strict_json
 from .db import DatabaseError
-from .learning_models import Name
+from .inference_budget import dollars
 from .managed_aws_billing import DAY, _query, _review, _stage, _window
 from .managed_charge_review import read_ledger
 from .managed_files import read_file
@@ -19,7 +19,15 @@ from .store import Conflict
 
 
 class Query(compute_holds.Query):
-    profile: Name
+    group_by_profile: bool = Field(
+        default=False, description="Include earlier profiles. Supply this flag or one profile."
+    )
+
+    @model_validator(mode="after")
+    def scope(self):
+        if bool(self.profile) == self.group_by_profile:
+            raise ValueError("Select one profile or group the review by profile")
+        return self
 
 
 class Item(compute_holds.Item):
@@ -35,17 +43,60 @@ class Item(compute_holds.Item):
 
 
 class Page(compute_holds.Page):
-    profile: Name
     items: list[Item] = Field(max_length=50)
 
     @model_validator(mode="after")
     def check_entries(self):
-        if len({item.entry for item in self.items}) != len(self.items) or any(
-            (item.billing_status == "pending") != (item.status != "needs_evidence")
-            for item in self.items
-        ):
-            raise ValueError("Unexpected billing eligibility")
+        projects = {}
+        profiles = {}
+        entries = set()
+        for item in self.items:
+            if (
+                item.entry in entries
+                or (item.billing_status == "pending") != (item.status != "needs_evidence")
+                or projects.setdefault(item.profile, item.project) != item.project
+                or profiles.setdefault(item.run_id, item.profile) != item.profile
+                or item.held_usd == "0.000000"
+            ):
+                raise ValueError("Unexpected billing eligibility")
+            entries.add(item.entry)
         return self
+
+    def matches_window(self, after):
+        """A full first page must account for all matching reservations, including amounts."""
+        for status, balance in self.by_status.items():
+            if self.status and self.status != status:
+                continue
+            rows = [i for i in self.items if i.status == status]
+            held = sum(int(r.held_usd.replace(".", "")) for r in rows)
+            total = int(balance.held_usd.replace(".", ""))
+            if len(rows) > balance.count or held > total:
+                return False
+            if not after and self.next_after is None:
+                if len(rows) != balance.count or held != total:
+                    return False
+        return True
+
+    def billing_groups(self):
+        """Only group verified entries on this page. A profile pins its project and version."""
+        groups = {}
+        for item in self.items:
+            groups.setdefault(item.profile, []).append(item)
+        reviews = []
+        for profile, rows in groups.items():
+            ready = [r for r in rows if r.billing_status == "ready"]
+            reviews.append(
+                {
+                    "profile": profile,
+                    "project": rows[0].project,
+                    "stages": len(rows),
+                    "eligible_held_usd": dollars(
+                        sum(int(r.held_usd.replace(".", "")) for r in ready)
+                    ),
+                    "billing_holds": [r.entry for r in ready],
+                }
+            )
+        return reviews
 
 
 def _today():
@@ -84,7 +135,10 @@ def review_page(journal, query: Query):
                 Item(**item.model_dump(), billing_status=_eligibility(journal, db, item, today))
                 for item in page.items
             ]
-            return Page(**page.model_dump(exclude={"items"}), items=items)
+            result = Page(**page.model_dump(exclude={"items"}), items=items)
+            if not result.matches_window(query.after):
+                raise ValueError("Incomplete review")
+            return result
     except (DatabaseError, ValueError, KeyError, TypeError, AttributeError):
         raise Conflict("Cannot check AWS billing eligibility. Review the compute ledger.") from None
 

@@ -11,6 +11,8 @@
 
     import {
         awsBillingEntries,
+        billingGroups,
+        holdPageSize,
         billingLabels,
         label,
         receipt,
@@ -94,13 +96,14 @@
         const name = project;
         const selected = profile;
         const source = ledger;
-        const review = billing && compute && !!selected;
+        const review = billing && compute;
         const path = review ? "aws-billing" : source + "-holds";
         const outcome = status;
         const after = cursors.at(-1) ?? 0;
         const params = new SvelteURLSearchParams({
             after: String(after),
-            limit: "10",
+            limit: String(holdPageSize(review, selected)),
+            ...(review && !selected ? { group_by_profile: "true" } : {}),
             ...(selected ? { profile: selected } : {}),
             ...(name ? { project: name } : {}),
             ...(outcome ? { status: outcome } : {}),
@@ -134,6 +137,73 @@
         return () => controller.abort();
     });
 </script>
+
+{#snippet heldRows(items: Report["items"])}
+    <ul
+        class="grid min-w-0 divide-y"
+        aria-label={compute ? "Held stages" : "Held requests"}
+    >
+        {#each items as item ("run_id" in item ? item.run_id + item.kind : item.request_id)}
+            {@const row = receipt(item)}
+            <li
+                class="flex flex-wrap items-center justify-between gap-2 py-2 [overflow-wrap:anywhere] tabular-nums"
+            >
+                <div class="min-w-0 flex-1 basis-44">
+                    <button
+                        class="text-left font-medium text-primary underline underline-offset-2"
+                        aria-label={row.title + " · " + row.action}
+                        {disabled}
+                        onclick={() =>
+                            "run_id" in item
+                                ? openManagedRun(
+                                      studio,
+                                      { id: item.run_id },
+                                      "charges",
+                                  )
+                                : openInferenceRequest(studio, item.request_id)}
+                    >
+                        {row.title}
+                    </button>
+                    <p class="text-xs text-muted-foreground">
+                        {#if !billing || profile}
+                            {item.project} / {row.group}
+                            <span aria-hidden="true" class="max-sm:hidden">
+                                ·
+                            </span>
+                        {/if}
+                        <time class="max-sm:block" datetime={row.time}>
+                            {timestamp(row.time)}
+                        </time>
+                    </p>
+                </div>
+                <div class="sm:text-right">
+                    <p>{budgetMoney(item.held_usd)}</p>
+                    {#if !billing || item.status !== "needs_evidence"}
+                        <p class="text-xs text-muted-foreground capitalize">
+                            {label(item.status)}
+                        </p>
+                    {/if}
+                    {#if billing && "run_id" in item && item.billing_status}
+                        <p class="text-xs font-medium">
+                            {billingLabels[item.billing_status]}
+                        </p>
+                    {/if}
+                    {#if "review_required" in item && item.review_required}<p
+                            class="text-xs font-medium"
+                        >
+                            Over reserve
+                        </p>{/if}
+                </div>
+            </li>
+        {:else}
+            <li class="py-2 text-muted-foreground">
+                {cursors.length > 1
+                    ? "No more holds on this page."
+                    : "No holds for this selection."}
+            </li>
+        {/each}
+    </ul>
+{/snippet}
 
 <section
     aria-label={title}
@@ -191,15 +261,13 @@
     {#if open}
         <p class="text-muted-foreground">
             {#if compute}
-                Each row is a reserved stage. A run can hold funds for both
-                training and serving.
                 {#if status === "needs_cleanup"}
                     Confirm shutdown before reviewing charges.
-                {:else if status === "needs_evidence"}
-                    Shutdown is confirmed. Check the final provider charge
-                    before releasing funds.
+                {:else if billing || status === "needs_evidence"}
+                    Verify the final provider charge before releasing any funds.
                 {:else}
-                    Finished jobs stay reserved until charges are confirmed.
+                    Training and serving have separate holds. Funds stay
+                    reserved until charges are confirmed.
                 {/if}
             {:else}
                 Funds stay reserved until an operator confirms the provider
@@ -216,6 +284,11 @@
                 {failed
                     ? "Couldn’t verify " + ledger + " holds."
                     : title + " changed since this budget loaded."}
+                {#if billing}
+                    <Button variant="outline" size="sm" onclick={resetReview}>
+                        Back to holds
+                    </Button>
+                {/if}
                 <Button
                     size="sm"
                     variant="outline"
@@ -267,20 +340,28 @@
             {#if loading}
                 <p role="status">Checking {ledger} holds…</p>
             {:else}
-                {#if compute && profile && (billing || amounts.needs_evidence.count > 0)}
+                {#if compute && (billing || amounts.needs_evidence.count > 0)}
                     <div class="grid min-w-0 justify-items-start gap-2">
                         <Button
                             variant="outline"
                             size="sm"
                             aria-expanded={billing}
                             {disabled}
-                            onclick={() => (billing = !billing)}
+                            onclick={() => {
+                                billing = !billing;
+                                if (!profile) cursors = [0];
+                            }}
                         >
-                            {billing ? "Hide AWS review" : "Check AWS billing"}
+                            {billing
+                                ? "Hide AWS review"
+                                : profile
+                                  ? "Check AWS billing"
+                                  : "Review AWS by profile"}
                         </Button>
-                        {#if billing && !disabled}
-                            {@const { entries, held } =
-                                awsBillingEntries(report)}
+                        {#if billing && profile && !disabled}
+                            {@const { entries, held } = awsBillingEntries(
+                                report.items,
+                            )}
                             <p role="status">
                                 {entries.length} of {report.items.length} stages on
                                 this page eligible · {budgetMoney(held)} reserved
@@ -291,77 +372,68 @@
                         {/if}
                     </div>
                 {/if}
-                <ul
-                    class="grid min-w-0 divide-y"
-                    aria-label={compute ? "Held stages" : "Held requests"}
-                >
-                    {#each report.items as item ("run_id" in item ? item.run_id + item.kind : item.request_id)}
-                        {@const row = receipt(item)}
-                        <li
-                            class="flex flex-wrap items-center justify-between gap-2 py-2 [overflow-wrap:anywhere] tabular-nums"
-                        >
-                            <div class="min-w-0 flex-1 basis-44">
-                                <button
-                                    class="text-left font-medium text-primary underline underline-offset-2"
-                                    aria-label={row.title + " · " + row.action}
-                                    {disabled}
-                                    onclick={() =>
-                                        "run_id" in item
-                                            ? openManagedRun(
-                                                  studio,
-                                                  { id: item.run_id },
-                                                  "charges",
-                                              )
-                                            : openInferenceRequest(
-                                                  studio,
-                                                  item.request_id,
-                                              )}
+                {#if billing && !profile && !disabled && report.items.length}
+                    {@const groups = billingGroups(report)}
+                    <div class="grid min-w-0 gap-2">
+                        <p role="status" class="text-sm">
+                            <strong class="font-medium tabular-nums">
+                                {groups.reduce(
+                                    (n, g) => n + g.entries.length,
+                                    0,
+                                )} of
+                                {report.items.length} stages on this page eligible
+                            </strong>
+                            · {budgetMoney(
+                                groups.reduce((n, g) => n + g.held, 0),
+                            )} reserved.
+                            <span class="text-muted-foreground">
+                                Review each profile separately.
+                            </span>
+                        </p>
+                        {#each groups as group (group.profile)}
+                            <details
+                                class="min-w-0 rounded-md border bg-background"
+                                name="aws-profile"
+                            >
+                                <summary
+                                    class="cursor-pointer rounded-md px-3 py-2 [overflow-wrap:anywhere] hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring"
                                 >
-                                    {row.title}
-                                </button>
-                                <p class="text-xs text-muted-foreground">
-                                    {item.project} / {row.group}
-                                    <span
-                                        aria-hidden="true"
-                                        class="max-sm:hidden"
-                                    >
-                                        ·
+                                    <span class="font-medium">
+                                        {group.profile}
                                     </span>
-                                    <time
-                                        class="max-sm:block"
-                                        datetime={row.time}
+                                    <span class="text-xs text-muted-foreground">
+                                        · {group.project}
+                                    </span>
+                                    <span
+                                        class="mt-0.5 block pl-4 text-xs tabular-nums sm:float-right"
                                     >
-                                        {timestamp(row.time)}
-                                    </time>
-                                </p>
-                            </div>
-                            <div class="text-right">
-                                <p>{budgetMoney(item.held_usd)}</p>
-                                <p
-                                    class="text-xs text-muted-foreground capitalize"
-                                >
-                                    {label(item.status)}
-                                </p>
-                                {#if billing && "run_id" in item && item.billing_status}
-                                    <p class="text-xs font-medium">
-                                        {billingLabels[item.billing_status]}
-                                    </p>
-                                {/if}
-                                {#if "review_required" in item && item.review_required}<p
-                                        class="text-xs font-medium"
-                                    >
-                                        Over reserve
-                                    </p>{/if}
-                            </div>
-                        </li>
-                    {:else}
-                        <li class="py-2 text-muted-foreground">
-                            {cursors.length > 1
-                                ? "No more holds on this page."
-                                : "No holds for this selection."}
-                        </li>
-                    {/each}
-                </ul>
+                                        {group.entries.length} of {group.rows
+                                            .length} eligible
+                                        {#if group.entries.length}
+                                            · {budgetMoney(group.held)} reserved
+                                        {:else if group.rows.every((r) => r.billing_status === group.rows[0].billing_status)}
+                                            · {billingLabels[
+                                                group.rows[0].billing_status!
+                                            ]}
+                                        {:else}
+                                            · See individual stages
+                                        {/if}
+                                    </span>
+                                </summary>
+                                <div class="grid min-w-0 gap-2 border-t p-3">
+                                    {#if group.entries.length}
+                                        <AwsChargeCommands
+                                            entries={group.entries}
+                                        />
+                                    {/if}
+                                    {@render heldRows(group.rows)}
+                                </div>
+                            </details>
+                        {/each}
+                    </div>
+                {:else}
+                    {@render heldRows(report.items)}
+                {/if}
                 {@const next = report.next_after}
                 {#if next || cursors.length > 1}
                     <div class="flex items-center justify-between gap-2">

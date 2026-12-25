@@ -78,6 +78,13 @@ def review(*, change=None, code=404, **options):
     return asyncio.run(inspect()), requests
 
 
+def test_grouped_review_cannot_fall_back_to_incomplete_current_profile():
+    with pytest.raises(Problem, match="Grouped review unavailable"):
+        review(aws_billing=True, group_by_profile=True, profile=None)
+    with pytest.raises(Problem, match="one profile at a time"):
+        review(aws_billing=True, group_by_profile=True, profile=None, code=422)
+
+
 @pytest.mark.parametrize("billing", [True, False])
 def test_older_operator_shows_reservations_without_claiming_eligibility(billing):
     result, paths = review(aws_billing=billing, project="orders")

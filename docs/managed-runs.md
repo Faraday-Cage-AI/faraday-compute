@@ -814,16 +814,24 @@ revision before using the separate reconciliation command above.
 
 ### Check several runs in one AWS query
 
-In **Budgets → Review compute holds**, select **Current profile** and
-**Check AWS billing**. This reads the workspace ledger. Each stage shows
+Open **Budgets → Review compute holds → Review AWS by profile**. Leave
+**All projects** selected or choose a project. This includes earlier
+profiles even when the current profile has no funds on hold. Expand a
+profile to see its stages. Profiles with the most money eligible for
+review on this page appear first. Each amount is a reservation.
+
+For just the current profile select **Current profile → Check AWS billing**.
+Both views read only the workspace ledger. Each stage shows
 whether it has an observed SageMaker receipt and completed UTC days in
 the query window. Use **Check charge** to narrow the list to finished stages.
-**Copy billing command** covers eligible rows on the current page. One
+**Copy billing command** covers eligible rows for one profile on this page.
+Check **Next holds** for more stages, including any from the same profile. One
 eligible row uses the single-stage command. Evaluation endpoints use the
 serving hold. **Show command and review steps** displays both commands.
 
 Admins using MCP can call `list_compute_holds` with `aws_billing=true` and
-a `profile`. Use the `billing_holds` entries as arguments. The CLI accepts
+either a `profile` or `group_by_profile=true`. In grouped results, take
+`billing_holds` from one `billing_groups` entry at a time. The CLI accepts
 2 to 50 distinct entries from one saved profile in the same workspace.
 It rechecks each stage, including its shutdown, before printing a private
 request. If any selected stage has changed or is ineligible, refresh the list.

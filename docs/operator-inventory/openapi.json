@@ -14812,9 +14812,16 @@
       "title": "Next After"
      },
      "profile": {
-      "pattern": "^[a-z][a-z0-9-]{0,62}$",
-      "title": "Profile",
-      "type": "string"
+      "anyOf": [
+       {
+        "pattern": "^[a-z][a-z0-9-]{0,62}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Profile"
      },
      "project": {
       "anyOf": [
@@ -31691,11 +31698,18 @@
      {
       "in": "query",
       "name": "profile",
-      "required": true,
+      "required": false,
       "schema": {
-       "pattern": "^[a-z][a-z0-9-]{0,62}$",
-       "title": "Profile",
-       "type": "string"
+       "anyOf": [
+        {
+         "pattern": "^[a-z][a-z0-9-]{0,62}$",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Profile"
       }
      },
      {
@@ -31741,6 +31755,18 @@
        "minimum": 1,
        "title": "Limit",
        "type": "integer"
+      }
+     },
+     {
+      "description": "Include earlier profiles. Supply this flag or one profile.",
+      "in": "query",
+      "name": "group_by_profile",
+      "required": false,
+      "schema": {
+       "default": false,
+       "description": "Include earlier profiles. Supply this flag or one profile.",
+       "title": "Group By Profile",
+       "type": "boolean"
       }
      }
     ],
