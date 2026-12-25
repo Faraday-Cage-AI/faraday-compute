@@ -155,6 +155,49 @@ def test_failures_carry_a_contract_code(fixture, tmp_path, change, code):
     assert last["message"] and len(last["message"]) <= 500
 
 
+def withdraw(settings, store, report, manifest):
+    from faraday_compute.source_eligibility import SourceEligibility
+
+    snapshot = store.metadata("datasets", manifest["dataset_id"])["spec"]["snapshot_ids"][0]
+    status = SourceEligibility(settings).withdraw_upload(manifest["dataset_id"], snapshot, "tester")
+    assert status["state"] == "blocked"
+
+
+def test_a_withdrawn_upload_is_refused_before_any_training(fixture, tmp_path):
+    settings, store, report, manifest = fixture
+    request = request_for(settings, report, manifest)
+    _, last, status = outcome(tmp_path, request)
+    assert last["type"] == "result"
+    withdraw(settings, store, report, manifest)
+    progress, last, status = outcome(tmp_path, request)
+    assert (last["type"], last["code"], status) == ("failure", "input_rejected", 1), last
+    assert "withdrawn" in last["message"]
+    assert [p["stage"] for p in progress] == ["verify_artifacts"]  # nothing ran
+
+
+def test_an_approval_withdrawn_during_the_run_leaves_no_result(fixture, tmp_path):
+    settings, store, report, manifest = fixture
+    snapshot = store.metadata("datasets", manifest["dataset_id"])["spec"]["snapshot_ids"][0]
+    code = (
+        "import sys, faraday_compute.exec_worker as w\n"
+        "from faraday_compute.config import Settings\n"
+        "from faraday_compute.source_eligibility import SourceEligibility\n"
+        "real = w.HANDLERS['cpu_trial']\n"
+        "def run_then_withdraw(request, *a):\n"
+        "    result = real(request, *a)\n"
+        "    settings = Settings(data_dir=__import__('pathlib').Path(request['data_dir']),\n"
+        "                        tenant=request['tenant'])\n"
+        f"    dataset, snapshot = '{manifest['dataset_id']}', '{snapshot}'\n"
+        "    SourceEligibility(settings).withdraw_upload(dataset, snapshot, 'x')\n"
+        "    return result\n"
+        "w.HANDLERS['cpu_trial'] = run_then_withdraw\n"
+        "sys.exit(w.main(sys.argv[1:]))\n"
+    )
+    progress, last, status = outcome(tmp_path, request_for(settings, report, manifest), code)
+    assert (last["type"], last["code"], status) == ("failure", "input_rejected", 1), last
+    assert not any(e["type"] == "result" for e in progress + [last])
+
+
 def test_a_missing_or_unreadable_request_is_invalid(tmp_path):
     process = subprocess.Popen(
         [sys.executable, "-m", "faraday_compute.exec_worker", "--workdir", str(tmp_path)],

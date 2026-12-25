@@ -142,6 +142,40 @@ def verify_artifacts(request):
     return store, manifests
 
 
+class Approval:
+    """Live source approval, checked before the job runs and again before its result is sent.
+
+    Digests only prove the files are unchanged. Withdrawal lives in the database, so a
+    saved environment can still pass every digest check after its upload was withdrawn.
+    This is the same recheck the in-process routes make around a worker. Whether this
+    workspace may train on the data at all (managed profile, upload policy) is decided
+    by the caller before it queues the job.
+    """
+
+    def __init__(self, request, store):
+        from .config import Settings
+        from .source_eligibility import SourceEligibility
+
+        self.store = store
+        self.ref = next(r for r in request["artifacts"] if r["kind"] == "environments")
+        settings = Settings(data_dir=Path(request["data_dir"]), tenant=request["tenant"])
+        self.eligibility = SourceEligibility(settings)
+
+    def check(self):
+        try:
+            fresh = self.store.load("environments", self.ref["id"])
+        except (FileNotFoundError, ValueError, OSError):
+            raise Failure("artifact_mismatch", "The environment changed during the job") from None
+        if fresh.get("files") != self.ref["files"]:
+            raise Failure("artifact_mismatch", "The environment changed during the job")
+        status = self.eligibility.inspect(fresh)
+        if status["state"] == "unavailable":
+            # The database could not be reached: a later attempt may succeed.
+            raise Failure("runtime_unavailable", status["reason"])
+        if not status["usable"]:
+            raise Failure("input_rejected", status["reason"])
+
+
 def single_environment(request, manifests):
     found = [ref for ref in request["artifacts"] if ref["kind"] == "environments"]
     if len(found) != 1:
@@ -239,7 +273,11 @@ def run(workdir, events):
     request["workdir"] = str(workdir)
     events.progress("verify_artifacts", 0, 3, "Verifying artifacts")
     store, manifests = verify_artifacts(request)
+    approval = Approval(request, store)
+    approval.check()
     result = HANDLERS[request["kind"]](request, events, store, manifests)
+    # An approval withdrawn while the job ran must not leave a result behind.
+    approval.check()
     events.progress("finish", 3, 3)
     events.result(result)
 

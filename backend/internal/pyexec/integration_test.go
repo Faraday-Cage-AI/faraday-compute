@@ -223,6 +223,16 @@ func TestRealCPUTrialProbe(t *testing.T) {
 	}
 }
 
+func TestRealCPUTrialRefusesCloudOnlyHosts(t *testing.T) {
+	f := realFixture(t)
+	t.Setenv("FARADAY_CLOUD_ONLY", "1")
+	_, err := realAdapter(t, f).Run(t.Context(), Identity{JobID: "cloud", Generation: 1, Attempt: 1}, f.cpuSpec(""))
+	e := wantCode(t, err, InputRejected)
+	if !contains(e.Message, "Local training is disabled") {
+		t.Errorf("message %q", e.Message)
+	}
+}
+
 func TestRealHarborFixture(t *testing.T) {
 	f := realFixture(t)
 	a := realAdapter(t, f)

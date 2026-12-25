@@ -61,6 +61,10 @@ The adapter writes `<workdir>/request.json` (mode 0600): the spec plus `job_id`,
   plus what the adapter adds (database URL, `PYTHONPATH`). Provider and cloud credentials
   never reach a worker. `HOME` and the XDG directories are inside the work directory;
   telemetry and Hugging Face network access are off.
+- The host's cloud-only placement policy (the `FARADAY_CLOUD_ONLY` flag or the marker file
+  under the account's home, which an unreadable path also counts as) is carried into the
+  worker as `FARADAY_CLOUD_ONLY=1`, because the worker's own `HOME` and environment are
+  scrubbed. A `cpu_trial` on such a host fails `input_rejected`.
 - The worker runs in its own process group. The work directory is removed after the run.
 - The worker's stdout is the event stream. The worker moves everything libraries write to
   stdout onto stderr, so a stray `print` cannot corrupt it. Stderr is kept (last 4 KiB) and
@@ -99,6 +103,18 @@ where it goes.
 **Failure**: `code` is one of the worker codes below; `message` is at most 500 characters
 and must not contain customer data.
 
+## Authorization
+
+Digests prove the files are unchanged; they do not prove the data is still approved.
+Before it runs, and again before it sends a result, the worker re-reads the environment,
+compares its file digests with the reference, and asks `SourceEligibility` whether the
+source is still usable (a withdrawn upload, or traces that were withdrawn or expired,
+block it). A source that was withdrawn while the job ran leaves no result: the job fails
+`input_rejected`. If the database cannot be reached the failure is `runtime_unavailable`,
+which is retried. Whether this workspace may train on a dataset at all (the managed
+profile and upload policy that `cpu_trial.permitted` reads) depends on operator state the
+worker does not have, so the Go caller decides that before it enqueues the job.
+
 ## Failure codes
 
 | Code | Reported by | Meaning | Retry |
@@ -131,14 +147,18 @@ in the group after the leader exits is killed too. The worker turns SIGTERM into
 
 A context that ends before a terminal event is accepted makes the run `canceled` (or
 `timeout`) and it unwraps to the context's cause, so `jobs.StopCause` logic still works. A
-terminal event that was already accepted wins over a later cancel, except that a worker
+terminal event that arrives after the context ended is the worker answering SIGTERM, not an
+outcome, so the stop reason still decides (a worker's own `canceled` failure does not turn a
+deadline into a cancel). A terminal event that was already accepted wins over a later
+cancel, except that a worker
 which reports a result and then does not exit cleanly within the grace period is
 `malformed_output`: a result is only trusted from a worker that finished.
 
 ## Malformed output
 
 Each of these is `malformed_output`, stops the worker immediately and produces no result:
-a line that is not a JSON object, has an unknown field, has trailing data or invalid UTF-8,
+a line that is not a JSON object, has an unknown field, has trailing data (more JSON or any
+other text after the object) or invalid UTF-8,
 is empty, is over the line limit or is cut off at the end of the stream; a wrong or missing
 `v`; an unknown event type; progress with a skipped, repeated or reversed `seq`, a bad
 stage, or `completed` outside `0..total` or decreasing; any event after the terminal event;

@@ -208,6 +208,9 @@ func TestMalformedOutput(t *testing.T) {
 		"missing version":         {script: emit(`{"type":"progress","seq":1,"stage":"a","completed":0,"total":1}`)},
 		"unknown event type":      {script: emit(`{"v":1,"type":"log","message":"x"}`)},
 		"trailing data":           {script: emit(progressLine(1, 0, 1) + ` {}`)},
+		"trailing garbage":        {script: emit(resultLine(cpuResult) + ` not json`)},
+		"trailing character":      {script: emit(resultLine(cpuResult) + `x`)},
+		"trailing comma":          {script: emit(progressLine(1, 0, 1) + `,`)},
 		"seq gap":                 {script: emit(progressLine(1, 0, 3), progressLine(3, 1, 3))},
 		"seq restarts":            {script: emit(progressLine(1, 0, 3), progressLine(1, 1, 3))},
 		"progress goes backwards": {script: emit(progressLine(1, 2, 3), progressLine(2, 1, 3))},
@@ -391,6 +394,108 @@ func TestCancelStopsTheWholeProcessGroup(t *testing.T) {
 	}
 }
 
+// A worker that answers SIGTERM with its own canceled failure has not decided
+// the outcome: the adapter asked it to stop, so the reason it was asked wins.
+func TestStopAcknowledgedByWorkerKeepsTheStopReason(t *testing.T) {
+	script := `trap 'printf "%s\n" "$ACK"; exit 1' TERM
+` + emit(progressLine(1, 0, 3)) + `sleep 60 & wait`
+	setup := func(t *testing.T) *harness {
+		h := newHarness(t, script)
+		h.a.Env["ACK"] = failureLine("canceled")
+		return h
+	}
+	t.Run("cancel", func(t *testing.T) {
+		h := setup(t)
+		ctx, cancel := context.WithCancelCause(t.Context())
+		defer cancel(nil)
+		started := make(chan struct{})
+		h.a.OnProgress = func(Identity, Progress) { close(started) }
+		done := make(chan error, 1)
+		go func() {
+			_, err := h.a.Run(ctx, Identity{JobID: "j", Generation: 1, Attempt: 1}, cpuSpec())
+			done <- err
+		}()
+		<-started
+		cancel(errAsked)
+		err := <-done
+		wantCode(t, err, Canceled)
+		if !errors.Is(err, errAsked) {
+			t.Errorf("cancel cause lost: %v", err)
+		}
+	})
+	t.Run("deadline", func(t *testing.T) {
+		h := setup(t)
+		spec := cpuSpec()
+		spec.Limits.DeadlineSeconds = 1
+		_, err := h.run(spec)
+		wantCode(t, err, Timeout)
+		if !errors.Is(err, ErrDeadline) {
+			t.Errorf("deadline cause lost: %v", err)
+		}
+	})
+	t.Run("even a result sent after the stop is not an outcome", func(t *testing.T) {
+		h := newHarness(t, `trap 'printf "%s\n" "$ACK"; exit 0' TERM
+`+emit(progressLine(1, 0, 3))+`sleep 60 & wait`)
+		h.a.Env["ACK"] = resultLine(cpuResult)
+		spec := cpuSpec()
+		spec.Limits.DeadlineSeconds = 1
+		_, err := h.run(spec)
+		wantCode(t, err, Timeout)
+	})
+}
+
+func TestHostCloudOnlySettingReachesTheWorker(t *testing.T) {
+	read := func(t *testing.T) string {
+		h := newHarness(t, `env > "$OUT/env"; `+emit(resultLine(cpuResult)))
+		if _, err := h.run(cpuSpec()); err != nil {
+			t.Fatal(err)
+		}
+		env, _ := os.ReadFile(filepath.Join(h.out, "env"))
+		return string(env)
+	}
+	home := t.TempDir()
+	old := homeDir
+	t.Cleanup(func() { homeDir = old })
+	homeDir = func() (string, error) { return home, nil }
+	t.Setenv("FARADAY_CLOUD_ONLY", "")
+
+	if env := read(t); strings.Contains(env, "FARADAY_CLOUD_ONLY") {
+		t.Errorf("cloud-only is set without a reason:\n%s", env)
+	}
+	for _, v := range []string{"1", "true", "yes"} {
+		t.Setenv("FARADAY_CLOUD_ONLY", v)
+		if env := read(t); !strings.Contains(env, "FARADAY_CLOUD_ONLY=1\n") {
+			t.Errorf("flag %q did not reach the worker", v)
+		}
+	}
+	for _, v := range []string{"0", "false", " "} {
+		t.Setenv("FARADAY_CLOUD_ONLY", v)
+		if env := read(t); strings.Contains(env, "FARADAY_CLOUD_ONLY") {
+			t.Errorf("flag %q turned cloud-only on", v)
+		}
+	}
+	t.Setenv("FARADAY_CLOUD_ONLY", "")
+	marker := filepath.Join(home, ".config", "faraday-compute", "cloud-only")
+	if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if env := read(t); !strings.Contains(env, "FARADAY_CLOUD_ONLY=1\n") {
+		t.Error("the marker file did not reach the worker")
+	}
+	// A home that cannot be found or read fails closed, like Python.
+	homeDir = func() (string, error) { return "", errors.New("no home") }
+	if env := read(t); !strings.Contains(env, "FARADAY_CLOUD_ONLY=1\n") {
+		t.Error("an unknown home must count as cloud-only")
+	}
+	homeDir = func() (string, error) { return marker, nil } // a file where a directory should be
+	if env := read(t); !strings.Contains(env, "FARADAY_CLOUD_ONLY=1\n") {
+		t.Error("an unreadable marker path must count as cloud-only")
+	}
+}
+
 func TestCancelBeforeStartRunsNothing(t *testing.T) {
 	h := newHarness(t, `touch "$OUT/ran"`)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -513,6 +618,7 @@ func TestParseSpecIsStrict(t *testing.T) {
 		"not JSON":      `nope`,
 		"unknown field": strings.Replace(string(good), `"kind"`, `"data_dir":"/etc","kind"`, 1),
 		"trailing data": string(good) + `{}`,
+		"trailing text": string(good) + ` junk`,
 		"empty":         ``,
 	} {
 		t.Run(name, func(t *testing.T) {

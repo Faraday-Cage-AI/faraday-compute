@@ -84,6 +84,11 @@ func (a *Adapter) environment(workdir string) []string {
 	env["HF_HUB_DISABLE_TELEMETRY"] = "1"
 	env["PYTHONDONTWRITEBYTECODE"] = "1"
 	env["PYTHONUNBUFFERED"] = "1"
+	// The Python policy reads this flag and a marker file under the user's home.
+	// HOME is scrubbed above, so the flag is how a worker learns the host's setting.
+	if cloudOnly() {
+		env["FARADAY_CLOUD_ONLY"] = "1"
+	}
 	for k, v := range a.Env {
 		env[k] = v
 	}
@@ -166,6 +171,9 @@ func (a *Adapter) Run(ctx context.Context, id Identity, spec Spec) (json.RawMess
 		p.onProg = func(pg Progress) { a.OnProgress(id, pg) }
 	}
 	var bad *Error
+	// A terminal event that arrives after the context ended is the worker's
+	// answer to our SIGTERM, not an outcome: the stop reason decides.
+	lateTerminal := false
 	reader := bufio.NewReaderSize(pr, 64<<10)
 	for bad == nil {
 		line, err := readLine(reader, p.maxLine)
@@ -181,6 +189,7 @@ func (a *Adapter) Run(ctx context.Context, id Identity, spec Spec) (json.RawMess
 			break
 		}
 		if bad = p.feed(line); bad == nil && p.terminal != nil {
+			lateTerminal = rctx.Err() != nil
 			// A worker that reports and then hangs gets the grace period, not
 			// the whole deadline.
 			t := time.AfterFunc(a.grace(), stop)
@@ -199,7 +208,7 @@ func (a *Adapter) Run(ctx context.Context, id Identity, spec Spec) (json.RawMess
 	if tail := stderr.String(); tail != "" && (waitErr != nil || bad != nil || (p.terminal != nil && p.terminal.failure != nil)) {
 		a.log().Warn("worker stderr", "job", id.JobID, "stderr", tail)
 	}
-	if p.terminal == nil {
+	if p.terminal == nil || lateTerminal {
 		if cause := context.Cause(rctx); rctx.Err() != nil {
 			if errors.Is(cause, ErrDeadline) {
 				return nil, &Error{Code: Timeout, Message: fmt.Sprintf("job exceeded %d seconds", spec.Deadline()), cause: ErrDeadline}
