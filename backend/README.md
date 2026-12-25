@@ -130,7 +130,8 @@ model's layout.
 
 Authorization runs before dispatch. When adding handlers, check their own
 resource permissions and recheck grants in the transaction that consumes
-capacity. Model dispatch still runs in Python.
+capacity. Model dispatch for the endpoint kinds listed under
+[Inference routing](#inference-routing-streaming-and-metering) still runs in Python.
 
 For SDK and Studio testing, route `POST /v1/traces`, `POST /v1/trace-outcomes`,
 authenticated `GET /v1/traces` and `GET /v1/traces/{uuid}` to Go. Go reproduces
@@ -183,7 +184,7 @@ Python's `str(Decimal)` text, and the stored config digest is reproduced exactly
   rebuilds it from receipts when it is not. Reads fall back to receipts, so a
   partial index never creates headroom.
 
-Still on Python: `POST /v1/inference/endpoints/{name}/budget` (FAR-76),
+Still on Python:
 `/v1/workspace-budget/{storage,compute-holds,request-holds,aws-billing,email}`,
 `/v1/managed-runs/budget-sessions`, `/v1/managed-runs/inference-budget`, and the
 Stripe billing routes. Known deviations: `GET /v1/workspace-budget` omits the
@@ -196,6 +197,75 @@ Tests need `FARADAY_TEST_DATABASE_URL` and the Python environment on `PATH`
 `internal/budget/testdata/python_budget_cases.json` with `gen_python_cases.py`
 there, and `cmd/operator/testdata/budget_validation.json` with
 `gen_budget_validation.py`.
+
+## Inference routing, streaming and metering
+
+`cmd/operator/inference_*.go` ports `InferenceService`, `HTTPCompleter`,
+`completion_stream.py`, the application-credential and alias checks and the
+queue wait (FAR-76). Go serves:
+
+- `POST /v1/chat/completions`, with and without `stream`, for direct HTTP
+  endpoints and for model names that point at one; operator tokens, signed-in
+  members and application credentials; `Idempotency-Key`,
+  `X-Faraday-Alias-Digest`, `X-Faraday-Queue-Seconds`; and a caller's own
+  provider key (`X-Faraday-Provider`, `X-Faraday-Provider-Key`, non-streaming
+  only, canonical OpenAI and Anthropic endpoints only).
+- `GET /v1/inference/endpoints`, `GET /v1/inference/endpoints/{name}`,
+  `POST /v1/inference/endpoints/{name}/budget`, `GET /v1/inference/requests` and
+  `GET /v1/inference/requests/{id}` (an application credential reads only its
+  own request, as a receipt).
+
+Everything else stays on Python: `GET /v1/models`, model-name CRUD and rollouts,
+setups, monitors, readiness and recovery, batches and coalescing. Calls the Go
+operator cannot serve are refused with 501 `python_only` **before anything is
+reserved**: AWS and SageMaker endpoints, managed GPU endpoints, endpoints with a
+trace policy and model names with a release rollout. Route those to Python.
+
+How a hold is kept:
+
+- **Admission is one transaction.** Endpoint and budget checks, the monthly
+  funds check, the budget reservation, the application allowance and the
+  `pending` request row commit together under the workspace writer lock. A
+  refusal leaves nothing behind, so a refused call never needs a release.
+- **A request settles once.** Settlement is `UPDATE ... WHERE status='pending'`
+  in a transaction that also writes the token estimate, so a second settlement
+  gets 409 and changes nothing. A hold is not released by a token estimate; only
+  a reviewed charge (`POST /v1/inference/requests/{id}/charge`) does. A failed
+  or interrupted call keeps its hold because its usage is unknown.
+- **A caller cannot cancel accounting.** Dispatch and settlement run on a context
+  detached from the connection. A disconnect during a stream stops the provider
+  read and settles the request as `interrupted` (`client_disconnected`); a stream
+  that outlives `timeout_seconds` settles `interrupted` (`stream_timeout`); a
+  malformed, truncated or tool-calling stream settles `failed`
+  (`stream_invalid_response`). A stream that finished validly stays `completed`
+  even if the client leaves afterwards.
+- **No retry.** A provider is called at most once per request. Only refusals
+  that happen before dispatch (`endpoint_busy`, `budget_busy`) are retried by the
+  `X-Faraday-Queue-Seconds` wait, and the wait is bounded per process (32 waiting
+  calls, 2 per caller).
+- **One runner per request ID.** A session advisory lock on
+  `faraday:{schema}:inference:{id}` is held from admission to settlement, the
+  same key Python uses, so recovery in either operator can tell a live runner
+  from an abandoned request.
+- **Streams.** At most eight per process. Events go through a bounded queue
+  (32); an idle stream sends `: waiting` every ten seconds; the closing error
+  event replaces the oldest queued event if the reader is slow.
+
+Known deviations from Python: the upstream timeout bounds the whole exchange
+instead of each socket operation; the destination is dialed directly without
+proxy, redirect or keep-alive, as in Python, but DNS and connect failures report
+`URLError` for every cause; a server shutdown mid-stream reports
+`client_disconnected`; and `lookup` reports a damaged credential record as 401
+rather than 403.
+
+`inference_test.go` runs the whole path against a scripted upstream (provider
+errors, timeouts, malformed and truncated streams, disconnects, concurrency
+limits, every hold settling once). `inference_parity_test.go` compares chat
+validation and token cost with tables recorded from Python; regenerate them with
+`.venv/bin/python backend/cmd/operator/testdata/gen_inference_cases.py`.
+`tests/operator_contract.py` also sends the same chat, stream, read, credential
+and budget-binding requests to FastAPI and Go against a fake provider and
+compares responses, the provider's view of the request and every database row.
 
 ## Python–Go contract tests
 

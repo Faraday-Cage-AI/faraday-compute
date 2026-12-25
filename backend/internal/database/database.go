@@ -10,15 +10,83 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type DB struct{ pool *pgxpool.Pool }
+type DB struct {
+	pool *pgxpool.Pool
+	cfg  *pgxpool.Config
 
-func (d *DB) Close() { d.pool.Close() }
+	lockOnce sync.Once
+	locks    *pgxpool.Pool
+	lockErr  error
+}
+
+func (d *DB) Close() {
+	d.pool.Close()
+	if d.locks != nil {
+		d.locks.Close()
+	}
+}
+
+// ErrLockBusy means another session holds the named lock.
+var ErrLockBusy = errors.New("lock is held by another session")
+
+// lockPoolSize bounds the requests that can hold a runner lock at once. Locks
+// live on their own connections so a long model call never starves the
+// transaction pool.
+const lockPoolSize = 64
+
+// SessionLock holds a named advisory lock across transactions and processes,
+// as session_lock does in Python (the same key, so both operators exclude each
+// other). It returns ErrLockBusy at once when another session has it. Losing
+// the connection releases the lock. Call release when the work is settled.
+func (d *DB) SessionLock(ctx context.Context, schema, name string) (release func(), err error) {
+	if !schemaPattern.MatchString(schema) {
+		return nil, errors.New("invalid database schema")
+	}
+	d.lockOnce.Do(func() {
+		cfg := d.cfg.Copy()
+		cfg.MaxConns = lockPoolSize
+		d.locks, d.lockErr = pgxpool.NewWithConfig(context.Background(), cfg)
+	})
+	if d.lockErr != nil {
+		return nil, d.lockErr
+	}
+	conn, err := d.locks.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	key := "faraday:" + schema + ":" + name
+	var held bool
+	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock(hashtextextended($1, 0))", key).Scan(&held); err != nil {
+		conn.Conn().Close(context.Background())
+		conn.Release()
+		return nil, err
+	}
+	if !held {
+		conn.Release()
+		return nil, ErrLockBusy
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			// A broken session has already released the lock.
+			unlock, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			var ok bool
+			if err := conn.QueryRow(unlock, "SELECT pg_advisory_unlock(hashtextextended($1, 0))", key).Scan(&ok); err != nil || !ok {
+				conn.Conn().Close(context.Background())
+			}
+			conn.Release()
+		})
+	}, nil
+}
 
 // FromEnv allows the probe-only operator to run without a database.
 func FromEnv(ctx context.Context) (*DB, error) {
@@ -69,7 +137,7 @@ func Open(ctx context.Context, url string, size int32) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := &DB{pool}
+	d := &DB{pool: pool, cfg: cfg}
 	if err = d.check(ctx); err != nil {
 		pool.Close()
 		return nil, err
