@@ -1177,7 +1177,7 @@ it("ignores a late compute report after an admin role change", async () => {
     await expect.element(page.getByText(/aaaaaaaaaa/)).not.toBeInTheDocument();
 });
 
-function billingReview(paged = false) {
+function billingReview(paged = false, retired = false) {
     const total = paged
         ? { count: 12, held_usd: "24.000000" }
         : { count: 3, held_usd: "6.000000" };
@@ -1187,9 +1187,9 @@ function billingReview(paged = false) {
         finished_compute_held_usd: total.held_usd,
         compute_profile: {
             ...profile,
-            name: "first",
-            held_usd: total.held_usd,
-            finished_held_usd: total.held_usd,
+            name: retired ? "current" : "first",
+            held_usd: retired ? "0.000000" : total.held_usd,
+            finished_held_usd: retired ? "0.000000" : total.held_usd,
         },
     };
     const h = show("admin", summary);
@@ -1350,6 +1350,100 @@ it.each(["duplicate", "malformed", "unrecognized"])(
             .not.toBeInTheDocument();
         await button("Refresh balances").click();
         await expect.element(button("Check AWS billing")).toBeVisible();
+    },
+);
+
+it("reviews earlier profiles separately even when the current allowance is clear", async () => {
+    await page.viewport(320, 840);
+    const { h, items } = billingReview(false, true);
+    items[1].profile = "other";
+    items[2].profile = "older";
+    const clipboard = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText: clipboard } });
+    await button("Review compute holds").click();
+    await button("Review AWS by profile").click();
+    await expect
+        .element(
+            page
+                .getByRole("region", { name: "Compute holds" })
+                .getByRole("status"),
+        )
+        .toHaveTextContent("2 of 3 stages on this page eligible");
+    const url = new URL(h.calls.at(-1)!.path, "https://studio.example");
+    expect(url.pathname).toBe("/v1/workspace-budget/aws-billing");
+    expect(url.searchParams.get("group_by_profile")).toBe("true");
+    expect(url.searchParams.has("profile")).toBe(false);
+    expect(url.searchParams.get("limit")).toBe("50");
+    const first = page.getByText("first", { exact: true });
+    const other = page.getByText("other", { exact: true });
+    await first.click();
+    await button("Copy billing command").click();
+    expect(clipboard).toHaveBeenLastCalledWith(
+        "faraday managed aws-billing " + "a".repeat(32) + " training",
+    );
+    await other.click();
+    await button("Copy review command").click();
+    expect(clipboard).toHaveBeenLastCalledWith(
+        "faraday managed settle-aws " +
+            "b".repeat(32) +
+            ":serving --request request.json --response response.json",
+    );
+    await page.getByText("older", { exact: true }).click();
+    await expect
+        .element(button("Copy billing command"))
+        .not.toBeInTheDocument();
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(320);
+    await button("Hide AWS review").click();
+    await expect.element(button("Review AWS by profile")).toBeVisible();
+    expect(
+        h.calls.every((c) => !c.options.method || c.options.method === "GET"),
+    ).toBe(true);
+});
+
+it("drops a late all-profile response after selecting the current profile", async () => {
+    const { h } = billingReview();
+    const prior = h.route;
+    const pending = deferred<Response>();
+    h.route = async (p, opts) =>
+        p.includes("group_by_profile=true") ? pending.wait() : prior(p, opts);
+    await button("Review compute holds").click();
+    await button("Review AWS by profile").click();
+    await until(() => pending.requested);
+    await page
+        .getByLabelText("Filter compute holds by project or profile")
+        .selectOptions("@first");
+    await expect.element(button("Check AWS billing")).toBeVisible();
+    pending.resolve(response(200, {}));
+    await tick();
+    await expect.element(button("Check AWS billing")).toBeVisible();
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    await expect
+        .element(button("Copy billing command"))
+        .not.toBeInTheDocument();
+});
+
+it.each(["project", "profile", "missing", "sum", "malformed"])(
+    "stops a grouped billing review with inconsistent %s evidence",
+    async (problem) => {
+        const { items } = billingReview();
+        if (problem === "project") items[1].project = "unexpected";
+        if (problem === "profile") {
+            items[1].profile = "previous";
+            items[1].run_id = items[0].run_id;
+        }
+        if (problem === "missing") items.pop();
+        if (problem === "sum") items[2].held_usd = "0.001000";
+        if (problem === "malformed") items[2].held_usd = "2.000000.invalid";
+        await button("Review compute holds").click();
+        await button("Review AWS by profile").click();
+        await expect
+            .element(page.getByRole("alert"))
+            .toHaveTextContent("Couldn’t verify compute holds");
+        await expect
+            .element(button("Copy billing command"))
+            .not.toBeInTheDocument();
+        await button("Back to holds").click();
+        await expect.element(button("Review AWS by profile")).toBeVisible();
     },
 );
 

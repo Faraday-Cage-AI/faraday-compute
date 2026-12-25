@@ -939,8 +939,16 @@ or omit the filter to include prior profiles. Narrow the rows with
 `after` for the next page. Inspect a `run_id` with `training_status`.
 Each stage keeps its own reservation until reconciliation.
 
-Use `aws_billing=true` with a profile to check which AWS stages on this
-page are ready for review. Give the stage IDs to the operator for a
+For the current and earlier profiles, call `list_compute_holds` with
+`aws_billing=true`, `group_by_profile=true` and optionally a `project`.
+Each entry in `billing_groups` includes the project, profile, stage count,
+eligible reservations (`eligible_held_usd`) and ready stage IDs (`billing_holds`)
+on this page. A group may have no eligible stages. Repeat with `next_after`
+as `after`. Keep groups separate. The amounts are still reserved.
+
+For one profile, send `profile` instead of `group_by_profile` to get the
+original top-level `billing_holds` list. This also works on operators that
+support AWS review but predate grouping. Give the stage IDs to the operator for a
 [private preview](managed-runs.md#record-approved-aws-charges). Keep payer
 files and approval on the operator host. MCP cannot record charges.
 

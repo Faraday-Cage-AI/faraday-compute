@@ -281,6 +281,12 @@ class Operator(PreviewStore):
                     hint = "Check environment_id. Use dataset_id for a dev estimate."
                 if response.status_code == 404 and route.endswith("/benchmark-preview"):
                     hint = "Check the dataset_id, workspace and Studio operator version."
+                if (
+                    response.status_code == 422
+                    and route.startswith("workspace-budget/aws-billing?")
+                    and "group_by_profile=true" in route
+                ):
+                    hint = "Check the Studio version or review one profile at a time."
                 # Do not forward response text or unknown header values to the client.
                 if response.status_code == 409 and route.split("/", 1)[0] == "local-lora":
                     hint = WORKER_HINTS.get(response.headers.get(WORKER_HEADER, ""), hint)

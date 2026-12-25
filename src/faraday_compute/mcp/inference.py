@@ -225,14 +225,17 @@ async def list_request_holds(op, args):
 
 class ComputeHolds(compute_holds.Query):
     aws_billing: StrictBool = False
+    group_by_profile: StrictBool = False
 
 
 async def list_compute_holds(op, args):
     """Inspect open compute reservations by project, profile and status as an admin.
     Each row is one stage, so a run may appear twice. Totals cover every status in scope.
     Continue with next_after as after. Inspect a run_id with training_status.
-    Set aws_billing=true with a profile for AWS receipt eligibility. Ready entries on this
-    page can be passed together to faraday managed aws-billing-batch (minimum two).
+    Set aws_billing=true with one profile for AWS receipt eligibility, or with
+    group_by_profile=true to include earlier profiles. Use one billing_groups entry
+    at a time. Each billing_holds list covers only eligible stages on this page.
+    Never combine profiles. Use faraday managed aws-billing-batch for two or more.
     An operator can preview final charges with faraday managed settle-aws. Keep payer
     files and approval on that host. MCP cannot settle charges.
     On older Studio versions, request the current profile without status or after.
@@ -240,25 +243,35 @@ async def list_compute_holds(op, args):
     cleanup and AWS eligibility are unknown. Never submit these rows as charges.
     This checks local records only. No provider calls, charges or balance changes.
     """
-    filters = compute_holds.Query.model_validate(args.model_dump(exclude={"aws_billing"}))
-    if args.aws_billing and not args.profile:
-        raise Problem("Choose one compute profile to check AWS billing.")
+    filters = compute_holds.Query.model_validate(
+        args.model_dump(exclude={"aws_billing", "group_by_profile"})
+    )
+    if args.group_by_profile and (not args.aws_billing or args.profile):
+        raise Problem("For a grouped review use aws_billing=true and omit profile.")
+    if args.aws_billing and not (args.profile or args.group_by_profile):
+        raise Problem("Choose a compute profile or set group_by_profile=true for AWS billing.")
     try:
         if not args.aws_billing:
             return await _holds(op, filters, "compute", compute_holds.Page)
         return await _holds(op, filters, "compute", managed_billing_batch.Page, route="aws-billing")
     except MissingHoldRoute:
+        if args.group_by_profile:
+            raise Problem("Grouped review unavailable. Inspect one profile at a time.") from None
         return await inspect_finished(op, filters)
 
 
 async def _holds(op, args, kind, schema, *, route=None):
-    query = urlencode(args.model_dump(exclude_none=True))
+    params = args.model_dump(exclude_none=True)
+    if route == "aws-billing" and args.profile is None:
+        params["group_by_profile"] = "true"
+    query = urlencode(params)
     path = route or f"{kind}-holds"
     page = schema.model_validate(await op.request(f"workspace-budget/{path}?{query}"))
     if (
         page.project != args.project
         or page.status != args.status
         or (kind == "compute" and page.profile != args.profile)
+        or (isinstance(page, managed_billing_batch.Page) and not page.matches_window(args.after))
         or len(page.items) > args.limit
         or (
             page.next_after is not None
@@ -268,9 +281,12 @@ async def _holds(op, args, kind, schema, *, route=None):
         raise Problem(f"Unexpected {kind} holds. Refresh Budgets in Studio.")
     report = {**page.model_dump(mode="json"), "studio_path": op.budget_path}
     if isinstance(page, managed_billing_batch.Page):
-        report["billing_holds"] = [
-            item.entry for item in page.items if item.billing_status == "ready"
-        ]
+        if page.profile is None:
+            report["billing_groups"] = page.billing_groups()
+        else:
+            report["billing_holds"] = [
+                item.entry for item in page.items if item.billing_status == "ready"
+            ]
     return report
 
 

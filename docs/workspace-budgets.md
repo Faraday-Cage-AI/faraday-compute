@@ -109,6 +109,14 @@ Request 1 to 50 rows with `limit` (default 20). Use `next_after` as
 Refresh the budget if totals change during review. The report does not call
 a provider, include provider resource identifiers or change the ledger.
 
+For AWS review across current and earlier profiles, choose **Review AWS by
+profile** or request `GET /v1/workspace-budget/aws-billing?group_by_profile=true&limit=50`
+as a workspace admin. The same project, status and cursor filters apply.
+For a single profile, use `profile` in place of `group_by_profile`. Group
+the returned stages by their saved profile and use only `billing_status=ready`
+entries from one group at a time for a [billing query](managed-runs.md#check-several-runs-in-one-aws-query).
+This review reads the local ledger. The operator separately verifies charges.
+
 ## Find the requests holding funds
 
 When inference or evaluation requests hold funds, an admin can open

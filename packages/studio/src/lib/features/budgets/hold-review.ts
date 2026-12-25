@@ -50,16 +50,40 @@ function entry(row: Run) {
     return row.run_id + (row.kind === "training" ? ":training" : ":serving");
 }
 
-export function awsBillingEntries(report: Report) {
+export function holdPageSize(billing: boolean, profile: string) {
+    return billing && !profile ? 50 : 10;
+}
+
+export function awsBillingEntries(rows: Report["items"]) {
     const entries: string[] = [];
     let micros = 0n;
-    for (const row of report.items) {
+    let profile: string | undefined;
+    for (const row of rows) {
         if ("run_id" in row && row.billing_status === "ready") {
+            profile ??= row.profile;
+            if (row.profile !== profile) throw new Error("Mixed profiles");
             entries.push(entry(row));
             micros += managedMicros(row.held_usd);
         }
     }
     return { entries, held: Number(micros) / 1_000_000 };
+}
+
+/** Each command must stay inside the saved profile that owns its stages. */
+export function billingGroups(report: Report) {
+    const profiles = new Map<string, Run[]>();
+    for (const row of report.items) {
+        if (!("run_id" in row)) throw new Error("Missing compute run");
+        const rows = profiles.get(row.profile);
+        if (rows) rows.push(row);
+        else profiles.set(row.profile, [row]);
+    }
+    return Array.from(profiles, ([profile, rows]) => ({
+        profile,
+        project: rows[0].project,
+        rows,
+        ...awsBillingEntries(rows),
+    })).sort((a, b) => b.held - a.held);
 }
 
 export function label(status: string) {
@@ -103,6 +127,7 @@ export function validateReport(
 ) {
     const keys = statuses[ledger];
     const compute = ledger === "compute";
+    const limit = holdPageSize(billing, profile);
     if (
         data.project !== (project || null) ||
         (compute && data.profile !== (profile || null)) ||
@@ -121,7 +146,7 @@ export function validateReport(
         keys.reduce((n, k) => n + data.by_status[k].count, 0) !==
             data.total.count ||
         !Array.isArray(data.items) ||
-        data.items.length > 10 ||
+        data.items.length > limit ||
         data.items.some(
             (row) =>
                 !keys.includes(row.status) ||
@@ -142,16 +167,28 @@ export function validateReport(
         (data.next_after !== null &&
             (!Number.isSafeInteger(data.next_after) ||
                 data.next_after <= after ||
-                data.items.length !== 10))
+                data.items.length !== limit))
     ) {
         throw new Error("Invalid hold report");
     }
     if (billing) {
         const entries = new Set<string>();
+        const projects = new Map<string, string>();
+        const profiles = new Map<string, string>();
+        const name = /^[a-z][a-z0-9-]{0,62}$/;
         for (const row of data.items) {
             if (
-                !profile ||
                 !("run_id" in row) ||
+                typeof row.profile !== "string" ||
+                !name.test(row.profile) ||
+                typeof row.project !== "string" ||
+                !name.test(row.project) ||
+                typeof row.held_usd !== "string" ||
+                !/^\d+(\.\d{1,6})?$/.test(row.held_usd) ||
+                (projects.has(row.profile) &&
+                    projects.get(row.profile) !== row.project) ||
+                (profiles.has(row.run_id) &&
+                    profiles.get(row.run_id) !== row.profile) ||
                 typeof row.billing_status !== "string" ||
                 !Object.hasOwn(billingLabels, row.billing_status) ||
                 (row.billing_status === "pending") !==
@@ -160,6 +197,26 @@ export function validateReport(
             )
                 throw new Error("Invalid AWS billing eligibility");
             entries.add(entry(row));
+            projects.set(row.profile, row.project);
+            profiles.set(row.run_id, row.profile);
+        }
+        for (const key of keys) {
+            const rows = data.items.filter((row) => row.status === key);
+            const held = rows.reduce(
+                (n, row) => n + managedMicros(row.held_usd),
+                0n,
+            );
+            const expected = data.by_status[key];
+            const total = managedMicros(expected.held_usd);
+            if (
+                rows.length > expected.count ||
+                held > total ||
+                (!after &&
+                    !data.next_after &&
+                    (!status || key === status) &&
+                    (rows.length !== expected.count || held !== total))
+            )
+                throw new Error("Inconsistent billing totals");
         }
     }
     return data;

@@ -207,12 +207,20 @@ test("inspect older compute outside Training history and narrow to the current p
                         compute_profile: profile,
                     },
                 });
-            if (pathname === "/v1/workspace-budget/compute-holds") {
+            const review = pathname === "/v1/workspace-budget/aws-billing";
+            if (pathname === "/v1/workspace-budget/compute-holds" || review) {
                 reads++;
                 const project = searchParams.get("project");
                 const current = searchParams.get("profile");
                 const status = searchParams.get("status");
                 const after = Number(searchParams.get("after"));
+                const limit = Number(searchParams.get("limit"));
+                if (review) {
+                    expect(searchParams.get("group_by_profile")).toBe("true");
+                    expect(current).toBeNull();
+                    expect(project).toBe("orders");
+                    expect(status).toBe("needs_evidence");
+                }
                 const matches = rows.filter(
                     (r) =>
                         (!current || current === r.profile) &&
@@ -241,9 +249,23 @@ test("inspect older compute outside Training history and narrow to the current p
                                 ],
                             ),
                         ),
-                        items: filtered.slice(after, after + 10),
+                        items: filtered
+                            .slice(after, after + limit)
+                            .map((row) =>
+                                review
+                                    ? {
+                                          ...row,
+                                          billing_status:
+                                              row === first
+                                                  ? "ready"
+                                                  : "pending",
+                                      }
+                                    : row,
+                            ),
                         next_after:
-                            filtered.length > after + 10 ? after + 10 : null,
+                            filtered.length > after + limit
+                                ? after + limit
+                                : null,
                     },
                 });
             }
@@ -285,6 +307,27 @@ test("inspect older compute outside Training history and narrow to the current p
         .click();
     await expect(row).toBeVisible();
     await expect(section.getByRole("listitem")).toHaveCount(1);
+    await section
+        .getByRole("button", { name: "Review AWS by profile" })
+        .click();
+    await section
+        .locator("summary")
+        .filter({ hasText: "previous" })
+        .press("Enter");
+    await section.getByText("Show command and review steps").click();
+    await expect(section.getByText(/^faraday managed aws-billing /)).toHaveText(
+        `faraday managed aws-billing ${old.id} serving`,
+    );
+    await expect(section.getByText(/^faraday managed settle-aws/)).toHaveText(
+        `faraday managed settle-aws ${old.id}:serving --request request.json --response response.json`,
+    );
+    await row.click();
+    await expect(charges).toBeInViewport();
+    await page.keyboard.press("Escape");
+    await expect(row).toBeFocused();
+    await select.selectOption({ label: "All projects" });
+    await expect(section.getByRole("listitem")).toHaveCount(10);
+    await expect(section.getByText("Copy billing command")).toHaveCount(0);
     expect(
         await page.evaluate(
             () => document.documentElement.scrollWidth <= innerWidth,

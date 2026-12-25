@@ -12,6 +12,7 @@ import pytest
 from botocore.session import Session
 from botocore.validate import validate_parameters
 from fastapi.testclient import TestClient
+from test_checkpoint_comparison import second
 from test_checkpoint_comparison import three_checkpoints as three_checkpoints
 from test_managed_aws_billing import response
 from test_managed_sagemaker import ACCOUNT
@@ -150,6 +151,90 @@ def test_closed_days_and_paged_eligibility_in_the_api_and_mcp(three_checkpoints,
             assert second["items"][-1]["run_id"] == active
             assert "arn:" not in json.dumps(first)
             assert "billing_holds" not in await tool(client, "list_compute_holds", profile=profile)
+
+    with operator(runs.settings) as api:
+        asyncio.run(exercise(api))
+    assert before == runs.list() and not cloud.calls
+
+
+def test_grouped_review_keeps_retired_profiles_separate(aws_managed, stopped_model, monkeypatch):
+    runs, cloud, a = stopped_model
+    prior = runs.profile
+    runs.profile = prior.model_copy(update={"name": "newer"})
+    b = second(aws_managed, monkeypatch)
+    runs.stop(b, "tester")
+    runs.controller.tick(b)
+    # The serving reservation stays pending until the simulated endpoint disappears.
+    pending = batch.review_page(runs.journal, batch.Query(group_by_profile=True))
+    assert [i.billing_status for i in pending.items if i.run_id == b] == ["pending"] * 2
+    cloud.objects.pop(next(k for k in cloud.objects if isinstance(k, tuple) and k[0] == "endpoint"))
+    for _ in range(5):
+        runs.controller.tick(b)
+    assert runs.get(b)["phase"] == "stopped"
+    runs.profile = prior.model_copy(update={"name": "empty"})
+    cloud.calls.clear()
+    after_close(monkeypatch)
+    before = runs.list()
+    params = {"group_by_profile": "true"}
+    with TestClient(create_app(runs.settings)) as api:
+        assert api.get(PATH, params=params).status_code == 401
+        api.headers["Authorization"] = f"Bearer {runs.settings.token}"
+        assert api.get(PATH, params={**params, "profile": prior.name}).status_code == 422
+        assert api.get(PATH, params={"group_by_profile": "false"}).status_code == 422
+        assert api.get(PATH, params={**params, "project": "missing"}).json()["items"] == []
+        data = api.get(PATH, params={**params, "project": prior.project})
+        assert data.status_code == 200
+        assert "arn:" not in data.text and ACCOUNT not in data.text
+        assert data.json()["profile"] is None
+        assert [i["profile"] for i in data.json()["items"]] == [prior.name] * 2 + ["newer"] * 2
+        assert data.json()["total"] == {"count": 4, "held_usd": "8.000000"}
+        partial = data.json()
+        partial["items"].pop()
+        assert not batch.Page.model_validate(partial).matches_window(0)
+        assert batch.Page.model_validate(partial).matches_window(1)
+        partial["items"][0]["held_usd"] = "8.000001"
+        assert not batch.Page.model_validate(partial).matches_window(1)
+        for change in ({"profile": "other"}, {"project": "other"}, {"kind": "training"}):
+            broken = data.json()
+            broken["items"][1].update(change)
+            with pytest.raises(ValueError):
+                batch.Page.model_validate(broken)
+
+    async def exercise(api):
+        async with stdio(api, runs.settings) as client:
+            args = dict(group_by_profile=True, aws_billing=True, limit=3, status="needs_evidence")
+            await refused(client, "list_compute_holds", group_by_profile=True)
+            await refused(client, "list_compute_holds", **args, profile=prior.name)
+            page = await tool(client, "list_compute_holds", **args)
+            assert "billing_holds" not in page
+            assert page["billing_groups"] == [
+                dict(
+                    profile=prior.name,
+                    project=prior.project,
+                    stages=2,
+                    eligible_held_usd="4.000000",
+                    billing_holds=[a + ":training", a + ":serving"],
+                ),
+                dict(
+                    profile="newer",
+                    project=prior.project,
+                    stages=1,
+                    eligible_held_usd="2.000000",
+                    billing_holds=[b + ":training"],
+                ),
+            ]
+            tail = await tool(client, "list_compute_holds", **args, after=page["next_after"])
+            assert tail["next_after"] is None
+            assert tail["billing_groups"] == [
+                dict(
+                    profile="newer",
+                    project=prior.project,
+                    stages=1,
+                    eligible_held_usd="2.000000",
+                    billing_holds=[b + ":serving"],
+                )
+            ]
+            assert "arn:" not in json.dumps(page)
 
     with operator(runs.settings) as api:
         asyncio.run(exercise(api))
