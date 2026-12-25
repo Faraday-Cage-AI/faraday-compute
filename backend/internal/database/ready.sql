@@ -38,6 +38,7 @@ AND NOT EXISTS (
     GROUP BY schema_name
     HAVING NOT (array_agg(version) @> ARRAY[
         '0001_initial', '0002_main_ledgers', '0003_rollouts',
-        '0004_reply_reviews', '0005_prompt_comparisons', '0006_reply_criteria'
+        '0004_reply_reviews', '0005_prompt_comparisons', '0006_reply_criteria',
+        '0007_job_claims'
     ])
 )
