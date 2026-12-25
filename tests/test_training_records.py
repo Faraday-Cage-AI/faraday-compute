@@ -205,7 +205,12 @@ def test_recorded_run_summaries_over_mcp(settings):
                     outcome="capacity_unavailable",
                     elapsed_seconds=33,
                     compute_upper_bound_usd="0.03",
-                )
+                ),
+                dict(
+                    outcome="worker_startup_failed",
+                    elapsed_seconds=310,
+                    compute_upper_bound_usd="0.50",
+                ),
             ],
         ),
     )
@@ -220,7 +225,10 @@ def test_recorded_run_summaries_over_mcp(settings):
             assert item["evaluation"]["trained_passed"] == 4
             (linked,) = item["measurements"]
             assert linked["worker_http"]
-            assert linked["earlier_placements"][0]["outcome"] == "capacity_unavailable"
+            assert [a["outcome"] for a in linked["earlier_placements"]] == [
+                "capacity_unavailable",
+                "worker_startup_failed",
+            ]
             assert linked["benchmark"]["precision"] == "int4"
             assert "resource_name" not in linked and "source_receipt_sha256" not in linked
             assert item["hosting_outcome"] == "capacity_unavailable"

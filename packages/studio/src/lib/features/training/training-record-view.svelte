@@ -226,10 +226,14 @@
                                     </summary>
                                     {#each item.earlier_placements as attempt (attempt)}
                                         <p class="mt-1 text-muted-foreground">
-                                            {attempt.outcome ===
-                                            "capacity_unavailable"
-                                                ? "No capacity"
-                                                : "Stopped in queue"} · {recordSeconds(
+                                            {{
+                                                capacity_unavailable:
+                                                    "No capacity",
+                                                stopped_before_allocation:
+                                                    "Stopped in queue",
+                                                worker_startup_failed:
+                                                    "Worker startup failed",
+                                            }[attempt.outcome]} · {recordSeconds(
                                                 attempt.elapsed_seconds,
                                             )} · up to ${Number(
                                                 attempt.compute_upper_bound_usd,

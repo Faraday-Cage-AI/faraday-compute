@@ -225,6 +225,13 @@ it("separates endpoint lifetime from timed compute and preserves the original sc
                 compute_estimate_usd: "0.522",
                 startup_seconds: 90,
                 cost_basis: "provision_to_removal",
+                earlier_placements: [
+                    {
+                        outcome: "worker_startup_failed",
+                        elapsed_seconds: 300,
+                        compute_upper_bound_usd: "0.45",
+                    },
+                ],
             },
         ],
     } as const;
@@ -246,4 +253,7 @@ it("separates endpoint lifetime from timed compute and preserves the original sc
     ]) {
         await expect.element(view.getByText(text)).toBeVisible();
     }
+    await view.getByText("Earlier attempts (1)").click();
+    await expect.element(view.getByText("Worker startup failed")).toBeVisible();
+    await expect.element(view.getByText("up to $0.45000 extra")).toBeVisible();
 });
