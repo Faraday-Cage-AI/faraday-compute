@@ -48,7 +48,7 @@ if refit:
     retries=0,
     max_containers=1,
     min_containers=0,
-    scaledown_window=260,
+    scaledown_window=95 if refit else 260,
     block_network=True,
     serialized=True,
 )

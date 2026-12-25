@@ -55,16 +55,28 @@ def package(files):
     return stream.getvalue()
 
 
-def pull(proc, timeout):
+def pull(proc, timeout, pending):
+    """Read whole protocol frames under one deadline, including any buffered after logs."""
     end = time.monotonic() + timeout
     while time.monotonic() < end:
-        if not select.select([proc.stdout], [], [], max(0, end - time.monotonic()))[0]:
+        newline = pending.find(b"\n")
+        if newline >= 0:
+            line = bytes(pending[:newline])
+            del pending[: newline + 1]
+            if line.startswith(b"FC "):
+                return json.loads(line[3:])
+            continue
+        if len(pending) >= continuation.LIMIT:
+            raise ValueError("Modal response frame too large")
+        remaining = max(0, end - time.monotonic())
+        if not select.select([proc.stdout], [], [], remaining)[0]:
             break
-        line = proc.stdout.readline(continuation.LIMIT)
-        if not line:
+        # Never mix BufferedReader.readline with select. An SDK log and
+        # response may arrive together, leaving no readable OS bytes.
+        chunk = os.read(proc.stdout.fileno(), min(65536, continuation.LIMIT - len(pending)))
+        if not chunk:
             raise live.Unavailable("Modal process ended")
-        if line.startswith(b"FC "):
-            return json.loads(line[3:])
+        pending.extend(chunk)
     raise TimeoutError("Modal request deadline")
 
 
@@ -123,7 +135,8 @@ def modal(folder, setup, summary, cuts=None):
         bufsize=-1,
     ) as proc:
         try:
-            first = pull(proc, 450 if (folder / "adapter/raw-fit.json").is_file() else 360)
+            pending = bytearray()
+            first = pull(proc, 450 if (folder / "adapter/raw-fit.json").is_file() else 360, pending)
             summary.update(modal_app=first["app_id"], modal_ready=first["ready"])
 
             if cuts is not None:
@@ -136,7 +149,7 @@ def modal(folder, setup, summary, cuts=None):
             def send(query, timeout):
                 try:
                     emit(proc, query)
-                    return pull(proc, timeout)
+                    return pull(proc, timeout, pending)
                 except (BrokenPipeError, ConnectionResetError) as exc:
                     raise live.Unavailable("Modal disconnected") from exc
 
@@ -327,11 +340,11 @@ def shade(
     if listed() or not controller.available(api("/types?available=true"), route):
         raise live.Unavailable("No exact capacity at approved price")
     refit = (folder / "adapter/raw-fit.json").is_file()
-    stop = int(time.time()) + (895 if refit else 1260)
+    stop = int(time.time()) + (780 if refit else 1260)
     data = bootstrap(s3, bucket, base, folder, stop)
     write({"drill": "idle"})
     summary["shade_start"] = time.time()
-    ceiling = "0.25" if refit else "0.85"
+    ceiling = "0.22" if refit else "0.85"
     params = dict(
         name=name,
         cloud="massedcompute",
@@ -378,7 +391,10 @@ def shade(
     if cuts is not None:
         cuts["shadeform"] = remove
     try:
-        while time.time() < stop - (470 if refit else 550):
+        margin = 550
+        if refit:
+            margin = 310 if on_boot is not None else 470
+        while time.time() < stop - margin:
             row = api(path + "/info")
             guard = row["auto_delete"]
             if (

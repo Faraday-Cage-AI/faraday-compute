@@ -1,9 +1,11 @@
 """Synthetic credentials and loopback wires. Only the external exercise rents a GPU."""
 
 import copy
+import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -163,3 +165,18 @@ def test_training_covers_grade_and_stock_without_supplying_decision():
             assert "ship" not in facts.lower() and "hold" not in facts.lower()
             sign = "minus" if row["gap"] < 0 else "plus" if row["gap"] > 0 else "zero"
             assert f"Balance {row['gap']:+d} | Sign {sign}" in facts
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Modal controller uses POSIX pipes")
+def test_modal_pipe_preserves_frames_and_bounds_partial_lines():
+    from deploy.qualification.replica_pool import pull
+
+    read, write = os.pipe()
+    with os.fdopen(read, "rb") as stdout, os.fdopen(write, "wb", buffering=0) as sender:
+        proc = SimpleNamespace(stdout=stdout)
+        pending = bytearray()
+        sender.write(b'log line\nFC {"part":0}\nFC {"part":1}\nFC {')
+        assert pull(proc, 1, pending) == {"part": 0}
+        assert pull(proc, 1, pending) == {"part": 1}
+        with pytest.raises(TimeoutError):
+            pull(proc, 0.02, pending)
