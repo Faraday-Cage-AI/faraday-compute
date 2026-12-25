@@ -222,6 +222,14 @@ def monthly_budget(
     set_from: Annotated[
         Path | None, typer.Option(help="Apply a reviewed JSON policy with expected_revision.")
     ] = None,
+    desired_balance_usd: Annotated[
+        str | None,
+        typer.Option(help="Preview the monthly cap needed to leave this USD balance. No save."),
+    ] = None,
+    reset_day: Annotated[
+        int | None,
+        typer.Option(min=1, max=31, help="Preview a reset day with --desired-balance-usd."),
+    ] = None,
     workspace: Annotated[
         str | None, typer.Option(help="Require this workspace, without switching.")
     ] = None,
@@ -230,8 +238,13 @@ def monthly_budget(
     ] = None,
 ):
     """Check this operator's workspace cap and history. Only --set-from changes the policy."""
+    from . import budget_preview
     from .source_data import encode, sha
 
+    if desired_balance_usd is not None and set_from is not None:
+        raise ValueError("Preview a balance separately from --set-from.")
+    if reset_day is not None and desired_balance_usd is None:
+        raise ValueError("Use --reset-day only with --desired-balance-usd.")
     settings, profile = _operator_ledger()
     space = (
         settings.database_schema.replace("_", "-")
@@ -247,11 +260,20 @@ def monthly_budget(
     store = Store(settings, read_only=set_from is None)
     journal = ManagedStore(store, settings.tenant)
     operator = workspace_budget.OperatorBudget(journal, profile) if profile else None
-    if set_from is None:
-        report = workspace_budget.read(store, history=True, include_projects=True, managed=operator)
-    else:
+    if set_from is not None:
         change = workspace_budget.Change.model_validate_json(set_from.read_bytes())
         report = workspace_budget.save(store, change, "local-operator", managed=operator)
+    elif desired_balance_usd is not None:
+        edit = budget_preview.Edit(desired_balance_usd=desired_balance_usd, reset_day=reset_day)
+        current = workspace_budget.read(store, include_projects=True, managed=operator)
+        usage = current
+        if reset_day is not None and reset_day != current["reset_day"]:
+            usage = workspace_budget.preview(store, reset_day, include_projects=True)
+        policy, report = budget_preview.calculate(current, usage, edit)
+        if report["balance_target"]["change_required"]:
+            report["policy"] = budget_preview.reviewed_change(current, policy)
+    else:
+        report = workspace_budget.read(store, history=True, include_projects=True, managed=operator)
     output({"workspace": space, **report})
 
 

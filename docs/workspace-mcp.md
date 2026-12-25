@@ -211,8 +211,28 @@ Support can use up to $6 of that balance. Read the proposed period, holds,
 charges, storage costs and remaining amounts to the user before asking for
 approval. A preview works on a read-only connection.
 
-- For the first budget, supply `limit_usd`. The reset day defaults to 1 in UTC.
-  Zero stops new paid work. A lower limit leaves current jobs and holds in place.
+If the user wants $10 left for new work, call the same tool with a balance
+target. Use up to six decimal places.
+
+```json
+{"workspace_id": "home", "change": {"desired_balance_usd": "10"}}
+```
+
+With $3 recorded, $2 held and $1 reserved, the preview proposes a $16 monthly
+cap. Review `balance_target.tighter_limits` with the user. Each entry shows
+the project or compute allowance, its shortfall including any overage, and
+who can review it. Also check `balance_target.compute_check.status`.
+It compares the reported compute allowance with the target. If it says
+`unavailable`, ask the operator to verify that allowance even when the list
+is empty. The preview makes no reservation. If `change_required` is
+false the saved cap already matches and there is nothing to approve.
+
+- For the first budget, supply either `limit_usd` or `desired_balance_usd`.
+  The reset day defaults to 1 in UTC. Approval saves the proposed absolute cap,
+  which repeats each month. New spending can reduce the available balance.
+- A zero balance target covers existing commitments. To block new paid work
+  across resets, use `limit_usd: "0"` with compatible reserves and project
+  caps. Lowering a limit leaves current jobs and holds in place.
 - Later edits keep omitted settings. Use `reset_day` (1–31) to change the cycle.
   Supply USD amounts as decimal strings. To remove a project cap, name the
   project in `remove_projects`. An empty `projects` list preserves existing caps.

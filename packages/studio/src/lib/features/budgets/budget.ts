@@ -167,6 +167,7 @@ export function limitForBalance(
     period: Preview,
     draft: Policy,
     target: string,
+    profile?: Summary["compute_profile"],
 ) {
     if (!amount.test(target))
         return { error: "Enter a USD balance with up to six decimal places." };
@@ -180,12 +181,42 @@ export function limitForBalance(
     const invalid = checkDraft({ ...draft, limit_usd: maxLimit });
     if (invalid) return { error: invalid };
     const cost = committed(period, draft);
-    const total = cost + managedMicros(target);
+    const desired = managedMicros(target);
+    const total = cost + desired;
     if (total > maxMicros)
         return { error: "The monthly limit would exceed $1 billion." };
     const limit = microDecimal(total);
     const error = checkDraft({ ...draft, limit_usd: limit });
-    return error ? { error } : { limit, committed: cost };
+    if (error) return { error };
+
+    // A project and its compute profile can count the same spending. Show
+    // each gap separately, including any amount already above that limit.
+    const projectGaps: { project: string; short: bigint }[] = [];
+    for (const project of draft.projects) {
+        const balance = projectBalance(
+            period,
+            project,
+            draft.archive_usd_per_gib_month,
+            desired,
+        );
+        if (balance && balance.available < desired)
+            projectGaps.push({
+                project: project.project,
+                short: desired - balance.left,
+            });
+    }
+    let computeGap = 0n;
+    if (profile && managedMicros(profile.available_usd) < desired) {
+        const excess =
+            managedMicros(profile.recorded_charges_usd) +
+            managedMicros(profile.held_usd) -
+            managedMicros(profile.limit_usd);
+        computeGap =
+            desired -
+            managedMicros(profile.available_usd) +
+            (excess > 0n ? excess : 0n);
+    }
+    return { limit, committed: cost, computeGap, projectGaps };
 }
 export function microDecimal(value: bigint) {
     return decimal(
