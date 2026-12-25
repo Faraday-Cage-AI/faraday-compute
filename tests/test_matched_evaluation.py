@@ -63,6 +63,15 @@ def grade(aws_managed, monkeypatch, child, passes):
     assert not any(k == "create_training_job" for k, _ in cloud.calls)
 
 
+def test_ungraded_failures_cannot_move_to_a_new_pool(aws_managed, pair):
+    runs, _, cloud, _ = aws_managed
+    a, b = pair
+    runs.profile = runs.profile.model_copy(deep=True, update={"name": "replacement"})
+    with pytest.raises(Conflict, match="recovered score"):
+        SavedServing(runs).quote_evaluation(a, "checkpoint", 900, match_with=b)
+    assert not cloud.calls and len(runs.list()["items"]) == 2
+
+
 def test_two_saved_weights(aws_managed, pair, monkeypatch):
     runs, _, cloud, _ = aws_managed
     a, b = pair

@@ -261,8 +261,18 @@ def _capacity_check(runs, parent, db, *, funded=None, child=None, matched=False,
         or registered_model(parent) not in [m.model_dump(mode="json") for m in runs.profile.models]
     ):
         raise Conflict("Choose a synthetic checkpoint that could not obtain evaluation capacity")
-    if matched or parent["profile_digest"] == runs.profile_sha256():
+    if parent["profile_digest"] == runs.profile_sha256():
         runs.profile_matches(parent, db)
+    elif matched:
+        # A recovered synthetic checkpoint may be compared under a new
+        # private hold. Never move a one-use grant or an inference allowance.
+        from .checkpoint_comparison import require_recovered_grade
+
+        runs.journal.profile(db, runs.profile, register=False)
+        saved_evaluation.check_destination(
+            runs.journal, db, parent, runs.profile, parent["profile_digest"], matched=True
+        )
+        require_recovered_grade(runs, db, parent)
     else:
         if child is not None:
             runs.profile_matches(child, db)
@@ -581,7 +591,7 @@ class SavedServing:
         if (
             target == "checkpoint"
             and not shared
-            and parent["phase"] == "stopped"
+            and (parent["phase"] == "stopped" or spec is not None)
             and parent["profile_digest"] != runs.profile_sha256()
         ):
             review.update(
