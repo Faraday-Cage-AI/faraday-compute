@@ -7,7 +7,8 @@ payment provider. Removing or demoting the person clears the assignment.
 
 Select **Set monthly budget** on the same page to limit spending, even when
 online billing is off. Enter the workspace cap, reset day and any project or
-storage limits. Review the amount left, then select **Save budget**. Use
+storage limits. Use **Calculate limit** to start with the amount you want
+available after commitments. Review the amount left, then select **Save budget**. Use
 **View budgets** for the [usage breakdown and change history](workspace-budgets.md).
 Compute costs, pending holds and storage reserves affect availability. None
 creates an invoice or requests a payment.

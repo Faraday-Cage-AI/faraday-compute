@@ -6,7 +6,7 @@
     import { budgetMoney } from "#lib/format/index.ts";
     import { archiveSize, storageRate } from "#lib/features/models/storage.ts";
     import { managedMicros } from "#lib/features/training/managed.ts";
-    import { amountPattern, archiveMicros, decimal } from "./budget.ts";
+    import { amountPattern, archiveMicros, microDecimal } from "./budget.ts";
 
     let {
         reserve,
@@ -74,15 +74,7 @@
     const cost = $derived(
         report && storageRate(rate) ? archiveMicros(report.bytes, rate) : null,
     );
-    const amount = $derived(
-        cost === null
-            ? ""
-            : decimal(
-                  String(cost / 1000000n) +
-                      "." +
-                      String(cost % 1000000n).padStart(6, "0"),
-              ),
-    );
+    const amount = $derived(cost === null ? "" : microDecimal(cost));
     const valid = new RegExp("^" + amountPattern + "$");
     const covered = $derived(
         cost !== null && valid.test(reserve) && managedMicros(reserve) >= cost,

@@ -460,6 +460,35 @@ it("does not follow a mismatched receipt and clears the old financial rows", asy
     expect(h.assigned).toEqual([]);
 });
 
+it("calculates room after existing holds in Billing without changing a cap or collecting a payment", async () => {
+    await page.viewport(320, 780);
+    const h = show("admin", { state: "disabled" });
+    await expect
+        .element(page.getByText("$2.00 recorded · $1.00 on hold"))
+        .toBeVisible();
+    await button("Set monthly budget").click();
+    const dialog = page.getByRole("dialog");
+    const limit = dialog.getByLabelText("Monthly limit (USD)");
+    await limit.fill("1");
+    await expect
+        .element(dialog.getByText(/exceed this limit by \$2.00/))
+        .toBeVisible();
+    await button("Calculate limit").click();
+    await dialog.getByLabelText("Desired balance (USD)").fill("2.3725");
+    await expect.element(button("Save budget")).toBeDisabled();
+    await expect.element(limit).toHaveValue("1");
+    await button("Use $5.3725 limit").click();
+    await expect.element(limit).toHaveValue("5.3725");
+    await expect
+        .element(dialog.getByText("$2.3725", { exact: true }))
+        .toBeVisible();
+    await expect.element(button("Save budget")).toBeEnabled();
+    await button("Cancel").click();
+    await expect.element(button("Set monthly budget")).toBeEnabled();
+    expect(h.calls.every((c) => !c.options.method)).toBe(true);
+    expect(h.assigned).toEqual([]);
+});
+
 it("saves a workspace and project limit on Billing without enrolling or creating an invoice", async () => {
     await page.viewport(375, 812);
     const h = show("admin", { state: "disabled" });
@@ -504,9 +533,18 @@ it("saves a workspace and project limit on Billing without enrolling or creating
     await expect
         .element(page.getByText("$9.00 left of $12.00"))
         .not.toBeInTheDocument();
-    h.route = async () => response(200, { ...saved, available_usd: "7" });
+    h.route = async () =>
+        response(200, {
+            ...saved,
+            available_usd: "7",
+            storage_reserve_usd: "1.99",
+            archive_reserve_usd: "0.01",
+        });
     await button("Refresh budget").click();
     await expect.element(page.getByText("$7.00 left of $12.00")).toBeVisible();
+    await expect
+        .element(page.getByText(/\$2.00 reserved for storage/))
+        .toBeVisible();
     expect(h.calls.every((c) => !c.path.includes("history"))).toBe(true);
 });
 

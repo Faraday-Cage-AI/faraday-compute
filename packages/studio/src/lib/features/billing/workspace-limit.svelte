@@ -1,9 +1,10 @@
 <script lang="ts">
     import { Button } from "#lib/components/ui/button/index.js";
     import { budgetMoney } from "#lib/format/index.ts";
+    import { managedMicros } from "#lib/features/training/managed.ts";
     import Editor from "#lib/features/budgets/editor.svelte";
     import { workspaceBudget } from "#lib/features/budgets/workspace.svelte.ts";
-    import { dateLabel } from "#lib/features/budgets/budget.ts";
+    import { dateLabel, microDecimal } from "#lib/features/budgets/budget.ts";
 
     const budget = workspaceBudget({ history: false });
     const record = $derived(budget.record);
@@ -61,6 +62,17 @@
             <p class="text-sm text-muted-foreground">
                 No monthly limit. Set a cap for training, evaluation, storage
                 and inference.
+            </p>
+        {/if}
+        {@const storage =
+            managedMicros(record.storage_reserve_usd) +
+            managedMicros(record.archive_reserve_usd ?? "0")}
+        {#if Number(record.recorded_usd) || Number(record.held_usd) || storage}
+            <p class="text-sm [overflow-wrap:anywhere] tabular-nums">
+                {budgetMoney(record.recorded_usd)} recorded · {budgetMoney(
+                    record.held_usd,
+                )} on hold{#if storage}
+                    · {budgetMoney(microDecimal(storage))} reserved for storage{/if}
             </p>
         {/if}
         {#if budget.editing && budget.admin}
