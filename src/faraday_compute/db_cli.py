@@ -29,11 +29,29 @@ def migrate_command(
     runtime_role: Annotated[
         str | None, typer.Option(help="Server login role to grant the limited runtime role.")
     ] = None,
+    rehearse: Annotated[
+        bool, typer.Option("--rehearse", help="Execute the upgrade, then roll it back.")
+    ] = False,
 ):
     """Apply pending migrations and provision every workspace schema."""
-    from .db import migrate
+    from .db import Error, migrate
 
-    applied = migrate(_url(database_url), runtime_login=runtime_role)
+    try:
+        applied = migrate(_url(database_url), runtime_login=runtime_role, rehearse=rehearse)
+    except Error as exc:
+        # Connection and server diagnostics can contain credentials or row values.
+        if exc.sqlstate == "55P03":
+            raise ValueError("Migration lock timed out. Stop writers and try again.") from None
+        raise ValueError(
+            "PostgreSQL could not confirm the migration. Check database state before retrying."
+        ) from None
+    if rehearse:
+        control = sum(item.startswith("control/") for item in applied)
+        typer.echo(
+            f"Rehearsal rolled back. Control migrations: {control}. "
+            f"Workspaces requiring upgrades: {len(applied) - control}."
+        )
+        return
     typer.echo("\n".join(applied) if applied else "Database schema is up to date.")
 
 

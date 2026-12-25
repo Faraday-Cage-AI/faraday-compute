@@ -597,11 +597,13 @@ def check_schema(db: Database):
 
 
 def _ensure_runtime_role(conn):
-    """Create the group using the migration's autocommit connection."""
+    """A simultaneous CREATE in another database can lose the role race."""
     if conn.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (RUNTIME_ROLE,)).fetchone():
         return
     try:
-        conn.execute(f"CREATE ROLE {RUNTIME_ROLE} NOLOGIN")
+        # The outer migration must remain usable after a concurrent CREATE.
+        with conn.transaction():
+            conn.execute(f"CREATE ROLE {RUNTIME_ROLE} NOLOGIN")
     except (psycopg.errors.DuplicateObject, psycopg.errors.UniqueViolation) as exc:
         # Roles span the cluster. Another database can win the name between
         # our lookup and CREATE, or during the catalog's unique index insert.
@@ -619,8 +621,8 @@ def _ensure_runtime_role(conn):
             raise
 
 
-def migrate(url, *, runtime_login=None):
-    """Apply pending migrations and provision every known workspace schema."""
+def migrate(url, *, runtime_login=None, rehearse=False):
+    """Upgrade the installation atomically, or run the same steps and roll back."""
     _check_url(url)
     applied = []
     with psycopg.connect(url, autocommit=True, prepare_threshold=None) as conn:
@@ -630,15 +632,28 @@ def migrate(url, *, runtime_login=None):
             "SELECT to_regprocedure('pg_catalog.pg_input_is_valid(text,text)') IS NOT NULL"
         ).fetchone()[0]:
             raise ValueError("Studio requires pg_input_is_valid. Use PostgreSQL 17 or newer.")
-        conn.execute("SELECT pg_advisory_lock(%s)", (_MIGRATION_LOCK,))
-        try:
+        # The workspace SQL catalog is also used by the runtime to create
+        # workspaces. Publish it only after every existing schema is upgraded.
+        with conn.transaction(force_rollback=rehearse):
+            conn.execute("SET LOCAL lock_timeout = '10s'")
+            if rehearse:
+                locked = conn.execute(
+                    "SELECT pg_try_advisory_xact_lock(%s)", (_MIGRATION_LOCK,)
+                ).fetchone()
+                if not locked[0]:
+                    raise ValueError("Another migration is running. Rehearse after it finishes.")
+            else:
+                conn.execute("SELECT pg_advisory_xact_lock(%s)", (_MIGRATION_LOCK,))
             conn.execute("CREATE SCHEMA IF NOT EXISTS control")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS control.schema_migrations ("
                 "version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())"
             )
             done = {r[0] for r in conn.execute("SELECT version FROM control.schema_migrations")}
-            for version, body in _migrations(CONTROL):
+            control = _migrations(CONTROL)
+            if done.difference(version for version, _ in control):
+                raise ValueError("The database contains control migrations outside this release")
+            for version, body in control:
                 if version in done:
                     continue
                 with conn.transaction():
@@ -648,16 +663,22 @@ def migrate(url, *, runtime_login=None):
                         "INSERT INTO control.schema_migrations(version) VALUES (%s)", (version,)
                     )
                 applied.append(f"control/{version}")
-            for version, body in _migrations("workspace"):
-                stored = conn.execute(
-                    "SELECT body FROM control.workspace_migrations WHERE version=%s", (version,)
-                ).fetchone()
-                if stored is None:
+            conn.execute("SET LOCAL search_path TO pg_catalog")
+            # Finish any concurrent registration before enumerating schemas.
+            # New registrations must see the new catalog or the original one.
+            conn.execute("LOCK TABLE control.workspaces IN SHARE MODE")
+            workspace = _migrations("workspace")
+            stored = dict(conn.execute("SELECT version, body FROM control.workspace_migrations"))
+            required = {version for version, _ in workspace}
+            if stored.keys() - required:
+                raise ValueError("The database contains workspace migrations outside this release")
+            for version, body in workspace:
+                if version not in stored:
                     conn.execute(
                         "INSERT INTO control.workspace_migrations(version, body) VALUES (%s,%s)",
                         (version, body),
                     )
-                elif stored[0] != body:
+                elif stored[version] != body:
                     raise RuntimeError(f"Released workspace migration {version} was edited")
             _ensure_runtime_role(conn)
             conn.execute(f"GRANT USAGE ON SCHEMA control TO {RUNTIME_ROLE}")
@@ -694,21 +715,26 @@ def migrate(url, *, runtime_login=None):
                 conn.execute(f"GRANT {RUNTIME_ROLE} TO {runtime_login}")
             spaces = [HOME_SCHEMA] + [
                 workspace_schema(r[0])
-                for r in conn.execute("SELECT id FROM control.workspaces WHERE id <> 'home'")
+                for r in conn.execute(
+                    "SELECT id FROM control.workspaces WHERE id <> 'home' ORDER BY id"
+                )
             ]
             for schema in spaces:
                 before = conn.execute(
                     "SELECT count(*) FROM control.workspace_schema_versions WHERE schema_name=%s",
                     (schema,),
                 ).fetchone()[0]
-                with conn.transaction():
-                    conn.execute("SELECT control.provision_workspace(%s)", (schema,))
-                after = conn.execute(
-                    "SELECT count(*) FROM control.workspace_schema_versions WHERE schema_name=%s",
-                    (schema,),
-                ).fetchone()[0]
-                if after != before:
-                    applied.append(f"{schema}: {after - before} migration(s)")
-        finally:
-            conn.execute("SELECT pg_advisory_unlock(%s)", (_MIGRATION_LOCK,))
+                conn.execute("SELECT control.provision_workspace(%s)", (schema,))
+                actual = {
+                    version
+                    for (version,) in conn.execute(
+                        "SELECT version FROM control.workspace_schema_versions "
+                        "WHERE schema_name=%s",
+                        (schema,),
+                    )
+                }
+                if actual != required:
+                    raise ValueError("Incomplete workspace migration. Check the migration ledger.")
+                if len(actual) != before:
+                    applied.append(f"{schema}: {len(actual) - before} migration(s)")
     return applied
