@@ -3706,3 +3706,60 @@ def test_trace_backed_source_eligibility(operator, settings, environment, inbox,
         copy_trace_tables(python, go, ["traces", "trace_events"])
         assert states(both("blocked", False))[records[0]["id"]] == "withdrawn"
         download(409)
+
+
+def test_mcp_operator_contract(operator, settings, another_database):
+    """Compare the projections seen by the same bridge on both HTTP backends."""
+    import asyncio
+
+    from faraday_compute.mcp.operator import Operator
+    from faraday_compute.mcp.server import call
+
+    python = replace(settings, data_dir=settings.data_dir / "python" / "artifacts")
+    go = replace(
+        settings, data_dir=settings.data_dir / "go" / "artifacts", database_url=another_database()
+    )
+    for side in (python, go):
+        side.data_dir.mkdir(parents=True)
+        db.database(side.database_url)
+
+    async def exercise(url, token, transport=None):
+        op = Operator(url, token, "home", transport=transport)
+        async with op.http:
+            results = {}
+            for name, args in (
+                ("list_compute_targets", {}),
+                ("training_catalog", {}),
+                ("list_endpoints", {}),
+                ("quote_inference", {"model": "absent", "prompts": ["hi"], "max_tokens": 10}),
+                ("quote_training", {"name": "trial", "dataset": "a" * 64, "method": "sft"}),
+                ("preview_synthetic", {"task": "compare", "left": "A", "right": "B", "count": 1}),
+                ("unknown", {}),
+            ):
+                reply = await call(op, name, args)
+                results[name] = (reply.is_error, reply.content[0].text)
+            return results
+
+    app = create_app(python)
+    with TestClient(app), go_client(operator, go, False) as candidate:
+        for token in (settings.token, "wrong" * 10):
+            expected = asyncio.run(
+                exercise("http://localhost", token, httpx.ASGITransport(app=app))
+            )
+            actual = asyncio.run(exercise(str(candidate.base_url), token))
+            assert actual == expected
+
+
+def test_mcp_service_map():
+    from faraday_compute.mcp.account import DIRECTORY_TOOLS
+    from faraday_compute.mcp.server import TOOLS
+
+    mapping = Path(__file__).resolve().parents[1] / "backend" / "MCP.md"
+    mapped = Counter(
+        tool
+        for line in mapping.read_text().splitlines()
+        if line.startswith("| ")
+        and line.split("|")[2].strip() in {"Go", "Bridge", "Partial", "Pending"}
+        for tool in line.split("|")[3].split()
+    )
+    assert mapped == Counter(set(TOOLS) | set(DIRECTORY_TOOLS) | {"preview_media"})

@@ -188,6 +188,10 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if (path == "/v1/traces" || strings.HasPrefix(path, "/v1/traces/")) && a.traces(w, r, ws, p) {
 		return
 	}
+	if path == "/v1/data/workspace" || path == "/v1/environments" {
+		a.inventory(w, r, ws, p)
+		return
+	}
 	if strings.HasPrefix(path, "/v1/data/") && a.data(w, r, ws, p) {
 		return
 	}
@@ -204,6 +208,19 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case path == "/v1/managed-runs/catalog":
+		// Saved profiles describe historical runs. This HTTP server has no
+		// active training controller and must not advertise them as launchable.
+		if r.Method != "GET" {
+			methodNotAllowed(w, "GET")
+			return
+		}
+		if r.URL.Query().Has("include_workspace_policy") {
+			reject(w, 503, "Workspace upload policy unavailable")
+			return
+		}
+		respond(w, 200, object{"available": false, "reason": "Managed compute is not configured", "models": []object{}})
+		return
 	case r.Method == "POST" && path == "/v1/traces":
 		a.captureTrace(w, r, ws, p)
 	case r.Method == "POST" && path == "/v1/trace-outcomes":
