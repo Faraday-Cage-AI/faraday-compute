@@ -1697,7 +1697,13 @@ Use `list_models` with `kind="causal-lm"` and the full `dataset_id` to find
 accessible checkpoints trained on that exact dataset version. Keep both
 filters when passing `next_cursor` as `before`. Call
 `compare_models` with their original training run IDs in `baseline` and
-`candidate`. Set `latest=true` to include rechecks. This is read-only.
+`candidate`. For a pair, omit `latest` to recover missing first scores. This
+can make a second read if the original run had no score and a graded recheck
+exists. If that read would replace another saved score, the default keeps
+both originals. Use `latest=true` to include all graded rechecks or
+`latest=false` to inspect only the originals. Tables default to originals.
+Check the returned `latest` and each `evaluation_run_id`. These reads start
+no jobs and reserve no funds.
 Report changes only when `difference` is present. Otherwise show the available
 totals and explain `reasons`. Never infer a zero cost from missing evidence.
 For `compare_models` and `compare_base`, identify the saved `customer_compute`

@@ -382,6 +382,10 @@ weights, the same dataset version and grading rule, and permission to use the
 full file. Harbor tasks and raw-order checks keep their own evaluation paths.
 
 A compatible verified score counts even if the model missed the threshold.
+When one score is reusable, Studio shows which model still needs a check.
+It shows the saved pass count only when the evaluation ID, weights, test
+and limits match the verified result you opened. Otherwise use **View run**
+to inspect the saved evaluation.
 For a missing score choose **Review baseline cost** or **Review candidate cost**.
 The estimate shows one maximum hold and, when both scores are missing, a total
 at that duration. **Start evaluation** reserves only the selected check. Wait
