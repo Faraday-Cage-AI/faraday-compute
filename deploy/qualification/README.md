@@ -367,3 +367,41 @@ disjoint synthetic panels for at least 90 seconds. Report first-pass accuracy
 separately from repeated traffic. Test the contracts with
 `uv run pytest tests/test_cloud_paired.py`. A successful transport test
 cannot authorize shipments or promote a checkpoint.
+
+## Two authenticated workspaces
+
+Use a disposable Studio database with no live accounts. Generate the two panels with
+`raw_cases.make()` before provisioning. Each worker receives its own
+`raw_cases.payload(cases[provider], workspace_id)` as `adapter/raw-fit.json`.
+The payload includes training labels and omits test labels. It uses the same base and
+adapter hashes as the recovery drill. Verify the new adapter hash after reloading it.
+Bind each rental and physical device to its own workspace in the ownership registry.
+
+Use `raw_studio.issue` for each workspace. After acquiring both leases, call
+`raw_run.qualify` with the two scoped transports and a private artifact writer.
+It sets up `StudioLane` with separate application keys. Run
+`challenge` in both directions before traffic and `verify` after it. Run both lanes
+together for each view. Clients always submit raw worksheets. The inventory view
+computes the balance from those fields inside the controller. Report direct model
+accuracy, withheld decisions and latency separately for each view.
+
+Endpoints that opt in with `"shipment_policy": "qa-stock-v1"` accept a single
+complete order. Shipping requires QA A or B and stock minus reservations at least
+equal to the order. Invalid worksheets return 422. A conflicting decision returns
+409 for human review. The policy never substitutes its own prediction.
+
+For a custom HTTP classifier trained on the inventory view, register
+`"shipment_policy": "qa-stock-inventory-v1"` on the Python operator. The client
+still submits one user message with the exact reviewed instruction
+(`local_lora.orders.HEADER`) and the original worksheet. Only the classifier
+receives `Order.inventory_facts()`. The operator checks the reply against the
+original input. Unknown inputs, caller-provided balances and streaming fail
+before admission. The Go operator refuses policy-bound destinations before
+reserving funds. Keep unverified checkpoints out of customer routing.
+
+The follow-up panel excludes the first run's quantity and reservation pairs.
+Each blocked grade gets eight training orders including both sides of zero.
+The second view includes the signed balance and its sign in words, with the
+original grade unchanged. The adapter sees two passes over both views and
+three more over the inventory view. Compare each score with its own baseline.
+No decision or grade approval flag is supplied to the model.

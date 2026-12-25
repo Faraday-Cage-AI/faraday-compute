@@ -2,6 +2,7 @@
 
 import json
 import sys
+from pathlib import Path
 
 import modal
 
@@ -31,16 +32,23 @@ image = (
 )
 
 
+refit = (Path(__file__).resolve().parent / "adapter/raw-fit.json").is_file()
+if refit:
+    image = image.add_local_file(
+        "raw_worker.py", "/opt/qual/raw_worker.py", copy=True
+    ).run_commands("chmod a+r /opt/qual/raw_worker.py")
+
+
 @app.cls(
     image=image,
     gpu="L4",
     cpu=4,
     memory=24576,
-    timeout=180,
+    timeout=360 if refit else 180,
     retries=0,
     max_containers=1,
     min_containers=0,
-    scaledown_window=260,
+    scaledown_window=95 if refit else 260,
     block_network=True,
     serialized=True,
 )
