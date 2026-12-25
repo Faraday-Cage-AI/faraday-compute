@@ -167,15 +167,16 @@ class Operator(PreviewStore):
     async def _stream(self, method, route, payload, headers):
         # Only the two identity reads can repeat. Never replay the enclosing tool.
         retry_read = method == "GET" and route in {"workspaces", "session"} and payload is None
-        # A release can return fast 502s for 15 seconds. Place the last
-        # attempt at 16 s, with some room for network time or gateway advice.
+        # A release can return fast 502s for 15 seconds. Count earlier
+        # gateway waits toward the 16 s target, but keep retries spaced out.
         deadline = monotonic() + 22
-        for attempt, delay in enumerate((2, 4, 10, None)):
+        waited = 0
+        for attempt, target in enumerate((2, 6, 16, None)):
             async with self.http.stream(method, route, json=payload, headers=headers) as response:
                 status = response.status_code
                 if (
                     not retry_read
-                    or delay is None
+                    or target is None
                     or status not in {502, 503, 504, 530}
                     or (attempt > 0 and status != 502)
                 ):
@@ -183,6 +184,7 @@ class Operator(PreviewStore):
                     return
                 # Only a continuous run of 502s gets more than one retry.
                 retry_read = status == 502
+                delay = max(2, target - waited)
                 minimum = response.headers.get("Retry-After")
                 if minimum is not None:
                     # Respect even a short instruction to wait. Do not guess
@@ -196,6 +198,7 @@ class Operator(PreviewStore):
                     return
             # Release the failed stream before waiting. Cancellation must stop discovery.
             await asyncio.sleep(delay)
+            waited += delay
             if monotonic() > deadline:
                 raise Problem(f"Operator HTTP {status}. Workspace discovery timed out.")
 

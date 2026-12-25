@@ -261,7 +261,7 @@ def test_slow_directory_or_busy_origin_does_not_start_another_retry_window(heade
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("retry_after", [None, "0", "2", "5", "10"])
+@pytest.mark.parametrize("retry_after", [None, *map(str, range(11))])
 def test_discovery_survives_fifteen_second_release_and_obeys_gateway_minimum(retry_after):
     async def exercise():
         now = 0.0

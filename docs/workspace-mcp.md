@@ -8,8 +8,10 @@ changing the Studio selection leaves the MCP process pinned to its original work
 
 MCP can retry a workspace lookup or session check after a gateway error.
 It waits two seconds for a 502, 503, 504 or 530. Only consecutive 502s allow
-two more retries, after four and ten seconds. A numeric `Retry-After` on a
-502 sets the minimum wait. Other `Retry-After` values stop recovery.
+two more retries, normally after six and sixteen seconds of total waiting.
+A numeric `Retry-After` on a 502 sets the minimum wait for that attempt.
+This counts toward the total. All retries wait at least two seconds.
+Other `Retry-After` values stop recovery.
 No retry starts after 22 seconds, including time spent waiting for responses.
 Authentication failures still follow the normal sign-in flow. Recovery
 never repeats a tool call, changes workspace, or resubmits a write.
