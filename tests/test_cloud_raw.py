@@ -83,6 +83,22 @@ def test_policy_digest_compatibility():
         dict(endpoint, shipment_policy="qa-stock-v1")
     ).model_dump(mode="json")
     assert updated == {**config, "shipment_policy": "qa-stock-v1"}
+    projected = InferenceEndpoint.model_validate(
+        dict(endpoint, shipment_policy="qa-stock-inventory-v1")
+    ).model_dump(mode="json")
+    assert projected == {**config, "shipment_policy": "qa-stock-inventory-v1"}
+    with pytest.raises(ValueError):
+        InferenceEndpoint.model_validate(dict(endpoint, shipment_policy="qa-stock-unknown"))
+
+
+def test_inventory_wire_accepts_only_the_reviewed_projection():
+    rows = raw_cases.make()["modal"]["test"][:8]
+    group = raw_studio.Group(rows, None)
+    raw, projected = raw_cases.views(rows[0]["raw"])
+    assert raw in group.lookup[0] and projected in group.lookup[1]
+    for wrong, view in [(raw, 1), (projected, 0)]:
+        with pytest.raises(KeyError):
+            group.call(wrong, view)
 
 
 def test_authenticated_workspaces_reject_wrong_orders(settings):
@@ -110,7 +126,13 @@ def test_authenticated_workspaces_reject_wrong_orders(settings):
             )
         peers = dict(zip(lanes, reversed(lanes.values()), strict=True))
         for name, lane in lanes.items():
-            assert len(lane.challenge(peers[name], groups[name].cases[0]["raw"])) == 5
+            prompt = groups[name].cases[0]["raw"]
+            assert len(lane.challenge(peers[name], prompt)) == 5
+            assert lane.submit(prompt, 1, headers=peers[name].headers).status_code in (401, 403)
+            assert lane.submit(prompt, 1, stream=True).status_code == 422
+            for forged in (raw_cases.views(prompt)[1], prompt + " | Balance +1"):
+                rejected = lane.submit(forged, 1)
+                assert rejected.status_code == 422 and rejected.json()["code"] == "order_input"
 
         def run(name):
             for view in (0, 1):

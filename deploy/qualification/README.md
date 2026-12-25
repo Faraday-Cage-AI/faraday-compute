@@ -388,8 +388,16 @@ accuracy, withheld decisions and latency separately for each view.
 Endpoints that opt in with `"shipment_policy": "qa-stock-v1"` accept a single
 complete order. Shipping requires QA A or B and stock minus reservations at least
 equal to the order. Invalid worksheets return 422. A conflicting decision returns
-409 for human review. The policy never substitutes its own prediction. Keep
-unverified checkpoints out of customer routing.
+409 for human review. The policy never substitutes its own prediction.
+
+For a custom HTTP classifier trained on the inventory view, register
+`"shipment_policy": "qa-stock-inventory-v1"` on the Python operator. The client
+still submits one user message with the exact reviewed instruction
+(`local_lora.orders.HEADER`) and the original worksheet. Only the classifier
+receives `Order.inventory_facts()`. The operator checks the reply against the
+original input. Unknown inputs, caller-provided balances and streaming fail
+before admission. The Go operator refuses policy-bound destinations before
+reserving funds. Keep unverified checkpoints out of customer routing.
 
 The follow-up panel excludes the first run's quantity and reservation pairs.
 Each blocked grade gets eight training orders including both sides of zero.

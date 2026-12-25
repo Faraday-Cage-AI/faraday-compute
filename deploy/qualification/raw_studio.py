@@ -16,6 +16,7 @@ from faraday_compute.db import workspace_schema
 from faraday_compute.inference import InferenceService
 from faraday_compute.inference_budget import InferenceBudget
 from faraday_compute.inference_models import InferenceEndpoint
+from faraday_compute.local_lora.orders import require_order
 
 from . import gpu
 
@@ -78,7 +79,11 @@ class StudioLane:
                         provider="custom",
                         base_url=url,
                         data_policy_ref=note,
-                        shipment_policy="qa-stock-v1",
+                        shipment_policy=(
+                            "qa-stock-inventory-v1"
+                            if model == "orders-inventory"
+                            else "qa-stock-v1"
+                        ),
                         api_key_env=key_env,
                         model_revision=revision,
                         limits=dict(
@@ -184,8 +189,11 @@ class Group:
     def __init__(self, cases, predict):
         self.cases = cases
         self.predict = predict
-        self.lookup = {x["raw"]: i for i, x in enumerate(cases)}
-        check(len(self.lookup) == len(cases), "Duplicate input")
+        self.lookup = (
+            {x["raw"]: i for i, x in enumerate(cases)},
+            {require_order(x["raw"]).inventory_facts(): i for i, x in enumerate(cases)},
+        )
+        check(all(len(index) == len(cases) for index in self.lookup), "Duplicate input")
         self.lock = threading.Lock()
         self.slots = {}
         self.done = {}
@@ -198,7 +206,7 @@ class Group:
             self.current = (view, first)
 
     def call(self, prompt, view):
-        index = self.lookup[prompt]
+        index = self.lookup[view][prompt]
         with self.lock:
             key = self.current
             check(

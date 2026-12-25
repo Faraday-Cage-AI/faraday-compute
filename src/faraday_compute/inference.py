@@ -21,6 +21,7 @@ from .inference_setups import InferenceSetups
 from .inference_stream import InferenceStreams
 from .inference_traces import InferenceTraces
 from .learning import LearningService
+from .local_lora.orders import require_order
 from .managed_orders import ShipmentReview, order_review_error, withhold_order
 from .portability import CompletionSettings, HTTPCompleter
 from .portable_runtime import content_digest
@@ -587,9 +588,13 @@ class InferenceService:
         started = time.perf_counter()
         try:
             options = {"tools": [t.model_dump() for t in request.tools]} if request.tools else {}
-            response = complete(
-                endpoint, [message.wire() for message in request.messages], **options
-            )
+            messages = [message.wire() for message in request.messages]
+            if endpoint.shipment_policy == "qa-stock-inventory-v1":
+                # Only change the provider input. The decision, review and receipt
+                # all use the caller's original, independently validated worksheet.
+                order = require_order(request.messages[0].content)
+                messages[0]["content"] = order.inventory_facts()
+            response = complete(endpoint, messages, **options)
         except (
             urllib.error.URLError,
             OSError,

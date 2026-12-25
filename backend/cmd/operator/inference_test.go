@@ -460,6 +460,8 @@ func TestChatCompletionDestinationPolicy(t *testing.T) {
 		{"credentials in url", swap(`"base_url":"http://`, `"base_url":"http://user:pw@`), 409, "integrity"},
 		{"hosted aws route", swap(`"aws":null`, `"aws":{"region":"us-east-1"}`), 501, "Python operator"},
 		{"trace policy", swap(`"trace":null`, `"trace":{"project":"p"}`), 501, "Python operator"},
+		{"shipment policy", swap(`"trace":null`, `"trace":null,"shipment_policy":"qa-stock-v1"`), 501, "Python operator"},
+		{"shipment inventory", swap(`"trace":null`, `"trace":null,"shipment_policy":"qa-stock-inventory-v1"`), 501, "Python operator"},
 		{"limits out of range", swap(`"max_concurrency":4`, `"max_concurrency":99`), 409, "integrity"},
 	}
 	for i, c := range cases {
