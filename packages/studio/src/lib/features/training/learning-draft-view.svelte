@@ -271,6 +271,9 @@
             {/if}
             <Badge variant="success">Saved draft</Badge>
             <Badge variant="secondary">Revision {d.revision}</Badge>
+            <span class="text-xs text-muted-foreground">
+                Saving the draft costs nothing.
+            </span>
             {#if data?.evidence_kind}
                 <StatusBadge status={data.evidence_kind} />
             {/if}
@@ -331,7 +334,6 @@
                             Upload examples or select a saved dataset in Edit
                             choices.
                         {/if}
-                        Saving the draft costs nothing.
                     </p>
                 </div>
                 <ActionButton action={() => addExamples(d)}>

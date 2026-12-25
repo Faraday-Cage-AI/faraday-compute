@@ -64,7 +64,14 @@ async function host(catalog: () => Promise<Response> | Response) {
             const body = JSON.parse(String(options.body));
             return h.response(
                 201,
-                savedDraft({ id: body.id, spec: body.spec }),
+                savedDraft({
+                    id: body.id,
+                    spec: body.spec,
+                    revision: 1,
+                    previous_digest: null,
+                    tenant: "synthetic",
+                    source: body.spec.source,
+                }),
             );
         }
         if (url === "/v1/training-drafts")
@@ -338,4 +345,209 @@ it("finds compatible local models for the selected source without changing expli
         .element(form().getByText(/Up to 2 trials/))
         .not.toBeInTheDocument();
     expect(sent(h, "POST")).toBeNull();
+});
+
+function editDraft(h: Harness) {
+    const previous = savedDraft({ tenant: "synthetic" });
+    const path = "/v1/training-drafts/" + previous.id;
+    const next = savedDraft({
+        tenant: previous.tenant,
+        previous_digest: previous.digest,
+        digest: "e".repeat(64),
+        revision: previous.revision + 1,
+    });
+    openNewLearningDraft(h.studio, { previous });
+    const edit = form("Edit learning draft");
+    const save = () =>
+        edit.getByRole("button", { name: "Save learning draft" }).click();
+    const check = () =>
+        edit.getByRole("button", { name: "Check saved draft" }).click();
+    return { next, path, previous, edit, save, check };
+}
+
+it("keeps the form during an outage and checks again without resubmitting", async () => {
+    const h = await host(() => Response.json(offline));
+    const normal = h.route;
+    const { edit, next, path, save, check } = editDraft(h);
+    let reads = 0;
+    h.route = async (url, options) => {
+        if (url !== path) return normal(url, options);
+        if (options.method === "PATCH") return h.response(200, "malformed");
+        return ++reads === 1 ? h.response(503, {}) : h.response(200, next);
+    };
+    await save();
+    await expect
+        .element(edit.getByRole("alert"))
+        .toHaveTextContent("Couldn’t confirm the save");
+    expect(h.studio.detail).toBeNull();
+    await check();
+    await expect.element(edit).not.toBeInTheDocument();
+    expect(reads).toBe(2);
+    expect(h.calls.filter((c) => c.options.method)).toHaveLength(1);
+    expect(h.studio.detail?.title).toBe(next.spec.name);
+    expect(h.studio.notice.message).toBe(
+        "Learning draft verified. No training started.",
+    );
+});
+
+it("keeps changes typed after the outage and binds the next explicit save to the confirmed revision", async () => {
+    const h = await host(() => Response.json(offline));
+    const normal = h.route;
+    const { next, path, edit, save, check } = editDraft(h);
+    let calls = 0;
+    h.route = async (url, options) => {
+        if (url !== path) return normal(url, options);
+        if (++calls <= 2) return h.response(502, {});
+        if (!options.method) return h.response(200, next);
+        return h.response(200, {
+            ...next,
+            revision: next.revision + 1,
+            previous_digest: next.digest,
+            digest: "f".repeat(64),
+            spec: JSON.parse(String(options.body)).spec,
+        });
+    };
+    await save();
+    await expect
+        .element(edit.getByRole("alert"))
+        .toHaveTextContent("Couldn’t confirm");
+    await edit
+        .getByRole("textbox", { name: "Draft name" })
+        .fill("edited-again");
+    await check();
+    await expect
+        .element(edit.getByRole("alert"))
+        .toHaveTextContent("Save again to include");
+    expect(h.calls.filter((c) => c.options.method)).toHaveLength(1);
+    await save();
+    await expect.element(edit).not.toBeInTheDocument();
+    const writes = h.calls.filter((c) => c.options.method);
+    expect(writes.map((c) => c.options.method)).toEqual(["PATCH", "PATCH"]);
+    expect(JSON.parse(String(writes[1]?.options.body))).toMatchObject({
+        expected_digest: next.digest,
+        spec: { name: "edited-again" },
+    });
+    expect(h.studio.detail?.title).toBe("edited-again");
+});
+
+it("never treats a later revision returned by a replay as this edit", async () => {
+    const h = await host(() => Response.json(offline));
+    const normal = h.route;
+    const { edit, save, next, path } = editDraft(h);
+    h.route = async (url, options) =>
+        url !== path
+            ? normal(url, options)
+            : h.response(200, {
+                  ...next,
+                  revision: next.revision + 1,
+                  previous_digest: "f".repeat(64),
+              });
+    await save();
+    await expect
+        .element(edit.getByRole("alert"))
+        .toHaveTextContent("doesn’t match");
+    await expect.element(edit.getByText(saveCheckNote)).toBeVisible();
+    expect(h.studio.detail).toBeNull();
+    expect(gotoCalls).toEqual([]);
+    expect(h.calls.filter((c) => c.options.method)).toHaveLength(1);
+});
+
+it("offers an explicit retry if the last revision is still unchanged", async () => {
+    const h = await host(() => Response.json(offline));
+    const normal = h.route;
+    const { previous, path, edit, save } = editDraft(h);
+    h.route = async (url, options) => {
+        if (url !== path) return normal(url, options);
+        return options.method === "PATCH"
+            ? h.response(504, {})
+            : h.response(200, previous);
+    };
+    await save();
+    await expect
+        .element(edit.getByRole("alert"))
+        .toHaveTextContent("previous revision is still saved");
+    await expect
+        .element(edit.getByRole("button", { name: "Save learning draft" }))
+        .toBeVisible();
+    expect(h.calls.filter((c) => c.options.method)).toHaveLength(1);
+    expect(h.studio.detail).toBeNull();
+});
+
+it("never checks across sessions or replaces a newer form", async () => {
+    const h = await host(() => Response.json(offline));
+    const normal = h.route;
+    const { path, save, next } = editDraft(h);
+    const response = deferred<Response>();
+    h.route = async (url, options) => {
+        if (url !== path) return normal(url, options);
+        return options.method === "PATCH"
+            ? h.response(500, {})
+            : response.wait();
+    };
+    await save();
+    await vi.waitFor(() => expect(response.requested).toBe(true));
+    h.studio.closeForm();
+    openNewLearningDraft(h.studio);
+    response.resolve(h.response(200, next));
+    await expect.element(form()).toBeVisible();
+    expect(h.studio.detail).toBeNull();
+    expect(gotoCalls).toEqual([]);
+    expect(h.calls.some((c) => c.path === "/v1/data/workspace")).toBe(false);
+});
+
+it("reports the confirmed save even if the subsequent workspace refresh fails", async () => {
+    const h = await host(() => Response.json(offline));
+    const normal = h.route;
+    h.route = async (url, options) =>
+        url === "/v1/data/workspace"
+            ? h.response(503, {})
+            : normal(url, options);
+    openNewLearningDraft(h.studio, { datasetId: "da7a5e70001" });
+    await form().getByRole("button", { name: "Save learning draft" }).click();
+    await expect.element(form()).not.toBeInTheDocument();
+    expect(h.studio.notice.message).toContain("Draft saved. Reopen");
+    expect(h.calls.filter((c) => c.options.method)).toHaveLength(1);
+    expect(gotoCalls).toEqual([]);
+});
+
+it("never reads an uncertain save from a different workspace", async () => {
+    const h = await host(() => Response.json(offline));
+    const normal = h.route;
+    const { path, save } = editDraft(h);
+    const response = deferred<Response>();
+    h.route = async (url, options) =>
+        url === path ? response.wait() : normal(url, options);
+    await save();
+    await vi.waitFor(() => expect(response.requested).toBe(true));
+    h.studio.workspaceId = "ws-0123456789abcdef";
+    response.resolve(h.response(502, {}));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.calls.filter((c) => c.path.endsWith(path))).toHaveLength(1);
+    expect(h.studio.detail).toBeNull();
+    expect(gotoCalls).toEqual([]);
+});
+
+it("allows a new draft to be retried with the same ID after a confirmed miss", async () => {
+    const h = await host(() => Response.json(offline));
+    const normal = h.route;
+    const ids: string[] = [];
+    h.route = async (url, options) => {
+        if (url === "/v1/training-drafts" && options.method === "POST") {
+            ids.push(JSON.parse(String(options.body)).id);
+            if (ids.length === 1) return h.response(503, {});
+        }
+        if (url === "/v1/training-drafts/" + ids[0]) return h.response(404, {});
+        return normal(url, options);
+    };
+    openNewLearningDraft(h.studio, { datasetId: "da7a5e70001" });
+    const save = form().getByRole("button", { name: "Save learning draft" });
+    await save.click();
+    await expect
+        .element(form().getByRole("alert"))
+        .toHaveTextContent("No saved draft found yet");
+    expect(ids).toHaveLength(1);
+    await save.click();
+    await expect.element(form()).not.toBeInTheDocument();
+    expect(ids).toEqual([ids[0], ids[0]]);
+    expect(h.studio.detail?.title).toBe("support");
 });
