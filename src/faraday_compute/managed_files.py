@@ -11,25 +11,18 @@ from pathlib import Path
 
 from .connectors import strict_json
 from .customer_compute import verify_data_target
-from .model_snapshot import MAX_BYTES, inspect_model, plain_path, require_components, snapshot_files
+from .model_snapshot import (
+    MAX_BYTES,
+    inspect_model,
+    plain_path,
+    read_file,
+    require_components,
+    snapshot_files,
+)
 from .reward_artifact import verify_reward, verify_reward_manifest
 from .source_data import SourceStore, encode, sha
 from .store import Conflict
 from .training_artifact import TrainingBinding, binding_for, verify, verify_adapter
-
-
-def read_file(path: Path, limit=1024 * 1024):
-    path = plain_path(path)
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
-            raise ValueError("Managed input must be a bounded regular file")
-        data = stream.read(limit + 1)
-    if len(data) > limit:
-        raise ValueError("Managed input exceeds its byte limit")
-    return data
-
 
 AWS_INPUT_LIMIT = 5 * 1024**3
 

@@ -81,7 +81,7 @@ def application(runtime):
 def load_runtime(root: Path):
     started = time.monotonic()
     from .connectors import strict_json
-    from .managed_files import read_file
+    from .model_snapshot import read_file
     from .trained_serving import ServingLimits, TrainedModel
     from .training_artifact import TrainingBinding
 

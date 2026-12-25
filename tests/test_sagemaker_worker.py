@@ -249,3 +249,39 @@ def test_sharded_base_worker_honors_exact_device_count(tmp_path, monkeypatch, co
 
     monkeypatch.setattr(TrainedModel, "from_base", staticmethod(load))
     assert load_runtime(tmp_path).runtime_load_ms >= 0
+
+
+def test_minimal_inference_image_reaches_artifact_check_without_database(tmp_path):
+    """Both artifact paths must work on the isolated worker without operator extras."""
+    code = """
+import os, sys, time, json
+from pathlib import Path
+class NoDatabase:
+    def find_spec(self, name, *args):
+        if name in ('psycopg', 'psycopg_pool', 'faraday_compute.store'):
+            raise ModuleNotFoundError(name)
+sys.meta_path.insert(0, NoDatabase())
+from faraday_compute.sagemaker_worker import load_runtime, application
+from faraday_compute.trained_serving import ServingLimits
+application(None)
+os.environ['FARADAY_ARTIFACT_SHA256'] = 'a'*64
+os.environ['FARADAY_SERVING_LIMITS'] = ServingLimits(
+    model='qwen3-next-80b', gpu_count=4, expires_at=int(time.time())+120,
+    max_requests=8, max_input_tokens=720, max_output_tokens=48, generation_timeout_seconds=20,
+).model_dump_json()
+root=Path(sys.argv[1]).resolve()
+(root/'run').mkdir()
+(root/'run/training-artifact.json').write_text(json.dumps({'sha256': 'b'*64}))
+for kind in ('archive', 'base model'):
+    if kind == 'archive':
+        os.environ.pop('FARADAY_EVALUATION_BASE_SHA256', None)
+    else:
+        os.environ['FARADAY_EVALUATION_BASE_SHA256'] = 'b'*64
+    try:
+        load_runtime(root)
+    except ValueError as exc:
+        assert kind in str(exc) and 'does not match' in str(exc), exc
+    else:
+        raise AssertionError('accepted mismatched digest')
+"""
+    subprocess.run([sys.executable, "-c", code, str(tmp_path)], check=True, timeout=45)

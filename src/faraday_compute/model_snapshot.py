@@ -12,6 +12,19 @@ MAX_FILES = 4096
 MAX_BYTES = 4 * 1024**4
 
 
+def read_file(path: Path, limit=1024 * 1024):
+    path = plain_path(path)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            raise ValueError("Managed input must be a bounded regular file")
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("Managed input exceeds its byte limit")
+    return data
+
+
 def regular_digest(path: Path) -> tuple[str, int]:
     # O_NOFOLLOW also closes the final-component link race during a scan or copy.
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
