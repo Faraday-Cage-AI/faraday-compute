@@ -546,13 +546,13 @@ def test_private_siblings_regroup_but_never_expand_a_mixed_queue():
             return _Waiter("app", "orders-a", batch_key=(key, 4), private_width=4)
 
         deadline = time.monotonic() + 2
-        slots = [sibling() for _ in range(3)]
+        slots = [sibling() for _ in range(4)]
         tasks = [asyncio.create_task(queue.pause(slot, deadline)) for slot in slots[:2]]
         await asyncio.sleep(0)
         with pytest.raises(HTTPException) as mixed:
             await queue.pause(sibling("B"), deadline)
         assert mixed.value.status_code == 429
-        tasks.append(asyncio.create_task(queue.pause(slots[-1], deadline)))
+        tasks.extend(asyncio.create_task(queue.pause(slot, deadline)) for slot in slots[2:])
         await asyncio.sleep(0)
         with pytest.raises(HTTPException) as full:
             await queue.pause(sibling(), deadline)

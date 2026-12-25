@@ -76,10 +76,10 @@ class InferenceQueue:
         # until their cleanup has run.
         owned = [w for w in self.waiting if w.owner == slot.owner]
         limit = self.per_owner
-        # A staggered private order burst may have one row in flight. Hold
-        # its remaining siblings only while the entire owner queue matches.
+        # A busy worker can turn away the whole group before reservation.
+        # Allow one complete burst only while the entire owner queue matches.
         if slot.private_width and all(w.batch_key == slot.batch_key for w in owned):
-            limit = max(limit, slot.private_width - 1)
+            limit = max(limit, slot.private_width)
         if (
             sum(w.rows for w in self.waiting) + slot.rows > self.max_waiting
             or sum(w.rows for w in owned) + min(slot.rows, limit) > limit
