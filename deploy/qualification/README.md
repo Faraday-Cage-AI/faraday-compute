@@ -367,3 +367,24 @@ disjoint synthetic panels for at least 90 seconds. Report first-pass accuracy
 separately from repeated traffic. Test the contracts with
 `uv run pytest tests/test_cloud_paired.py`. A successful transport test
 cannot authorize shipments or promote a checkpoint.
+
+## Two authenticated workspaces
+
+Use a disposable Studio database with no live accounts. Generate the two panels with
+`raw_cases.make()` before provisioning. Each worker receives its own
+`raw_cases.payload(cases[provider], workspace_id)` as `adapter/raw-fit.json`.
+The payload includes training labels and omits test labels. It uses the same base and
+adapter hashes as the recovery drill. Verify the new adapter hash after reloading it.
+Bind each rental and physical device to its own workspace in the ownership registry.
+
+Use `raw_studio.issue` and `StudioLane` with separate application keys. Run
+`challenge` in both directions before traffic and `verify` after it. Run both lanes
+together for each view. Clients always submit raw worksheets. The inventory view
+computes the balance from those fields inside the controller. Report direct model
+accuracy, withheld decisions and latency separately for each view.
+
+Endpoints that opt in with `"shipment_policy": "qa-stock-v1"` accept a single
+complete order. Shipping requires QA A or B and stock minus reservations at least
+equal to the order. Invalid worksheets return 422. A conflicting decision returns
+409 for human review. The policy never substitutes its own prediction. Keep
+unverified checkpoints out of customer routing.
