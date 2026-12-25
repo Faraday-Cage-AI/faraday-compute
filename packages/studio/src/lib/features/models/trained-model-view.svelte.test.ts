@@ -780,13 +780,21 @@ it("pins the reviewed adapter in a read-only MCP check and handles blocked clipb
     const text = writeText.mock.calls[0][0];
     expect(text).toContain("quote_checkpoint_transfer without a destination");
     expect(text).not.toContain("Untrusted row text");
-    expect(JSON.parse(text.match(/\{[^{}]+\}/)![0])).toEqual({
+    const scope = { workspace_id: "home" };
+    const args = {
+        compute_target: "default",
         run_id: id,
         expected_workspace: "home",
         expected_tenant: "synthetic",
         expected_artifact_sha256: exportModel.artifact_sha256,
         expected_checkpoint_sha256: report.checkpoint_sha256,
-    });
+    };
+    expect(text.match(/\{[^{}]+\}/g)?.map((part) => JSON.parse(part))).toEqual([
+        scope,
+        { ...scope, ...args },
+        args,
+    ]);
+    expect(text).toContain("replace compute_target with that exact name");
     writeText.mockRejectedValueOnce(new Error("denied"));
     await copy.click();
     await expect.element(page.getByText(/Clipboard unavailable/)).toBeVisible();
