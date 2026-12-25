@@ -74,8 +74,8 @@ func managedError(w http.ResponseWriter, err error) {
 	}
 }
 
-// managed serves the verified-weights routes. It reports whether it handled the path.
-func (a *api) managed(w http.ResponseWriter, r *http.Request, ws workspace, p principal) bool {
+// managedReads serves the verified-weights routes. It reports whether it handled the path.
+func (a *api) managedReads(w http.ResponseWriter, r *http.Request, ws workspace, p principal) bool {
 	path := r.URL.Path
 	adapter, artifact, files := managedAdapterRoute.FindStringSubmatch(path), managedArtifactRoute.FindStringSubmatch(path), managedFileRoute.FindStringSubmatch(path)
 	var id string
