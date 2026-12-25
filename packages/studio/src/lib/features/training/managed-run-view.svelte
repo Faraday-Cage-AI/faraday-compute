@@ -169,7 +169,8 @@
                 (r) => {
                     now = Date.now();
                     adopt(r);
-                    return refreshMetrics(r);
+                    // A slow chart must not stall the next status poll.
+                    void refreshMetrics(r);
                 },
                 schedule,
                 true,
@@ -547,7 +548,9 @@
                     />
                 {/key}
             {/if}
-            <MetricsPanel view={metrics} retry={retryMetrics} />
+            {#if !live || metrics.data || metrics.error || metrics.pending}
+                <MetricsPanel view={metrics} retry={retryMetrics} />
+            {/if}
         {/if}
 
         {#if files}

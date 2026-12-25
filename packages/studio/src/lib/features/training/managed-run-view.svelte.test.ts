@@ -502,11 +502,37 @@ it("labels a cached run when the first refresh fails and lets the user retry", a
     });
     const retry = view.getByRole("button", { name: "Refresh run" });
     await expect.element(retry).toBeVisible();
+    await expect
+        .element(view.getByText(/Loading observations/))
+        .not.toBeInTheDocument();
     expect(h.readTimers()).toHaveLength(0);
     await retry.click();
     await expect.poll(() => h.studio.managed.items[0]?.revision).toBe(4);
     await expect.element(retry).not.toBeInTheDocument();
     expect(attempts).toBe(2);
+    expect(writesOf(h.calls)).toEqual([]);
+});
+
+it("updates status without waiting for a slow chart or starting duplicate metrics reads", async () => {
+    const h = connectHarness(createHarness());
+    const chart = deferred<Response>();
+    const runs = { [runId]: managedRun("training") };
+    await show(h, runId, runs, (url) =>
+        url.endsWith("/metrics") ? chart.wait() : undefined,
+    );
+    await expect.poll(() => chart.requested).toBe(true);
+    await expect.poll(() => h.readTimers().length).toBe(1);
+    runs[runId] = managedRun("stopped", 2);
+    expect(await h.tick()).toBe(3000);
+    expect(h.studio.managed.items[0].revision).toBe(2);
+    expect(h.calls.filter((c) => c.path.endsWith("/metrics"))).toHaveLength(1);
+    chart.resolve(
+        h.response(200, {
+            run_id: runId,
+            run_revision: 1,
+            state: "not_reported",
+        }),
+    );
     expect(writesOf(h.calls)).toEqual([]);
 });
 

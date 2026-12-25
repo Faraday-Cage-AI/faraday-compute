@@ -3,7 +3,8 @@
     import McpReview from "#lib/features/training/mcp-review.svelte";
     import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
     import FieldDrawing from "#lib/components/studio/field-drawing.svelte";
-    import { tick, untrack } from "svelte";
+    import { onMount, tick, untrack } from "svelte";
+    import { trainingDetailViews } from "#lib/features/training/detail-views.ts";
     import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
     import PlusIcon from "@lucide/svelte/icons/plus";
     import RefreshIcon from "@lucide/svelte/icons/refresh-cw";
@@ -54,6 +55,14 @@
     import { cn } from "#lib/utils.js";
 
     const studio = useStudio();
+
+    // The operator also serves Studio's JavaScript. Keep the run screen
+    // available on Training when the gateway stops serving both.
+    onMount(() => {
+        void trainingDetailViews["managed-run"]().catch(() => {
+            // DetailBody handles an unavailable module when the user opens it.
+        });
+    });
     let editor = $state<{
         epoch: number;
         sample: boolean;

@@ -39,6 +39,7 @@ import {
     newManagedState,
     managedUpdatesInterrupted,
     recoverManagedRun,
+    refreshManagedRuns,
     retryManagedRun,
     retryPendingManagedRun,
     sessionDuration,
@@ -1135,6 +1136,27 @@ describe("managed run catalog and sessions", () => {
 describe("managed run polling", () => {
     const managedReads = (h: ReturnType<typeof createHarness>) =>
         h.calls.filter((c) => c.path.startsWith("/v1/managed-runs"));
+
+    it("refreshes other panels without bypassing a training retry deadline", async () => {
+        const h = connectHarness(createHarness());
+        const { studio } = h;
+        studio.managed.items = [record()];
+        h.route = async (path) =>
+            path.startsWith("/v1/managed-runs")
+                ? response(502, {}, false, { "Retry-After": "60" })
+                : h.normal(path);
+        startManagedListPolling(studio, () => {});
+        await h.tick();
+        const schedule = studio.managed.listUpdates;
+        expect(schedule.remaining).toBeGreaterThan(0);
+        await studio.refresh();
+        await expect(refreshManagedRuns(studio)).rejects.toThrow(/60 seconds/);
+        expect(h.calls.some((c) => c.path === "/v1/plans")).toBe(true);
+        expect(managedReads(h)).toHaveLength(2);
+        expect(studio.managed.listUpdates).toBe(schedule);
+        expect(studio.managed.items[0].id).toBe(runId);
+        expect(writesOf(h.calls)).toEqual([]);
+    });
 
     it("respects the later catalog failure even when the run list fails first", async () => {
         const h = connectHarness(createHarness());

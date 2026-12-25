@@ -455,6 +455,8 @@ export async function readManagedState(
 
 /** A partial workspace refresh must not discard the training gateway's wait. */
 export async function readTrainingOverview(studio: Studio) {
+    // A workspace refresh can still update other panels during Retry-After.
+    if (studio.managed.listUpdates.remaining) return {};
     const listUpdates = new RunUpdates();
     try {
         return { ...(await readManagedState(studio)), listUpdates };
@@ -1590,6 +1592,8 @@ export async function refreshBudgetCatalog(
 
 /** Reads the run list and catalog again. Does nothing when the connection changed. */
 export async function refreshManagedRuns(studio: Studio): Promise<void> {
+    const updates = studio.managed.listUpdates;
+    if (updates.remaining) throw new Error(updates.message);
     const epoch = studio.epoch;
     const next = await readManagedState(studio);
     if (epoch !== studio.epoch || !studio.connected) return;

@@ -62,6 +62,11 @@ test("the run list and an interrupted detail respect separate waits and never re
         expect([lists, catalogs]).toEqual([1, 1]);
         await page.clock.fastForward(10000);
         await expect(retry).toBeEnabled();
+        // The same host serves Studio assets. The first click during a
+        // restart must still open the saved run with the gateway offline.
+        await page.route("**/studio/_app/**", (route) =>
+            route.fulfill({ status: 502, headers: { "Retry-After": "17" } }),
+        );
         await page.getByRole("button", { name: "first-run" }).click();
         const dialog = page.getByRole("dialog", { name: "first-run" });
         await expect(dialog.getByText(/Retrying in 17 seconds/)).toBeVisible();

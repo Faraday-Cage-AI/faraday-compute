@@ -607,7 +607,9 @@ export class Studio {
         if (epoch !== this.epoch) return;
         this.#checkWorkspace(workspace);
         this.accountOnly = false;
-        Object.assign(this.managed, managed);
+        // A list poll can receive Retry-After while other panels are loading.
+        if (!this.managed.listUpdates.remaining)
+            Object.assign(this.managed, managed);
         applyTraceRead(this, traceRead, {
             traces,
             traceDelivery,
