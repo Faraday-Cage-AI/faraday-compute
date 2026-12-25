@@ -308,14 +308,31 @@ def init_profile(
             raise ValueError
         require_model_files(source, aws=provider == "aws", role="source")
         note("Checking local model files and calculating SHA-256…")
-        return inspect_model(source)["sha256"]
+        return inspect_model(source)
 
-    digest = ask(
+    verified = ask(
         "Local model directory",
         snapshot,
         hint="Use a complete snapshot without symlinks. Save the profile outside it.",
     )
+    digest = verified["sha256"]
     note(f"Model SHA-256 · {digest}")
+    if provider == "aws":
+        from .model_capacity import GIB, snapshot_capacity
+
+        plan = snapshot_capacity(verified)
+        storage = plan["storage"]
+        placement["aws"].update(storage)
+        note(
+            f"Storage · {storage['volume_gib']} GiB volume · "
+            f"{storage['max_artifact_bytes'] // GIB} GiB archive limit"
+        )
+        if not set(placement["aws"]["instance_types"]) <= set(plan["candidate_instances"]):
+            note(
+                f"Estimated {plan['estimated_device_gib']} GiB per GPU. "
+                "Some placements may be too small. Review with faraday managed size-model."
+            )
+        note(plan["basis"])
     license_ref = ask("Model license reference")
     rate = amount("Maximum hourly USD before credits", limit=1_000_000_000)
     overhead = amount("Other USD per run", limit=1_000_000_000, default="0", zero=True)

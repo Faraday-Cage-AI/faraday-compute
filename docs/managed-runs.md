@@ -533,6 +533,31 @@ all 24 test cases. With 32 steps the first 16 teach the actions with LoRA
 and the next 16 use grouped rollouts. Inspect reward contrast and policy
 updates before interpreting the held-out score.
 
+### Practice recovery after a booking fails
+
+Generate a separate synthetic environment.
+
+```sh
+uv run scripts/harbor_recovery.py --tenant "$TENANT" --project "$PROJECT" --seed 675 recovery.json
+```
+
+Choose a fresh seed for an independent experiment and lock the splits before training.
+Keep previous test groups out of the training pool. Changing the seed alone
+does not guarantee new targets.
+
+Each target presents four cases. The first booking succeeds, a valid backup
+succeeds, the backup is one minute short, or both sites refuse. Each case
+appears with raw durations and with spare minutes calculated from the same
+durations. Availability is learned only through a reservation. Report each
+display separately so the arithmetic hint cannot hide a regression.
+
+The 640 training, 64 development and 128 test tasks contain disjoint targets.
+There are 16 test targets with eight variants each. A full pass needs 448
+action requests per model. The score requires every tool call and the final
+answer. A 90% goal requires at least 58 of 64 in each display. Compare the
+starting adapter, supervised checkpoint and RL checkpoint on the same draw.
+Do not tune on these results and reuse the draw for a release claim.
+
 ### Use the HTTP API
 
 1. Set `API` to the Studio origin and supply your operator token through `TOKEN`.
