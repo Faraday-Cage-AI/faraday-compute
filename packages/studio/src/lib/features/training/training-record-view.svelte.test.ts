@@ -161,3 +161,40 @@ it("a late record read cannot cross into another session or detail", async () =>
         await view.unmount();
     }
 });
+
+it("shows measured cost and task latency alongside the recorded precision", async () => {
+    const h = connectHarness(createHarness());
+    const saved = recordedRun({
+        evaluation: {
+            ...record.spec.evaluation,
+            benchmarks: [
+                {
+                    model: "synthetic/model",
+                    variant: "packed",
+                    scope: "worker",
+                    precision: "int4",
+                    gpu_count: 2,
+                    batch_size: 8,
+                    instance_type: "ml.g7e.12xlarge",
+                    passed: 7,
+                    total: 12,
+                    p50_task_ms: 2800,
+                    p95_task_ms: 4000,
+                    active_compute_estimate_usd: "0.0321",
+                },
+            ],
+        },
+    });
+    h.route = async (url) =>
+        url === path ? h.response(200, saved) : h.normal(url);
+    openTrainingRecord(h.studio, saved);
+    const component = await render(TrainingRecordView, {
+        props: { detail: h.studio.detail as Detail },
+        context: studioContext(h.studio),
+    });
+    await expect.element(component.getByText("model · INT4")).toBeVisible();
+    await expect.element(component.getByText("7 / 12")).toBeVisible();
+    await expect.element(component.getByText("$0.03210")).toBeVisible();
+    await expect.element(component.getByText("2.80s")).toBeVisible();
+    await expect.element(component.getByText("4.00s")).toBeVisible();
+});

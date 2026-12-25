@@ -339,7 +339,8 @@ async def list_runs(op, args):
                         "training_compute_estimate_usd hosting_outcome",
                     ),
                     "evaluation": fields(
-                        spec["evaluation"], "metric total baseline_passed trained_passed errors"
+                        spec["evaluation"],
+                        "metric total baseline_passed trained_passed errors benchmarks",
                     ),
                 }
             )

@@ -24,6 +24,35 @@ Count = Annotated[int, Field(strict=True, ge=0, le=1_000_000_000)]
 Seconds = Annotated[float, Field(ge=0, le=31_536_000, allow_inf_nan=False)]
 
 
+class RecordedBenchmark(StrictModel):
+    """One complete pass over the parent evaluation, excluding provisioning."""
+
+    variant: Literal["base", "trained", "packed", "reference"]
+    model: str = Field(min_length=1, max_length=120, pattern=r"\S")
+    precision: Literal["bf16", "fp16", "fp32", "int8", "int4"]
+    dataset_sha256: Digest
+    total: int = Field(strict=True, ge=1, le=1_000_000)
+    passed: Count
+    scope: Literal["worker", "endpoint"]
+    instance_type: str = Field(pattern=r"^ml\.[a-z0-9]+\.[a-z0-9]+$", max_length=50)
+    gpu_count: int = Field(strict=True, ge=1, le=128)
+    batch_size: int = Field(strict=True, ge=1, le=1024)
+    elapsed_seconds: Seconds
+    p50_task_ms: Seconds
+    p95_task_ms: Seconds
+    input_tokens: Count
+    output_tokens: Count
+    active_compute_estimate_usd: USD
+
+    @model_validator(mode="after")
+    def timings(self):
+        if not 0 < self.p50_task_ms <= self.p95_task_ms <= self.elapsed_seconds * 1000 + 1:
+            raise ValueError("Task latency percentiles must fit the timed pass")
+        if self.variant == "packed" and self.precision not in {"int4", "int8"}:
+            raise ValueError("Use the actual packed precision")
+        return self
+
+
 class RecordedEvaluation(StrictModel):
     dataset_sha256: Digest
     metric: Literal["exact_match", "contains", "json_match"]
@@ -31,11 +60,38 @@ class RecordedEvaluation(StrictModel):
     baseline_passed: Count
     trained_passed: Count
     errors: Count = 0
+    benchmarks: list[RecordedBenchmark] = Field(
+        default_factory=list, max_length=12, exclude_if=lambda v: not v
+    )
 
     @model_validator(mode="after")
     def counts(self):
         if max(self.baseline_passed, self.trained_passed + self.errors) > self.total:
             raise ValueError("Evaluation counts must fit the held-out case count")
+        seen = set()
+        for row in self.benchmarks:
+            if (
+                row.total != self.total
+                or row.dataset_sha256 != self.dataset_sha256
+                or row.passed > self.total
+            ):
+                raise ValueError("Benchmark must cover the same held-out tasks")
+            if (row.variant == "base" and row.passed != self.baseline_passed) or (
+                row.variant == "trained" and row.passed != self.trained_passed
+            ):
+                raise ValueError("Benchmark conflicts with recorded evaluation")
+            key = (
+                row.model,
+                row.variant,
+                row.precision,
+                row.instance_type,
+                row.scope,
+                row.gpu_count,
+                row.batch_size,
+            )
+            if key in seen:
+                raise ValueError("Duplicate benchmark configuration")
+            seen.add(key)
         return self
 
 
@@ -82,6 +138,10 @@ class TrainingRecord(StrictModel):
             raise ValueError("Recorded timestamps and durations are inconsistent")
         if self.evaluation.total > self.test_examples:
             raise ValueError("Evaluation cases exceed the recorded test partition")
+        if any(
+            r.variant != "reference" and r.model != self.model for r in self.evaluation.benchmarks
+        ):
+            raise ValueError("Use reference for a different model")
         if (self.hosting_attempts == 0) != (self.hosting_outcome == "not_attempted"):
             raise ValueError("Hosting outcome must match the recorded attempts")
         return self

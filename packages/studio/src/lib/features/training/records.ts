@@ -36,6 +36,20 @@ export interface TrainingRecordSpec {
         total: number;
         baseline_passed: number;
         trained_passed: number;
+        benchmarks?: {
+            model: string;
+            variant: "base" | "trained" | "packed" | "reference";
+            scope: "worker" | "endpoint";
+            precision: string;
+            gpu_count: number;
+            batch_size: number;
+            instance_type: string;
+            passed: number;
+            total: number;
+            p50_task_ms: number;
+            p95_task_ms: number;
+            active_compute_estimate_usd: string;
+        }[];
     };
     hosting_attempts?: number;
     hosting_outcome?: string;

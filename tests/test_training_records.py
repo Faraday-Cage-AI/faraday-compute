@@ -213,3 +213,48 @@ def test_recorded_run_summaries_over_mcp(settings):
 
     with operator(settings) as api:
         asyncio.run(exercise())
+
+
+def test_recorded_measurements_match_holdout_and_leave_previous_receipts_intact(settings):
+    spec = receipt()
+    original = spec.evaluation.model_dump()
+    assert "benchmarks" not in original
+    row = dict(
+        variant="trained",
+        model=spec.model,
+        precision="bf16",
+        dataset_sha256=spec.evaluation.dataset_sha256,
+        total=12,
+        passed=4,
+        scope="worker",
+        instance_type="ml.g7e.2xlarge",
+        gpu_count=1,
+        batch_size=4,
+        elapsed_seconds=12,
+        p50_task_ms=3000,
+        p95_task_ms=3800,
+        input_tokens=1100,
+        output_tokens=121,
+        active_compute_estimate_usd="0.014",
+    )
+    rows = [row, dict(row, variant="packed", precision="int4", passed=5)]
+
+    def with_rows(items):
+        return receipt(evaluation={**original, "benchmarks": items})
+
+    saved = TrainingRecords(settings).create(with_rows(rows))
+    assert saved["spec"]["evaluation"]["benchmarks"] == rows
+    assert not saved["serving_available"]
+    for invalid in (
+        dict(model="another"),
+        dict(total=7),
+        dict(passed=5),
+        dict(p95_task_ms=2000),
+        dict(dataset_sha256="f" * 64),
+        dict(variant="packed"),
+        dict(variant="reference", passed=13),
+    ):
+        with pytest.raises(ValidationError):
+            with_rows([{**row, **invalid}])
+    with pytest.raises(ValidationError, match="Duplicate"):
+        with_rows([row, row])
