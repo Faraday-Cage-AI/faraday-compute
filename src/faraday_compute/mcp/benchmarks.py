@@ -338,6 +338,15 @@ async def list_runs(op, args):
                         "completed_at train_examples test_examples billable_seconds "
                         "training_compute_estimate_usd hosting_outcome",
                     ),
+                    "measurements": [
+                        fields(
+                            row,
+                            "benchmark observed_at compute_seconds compute_estimate_usd "
+                            "cost_basis startup_seconds worker_http earlier_placements",
+                        )
+                        for row in item.get("measurements", [])
+                    ],
+                    "measurement_error": item.get("measurement_error", False),
                     "evaluation": fields(
                         spec["evaluation"],
                         "metric total baseline_passed trained_passed errors benchmarks",

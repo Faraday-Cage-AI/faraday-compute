@@ -1429,6 +1429,21 @@ the training estimate and the hosting outcome. The baseline may be a prior
 adapter. Use `next_offset` to page through these records. If `truncated` is true,
 open **Training → Recorded** in Studio for older records. Recorded IDs cannot
 start training or serving.
+
+For a recorded run, `evaluation.benchmarks` contains the original comparisons.
+`measurements` lists subsequent full passes on that same test split, including
+references. Check `benchmark.scope` before comparing latency. Worker timing
+excludes the network round trip, endpoint timing includes it. A measurement's
+`compute_estimate_usd` includes its timed pass. Use the window in `cost_basis`
+and do not add the two costs. When present, `worker_http` indicates a private
+HTTP test inside one worker. `earlier_placements` lists unsuccessful capacity
+requests separately. Their upper bounds are conservative estimates and carry
+no accuracy score. A true `measurement_error` means a linked receipt
+failed its integrity check and is omitted. To attach evidence as an operator,
+POST a `BenchmarkReceipt` to `/v1/training-records/{id}/measurements`. Replaying
+the same resource and scope is idempotent. This changes neither the original
+training result nor the budget.
+
 For a saved dataset pass `kind="benchmark"` and `dataset_id` to see model
 scores across runs. Follow `next_offset` until it is null. This read-only
 view is also in **Evaluations → Datasets → View results**. Compare rows

@@ -198,3 +198,52 @@ it("shows measured cost and task latency alongside the recorded precision", asyn
     await expect.element(component.getByText("2.80s")).toBeVisible();
     await expect.element(component.getByText("4.00s")).toBeVisible();
 });
+
+it("separates endpoint lifetime from timed compute and preserves the original score", async () => {
+    const h = connectHarness(createHarness());
+    const saved = {
+        ...recordedRun({}),
+        measurement_error: true,
+        measurements: [
+            {
+                benchmark: {
+                    model: "demo/large",
+                    variant: "reference",
+                    scope: "endpoint",
+                    precision: "bf16",
+                    gpu_count: 4,
+                    batch_size: 8,
+                    instance_type: "ml.g6e.12xlarge",
+                    passed: 9,
+                    total: 12,
+                    p50_task_ms: 4000,
+                    p95_task_ms: 5000,
+                    active_compute_estimate_usd: "0.080",
+                },
+                compute_seconds: 180,
+                observed_at: "2026-12-21T20:00:00Z",
+                compute_estimate_usd: "0.522",
+                startup_seconds: 90,
+                cost_basis: "provision_to_removal",
+            },
+        ],
+    } as const;
+    h.route = async (url) =>
+        url === path ? h.response(200, saved) : h.normal(url);
+    openTrainingRecord(h.studio, record);
+    const view = await render(TrainingRecordView, {
+        props: { detail: h.studio.detail as Detail },
+        context: studioContext(h.studio),
+    });
+    for (const text of [
+        "9 / 12",
+        "$0.08000",
+        "$0.52200 est.",
+        "90 s startup",
+        "from request to removal",
+        "failed verification",
+        "Not serving",
+    ]) {
+        await expect.element(view.getByText(text)).toBeVisible();
+    }
+});
