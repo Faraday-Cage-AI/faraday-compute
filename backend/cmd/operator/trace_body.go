@@ -53,6 +53,7 @@ var safeMessages = map[string]bool{
 	"Input, target, group and rejected fields must be distinct":           true,
 	"Use a positive reservation within a budget of at most USD 1,000,000": true,
 	"Reserve a nonempty test fraction":                                    true,
+	"Put system instructions first":                                       true,
 }
 
 // valueFailure is a value_error that carries its application message.

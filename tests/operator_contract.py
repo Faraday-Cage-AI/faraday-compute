@@ -42,6 +42,7 @@ from test_training_artifact import output as output_fixture
 from faraday_compute import comparison_traces, db
 from faraday_compute.api import create_app
 from faraday_compute.inference import InferenceService
+from faraday_compute.inference_budget import InferenceBudget
 from faraday_compute.inference_credentials import InferenceCredentials, InferenceCredentialSpec
 from faraday_compute.source_data import sha
 from faraday_compute.telemetry import TraceClient
@@ -70,7 +71,7 @@ def operator(tmp_path_factory):
 
 
 @contextmanager
-def go_client(binary, settings, draining, public_key="", retention=False):
+def go_client(binary, settings, draining, public_key="", retention=False, environ=None):
     ready = settings.data_dir.parent / "ready"
     # A server from an earlier test that shared this directory left its address here.
     ready.unlink(missing_ok=True)
@@ -88,6 +89,7 @@ def go_client(binary, settings, draining, public_key="", retention=False):
         "CONTRACT_READY_FILE": str(ready),
         "CONTRACT_DRAINING": str(int(draining)),
         "CONTRACT_RETENTION": str(int(retention)),
+        **(environ or {}),
     }
     with subprocess.Popen(
         [binary, "-test.run=^TestContractServer$", "-test.timeout=90s"],
@@ -329,6 +331,535 @@ def test_scoped_contract(operator, settings, another_database, wire):
             check("POST", revoke, settings.token, 200, revoke=True)
             check("POST", revoke, settings.token, 200)
             check("GET", path + "/self", token, 401)
+
+
+# What two separate runs of the same request cannot share.
+CHAT_VOLATILE = {
+    "started_at",
+    "finished_at",
+    "elapsed_ms",
+    "service_ms",
+    "time_to_first_token_ms",
+    "created",
+    "at",
+    "created_at",
+    "reserved_at",
+    "updated_at",
+    "last_used_at",
+    "expires_at",
+}
+CHAT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+CHAT_BODY = {"model": "test-model", "messages": [{"role": "user", "content": "private-prompt"}]}
+CHAT_FAILURE = {
+    "choices": [{"message": {"content": "secret-canary"}}],
+    "usage": {"prompt_tokens": -1},
+}
+
+
+def chat_effects(rows, scrub=None):
+    result = Counter()
+    for (schema, table, raw), count in rows.items():
+        if schema == "file":
+            result[schema, table, raw] += count
+            continue
+        row = mask(json.loads(raw), CHAT_VOLATILE)
+        if scrub:
+            row = scrub(table, row)
+        result[schema, table, json.dumps(row, sort_keys=True)] += count
+    return result
+
+
+def chat_observe(client, settings, wire, body, headers, scrub=None):
+    before, sent = snapshot(settings), len(wire["requests"])
+    response = client.post("/v1/chat/completions", content=body, headers=headers)
+    after = snapshot(settings)
+    kind = response.headers.get("content-type", "")
+    return {
+        "status": response.status_code,
+        "request_id": response.headers.get("x-faraday-request-id"),
+        "retry_after": response.headers.get("retry-after"),
+        "body": mask(response.json(), CHAT_VOLATILE) if "json" in kind else response.content,
+        "added": chat_effects(after - before, scrub),
+        "removed": chat_effects(before - after, scrub),
+        # What the provider saw: destination, credential and request body.
+        "upstream": [
+            (path, request, auth, dict(h).get("Accept-Encoding"))
+            for (path, request, auth), h in zip(
+                wire["requests"][sent:], wire["headers"][sent:], strict=True
+            )
+        ],
+    }
+
+
+def same_chat(expected, actual, label):
+    if expected["request_id"] is None:
+        # Only the request's own ID is named by Python; Go adds its own to every response.
+        assert re.fullmatch("[0-9a-f]{32}", actual["request_id"]), label
+        actual = {**actual, "request_id": None}
+    for key in expected:
+        assert expected[key] == actual[key], (label, key)
+
+
+UNKNOWN_MODEL = {**CHAT_BODY, "model": "missing-model"}
+CHAT_SCENARIOS = {
+    "success": ({}, [CHAT_BODY]),
+    "cache usage details": (
+        {
+            "payload": {
+                "choices": [{"message": {"content": "x"}, "finish_reason": "length"}],
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 5,
+                    "prompt_tokens_details": {"cached_tokens": 4},
+                    "completion_tokens_details": {"reasoning_tokens": 2},
+                },
+            }
+        },
+        [CHAT_BODY],
+    ),
+    "provider error": ({"status": 500}, [CHAT_BODY]),
+    "provider gateway timeout": ({"status": 504}, [CHAT_BODY]),
+    "provider request timeout": ({"status": 408}, [CHAT_BODY]),
+    "provider redirect": ({"status": 302}, [CHAT_BODY]),
+    "invalid usage": ({"status": 200, "payload": CHAT_FAILURE}, [CHAT_BODY]),
+    "no usage": ({"usage": {}}, [CHAT_BODY]),
+    "partial usage": ({"usage": {"prompt_tokens": 10}}, [CHAT_BODY]),
+    "no choices": ({"payload": {"choices": [], "usage": {}}}, [CHAT_BODY]),
+    "not an object": ({"payload": ["x"]}, [CHAT_BODY]),
+    "lifetime allowance": ({}, [CHAT_BODY, CHAT_BODY, CHAT_BODY]),
+    "limits and names": (
+        {},
+        [
+            UNKNOWN_MODEL,
+            {**CHAT_BODY, "max_tokens": 65},
+            {**CHAT_BODY, "messages": [{"role": "user", "content": "x" * 5000}]},
+            {**CHAT_BODY, "max_tokens": 0},
+            {"model": "test-model"},
+            {**CHAT_BODY, "stream": "yes"},
+        ],
+    ),
+}
+
+
+@pytest.mark.parametrize("scenario", CHAT_SCENARIOS)
+def test_chat_completion_parity(operator, settings, another_database, wire, scenario):
+    changes, bodies = CHAT_SCENARIOS[scenario]
+    python = replace(settings, data_dir=settings.data_dir / "python" / "artifacts")
+    go = replace(
+        settings, data_dir=settings.data_dir / "go" / "artifacts", database_url=another_database()
+    )
+    for side in (python, go):
+        side.data_dir.mkdir(parents=True)
+        db.database(side.database_url)
+    for side in (go,):
+        InferenceService(side).budgets.create(
+            InferenceBudget(
+                name="fixture-budget",
+                project="fixture",
+                max_usd="100",
+                reserve_per_request_usd="0.01",
+                max_concurrency=128,
+                approval_ref="Synthetic tests only",
+            )
+        )
+    for side in (python, go):
+        service = InferenceService(side)
+        try:
+            service.register(config(wire))
+        finally:
+            service.close()
+    wire.update(changes)
+    headers = {
+        "Authorization": "Bearer " + settings.token,
+        "Content-Type": "application/json",
+        "Idempotency-Key": CHAT_ID,
+    }
+    environ = {"INFERENCE_TEST_KEY": "credential-secret-canary"}
+    with (
+        TestClient(create_app(python)) as reference,
+        go_client(operator, go, False, environ=environ) as candidate,
+    ):
+        for number, body in enumerate(bodies):
+            # Every request needs its own id, the same on both sides.
+            ids = {**headers, "Idempotency-Key": str(uuid4())}
+            raw = json.dumps(body)
+            expected = chat_observe(reference, python, wire, raw, ids)
+            actual = chat_observe(candidate, go, wire, raw, ids)
+            same_chat(expected, actual, (scenario, number))
+
+
+def test_chat_completion_credential_and_request_rules(operator, settings, another_database, wire):
+    python = replace(settings, data_dir=settings.data_dir / "python" / "artifacts")
+    go = replace(
+        settings, data_dir=settings.data_dir / "go" / "artifacts", database_url=another_database()
+    )
+    for side in (python, go):
+        side.data_dir.mkdir(parents=True)
+        db.database(side.database_url)
+    InferenceService(go).budgets.create(
+        InferenceBudget(
+            name="fixture-budget",
+            project="fixture",
+            max_usd="100",
+            reserve_per_request_usd="0.01",
+            max_concurrency=128,
+            approval_ref="Synthetic tests only",
+        )
+    )
+    for side in (python, go):
+        service = InferenceService(side)
+        try:
+            service.register(config(wire))
+        finally:
+            service.close()
+    base = {"Authorization": "Bearer " + settings.token, "Content-Type": "application/json"}
+    body = json.dumps(CHAT_BODY)
+    cases = [
+        ("bad idempotency key", {"Idempotency-Key": "nope"}, body),
+        ("bad alias digest", {"X-Faraday-Alias-Digest": "zz"}, body),
+        ("alias digest on a direct name", {"X-Faraday-Alias-Digest": "a" * 64}, body),
+        ("queue seconds too large", {"X-Faraday-Queue-Seconds": "16"}, body),
+        ("queue seconds not a number", {"X-Faraday-Queue-Seconds": "x"}, body),
+        (
+            "queue with stream",
+            {"X-Faraday-Queue-Seconds": "3"},
+            json.dumps({**CHAT_BODY, "stream": True}),
+        ),
+        ("one provider header", {"X-Faraday-Provider": "openai"}, body),
+        (
+            "mismatched key",
+            {"X-Faraday-Provider": "openai", "X-Faraday-Provider-Key": "sk-ant-x"},
+            body,
+        ),
+        (
+            "key on a custom endpoint",
+            {"X-Faraday-Provider": "openai", "X-Faraday-Provider-Key": "sk-proj-x"},
+            body,
+        ),
+        ("not json", {}, "{"),
+        ("empty body", {}, ""),
+        ("array body", {}, "[]"),
+        (
+            "oversized body",
+            {},
+            json.dumps({**CHAT_BODY, "messages": [{"role": "user", "content": "x" * 2_097_152}]}),
+        ),
+    ]
+    with (
+        TestClient(create_app(python)) as reference,
+        go_client(
+            operator, go, False, environ={"INFERENCE_TEST_KEY": "credential-secret-canary"}
+        ) as candidate,
+    ):
+        for label, extra, raw in cases:
+            headers = {**base, **extra}
+            expected = chat_observe(reference, python, wire, raw, headers)
+            actual = chat_observe(candidate, go, wire, raw, headers)
+            same_chat(expected, actual, label)
+    assert not wire["requests"]
+
+
+def sse_chunk(delta, finish=None):
+    return json.dumps(
+        {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "model": "model-under-test",
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+        }
+    )
+
+
+SSE_USAGE = json.dumps(
+    {"id": "c", "choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
+)
+STREAM_SCENARIOS = {
+    "complete": (
+        200,
+        "text/event-stream",
+        [
+            sse_chunk({"content": "he"}),
+            sse_chunk({"content": "llo"}),
+            sse_chunk({}, "stop"),
+            SSE_USAGE,
+            "[DONE]",
+        ],
+        False,
+    ),
+    "complete with usage chunk": (
+        200,
+        "text/event-stream",
+        [sse_chunk({"content": "he"}), sse_chunk({}, "stop"), SSE_USAGE, "[DONE]"],
+        True,
+    ),
+    "no usage reported": (
+        200,
+        "text/event-stream",
+        [sse_chunk({"content": "he"}), sse_chunk({}, "stop"), "[DONE]"],
+        False,
+    ),
+    "usage requested but missing": (
+        200,
+        "text/event-stream",
+        [sse_chunk({"content": "he"}), sse_chunk({}, "stop"), "[DONE]"],
+        True,
+    ),
+    "truncated": (200, "text/event-stream", [sse_chunk({"content": "he"})], False),
+    "no finish reason": (200, "text/event-stream", [sse_chunk({"content": "he"}), "[DONE]"], False),
+    "malformed event": (200, "text/event-stream", ["{nope"], False),
+    "tool call delta": (
+        200,
+        "text/event-stream",
+        [sse_chunk({"tool_calls": [{"index": 0}]})],
+        False,
+    ),
+    "two choices": (200, "text/event-stream", [json.dumps({"choices": [{}, {}]})], False),
+    "provider error": (500, "application/json", ["{}"], False),
+    "wrong content type": (200, "application/json", ["{}"], False),
+}
+
+
+@pytest.mark.parametrize("scenario", STREAM_SCENARIOS)
+def test_chat_stream_parity(operator, settings, another_database, wire, scenario):
+    status, kind, events, usage = STREAM_SCENARIOS[scenario]
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.end_headers()
+            for event in events:
+                self.wfile.write(b"data: " + event.encode() + b"\n\n")
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    Thread(target=server.serve_forever, daemon=True).start()
+    wire["url"] = f"http://127.0.0.1:{server.server_port}/v1"
+    python = replace(settings, data_dir=settings.data_dir / "python" / "artifacts")
+    go = replace(
+        settings, data_dir=settings.data_dir / "go" / "artifacts", database_url=another_database()
+    )
+    for side in (python, go):
+        side.data_dir.mkdir(parents=True)
+        db.database(side.database_url)
+    InferenceService(go).budgets.create(
+        InferenceBudget(
+            name="fixture-budget",
+            project="fixture",
+            max_usd="100",
+            reserve_per_request_usd="0.01",
+            max_concurrency=128,
+            approval_ref="Synthetic tests only",
+        )
+    )
+    for side in (python, go):
+        service = InferenceService(side)
+        try:
+            service.register(config(wire))
+        finally:
+            service.close()
+    request = {**CHAT_BODY, "stream": True}
+    if usage:
+        request["stream_options"] = {"include_usage": True}
+    environ = {"INFERENCE_TEST_KEY": "credential-secret-canary"}
+
+    def streamed(client, side):
+        before = snapshot(side)
+        identifier = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        headers = {
+            "Authorization": "Bearer " + settings.token,
+            "Content-Type": "application/json",
+            "Idempotency-Key": identifier,
+        }
+        response = client.post("/v1/chat/completions", content=json.dumps(request), headers=headers)
+        # The producer settles after its last event is queued; wait for it.
+        deadline = time.monotonic() + 10
+        while True:
+            after = snapshot(side)
+            pending = [row for row in after - before if '"status": "pending"' in row[2]]
+            if not pending and time.monotonic() > deadline - 9.5 or time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
+        lines = [line for line in response.text.split("\n\n") if line]
+        parsed = []
+        for line in lines:
+            assert line.startswith("data: ") or line.startswith(": "), line
+            if line == "data: [DONE]":
+                parsed.append("[DONE]")
+            elif line.startswith("data: "):
+                parsed.append(mask(json.loads(line[6:]), CHAT_VOLATILE))
+        return {
+            "status": response.status_code,
+            "headers": {
+                key: response.headers.get(key)
+                for key in ("content-type", "cache-control", "x-accel-buffering")
+            },
+            "id": response.headers.get("x-faraday-request-id"),
+            "events": parsed,
+            "added": chat_effects(after - before),
+            "removed": chat_effects(before - after),
+        }
+
+    try:
+        with (
+            TestClient(create_app(python)) as reference,
+            go_client(operator, go, False, environ=environ) as candidate,
+        ):
+            expected = streamed(reference, python)
+            actual = streamed(candidate, go)
+    finally:
+        server.shutdown()
+        server.server_close()
+    for key in expected:
+        assert expected[key] == actual[key], (scenario, key)
+
+
+def get_observe(client, settings, path, headers):
+    before = snapshot(settings)
+    response = client.get(path, headers=headers)
+    after = snapshot(settings)
+    kind = response.headers.get("content-type", "")
+    assert before == after, path
+    return response.status_code, mask(response.json(), CHAT_VOLATILE) if "json" in kind else None
+
+
+def test_inference_reads_and_applications(operator, settings, another_database, wire):
+    python = replace(settings, data_dir=settings.data_dir / "python" / "artifacts")
+    go = replace(
+        settings, data_dir=settings.data_dir / "go" / "artifacts", database_url=another_database()
+    )
+    for side in (python, go):
+        side.data_dir.mkdir(parents=True)
+        db.database(side.database_url)
+    InferenceService(go).budgets.create(
+        InferenceBudget(
+            name="fixture-budget",
+            project="fixture",
+            max_usd="100",
+            reserve_per_request_usd="0.01",
+            max_concurrency=128,
+            approval_ref="Synthetic tests only",
+        )
+    )
+    applications = {}
+    for side in (python, go):
+        service = InferenceService(side)
+        try:
+            service.register(config(wire, limits={"max_requests": 10, "max_output_tokens": 64}))
+            service.register(config(wire, name="unbound", budget=None))
+            service.register(config(wire, name="other-model"))
+            applications[side] = InferenceCredentials(service, side.tenant).issue(
+                InferenceCredentialSpec.model_validate(policy(service)), "fixture"
+            )
+        finally:
+            service.close()
+    operator_headers = {"Authorization": "Bearer " + settings.token}
+    environ = {"INFERENCE_TEST_KEY": "credential-secret-canary"}
+    with (
+        TestClient(create_app(python)) as reference,
+        go_client(operator, go, False, environ=environ) as candidate,
+    ):
+        ids = [str(uuid4()) for _ in range(3)]
+        outcomes = []
+
+        def application_rows(table, row):
+            # Each side issued its own credential: keep only what the call changed.
+            if table == "inference_credentials":
+                return {"window_used": row["window_used"]}
+            if table == "inference_credential_requests":
+                return {"request_id": row["request_id"]}
+            if table == "inference_requests" and "application_credential_id" in row["body"]:
+                row["body"]["application_credential_id"] = "<credential>"
+            return row
+
+        for number, identifier in enumerate(ids):
+            # The third call is made by the application credential, the others by the operator.
+            for side, client in ((python, reference), (go, candidate)):
+                token = applications[side]["token"] if number == 2 else settings.token
+                headers = {
+                    "Authorization": "Bearer " + token,
+                    "Content-Type": "application/json",
+                    "Idempotency-Key": identifier,
+                }
+                outcomes.append(
+                    chat_observe(
+                        client, side, wire, json.dumps(CHAT_BODY), headers, application_rows
+                    )
+                )
+            same_chat(outcomes[-2], outcomes[-1], number)
+            assert outcomes[-2]["status"] == 200
+        paths = [
+            "/v1/inference/endpoints",
+            "/v1/inference/endpoints/test-model",
+            "/v1/inference/endpoints/unbound",
+            "/v1/inference/endpoints/missing",
+            "/v1/inference/endpoints/Bad_Name",
+            "/v1/inference/requests",
+            *["/v1/inference/requests/" + identifier for identifier in ids],
+            "/v1/inference/requests/" + str(uuid4()),
+            "/v1/inference/requests/not-a-uuid",
+        ]
+
+        def anonymous(result, side):
+            text = json.dumps(result, sort_keys=True)
+            return text.replace(applications[side]["id"], "<credential>")
+
+        for path in paths:
+            expected = get_observe(reference, python, path, operator_headers)
+            actual = get_observe(candidate, go, path, operator_headers)
+            assert anonymous(expected, python) == anonymous(actual, go), path
+        # The application reads its own request and nothing else about inference.
+        for path in [
+            "/v1/inference/requests/" + ids[2],
+            "/v1/inference/requests/" + ids[0],
+            "/v1/inference/endpoints",
+            "/v1/inference/endpoints/test-model",
+            "/v1/inference/requests",
+            "/v1/inference/credentials/self",
+        ]:
+            expected = get_observe(
+                reference,
+                python,
+                path,
+                {"Authorization": "Bearer " + applications[python]["token"]},
+            )
+            actual = get_observe(
+                candidate, go, path, {"Authorization": "Bearer " + applications[go]["token"]}
+            )
+            expected_body = json.dumps(expected[1], sort_keys=True).replace(
+                applications[python]["id"], "<id>"
+            )
+            actual_body = json.dumps(actual[1], sort_keys=True).replace(
+                applications[go]["id"], "<id>"
+            )
+            assert (expected[0], expected_body) == (actual[0], actual_body), path
+        # Binding is one-time and checked before it changes anything.
+        for target, body, status in [
+            ("unbound", {"budget": "fixture-budget"}, 200),
+            ("unbound", {"budget": "fixture-budget"}, 409),
+            ("missing", {"budget": "fixture-budget"}, 404),
+            ("test-model", {"budget": "nobudget"}, 404),
+            ("other-model", {}, 422),
+            ("other-model", {"budget": "A"}, 422),
+            ("other-model", {"budget": "fixture-budget", "x": 1}, 422),
+        ]:
+            before = (snapshot(python), snapshot(go))
+            outcomes = []
+            for client in (reference, candidate):
+                response = client.post(
+                    "/v1/inference/endpoints/" + target + "/budget",
+                    json=body,
+                    headers=operator_headers,
+                )
+                outcomes.append((response.status_code, mask(response.json(), CHAT_VOLATILE)))
+            assert outcomes[0] == outcomes[1], (target, body)
+            assert outcomes[0][0] == status, (target, body, outcomes[0])
+            if status != 200:
+                assert (snapshot(python), snapshot(go)) == before, (target, body)
+    assert len(wire["requests"]) == 6
 
 
 def test_company_contract(operator, access, another_database):

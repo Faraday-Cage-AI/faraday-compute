@@ -1,0 +1,1185 @@
+[
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"}]}"
+ },
+ {
+  "body": "{}",
+  "detail": [
+   {
+    "loc": [
+     "model"
+    ],
+    "msg": "Fill in this field.",
+    "type": "missing"
+   },
+   {
+    "loc": [
+     "messages"
+    ],
+    "msg": "Fill in this field.",
+    "type": "missing"
+   }
+  ]
+ },
+ {
+  "body": "[]",
+  "detail": [
+   {
+    "loc": [],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "null",
+  "detail": [
+   {
+    "loc": [],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "5",
+  "detail": [
+   {
+    "loc": [],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "\"x\"",
+  "detail": [
+   {
+    "loc": [],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\"}",
+  "detail": [
+   {
+    "loc": [
+     "messages"
+    ],
+    "msg": "Fill in this field.",
+    "type": "missing"
+   }
+  ]
+ },
+ {
+  "body": "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}",
+  "detail": [
+   {
+    "loc": [
+     "model"
+    ],
+    "msg": "Fill in this field.",
+    "type": "missing"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":5,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}",
+  "detail": [
+   {
+    "loc": [
+     "model"
+    ],
+    "msg": "Enter text.",
+    "type": "string_type"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}",
+  "detail": [
+   {
+    "loc": [
+     "model"
+    ],
+    "msg": "Use the format shown for this field.",
+    "type": "string_pattern_mismatch"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"A b\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}",
+  "detail": [
+   {
+    "loc": [
+     "model"
+    ],
+    "msg": "Use the format shown for this field.",
+    "type": "string_pattern_mismatch"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}",
+  "detail": [
+   {
+    "loc": [
+     "model"
+    ],
+    "msg": "Use the format shown for this field.",
+    "type": "string_pattern_mismatch"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"extra\":1}",
+  "detail": [
+   {
+    "loc": [
+     "field"
+    ],
+    "msg": "Remove the unsupported field.",
+    "type": "extra_forbidden"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[]}",
+  "detail": [
+   {
+    "loc": [
+     "messages"
+    ],
+    "msg": "Add the required entries.",
+    "type": "too_short"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[1]}",
+  "detail": [
+   {
+    "loc": [
+     "messages",
+     0
+    ],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[[]]}",
+  "detail": [
+   {
+    "loc": [
+     "messages",
+     0
+    ],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"}]}",
+  "detail": [
+   {
+    "loc": [
+     "messages"
+    ],
+    "msg": "Remove entries above the allowed limit.",
+    "type": "too_long"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"hi\"}]}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"x\",\"content\":\"hi\"}]}",
+  "detail": [
+   {
+    "loc": [
+     "messages",
+     0,
+     "role"
+    ],
+    "msg": "Choose one of the supported options.",
+    "type": "literal_error"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\"}]}",
+  "detail": [
+   {
+    "loc": [
+     "messages",
+     0
+    ],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"\"}]}",
+  "detail": [
+   {
+    "loc": [
+     "messages",
+     0
+    ],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":5}]}",
+  "detail": [
+   {
+    "loc": [
+     "messages",
+     0,
+     "content"
+    ],
+    "msg": "Enter text.",
+    "type": "string_type"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":null}]}",
+  "detail": [
+   {
+    "loc": [
+     "messages",
+     0
+    ],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\",\"x\":1}]}",
+  "detail": [
+   {
+    "loc": [
+     "messages",
+     0,
+     "field"
+    ],
+    "msg": "Remove the unsupported field.",
+    "type": "extra_forbidden"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"{{128001*x}}\"}]}",
+  "detail": [
+   {
+    "loc": [
+     "messages",
+     0,
+     "content"
+    ],
+    "msg": "Shorten this value.",
+    "type": "string_too_long"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"{{128000*x}}\"}]}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"s\"},{\"role\":\"user\",\"content\":\"hi\"}]}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"system\",\"content\":\"s\"},{\"role\":\"user\",\"content\":\"hi\"}]}",
+  "detail": [
+   {
+    "loc": [],
+    "msg": "Put system instructions first",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"assistant\",\"content\":\"a\"}]}",
+  "detail": [
+   {
+    "loc": [],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":0}",
+  "detail": [
+   {
+    "loc": [
+     "max_tokens"
+    ],
+    "msg": "Increase this value to the allowed range.",
+    "type": "greater_than_equal"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":1}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":8192}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":8193}",
+  "detail": [
+   {
+    "loc": [
+     "max_tokens"
+    ],
+    "msg": "Reduce this value to the allowed range.",
+    "type": "less_than_equal"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":\"5\"}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":1.5}",
+  "detail": [
+   {
+    "loc": [
+     "max_tokens"
+    ],
+    "msg": "Enter a whole number.",
+    "type": "int_from_float"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":2.0}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":null}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":true}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":false}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":\"true\"}",
+  "detail": [
+   {
+    "loc": [
+     "stream"
+    ],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":1}",
+  "detail": [
+   {
+    "loc": [
+     "stream"
+    ],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":null}",
+  "detail": [
+   {
+    "loc": [
+     "stream"
+    ],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":false}}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":1}}",
+  "detail": [
+   {
+    "loc": [
+     "stream_options",
+     "include_usage"
+    ],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{}}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"x\":1}}",
+  "detail": [
+   {
+    "loc": [
+     "stream_options",
+     "field"
+    ],
+    "msg": "Remove the unsupported field.",
+    "type": "extra_forbidden"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":null}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream_options\":{\"include_usage\":true}}",
+  "detail": [
+   {
+    "loc": [],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":false,\"stream_options\":{\"include_usage\":true}}",
+  "detail": [
+   {
+    "loc": [],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream_options\":null}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream_options\":5}",
+  "detail": [
+   {
+    "loc": [
+     "stream_options"
+    ],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[]}",
+  "detail": [
+   {
+    "loc": [
+     "tools"
+    ],
+    "msg": "Add the required entries.",
+    "type": "too_short"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":null}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}",
+  "detail": [
+   {
+    "loc": [],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f0\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f1\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f2\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f3\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f4\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f5\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f6\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f7\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f8\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f9\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f10\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f11\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f12\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f13\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f14\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f15\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f16\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}",
+  "detail": [
+   {
+    "loc": [
+     "tools"
+    ],
+    "msg": "Remove entries above the allowed limit.",
+    "type": "too_long"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f0\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f1\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f2\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f3\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f4\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f5\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f6\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f7\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f8\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f9\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f10\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f11\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f12\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f13\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f14\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}},{\"type\":\"function\",\"function\":{\"name\":\"f15\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[{\"type\":\"function\"}]}",
+  "detail": [
+   {
+    "loc": [
+     "tools",
+     0,
+     "function"
+    ],
+    "msg": "Fill in this field.",
+    "type": "missing"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[{\"type\":\"other\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}",
+  "detail": [
+   {
+    "loc": [
+     "tools",
+     0,
+     "type"
+    ],
+    "msg": "Choose one of the supported options.",
+    "type": "literal_error"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[{\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"1f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}",
+  "detail": [
+   {
+    "loc": [
+     "tools",
+     0,
+     "function",
+     "name"
+    ],
+    "msg": "Use the format shown for this field.",
+    "type": "string_pattern_mismatch"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"\",\"parameters\":{\"type\":\"object\"}}}]}",
+  "detail": [
+   {
+    "loc": [
+     "tools",
+     0,
+     "function",
+     "description"
+    ],
+    "msg": "Enter a longer value.",
+    "type": "string_too_short"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"array\"}}}]}",
+  "detail": [
+   {
+    "loc": [
+     "tools",
+     0,
+     "function"
+    ],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{}}}]}",
+  "detail": [
+   {
+    "loc": [
+     "tools",
+     0,
+     "function"
+    ],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":[]}}]}",
+  "detail": [
+   {
+    "loc": [
+     "tools",
+     0,
+     "function",
+     "parameters"
+    ],
+    "msg": "Provide an object.",
+    "type": "dict_type"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"},\"x\":1}}]}",
+  "detail": [
+   {
+    "loc": [
+     "tools",
+     0,
+     "function",
+     "field"
+    ],
+    "msg": "Remove the unsupported field.",
+    "type": "extra_forbidden"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\",\"p\":\"{{16000*x}}\"}}}]}",
+  "detail": [
+   {
+    "loc": [
+     "tools",
+     0,
+     "function"
+    ],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}],\"tool_choice\":\"auto\"}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}],\"tool_choice\":\"none\"}",
+  "detail": [
+   {
+    "loc": [
+     "tool_choice"
+    ],
+    "msg": "Choose one of the supported options.",
+    "type": "literal_error"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}],\"tool_choice\":\"required\"}",
+  "detail": [
+   {
+    "loc": [
+     "tool_choice"
+    ],
+    "msg": "Choose one of the supported options.",
+    "type": "literal_error"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tool_choice\":\"auto\"}",
+  "detail": [
+   {
+    "loc": [],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tool_choice\":null}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}],\"parallel_tool_calls\":false}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}],\"parallel_tool_calls\":true}",
+  "detail": [
+   {
+    "loc": [
+     "parallel_tool_calls"
+    ],
+    "msg": "Choose one of the supported options.",
+    "type": "literal_error"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"parallel_tool_calls\":false}",
+  "detail": [
+   {
+    "loc": [],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"parallel_tool_calls\":null}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}],\"stream\":true}",
+  "detail": [
+   {
+    "loc": [],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"ok\"},{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"ok\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}",
+  "detail": [
+   {
+    "loc": [],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]},{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}",
+  "detail": [
+   {
+    "loc": [],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"ok\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}",
+  "detail": [
+   {
+    "loc": [],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"ok\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"ok\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}",
+  "detail": [
+   {
+    "loc": [],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":\"ok\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}",
+  "detail": [
+   {
+    "loc": [],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]}],\"stream\":true}",
+  "detail": [
+   {
+    "loc": [],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]}]}",
+  "detail": [
+   {
+    "loc": [],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"ok\"}]}",
+  "detail": [
+   {
+    "loc": [],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":\"x\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"ok\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"user\",\"content\":\"x\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"ok\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}",
+  "detail": [
+   {
+    "loc": [
+     "messages",
+     1
+    ],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}},{\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}",
+  "detail": [
+   {
+    "loc": [
+     "messages",
+     1,
+     "tool_calls"
+    ],
+    "msg": "Remove entries above the allowed limit.",
+    "type": "too_long"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[]}]}",
+  "detail": [
+   {
+    "loc": [
+     "messages",
+     1,
+     "tool_calls"
+    ],
+    "msg": "Add the required entries.",
+    "type": "too_short"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"[]\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"ok\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}",
+  "detail": [
+   {
+    "loc": [
+     "messages",
+     1,
+     "tool_calls",
+     0,
+     "function"
+    ],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"x\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"ok\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}",
+  "detail": [
+   {
+    "loc": [
+     "messages",
+     1,
+     "tool_calls",
+     0,
+     "function",
+     "arguments"
+    ],
+    "msg": "Enter a longer value.",
+    "type": "string_too_short"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"ok\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}",
+  "detail": [
+   {
+    "loc": [
+     "messages",
+     1,
+     "tool_calls",
+     0,
+     "function",
+     "arguments"
+    ],
+    "msg": "Enter a longer value.",
+    "type": "string_too_short"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"a b\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"ok\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}",
+  "detail": [
+   {
+    "loc": [
+     "messages",
+     1,
+     "tool_calls",
+     0,
+     "id"
+    ],
+    "msg": "Use the format shown for this field.",
+    "type": "string_pattern_mismatch"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"x\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"ok\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}",
+  "detail": [
+   {
+    "loc": [
+     "messages",
+     1,
+     "tool_calls",
+     0,
+     "type"
+    ],
+    "msg": "Choose one of the supported options.",
+    "type": "literal_error"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"g\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"ok\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}",
+  "detail": [
+   {
+    "loc": [],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\",\"x\":1}}]},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"ok\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]}",
+  "detail": [
+   {
+    "loc": [
+     "messages",
+     1,
+     "tool_calls",
+     0,
+     "function",
+     "field"
+    ],
+    "msg": "Remove the unsupported field.",
+    "type": "extra_forbidden"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"tool\",\"content\":\"ok\"}]}",
+  "detail": [
+   {
+    "loc": [
+     "messages",
+     1
+    ],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"tool\",\"tool_call_id\":\"c1\"}]}",
+  "detail": [
+   {
+    "loc": [
+     "messages",
+     1
+    ],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"tool_call_id\":\"c1\",\"content\":\"hi\"}]}",
+  "detail": [
+   {
+    "loc": [
+     "messages",
+     0
+    ],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"{{100*\u00e9}}\"}]}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"{{70000*\ud83d\ude00}}\"}]}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"model\":\"n\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":1,\"max_tokens\":0}",
+  "detail": [
+   {
+    "loc": [
+     "max_tokens"
+    ],
+    "msg": "Increase this value to the allowed range.",
+    "type": "greater_than_equal"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\",\"parameters\":{\"type\":\"object\",\"p\":NaN}}}]}",
+  "detail": [
+   {
+    "loc": [
+     "tools",
+     0,
+     "function"
+    ],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":-Infinity}",
+  "detail": [
+   {
+    "loc": [
+     "max_tokens"
+    ],
+    "msg": "Enter a finite number.",
+    "type": "finite_number"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":NaN,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}",
+  "detail": [
+   {
+    "loc": [
+     "model"
+    ],
+    "msg": "Enter text.",
+    "type": "string_type"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":NaN}",
+  "detail": [
+   {
+    "loc": [
+     "messages"
+    ],
+    "msg": "Provide a list.",
+    "type": "list_type"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":NaN}",
+  "detail": [
+   {
+    "loc": [
+     "stream"
+    ],
+    "msg": "Check this value and its related fields.",
+    "type": "invalid"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":NaN}",
+  "detail": [
+   {
+    "loc": [
+     "max_tokens"
+    ],
+    "msg": "Enter a finite number.",
+    "type": "finite_number"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":Infinity}",
+  "detail": [
+   {
+    "loc": [
+     "max_tokens"
+    ],
+    "msg": "Enter a finite number.",
+    "type": "finite_number"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":1e2}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":1E400}",
+  "detail": [
+   {
+    "loc": [
+     "max_tokens"
+    ],
+    "msg": "Enter a finite number.",
+    "type": "finite_number"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":-0}",
+  "detail": [
+   {
+    "loc": [
+     "max_tokens"
+    ],
+    "msg": "Increase this value to the allowed range.",
+    "type": "greater_than_equal"
+   }
+  ]
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":5.0}"
+ },
+ {
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"zzz\":1,\"aaa\":2}",
+  "detail": [
+   {
+    "loc": [
+     "field"
+    ],
+    "msg": "Remove the unsupported field.",
+    "type": "extra_forbidden"
+   },
+   {
+    "loc": [
+     "field"
+    ],
+    "msg": "Remove the unsupported field.",
+    "type": "extra_forbidden"
+   }
+  ]
+ }
+]
