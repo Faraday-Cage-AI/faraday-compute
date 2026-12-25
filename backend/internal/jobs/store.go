@@ -147,49 +147,70 @@ func newID() (string, error) {
 // Enqueue adds a job. A job with the same DedupeKey is returned instead of a
 // second one, with created false.
 func (s *Store) Enqueue(ctx context.Context, n NewJob) (job Job, created bool, err error) {
+	n, err = n.prepared()
+	if err != nil {
+		return Job{}, false, err
+	}
+	err = s.db.Write(ctx, s.schema, func(q database.Queries) error {
+		var err error
+		job, created, err = EnqueueIn(ctx, q, n)
+		return err
+	})
+	return job, created, err
+}
+
+// prepared validates a NewJob and fills in its defaults.
+func (n NewJob) prepared() (NewJob, error) {
 	if n.Kind == "" {
-		return Job{}, false, errors.New("job kind is required")
+		return n, errors.New("job kind is required")
 	}
-	payload := n.Payload
-	if len(payload) == 0 {
-		payload = json.RawMessage("{}")
+	if len(n.Payload) == 0 {
+		n.Payload = json.RawMessage("{}")
 	}
-	if !json.Valid(payload) {
-		return Job{}, false, errors.New("job payload must be a JSON object")
+	if !json.Valid(n.Payload) {
+		return n, errors.New("job payload must be a JSON object")
 	}
 	if n.MaxAttempts < 0 || n.Delay < 0 {
-		return Job{}, false, errors.New("job attempts and delay cannot be negative")
+		return n, errors.New("job attempts and delay cannot be negative")
 	}
 	if n.MaxAttempts == 0 {
 		n.MaxAttempts = 3
 	}
 	if n.ID == "" {
-		if n.ID, err = newID(); err != nil {
-			return Job{}, false, err
+		id, err := newID()
+		if err != nil {
+			return n, err
 		}
+		n.ID = id
+	}
+	return n, nil
+}
+
+// EnqueueIn adds a job inside the caller's transaction, so the job exists if
+// and only if the caller's own writes commit. Use it when work must be queued
+// atomically with the record that needs it. The caller holds the workspace
+// write lock (DB.Write). Dedupe works as for Enqueue.
+func EnqueueIn(ctx context.Context, q database.Queries, n NewJob) (job Job, created bool, err error) {
+	if n, err = n.prepared(); err != nil {
+		return Job{}, false, err
 	}
 	var key *string
 	if n.DedupeKey != "" {
 		key = &n.DedupeKey
 	}
-	err = s.db.Write(ctx, s.schema, func(q database.Queries) error {
-		var err error
-		job, err = scanJob(q.QueryRow(ctx, `
-			INSERT INTO jobs (id, kind, dedupe_key, payload, max_attempts, run_after)
-			VALUES ($1, $2, $3, $4, $5, clock_timestamp() + make_interval(secs => $6))
-			ON CONFLICT (dedupe_key) DO NOTHING
-			RETURNING `+jobColumns, n.ID, n.Kind, key, []byte(payload), n.MaxAttempts, seconds(n.Delay)))
-		if err == nil {
-			created = true
-			return nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		job, err = scanJob(q.QueryRow(ctx, `SELECT `+jobColumns+` FROM jobs WHERE dedupe_key = $1`, n.DedupeKey))
-		return err
-	})
-	return job, created, err
+	job, err = scanJob(q.QueryRow(ctx, `
+		INSERT INTO jobs (id, kind, dedupe_key, payload, max_attempts, run_after)
+		VALUES ($1, $2, $3, $4, $5, clock_timestamp() + make_interval(secs => $6))
+		ON CONFLICT (dedupe_key) DO NOTHING
+		RETURNING `+jobColumns, n.ID, n.Kind, key, []byte(n.Payload), n.MaxAttempts, seconds(n.Delay)))
+	if err == nil {
+		return job, true, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return Job{}, false, err
+	}
+	job, err = scanJob(q.QueryRow(ctx, `SELECT `+jobColumns+` FROM jobs WHERE dedupe_key = $1`, n.DedupeKey))
+	return job, false, err
 }
 
 // Get returns one job.
