@@ -37,6 +37,9 @@ var validationMessages = map[string]string{
 	"float_parsing":           "Enter a number.",
 	"float_type":              "Enter a number.",
 	"finite_number":           "Enter a finite number.",
+	"decimal_parsing":         "Enter a USD amount.",
+	"decimal_type":            "Enter a USD amount.",
+	"decimal_max_places":      "Use at most six decimal places for USD amounts.",
 	"greater_than":            "Increase this value to the allowed range.",
 	"greater_than_equal":      "Increase this value to the allowed range.",
 	"less_than":               "Reduce this value to the allowed range.",
@@ -47,8 +50,9 @@ var validationMessages = map[string]string{
 // safeMessages are the application-written value errors validation.py keeps
 // word for word. Any other custom validator text gets the fallback.
 var safeMessages = map[string]bool{
-	"Input, target, group and rejected fields must be distinct": true,
-	"Reserve a nonempty test fraction":                          true,
+	"Input, target, group and rejected fields must be distinct":           true,
+	"Use a positive reservation within a budget of at most USD 1,000,000": true,
+	"Reserve a nonempty test fraction":                                    true,
 }
 
 // valueFailure is a value_error that carries its application message.

@@ -1,0 +1,1008 @@
+{
+ "create": [
+  {
+   "body": "{\"name\":\"a\",\"project\":\"p\",\"max_usd\":5,\"reserve_per_request_usd\":1,\"approval_ref\":\"x\"}"
+  },
+  {
+   "body": "{}",
+   "detail": [
+    {
+     "loc": [
+      "name"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    },
+    {
+     "loc": [
+      "project"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    },
+    {
+     "loc": [
+      "max_usd"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    },
+    {
+     "loc": [
+      "reserve_per_request_usd"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    },
+    {
+     "loc": [
+      "approval_ref"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    }
+   ]
+  },
+  {
+   "body": "[]",
+   "detail": [
+    {
+     "loc": [],
+     "msg": "Check this value and its related fields.",
+     "type": "invalid"
+    }
+   ]
+  },
+  {
+   "body": "null",
+   "detail": [
+    {
+     "loc": [],
+     "msg": "Check this value and its related fields.",
+     "type": "invalid"
+    }
+   ]
+  },
+  {
+   "body": "{\"name\":\"A\"}",
+   "detail": [
+    {
+     "loc": [
+      "name"
+     ],
+     "msg": "Use the format shown for this field.",
+     "type": "string_pattern_mismatch"
+    },
+    {
+     "loc": [
+      "project"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    },
+    {
+     "loc": [
+      "max_usd"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    },
+    {
+     "loc": [
+      "reserve_per_request_usd"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    },
+    {
+     "loc": [
+      "approval_ref"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    }
+   ]
+  },
+  {
+   "body": "{\"name\":5}",
+   "detail": [
+    {
+     "loc": [
+      "name"
+     ],
+     "msg": "Enter text.",
+     "type": "string_type"
+    },
+    {
+     "loc": [
+      "project"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    },
+    {
+     "loc": [
+      "max_usd"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    },
+    {
+     "loc": [
+      "reserve_per_request_usd"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    },
+    {
+     "loc": [
+      "approval_ref"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    }
+   ]
+  },
+  {
+   "body": "{\"name\":\"a\",\"project\":\"p\",\"max_usd\":5,\"reserve_per_request_usd\":1,\"approval_ref\":\"x\",\"extra\":1}",
+   "detail": [
+    {
+     "loc": [
+      "field"
+     ],
+     "msg": "Remove the unsupported field.",
+     "type": "extra_forbidden"
+    }
+   ]
+  },
+  {
+   "body": "{\"name\":\"a\",\"project\":\"p\",\"max_usd\":\"x\",\"reserve_per_request_usd\":1,\"approval_ref\":\"x\"}",
+   "detail": [
+    {
+     "loc": [
+      "max_usd"
+     ],
+     "msg": "Enter a USD amount.",
+     "type": "decimal_parsing"
+    }
+   ]
+  },
+  {
+   "body": "{\"name\":\"a\",\"project\":\"p\",\"max_usd\":5.1234567,\"reserve_per_request_usd\":1,\"approval_ref\":\"x\"}",
+   "detail": [
+    {
+     "loc": [
+      "max_usd"
+     ],
+     "msg": "Use at most six decimal places for USD amounts.",
+     "type": "decimal_max_places"
+    }
+   ]
+  },
+  {
+   "body": "{\"name\":\"a\",\"project\":\"p\",\"max_usd\":-1,\"reserve_per_request_usd\":1,\"approval_ref\":\"x\"}",
+   "detail": [
+    {
+     "loc": [
+      "max_usd"
+     ],
+     "msg": "Increase this value to the allowed range.",
+     "type": "greater_than_equal"
+    }
+   ]
+  },
+  {
+   "body": "{\"name\":\"a\",\"project\":\"p\",\"max_usd\":1000000001,\"reserve_per_request_usd\":1,\"approval_ref\":\"x\"}",
+   "detail": [
+    {
+     "loc": [
+      "max_usd"
+     ],
+     "msg": "Reduce this value to the allowed range.",
+     "type": "less_than_equal"
+    }
+   ]
+  },
+  {
+   "body": "{\"name\":\"a\",\"project\":\"p\",\"max_usd\":true,\"reserve_per_request_usd\":1,\"approval_ref\":\"x\"}",
+   "detail": [
+    {
+     "loc": [
+      "max_usd"
+     ],
+     "msg": "Enter a USD amount.",
+     "type": "decimal_type"
+    }
+   ]
+  },
+  {
+   "body": "{\"name\":\"a\",\"project\":\"p\",\"max_usd\":null,\"reserve_per_request_usd\":1,\"approval_ref\":\"x\"}",
+   "detail": [
+    {
+     "loc": [
+      "max_usd"
+     ],
+     "msg": "Enter a USD amount.",
+     "type": "decimal_type"
+    }
+   ]
+  },
+  {
+   "body": "{\"name\":\"a\",\"project\":\"p\",\"max_usd\":5,\"reserve_per_request_usd\":0,\"approval_ref\":\"x\"}",
+   "detail": [
+    {
+     "loc": [],
+     "msg": "Use a positive reservation within a budget of at most USD 1,000,000",
+     "type": "invalid"
+    }
+   ]
+  },
+  {
+   "body": "{\"name\":\"a\",\"project\":\"p\",\"max_usd\":5,\"reserve_per_request_usd\":9,\"approval_ref\":\"x\"}",
+   "detail": [
+    {
+     "loc": [],
+     "msg": "Use a positive reservation within a budget of at most USD 1,000,000",
+     "type": "invalid"
+    }
+   ]
+  },
+  {
+   "body": "{\"name\":\"a\",\"project\":\"p\",\"max_usd\":1000001,\"reserve_per_request_usd\":1,\"approval_ref\":\"x\"}",
+   "detail": [
+    {
+     "loc": [],
+     "msg": "Use a positive reservation within a budget of at most USD 1,000,000",
+     "type": "invalid"
+    }
+   ]
+  },
+  {
+   "body": "{\"name\":\"a\",\"project\":\"p\",\"max_usd\":5,\"reserve_per_request_usd\":1,\"approval_ref\":\"x\",\"max_concurrency\":0}",
+   "detail": [
+    {
+     "loc": [
+      "max_concurrency"
+     ],
+     "msg": "Increase this value to the allowed range.",
+     "type": "greater_than_equal"
+    }
+   ]
+  },
+  {
+   "body": "{\"name\":\"a\",\"project\":\"p\",\"max_usd\":5,\"reserve_per_request_usd\":1,\"approval_ref\":\"x\",\"max_concurrency\":129}",
+   "detail": [
+    {
+     "loc": [
+      "max_concurrency"
+     ],
+     "msg": "Reduce this value to the allowed range.",
+     "type": "less_than_equal"
+    }
+   ]
+  },
+  {
+   "body": "{\"name\":\"a\",\"project\":\"p\",\"max_usd\":5,\"reserve_per_request_usd\":1,\"approval_ref\":\"x\",\"max_concurrency\":\"x\"}",
+   "detail": [
+    {
+     "loc": [
+      "max_concurrency"
+     ],
+     "msg": "Enter a whole number.",
+     "type": "int_parsing"
+    }
+   ]
+  },
+  {
+   "body": "{\"name\":\"a\",\"project\":\"p\",\"max_usd\":5,\"reserve_per_request_usd\":1,\"approval_ref\":\"x\",\"max_concurrency\":2.5}",
+   "detail": [
+    {
+     "loc": [
+      "max_concurrency"
+     ],
+     "msg": "Enter a whole number.",
+     "type": "int_from_float"
+    }
+   ]
+  },
+  {
+   "body": "{\"name\":\"a\",\"project\":\"p\",\"max_usd\":5,\"reserve_per_request_usd\":1,\"approval_ref\":\"x\",\"max_concurrency\":null}",
+   "detail": [
+    {
+     "loc": [
+      "max_concurrency"
+     ],
+     "msg": "Enter a whole number.",
+     "type": "int_type"
+    }
+   ]
+  },
+  {
+   "body": "{\"name\":\"a\",\"project\":\"p\",\"max_usd\":5,\"reserve_per_request_usd\":1,\"approval_ref\":\"x\",\"max_concurrency\":\"8\"}"
+  },
+  {
+   "body": "{\"name\":\"a\",\"project\":\"p\",\"max_usd\":5,\"reserve_per_request_usd\":1,\"approval_ref\":\"\"}",
+   "detail": [
+    {
+     "loc": [
+      "approval_ref"
+     ],
+     "msg": "Enter a longer value.",
+     "type": "string_too_short"
+    }
+   ]
+  },
+  {
+   "body": "{\"name\":\"a\",\"project\":\"p\",\"max_usd\":5,\"reserve_per_request_usd\":1,\"approval_ref\":\"   \"}",
+   "detail": [
+    {
+     "loc": [
+      "approval_ref"
+     ],
+     "msg": "Enter a longer value.",
+     "type": "string_too_short"
+    }
+   ]
+  },
+  {
+   "body": "{\"name\":\"a\",\"project\":\"p\",\"max_usd\":5,\"reserve_per_request_usd\":1,\"approval_ref\":\"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\"}",
+   "detail": [
+    {
+     "loc": [
+      "approval_ref"
+     ],
+     "msg": "Shorten this value.",
+     "type": "string_too_long"
+    }
+   ]
+  },
+  {
+   "body": "{\"name\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"project\":\"p\",\"max_usd\":5,\"reserve_per_request_usd\":1,\"approval_ref\":\"x\"}",
+   "detail": [
+    {
+     "loc": [
+      "name"
+     ],
+     "msg": "Use the format shown for this field.",
+     "type": "string_pattern_mismatch"
+    }
+   ]
+  }
+ ],
+ "charge": [
+  {
+   "body": "{\"charge_usd\":\"1\",\"evidence_ref\":\"e\",\"expected_revision\":0}"
+  },
+  {
+   "body": "{}",
+   "detail": [
+    {
+     "loc": [
+      "charge_usd"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    },
+    {
+     "loc": [
+      "evidence_ref"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    },
+    {
+     "loc": [
+      "expected_revision"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    }
+   ]
+  },
+  {
+   "body": "{\"charge_usd\":\"1\"}",
+   "detail": [
+    {
+     "loc": [
+      "evidence_ref"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    },
+    {
+     "loc": [
+      "expected_revision"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    }
+   ]
+  },
+  {
+   "body": "{\"charge_usd\":\"1\",\"evidence_ref\":\"e\",\"expected_revision\":0,\"x\":1}",
+   "detail": [
+    {
+     "loc": [
+      "field"
+     ],
+     "msg": "Remove the unsupported field.",
+     "type": "extra_forbidden"
+    }
+   ]
+  },
+  {
+   "body": "{\"charge_usd\":\"abc\",\"evidence_ref\":\"e\",\"expected_revision\":0}",
+   "detail": [
+    {
+     "loc": [
+      "charge_usd"
+     ],
+     "msg": "Enter a USD amount.",
+     "type": "decimal_parsing"
+    }
+   ]
+  },
+  {
+   "body": "{\"charge_usd\":\"0.0000001\",\"evidence_ref\":\"e\",\"expected_revision\":0}",
+   "detail": [
+    {
+     "loc": [
+      "charge_usd"
+     ],
+     "msg": "Use at most six decimal places for USD amounts.",
+     "type": "decimal_max_places"
+    }
+   ]
+  },
+  {
+   "body": "{\"charge_usd\":-0.5,\"evidence_ref\":\"e\",\"expected_revision\":0}",
+   "detail": [
+    {
+     "loc": [
+      "charge_usd"
+     ],
+     "msg": "Increase this value to the allowed range.",
+     "type": "greater_than_equal"
+    }
+   ]
+  },
+  {
+   "body": "{\"charge_usd\":\"1\",\"evidence_ref\":\"e\",\"expected_revision\":-1}",
+   "detail": [
+    {
+     "loc": [
+      "expected_revision"
+     ],
+     "msg": "Increase this value to the allowed range.",
+     "type": "greater_than_equal"
+    }
+   ]
+  },
+  {
+   "body": "{\"charge_usd\":\"1\",\"evidence_ref\":\"e\",\"expected_revision\":2147483648}",
+   "detail": [
+    {
+     "loc": [
+      "expected_revision"
+     ],
+     "msg": "Reduce this value to the allowed range.",
+     "type": "less_than_equal"
+    }
+   ]
+  },
+  {
+   "body": "{\"charge_usd\":\"1\",\"evidence_ref\":\"e\",\"expected_revision\":1.5}",
+   "detail": [
+    {
+     "loc": [
+      "expected_revision"
+     ],
+     "msg": "Enter a whole number.",
+     "type": "int_from_float"
+    }
+   ]
+  },
+  {
+   "body": "{\"charge_usd\":\"1\",\"evidence_ref\":\"e\",\"expected_revision\":\"2\"}"
+  },
+  {
+   "body": "{\"charge_usd\":\"1\",\"evidence_ref\":\"e\",\"expected_revision\":null}",
+   "detail": [
+    {
+     "loc": [
+      "expected_revision"
+     ],
+     "msg": "Enter a whole number.",
+     "type": "int_type"
+    }
+   ]
+  },
+  {
+   "body": "{\"charge_usd\":\"1\",\"evidence_ref\":\"\",\"expected_revision\":0}",
+   "detail": [
+    {
+     "loc": [
+      "evidence_ref"
+     ],
+     "msg": "Enter a longer value.",
+     "type": "string_too_short"
+    }
+   ]
+  }
+ ],
+ "state": [
+  {
+   "body": "{\"enabled\":true,\"reason\":\"r\"}"
+  },
+  {
+   "body": "{\"enabled\":\"yes\",\"reason\":\"r\"}"
+  },
+  {
+   "body": "{\"enabled\":0,\"reason\":\"r\"}"
+  },
+  {
+   "body": "{\"enabled\":2,\"reason\":\"r\"}",
+   "detail": [
+    {
+     "loc": [
+      "enabled"
+     ],
+     "msg": "Check this value and its related fields.",
+     "type": "invalid"
+    }
+   ]
+  },
+  {
+   "body": "{\"enabled\":\"maybe\",\"reason\":\"r\"}",
+   "detail": [
+    {
+     "loc": [
+      "enabled"
+     ],
+     "msg": "Check this value and its related fields.",
+     "type": "invalid"
+    }
+   ]
+  },
+  {
+   "body": "{\"enabled\":null,\"reason\":\"r\"}",
+   "detail": [
+    {
+     "loc": [
+      "enabled"
+     ],
+     "msg": "Check this value and its related fields.",
+     "type": "invalid"
+    }
+   ]
+  },
+  {
+   "body": "{\"enabled\":true,\"reason\":\"\"}",
+   "detail": [
+    {
+     "loc": [
+      "reason"
+     ],
+     "msg": "Enter a longer value.",
+     "type": "string_too_short"
+    }
+   ]
+  },
+  {
+   "body": "{\"enabled\":true}",
+   "detail": [
+    {
+     "loc": [
+      "reason"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    }
+   ]
+  },
+  {
+   "body": "{\"reason\":\"r\"}",
+   "detail": [
+    {
+     "loc": [
+      "enabled"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    }
+   ]
+  },
+  {
+   "body": "{}",
+   "detail": [
+    {
+     "loc": [
+      "enabled"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    },
+    {
+     "loc": [
+      "reason"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    }
+   ]
+  },
+  {
+   "body": "{\"enabled\":true,\"reason\":\"r\",\"x\":1}",
+   "detail": [
+    {
+     "loc": [
+      "field"
+     ],
+     "msg": "Remove the unsupported field.",
+     "type": "extra_forbidden"
+    }
+   ]
+  }
+ ],
+ "policy": [
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"0\",\"projects\":[],\"expected_revision\":0}"
+  },
+  {
+   "body": "{}",
+   "detail": [
+    {
+     "loc": [
+      "limit_usd"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    },
+    {
+     "loc": [
+      "reset_day"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    },
+    {
+     "loc": [
+      "storage_reserve_usd"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    },
+    {
+     "loc": [
+      "projects"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    },
+    {
+     "loc": [
+      "expected_revision"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    }
+   ]
+  },
+  {
+   "body": "[]",
+   "detail": [
+    {
+     "loc": [],
+     "msg": "Check this value and its related fields.",
+     "type": "invalid"
+    }
+   ]
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"0\",\"projects\":[],\"expected_revision\":0,\"archive_usd_per_gib_month\":\"0.023\"}"
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"0\",\"projects\":[],\"expected_revision\":0,\"archive_usd_per_gib_month\":null}"
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"0\",\"projects\":[],\"expected_revision\":0,\"archive_usd_per_gib_month\":5}",
+   "detail": [
+    {
+     "loc": [
+      "archive_usd_per_gib_month"
+     ],
+     "msg": "Enter text.",
+     "type": "string_type"
+    }
+   ]
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"0\",\"projects\":[],\"expected_revision\":0,\"archive_usd_per_gib_month\":\"abc\"}",
+   "detail": [
+    {
+     "loc": [
+      "archive_usd_per_gib_month"
+     ],
+     "msg": "Use the format shown for this field.",
+     "type": "string_pattern_mismatch"
+    }
+   ]
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"0\",\"projects\":[],\"expected_revision\":0,\"archive_usd_per_gib_month\":\"0\"}",
+   "detail": [
+    {
+     "loc": [],
+     "msg": "Check this value and its related fields.",
+     "type": "invalid"
+    }
+   ]
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"0\",\"projects\":[],\"expected_revision\":0,\"archive_usd_per_gib_month\":\"0.000000001\"}",
+   "detail": [
+    {
+     "loc": [
+      "archive_usd_per_gib_month"
+     ],
+     "msg": "Use the format shown for this field.",
+     "type": "string_pattern_mismatch"
+    }
+   ]
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"0\",\"projects\":[],\"expected_revision\":0,\"expected_profile_sha256\":\"zz\"}",
+   "detail": [
+    {
+     "loc": [
+      "expected_profile_sha256"
+     ],
+     "msg": "Use the format shown for this field.",
+     "type": "string_pattern_mismatch"
+    }
+   ]
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"0\",\"projects\":[],\"expected_revision\":0,\"expected_profile_sha256\":5}",
+   "detail": [
+    {
+     "loc": [
+      "expected_profile_sha256"
+     ],
+     "msg": "Enter text.",
+     "type": "string_type"
+    }
+   ]
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"0\",\"projects\":[],\"expected_revision\":0,\"expected_profile_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}"
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"0\",\"projects\":[],\"expected_revision\":0,\"expected_profile_sha256\":null}"
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":0,\"storage_reserve_usd\":\"0\",\"projects\":[],\"expected_revision\":0}",
+   "detail": [
+    {
+     "loc": [
+      "reset_day"
+     ],
+     "msg": "Increase this value to the allowed range.",
+     "type": "greater_than_equal"
+    }
+   ]
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":32,\"storage_reserve_usd\":\"0\",\"projects\":[],\"expected_revision\":0}",
+   "detail": [
+    {
+     "loc": [
+      "reset_day"
+     ],
+     "msg": "Reduce this value to the allowed range.",
+     "type": "less_than_equal"
+    }
+   ]
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1.0,\"storage_reserve_usd\":\"0\",\"projects\":[],\"expected_revision\":0}",
+   "detail": [
+    {
+     "loc": [
+      "reset_day"
+     ],
+     "msg": "Enter a whole number.",
+     "type": "int_type"
+    }
+   ]
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":\"1\",\"storage_reserve_usd\":\"0\",\"projects\":[],\"expected_revision\":0}",
+   "detail": [
+    {
+     "loc": [
+      "reset_day"
+     ],
+     "msg": "Enter a whole number.",
+     "type": "int_type"
+    }
+   ]
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":true,\"storage_reserve_usd\":\"0\",\"projects\":[],\"expected_revision\":0}",
+   "detail": [
+    {
+     "loc": [
+      "reset_day"
+     ],
+     "msg": "Enter a whole number.",
+     "type": "int_type"
+    }
+   ]
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"0\",\"projects\":[],\"expected_revision\":-1}",
+   "detail": [
+    {
+     "loc": [
+      "expected_revision"
+     ],
+     "msg": "Increase this value to the allowed range.",
+     "type": "greater_than_equal"
+    }
+   ]
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"0\",\"projects\":[],\"expected_revision\":9007199254740992}",
+   "detail": [
+    {
+     "loc": [
+      "expected_revision"
+     ],
+     "msg": "Reduce this value to the allowed range.",
+     "type": "less_than_equal"
+    }
+   ]
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"0\",\"projects\":[],\"expected_revision\":\"0\"}",
+   "detail": [
+    {
+     "loc": [
+      "expected_revision"
+     ],
+     "msg": "Enter a whole number.",
+     "type": "int_type"
+    }
+   ]
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"3\",\"projects\":[],\"expected_revision\":0}",
+   "detail": [
+    {
+     "loc": [],
+     "msg": "Check this value and its related fields.",
+     "type": "invalid"
+    }
+   ]
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"0\",\"projects\":{},\"expected_revision\":0}",
+   "detail": [
+    {
+     "loc": [
+      "projects"
+     ],
+     "msg": "Provide a list.",
+     "type": "list_type"
+    }
+   ]
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"0\",\"projects\":null,\"expected_revision\":0}",
+   "detail": [
+    {
+     "loc": [
+      "projects"
+     ],
+     "msg": "Provide a list.",
+     "type": "list_type"
+    }
+   ]
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"0\",\"projects\":[1],\"expected_revision\":0}",
+   "detail": [
+    {
+     "loc": [
+      "projects",
+      0
+     ],
+     "msg": "Check this value and its related fields.",
+     "type": "invalid"
+    }
+   ]
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"0\",\"projects\":[{\"project\":\"a\",\"limit_usd\":\"1\"}],\"expected_revision\":0}"
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"0\",\"projects\":[{\"project\":\"A\",\"limit_usd\":\"x\",\"y\":1}],\"expected_revision\":0}",
+   "detail": [
+    {
+     "loc": [
+      "projects",
+      0,
+      "project"
+     ],
+     "msg": "Use the format shown for this field.",
+     "type": "string_pattern_mismatch"
+    },
+    {
+     "loc": [
+      "projects",
+      0,
+      "limit_usd"
+     ],
+     "msg": "Enter a USD amount.",
+     "type": "decimal_parsing"
+    },
+    {
+     "loc": [
+      "projects",
+      0,
+      "field"
+     ],
+     "msg": "Remove the unsupported field.",
+     "type": "extra_forbidden"
+    }
+   ]
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"0\",\"projects\":[{\"project\":\"a\"}],\"expected_revision\":0}",
+   "detail": [
+    {
+     "loc": [
+      "projects",
+      0,
+      "limit_usd"
+     ],
+     "msg": "Fill in this field.",
+     "type": "missing"
+    }
+   ]
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"0\",\"projects\":[{\"project\":\"a\",\"limit_usd\":\"3\"}],\"expected_revision\":0}",
+   "detail": [
+    {
+     "loc": [],
+     "msg": "Check this value and its related fields.",
+     "type": "invalid"
+    }
+   ]
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"0\",\"projects\":[{\"project\":\"a\",\"limit_usd\":\"1\"},{\"project\":\"a\",\"limit_usd\":\"2\"}],\"expected_revision\":0}",
+   "detail": [
+    {
+     "loc": [],
+     "msg": "Check this value and its related fields.",
+     "type": "invalid"
+    }
+   ]
+  },
+  {
+   "body": "{\"limit_usd\":\"2\",\"reset_day\":1,\"storage_reserve_usd\":\"0\",\"projects\":[{\"project\":\"p0\",\"limit_usd\":\"1\"},{\"project\":\"p1\",\"limit_usd\":\"1\"},{\"project\":\"p2\",\"limit_usd\":\"1\"},{\"project\":\"p3\",\"limit_usd\":\"1\"},{\"project\":\"p4\",\"limit_usd\":\"1\"},{\"project\":\"p5\",\"limit_usd\":\"1\"},{\"project\":\"p6\",\"limit_usd\":\"1\"},{\"project\":\"p7\",\"limit_usd\":\"1\"},{\"project\":\"p8\",\"limit_usd\":\"1\"},{\"project\":\"p9\",\"limit_usd\":\"1\"},{\"project\":\"p10\",\"limit_usd\":\"1\"},{\"project\":\"p11\",\"limit_usd\":\"1\"},{\"project\":\"p12\",\"limit_usd\":\"1\"},{\"project\":\"p13\",\"limit_usd\":\"1\"},{\"project\":\"p14\",\"limit_usd\":\"1\"},{\"project\":\"p15\",\"limit_usd\":\"1\"},{\"project\":\"p16\",\"limit_usd\":\"1\"},{\"project\":\"p17\",\"limit_usd\":\"1\"},{\"project\":\"p18\",\"limit_usd\":\"1\"},{\"project\":\"p19\",\"limit_usd\":\"1\"},{\"project\":\"p20\",\"limit_usd\":\"1\"},{\"project\":\"p21\",\"limit_usd\":\"1\"},{\"project\":\"p22\",\"limit_usd\":\"1\"},{\"project\":\"p23\",\"limit_usd\":\"1\"},{\"project\":\"p24\",\"limit_usd\":\"1\"},{\"project\":\"p25\",\"limit_usd\":\"1\"},{\"project\":\"p26\",\"limit_usd\":\"1\"},{\"project\":\"p27\",\"limit_usd\":\"1\"},{\"project\":\"p28\",\"limit_usd\":\"1\"},{\"project\":\"p29\",\"limit_usd\":\"1\"},{\"project\":\"p30\",\"limit_usd\":\"1\"},{\"project\":\"p31\",\"limit_usd\":\"1\"},{\"project\":\"p32\",\"limit_usd\":\"1\"}],\"expected_revision\":0}",
+   "detail": [
+    {
+     "loc": [
+      "projects"
+     ],
+     "msg": "Remove entries above the allowed limit.",
+     "type": "too_long"
+    }
+   ]
+  }
+ ]
+}
