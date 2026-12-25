@@ -84,15 +84,24 @@ def quantize_decoder(model, bits):
         raise ValueError("Unexpected Qwen3 projection layout")
     with torch.no_grad():
         for owner, name in targets:
-            setattr(owner, name, PackedLinear(getattr(owner, name)).eval())
+            layer = getattr(owner, name)
+            if layer.weight.device.type != "cuda":
+                raise ValueError("Packed inference requires CUDA weights on every layer")
+            with torch.cuda.device(layer.weight.device):
+                setattr(owner, name, PackedLinear(layer).eval())
     # Fail startup if this build cannot execute the selected kernel.
     with torch.inference_mode():
-        for owner in (model.model.layers[0].self_attn, model.model.layers[0].mlp):
-            for layer in owner.children():
-                if isinstance(layer, PackedLinear):
-                    zeros = torch.zeros(
-                        (1, layer.in_features), device=model.device, dtype=torch.bfloat16
-                    )
-                    if not torch.isfinite(layer(zeros)).all().item():
-                        raise ValueError("CUDA projection failed its startup check")
+        checked = set()
+        for owner, name in targets:
+            layer = getattr(owner, name)
+            key = (layer.packed.device, layer.in_features, layer.out_features)
+            if key in checked:
+                continue
+            with torch.cuda.device(layer.packed.device):
+                zeros = torch.zeros(
+                    (1, layer.in_features), device=layer.packed.device, dtype=torch.bfloat16
+                )
+                if not torch.isfinite(layer(zeros)).all().item():
+                    raise ValueError("CUDA projection failed its startup check")
+            checked.add(key)
     return len(targets)

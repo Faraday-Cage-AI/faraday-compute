@@ -133,6 +133,8 @@ def schedule(backend, run, role, deadline):
 
 def training_contracts(backend, run, deadline):
     aws = backend.aws
+    if aws.serving_gpu_count != 1:
+        raise Conflict("The training worker requires one GPU")
     name = job_name(backend, run, "training")
     prefix = backend.storage.prefix(run)
     request = {
@@ -199,6 +201,8 @@ def serving_contracts(backend, run, deadline):
     limits["generation_timeout_seconds"] = min(limits["generation_timeout_seconds"], 25)
     if aws.enable_thinking is not None:
         limits["enable_thinking"] = aws.enable_thinking
+    if aws.serving_gpu_count > 1:
+        limits["gpu_count"] = aws.serving_gpu_count
     if aws.serving_precision != "native":
         limits["serving_precision"] = aws.serving_precision
     if aws.serving_attention != "eager":

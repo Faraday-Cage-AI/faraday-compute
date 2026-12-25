@@ -28,7 +28,9 @@ function row(item: unknown, expected: string): item is Row {
         typeof item === "object" &&
         "instance_type" in item &&
         item.instance_type === expected &&
-        /^ml\.(?:g[56]\.[24]?|g[67]e\.[248]|p5\.4)xlarge$/.test(expected) &&
+        /^ml\.(?:g[56]\.[24]?|g[67]e\.(?:[248]|12)|p5\.4)xlarge$/.test(
+            expected,
+        ) &&
         "training" in item &&
         limit(item.training) &&
         "serving" in item &&

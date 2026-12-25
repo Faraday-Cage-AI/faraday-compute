@@ -4101,3 +4101,27 @@ def test_late_upload_rechecks_live_funding_after_aws_read(aws_managed, monkeypat
         )
     assert runs.journal.get(failed["id"]) == failed
     assert not any(n == "create_endpoint" for n, _ in cloud.calls)
+
+
+def test_sharded_host_freezes_limits_and_blocks_training(aws_managed):
+    from faraday_compute.managed_sagemaker_contracts import serving_contracts, training_contracts
+
+    runs, backend, _, _ = aws_managed
+    run, _ = exported(aws_managed)
+    for _ in range(5):
+        runs.controller.tick(run["id"])
+        if runs.get(run["id"])["phase"] == "candidate":
+            break
+    runs.controller.tick(run["id"])
+    active = runs.journal.get(run["id"])
+    backend.aws.instance_types = ["ml.g7e.12xlarge"]
+    backend.aws.serving_precision = "int4"
+    contracts = serving_contracts(backend, active, active["result"]["lease_expires_at"])
+    env = contracts[2]["request"]["PrimaryContainer"]["Environment"]
+    limits = json.loads(env["FARADAY_SERVING_LIMITS"])
+    assert limits["gpu_count"] == 2 and limits["serving_precision"] == "int4"
+    variant = contracts[3]["request"]["ProductionVariants"][0]
+    assert variant["InitialInstanceCount"] == 1
+    assert variant["InstancePools"] == [{"InstanceType": "ml.g7e.12xlarge", "Priority": 1}]
+    with pytest.raises(Conflict, match="training worker requires one GPU"):
+        training_contracts(backend, active, 0)

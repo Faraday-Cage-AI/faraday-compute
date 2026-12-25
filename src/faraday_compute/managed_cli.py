@@ -373,11 +373,20 @@ def doctor(profile: Path, setup: Path, verify_models: Annotated[bool, typer.Opti
 
 @managed.command("size-model")
 @handled
-def size_model(source: Path):
+def size_model(
+    source: Path,
+    hosting: Annotated[
+        bool,
+        typer.Option(
+            "--hosting",
+            help="Estimate hosting from an uncompressed checkpoint, including multi-GPU hosts.",
+        ),
+    ] = False,
+):
     """Check a snapshot and estimate SageMaker storage and GPU fit. No uploads or compute."""
     from .model_capacity import plan_model
 
-    output(plan_model(source))
+    output(plan_model(source, hosting=hosting))
 
 
 @managed.command("install-model")

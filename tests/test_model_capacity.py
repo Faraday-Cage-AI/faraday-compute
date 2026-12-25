@@ -9,6 +9,7 @@ from typer.testing import CliRunner
 from faraday_compute.managed_cli import managed
 from faraday_compute.managed_sagemaker_models import SageMakerCompute, SageMakerInstance
 from faraday_compute.model_capacity import GIB, snapshot_capacity
+from faraday_compute.serving_devices import SHARDED_HOSTS
 
 
 def capacity(size):
@@ -19,7 +20,9 @@ def capacity(size):
 
 def test_automatic_storage_and_gpu_estimates():
     small = capacity(GIB)
-    assert set(small["candidate_instances"]) == set(get_args(SageMakerInstance))
+    assert (
+        set(small["candidate_instances"]) == set(get_args(SageMakerInstance)) - SHARDED_HOSTS.keys()
+    )
     assert small["storage"] == dict(
         volume_gib=30, max_artifact_bytes=4 * GIB, use_training_archive=False
     )
@@ -61,3 +64,34 @@ def test_size_command_is_a_read_only_snapshot_check(tmp_path):
     assert json.loads(result.stdout)["weights_bytes"] == 9
     assert len(list(source.iterdir())) == 4
     assert str(tmp_path) not in result.stdout
+
+
+def test_multi_gpu_hosting_estimate_is_opt_in():
+    size = 162_681_825_999
+    snapshot = {"bytes": size, "sha256": "a" * 64, "files": {"model.safetensors": {"bytes": size}}}
+    plan = snapshot_capacity(snapshot, hosting=True)
+    assert plan["gpus_per_instance"] == {"ml.g7e.12xlarge": 2}
+    assert plan["storage"] == {"volume_gib": 160, "format": "S3Prefix"}
+    with pytest.raises(ValueError, match="larger storage"):
+        snapshot_capacity(snapshot)
+
+
+def test_sharded_profiles_are_explicit(aws_managed):
+    runs, *_ = aws_managed
+    compute = runs.profile.compute
+    spec = compute.model_dump()
+    aws = spec["aws"]
+    for name, count in SHARDED_HOSTS.items():
+        cfg = {**aws, "instance_types": [name]}
+        assert (
+            type(compute)
+            .model_validate({**spec, "aws": cfg, "gpu_count": count})
+            .aws.serving_gpu_count
+            == count
+        )
+        with pytest.raises(ValidationError, match="matching GPU"):
+            type(compute).model_validate({**spec, "aws": cfg})
+        with pytest.raises(ValidationError, match="same GPU count"):
+            SageMakerCompute.model_validate({**aws, "instance_types": [name, "ml.g6.xlarge"]})
+        with pytest.raises(ValidationError, match="ordinary batches"):
+            SageMakerCompute.model_validate({**cfg, "reuse_batch_prefix": True})

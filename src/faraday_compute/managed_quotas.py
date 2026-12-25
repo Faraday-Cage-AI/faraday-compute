@@ -23,6 +23,8 @@ _CODES: dict[SageMakerInstance, tuple[str, str]] = {
     "ml.g6.4xlarge": ("L-07B51BA0", "L-DFB10FDE"),
     "ml.g6e.2xlarge": ("L-D1AFBF6F", "L-F8D7F460"),
     "ml.g6e.4xlarge": ("L-945D83D8", "L-93531071"),
+    "ml.g6e.12xlarge": ("L-F70A2467", "L-60313EA3"),
+    "ml.g7e.12xlarge": ("L-99850E94", "L-545CE6C9"),
     "ml.g6e.8xlarge": ("L-812CA1D8", "L-96A28D02"),
     "ml.g7e.2xlarge": ("L-4BCBE0A9", "L-5AA715AC"),
     "ml.g7e.4xlarge": ("L-086A0843", "L-E0B29A94"),

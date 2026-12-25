@@ -690,14 +690,34 @@ upload for large outputs. Existing signed profiles retain their exact limits.
 Bounded extraction, per-file 5 GiB input shards, the 500 GiB volume limit
 and workspace storage reservations still apply.
 
-The native loader uses one card. In addition to G5 and G6, operators can
+Training uses one card. In addition to G5 and G6, operators can
 review G6e or G7e (2, 4 or 8xlarge) and P5 (4xlarge) in a pool of up to five
 instances. Each placement needs an approved regional rate, IAM permissions,
 separate training and hosting quota, and a compatible image. Check the
 [instance specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/ac.html)
 and qualify the actual model, context, adapter, optimizer and batch size.
 The estimate does not guarantee runtime fit or live capacity. An empty list
-means the estimate exceeds every supported single card.
+means the estimate exceeds the supported training devices.
+
+For hosting, run `faraday managed size-model /path/to/snapshot --hosting`.
+This sizes an uncompressed S3 prefix without training output copies. Use a
+separate serving profile for `ml.g7e.12xlarge` (2 cards) or `ml.g6e.12xlarge`
+(4 cards). Set `compute.gpu_count` to match every instance in the pool.
+The hourly rate covers one whole host. Training submissions remain disabled
+on these pools. Existing signed profiles retain their prior worker settings.
+
+The worker keeps contiguous blocks of Llama, Qwen3 or Qwen3 Next text decoders
+on each card and checks the actual placement before accepting traffic.
+It requires native weights and ordinary batches. Leave continuous batching,
+prefix reuse and session defaults off. Size for the full BF16 model, then
+verify placement, memory and output on the requested machines. Layer sizes
+can differ, especially with mixture-of-experts checkpoints.
+
+For a merged Qwen3 decoder, an operator can select `serving_precision` of
+`int4` or `int8`. Packing happens after loading and leaves the embedding
+and output layers in BF16. The worker checks each projection shape per GPU.
+An unsupported kernel fails startup. Compare the same held-out tasks at
+native and packed precision before promoting an endpoint.
 
 ### Run multiple prompts on one GPU
 
