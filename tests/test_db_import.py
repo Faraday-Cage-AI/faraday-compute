@@ -523,14 +523,24 @@ def test_paired_restore_checks_workspace_rows_before_copying(
     assert manifest["postgres"]["state"]["rows"] > 0
     assert manifest["postgres"]["restore_at"].endswith("+00:00")
     assert run.invoke(hosting, ["verify-backup", str(dest)]).exit_code == 0
+    current = ["verify-backup", str(dest), "--current"]
+    result = run.invoke(hosting, current)
+    assert result.exit_code == 0, result.output
+    (data / "verified").write_bytes(b"updated")
+    result = run.invoke(hosting, current)
+    assert result.exit_code == 1 and "artifact files" in result.output
+    assert "PostgreSQL records" not in result.output
     (data / "verified").unlink()
     restore = ["restore", str(dest), "--require-postgres"]
     result = run.invoke(hosting, restore)
     assert result.exit_code == 0, result.output
     assert (data / "verified").read_bytes() == b"fixture"
-    (data / "verified").unlink()
     with psycopg.connect(database_url) as conn:
         conn.execute("UPDATE ws_0123456789abcdef.managed_compute_holds SET held_micro=0")
+    result = run.invoke(hosting, current)
+    assert result.exit_code == 1 and "PostgreSQL records" in result.output
+    assert "artifact files" not in result.output and restricted_url not in result.output
+    (data / "verified").unlink()
     result = run.invoke(hosting, restore)
     assert result.exit_code == 1 and "records differ" in result.output
     assert not (data / "verified").exists() and not (data / ".restore-in-progress").exists()

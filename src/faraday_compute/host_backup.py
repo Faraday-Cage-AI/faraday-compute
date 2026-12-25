@@ -46,11 +46,19 @@ def digest(file: Path) -> str:
 
 def inventory(directory: Path) -> dict[str, str]:
     result = {}
-    for file in sorted(directory.rglob("*")):
-        if file.is_symlink() or (not file.is_file() and not file.is_dir()):
-            raise ValueError("Backup files must be regular files or directories, without links")
-        if file.is_file() and file.name not in EXCLUDED and file != directory / MANIFEST:
-            result[file.relative_to(directory).as_posix()] = digest(file)
+
+    def failed(error):
+        # os.walk and glob can silently omit a subtree on an I/O error.
+        raise ValueError("Cannot read the complete artifact inventory") from error
+
+    for path, directories, files in os.walk(directory, onerror=failed):
+        parent = Path(path)
+        for name in directories + files:
+            item = parent / name
+            if item.is_symlink() or (not item.is_file() and not item.is_dir()):
+                raise ValueError("Backup files must be regular files or directories, without links")
+            if item.is_file() and not (parent == directory and name in EXCLUDED | {MANIFEST}):
+                result[item.relative_to(directory).as_posix()] = digest(item)
     return result
 
 
@@ -61,31 +69,47 @@ def _binding(manifest: dict) -> str:
     ).hexdigest()
 
 
-def _check_database(manifest, database_url, require_postgres):
+def recovery_point(manifest, *, require_postgres):
     if manifest["format"] == "faraday-host-backup/1":
         if require_postgres or "postgres" in manifest or "binding_sha256" in manifest:
             raise ValueError("A paired PostgreSQL backup is required")
-        return
+        return None
     if manifest.get("binding_sha256") != _binding(manifest):
         raise ValueError("The recovery manifest changed")
     pair = manifest.get("postgres")
     if not isinstance(pair, dict) or not isinstance(pair.get("restore_at"), str):
         raise ValueError("Missing PostgreSQL recovery point")
-    at = datetime.fromisoformat(pair["restore_at"])
+    try:
+        at = datetime.fromisoformat(pair["restore_at"])
+    except ValueError:
+        raise ValueError("Invalid PostgreSQL recovery time") from None
     if at.tzinfo != UTC or at.microsecond:
         raise ValueError("Expected a whole-second UTC recovery time")
+    return {**pair, "restore_at": at.isoformat()}
+
+
+def check_database(manifest, database_url, require_postgres):
+    pair = recovery_point(manifest, require_postgres=require_postgres)
+    if pair is None:
+        return None
     _, current = host_recovery.snapshot(database_url)
     if current != pair.get("state"):
         raise ValueError("PostgreSQL records differ from the paired backup")
+    return pair["restore_at"]
 
 
-def verify_backup(source: Path, *, database_url="", require_postgres=False) -> dict:
-    if not source.is_absolute() or source.is_symlink():
-        raise ValueError("Use an absolute backup directory without a symlink")
-    manifest_file = source / MANIFEST
-    if manifest_file.is_symlink():
-        raise ValueError("Backup manifest cannot be a symlink")
-    manifest = json.loads(manifest_file.read_text())
+def _unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate field in backup manifest")
+    return obj
+
+
+def check_manifest(raw: bytes, files: dict[str, str]) -> dict:
+    try:
+        manifest = json.loads(raw, object_pairs_hook=_unique)
+    except (json.JSONDecodeError, UnicodeError, RecursionError):
+        raise ValueError("Unreadable backup manifest") from None
     if (
         not isinstance(manifest, dict)
         or manifest.get("format") not in ("faraday-host-backup/1", "faraday-host-backup/2")
@@ -94,11 +118,57 @@ def verify_backup(source: Path, *, database_url="", require_postgres=False) -> d
         raise ValueError("Unsupported backup manifest")
     for name in manifest["files"]:
         relative = PurePosixPath(name)
-        if relative.is_absolute() or ".." in relative.parts or str(relative) != name:
+        if (
+            not relative.parts
+            or relative.is_absolute()
+            or ".." in relative.parts
+            or str(relative) != name
+            or name in EXCLUDED | {MANIFEST}
+        ):
             raise ValueError("Unsafe path in backup manifest")
-    if inventory(source) != manifest["files"]:
+    if files != manifest["files"]:
         raise ValueError("Backup files differ from the recorded hashes")
-    _check_database(manifest, database_url, require_postgres)
+    return manifest
+
+
+def read_directory(source: Path) -> dict:
+    if not source.is_absolute() or source.is_symlink():
+        raise ValueError("Use an absolute backup directory without a symlink")
+    manifest_file = source / MANIFEST
+    if manifest_file.is_symlink():
+        raise ValueError("Backup manifest cannot be a symlink")
+    if any((source / name).exists() for name in EXCLUDED):
+        raise ValueError("Unexpected operator marker in backup")
+    if not manifest_file.is_file():
+        raise ValueError("Missing regular backup manifest")
+    return check_manifest(manifest_file.read_bytes(), inventory(source))
+
+
+def check_current(manifest: dict, directory: Path, database_url: str) -> str:
+    """Compare the paired backup with the original stopped operator under its lock."""
+    pair = recovery_point(manifest, require_postgres=True)
+    for _ in range(2):
+        _, records = host_recovery.snapshot(database_url)
+        files = inventory(directory)
+        if (directory / ".restore-in-progress").exists() or (directory / MANIFEST).exists():
+            raise ValueError("Incomplete restore or reserved manifest in the operator directory")
+        differences = []
+        if files != manifest["files"]:
+            differences.append("artifact files")
+        if records != pair.get("state"):
+            differences.append("PostgreSQL records")
+        if differences:
+            raise ValueError(
+                "Backup differs from current "
+                + " and ".join(differences)
+                + ". Take a new paired backup before migrating."
+            )
+    return pair["restore_at"]
+
+
+def verify_backup(source: Path, *, database_url="", require_postgres=False) -> dict:
+    manifest = read_directory(source)
+    check_database(manifest, database_url, require_postgres)
     return manifest
 
 
@@ -178,6 +248,6 @@ def restore_backup(source: Path, directory: Path, *, database_url="", require_po
     if inventory(directory) != manifest["files"]:
         raise ValueError("Restored files differ from the backup; operator startup remains blocked")
     sync_tree(directory)
-    _check_database(manifest, database_url, require_postgres)
+    check_database(manifest, database_url, require_postgres)
     marker.unlink()
     sync(directory)

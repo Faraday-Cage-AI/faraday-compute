@@ -117,14 +117,22 @@ def backup(output: Path, pair_postgres: bool = False):
 
 @hosting.command("verify-backup")
 @handled
-def verify_recovery(source: Path):
-    """Check a paired backup against a restored database without copying files."""
-    from .host_backup import verify_backup
+def verify_recovery(source: Path, current: bool = False):
+    """Check a paired directory, tar.gz or stdin (-). Use --current before migration."""
+    from . import host_archive, host_backup
 
-    manifest = verify_backup(
-        source, database_url=Settings.from_env().database_url, require_postgres=True
-    )
-    typer.echo(f"Files and PostgreSQL match at {manifest['postgres']['restore_at']}.")
+    settings = Settings.from_env()
+    manifest = host_archive.read_source(source)
+    if current:
+        directory = settings.data_dir
+        if manifest.get("data_dir") != str(directory) or directory.is_symlink():
+            raise ValueError("Use the original operator data directory")
+        with operator_lock(directory):
+            at = host_backup.check_current(manifest, directory, settings.database_url)
+        typer.echo(f"Current operator files and PostgreSQL match at {at}.")
+        return
+    at = host_backup.check_database(manifest, settings.database_url, require_postgres=True)
+    typer.echo(f"Files and PostgreSQL match at {at}.")
 
 
 @hosting.command("restore")
