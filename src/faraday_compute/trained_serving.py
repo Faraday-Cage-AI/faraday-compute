@@ -103,7 +103,7 @@ class TrainedModel:
         """Load only the operator-pinned, uncompressed training input for an evaluation."""
 
         def check():
-            snapshot = inspect_model(directory, digest)
+            snapshot = inspect_model(directory, digest, parallel_shards=limits.gpu_count > 1)
             return {"kind": "causal-lm", "sha256": digest, "model": snapshot}
 
         runtime = cls.__new__(cls)

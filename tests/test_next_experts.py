@@ -76,3 +76,23 @@ def test_packed_router_agrees_with_independent_expert_loop(tokens):
     torch.testing.assert_close(got.float(), reference.float(), rtol=0.05, atol=0.004)
     with pytest.raises(ValueError, match="routing"):
         router(x, choices, weights[:, :-1])
+
+
+def test_sharded_verification_preserves_identity_and_rejects_replaced_input(tmp_path):
+    from faraday_compute.model_snapshot import inspect_model
+
+    for name in ("config.json", "tokenizer.json", "tokenizer_config.json"):
+        (tmp_path / name).write_text("{}")
+    for i in range(19):
+        (tmp_path / f"weights-{i}.safetensors").write_bytes(bytes([i]) * 111)
+    canonical = inspect_model(tmp_path)
+    digest = canonical["sha256"]
+    assert inspect_model(tmp_path, digest, parallel_shards=True) == canonical
+    shard = tmp_path / "weights-2.safetensors"
+    shard.write_bytes(b"x" * 111)
+    with pytest.raises(ValueError, match="mismatch"):
+        inspect_model(tmp_path, digest, parallel_shards=True)
+    shard.unlink()
+    shard.symlink_to(tmp_path / "weights-1.safetensors")
+    with pytest.raises(ValueError, match="symbolic links"):
+        inspect_model(tmp_path, digest, parallel_shards=True)
