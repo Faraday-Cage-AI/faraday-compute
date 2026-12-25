@@ -88,6 +88,10 @@ def run():
                 if paired:
                     raise ValueError("Choose only one exercise")
                 paired = ("raw_worker.py", "adapter/raw-fit.json")
+            if "adapter/live-order.json" in files.getnames():
+                if paired:
+                    raise ValueError("Choose only one exercise")
+                paired = ("live_orders.py", "adapter/live-order.json")
             for k in (
                 "gpu.py",
                 "replica.py",

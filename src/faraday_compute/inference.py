@@ -8,7 +8,7 @@ import uuid
 from contextlib import nullcontext
 from decimal import Decimal
 
-from . import inference_daily, rollout_health
+from . import inference_daily, order_session, rollout_health
 from .aws_inference import AwsCompleter, AwsFailure, access_plan, readiness
 from .config import Settings
 from .inference_aliases import InferenceAliases
@@ -23,6 +23,7 @@ from .inference_traces import InferenceTraces
 from .learning import LearningService
 from .local_lora.orders import require_order
 from .managed_orders import ShipmentReview, order_review_error, withhold_order
+from .order_import import IMPORT_POLICY, parse_import
 from .portability import CompletionSettings, HTTPCompleter
 from .portable_runtime import content_digest
 from .provider_config import personal_destination
@@ -47,6 +48,7 @@ class InferenceService:
         self.budgets = BudgetLedger(self.store)
         self.traces = InferenceTraces(settings)
         self.recovery = InferenceRecovery(self)
+        self.tenant = settings.tenant
         self.credentials = InferenceCredentials(self, settings.tenant)
         self.streams = InferenceStreams(self)
         self.setups = InferenceSetups(self, settings)
@@ -136,7 +138,11 @@ class InferenceService:
             "requests_remaining": max(0, config.limits.max_requests - counts["used"]),
             "credential_configured": None
             if config.aws
-            else bool(os.getenv(config.api_key_env, "")),
+            else (
+                order_session.read_key(self.tenant, config) is not None
+                if config.api_key_env == order_session.LOCAL_KEY
+                else bool(os.getenv(config.api_key_env, ""))
+            ),
         }
 
     def endpoint(self, name: str, *, usage=True) -> dict:
@@ -298,7 +304,9 @@ class InferenceService:
                     decisions = [policy.expected(request) for _, request in entries]
             if endpoint.shipment_policy:
                 # Apply the registered restriction even if a managed evaluation was mixed.
-                review = ShipmentReview(orders_only=True)
+                review = ShipmentReview(
+                    orders_only=True, import_worksheet=endpoint.shipment_policy == IMPORT_POLICY
+                )
                 decisions = [review.expected(request) for _, request in entries]
             if allowance := profile["budget"]:
                 cfg = allowance["config"]
@@ -397,7 +405,9 @@ class InferenceService:
                     "Order decisions require a complete reply before review.",
                     code="streaming_unavailable",
                 )
-            ShipmentReview(orders_only=True).expected(request)
+            ShipmentReview(
+                orders_only=True, import_worksheet=endpoint.shipment_policy == IMPORT_POLICY
+            ).expected(request)
         if (
             request.stream
             and endpoint.aws
@@ -544,6 +554,13 @@ class InferenceService:
                 ):
                     raise InferenceError(422, "The key must match an approved provider endpoint")
                 options["request_key"] = secret
+            if endpoint.api_key_env == order_session.LOCAL_KEY:
+                key = order_session.read_key(self.tenant, endpoint)
+                if key is None or provider_key:
+                    raise InferenceError(
+                        503, "The private order session is offline.", code="credential_missing"
+                    )
+                options["request_key"] = key
             try:
                 complete = (AwsCompleter if endpoint.aws else HTTPCompleter)(
                     CompletionSettings(
@@ -589,10 +606,17 @@ class InferenceService:
         try:
             options = {"tools": [t.model_dump() for t in request.tools]} if request.tools else {}
             messages = [message.wire() for message in request.messages]
-            if endpoint.shipment_policy == "qa-stock-inventory-v1":
+            if endpoint.shipment_policy in ("qa-stock-inventory-v1", IMPORT_POLICY):
                 # Only change the provider input. The decision, review and receipt
                 # all use the caller's original, independently validated worksheet.
-                order = require_order(request.messages[0].content)
+                text = request.messages[0].content
+                order = (
+                    parse_import(text)
+                    if endpoint.shipment_policy == IMPORT_POLICY
+                    else require_order(text)
+                )
+                if order is None:
+                    raise ValueError("Invalid order after admission")
                 messages[0]["content"] = order.inventory_facts()
             response = complete(endpoint, messages, **options)
         except (

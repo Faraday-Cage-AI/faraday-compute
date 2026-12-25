@@ -405,3 +405,51 @@ The second view includes the signed balance and its sign in words, with the
 original grade unchanged. The adapter sees two passes over both views and
 three more over the inventory view. Compare each score with its own baseline.
 No decision or grade approval flag is supplied to the model.
+
+## Serving new order inputs
+
+Use the Python operator in a dedicated workspace with an application credential
+scoped to one immutable endpoint. Register the custom classifier with
+`shipment_policy` set to `qa-stock-import-v1`. The operator accepts exactly one
+order in the user message. The following request uses the ordinary workspace
+chat route at `POST /w/{workspace_id}/v1/chat/completions`.
+
+```json
+{"model":"orders","messages":[{"role":"user","content":"Order qty: 220 | on hand: 1,200 | reserved: 980 | QA grade: b"}],"stream":false}
+```
+
+The importer also accepts a JSON object encoded as message text, or two lines
+of CSV or TSV with headers. Repeated fields, missing numbers, invalid grouping,
+caller-supplied balances and additional instructions return 422. The signed
+balance is computed from all three quantities. The original QA letter is
+normalized to uppercase. The worker receives only the resulting four fields
+and balance. The operator independently checks the answer before returning it.
+A 409 `order_review` requires review. Do not retry it as a new order.
+
+For a private loopback relay, use `FARADAY_PRIVATE_ORDER_SESSION` as the
+credential selector, pin the adapter SHA-256 and bind a budget. The operator
+starts a short-lived `order_session.active_key` context in the same private
+runtime as the relay. No environment value is used for this selector. Each
+workspace and endpoint configuration has its own token. End the session,
+disable the destination and revoke its application key when the lease ends.
+
+Supply a trusted, verified LoRA bundle with `adapter/live-order.json` containing
+`scope` (workspace digest), `sha` (adapter hash) and `config` (adapter config
+hash). Use separate device leases. The controller checks the manifest, device
+and tenant before each batch. Every batch contains the current projected
+orders, a fresh ID and a binding. Verify the returned input hash and ID.
+Only synthetic orders are authorized in these qualification workers.
+
+The import policy requires the session selector. Supply trusted operator evidence
+to `active_key(..., evidence=rows)` from the pinned adapter's held-out dataset.
+Every row needs `raw`, `sha`, `status` and `answer`. The operator regrades at
+least 96 distinct examples, including stock boundaries and QA exclusions.
+Importing a custom endpoint alone grants no inference access.
+
+For each private relay batch, extract the single user message from each
+authenticated chat request. Pass those projected strings to
+`order_relay.classify` with the lease assignment from `order_relay.manifest`.
+Bind its transport to `live_controller.forward` with the controller's allocation,
+regional claim and single-worker transport. Return one chat completion per
+request, in the submitted order. The controller checks both rental and device
+records before and after dispatch. Never use the index replay interface here.

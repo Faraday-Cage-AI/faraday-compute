@@ -53,7 +53,11 @@ def order_decision(prompt: str) -> str | None:
     order = parse(prompt)
     if order is None:
         return None
-    release = order.qa in "AB" and order.stock - order.reserved >= order.order
+    return release_label(order)
+
+
+def release_label(order):
+    release = order.qa in ("A", "B") and order.stock - order.reserved >= order.order
     return "ship" if release else "hold"
 
 

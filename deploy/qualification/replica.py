@@ -228,7 +228,16 @@ def cuda():
     train, dev, test, _ = gpu.split("balance")
     training = gpu.digest(train)
     adapter = HERE / "adapter"
-    if gpu.digest(test) != FIXTURE or gpu.sha(adapter / "adapter_model.safetensors") != ADAPTER:
+    live_plan = None
+    if (adapter / "live-order.json").exists():
+        if proof is None:
+            raise ValueError("Live sessions require isolated GPUs")
+        import live_orders
+
+        live_plan = live_orders.manifest(adapter, gpu)
+    if gpu.digest(test) != FIXTURE or (
+        not live_plan and gpu.sha(adapter / "adapter_model.safetensors") != ADAPTER
+    ):
         raise ValueError("Fixture or adapter mismatch")
     token = AutoTokenizer.from_pretrained(base, local_files_only=True, trust_remote_code=False)
     net = AutoModelForCausalLM.from_pretrained(
@@ -242,6 +251,8 @@ def cuda():
     ).to("cuda")
     net = PeftModel.from_pretrained(net, str(adapter), is_trainable=False, local_files_only=True)
     net = net.eval()
+    if live_plan:
+        return live_orders.serve(live_plan, net, token, worker_proof.device(proof))
     if (adapter / "raw-fit.json").is_file():
         if proof is None or (adapter / "paired-input.json").exists():
             raise RuntimeError("Expected one isolated refit")
@@ -338,6 +349,7 @@ class Replica:
         )
         self.paired = (HERE / "adapter/paired-input.json").is_file()
         self.refit = (HERE / "adapter/raw-fit.json").is_file()
+        self.live = (HERE / "adapter/live-order.json").is_file()
         self.process = subprocess.Popen(
             [sys.executable, "-u", str(HERE / "replica.py"), "worker"],
             env=env,
@@ -370,7 +382,13 @@ class Replica:
             continuation.RECIPE,
             continuation.EPOCH,
         )
-        if self.refit:
+        if self.live:
+            import live_orders
+
+            if query == {"drill": "order_ready"}:
+                return self.ready
+            live_orders.checked(query, self.ready["binding"])
+        elif self.refit:
             import raw_worker
 
             if query == {"drill": "refit_ready"}:
