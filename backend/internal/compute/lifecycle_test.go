@@ -58,8 +58,9 @@ func TestLostReplyNeverDuplicatesSageMaker(t *testing.T) {
 	r.sm.CreateErr = nil
 	receipt, err := r.manager().Provision(t.Context(), c)
 	must(t, err)
-	if r.sm.CreateCalls != 1 || r.sm.TotalCreates() != 1 {
-		t.Fatalf("create calls %d creates %d, want 1 and 1", r.sm.CreateCalls, r.sm.TotalCreates())
+	if r.sm.CreatedOf(TrainingJob, c.Name) != 1 || r.sm.CreatedOf(Schedule, c.Name) != 1 || r.sm.CreateCalls != 2 {
+		t.Fatalf("job creates %d schedule creates %d calls %d, want one of each",
+			r.sm.CreatedOf(TrainingJob, c.Name), r.sm.CreatedOf(Schedule, c.Name), r.sm.CreateCalls)
 	}
 	if receipt.Kind != TrainingJob || receipt.UID == "" {
 		t.Fatalf("receipt = %+v", receipt)
@@ -88,32 +89,33 @@ func TestRejectedCreateRetriesAfterBackoff(t *testing.T) {
 	r := newRig(t)
 	c := smContract(t, "run4", Training, TrainingJob, "fc-run4-training", after(time.Hour))
 	quota := &APIError{Code: "ResourceLimitExceeded", HTTPStatus: 400}
-	r.sm.CreateErr = quota
+	r.sm.CreateErrFor[TrainingJob] = quota
 
 	r.m.Backoff = func(int) time.Duration { return time.Hour }
 	if _, err := r.m.Provision(t.Context(), c); !errors.Is(err, ErrRejected) {
 		t.Fatalf("quota: %v, want ErrRejected", err)
 	}
-	if op := openOps(t, r.m, "run4")[0]; op.State != OpRejected || op.Dispatched || op.RetryAt == nil {
+	if op := opOfKind(t, r.m, "run4", TrainingJob); op.State != OpRejected || op.Dispatched || op.RetryAt == nil {
 		t.Fatalf("op = %+v, want rejected, not dispatched, with a retry time", op)
 	}
 	// Inside the backoff nothing is sent.
 	if _, err := r.m.Provision(t.Context(), c); !errors.Is(err, ErrRejected) {
 		t.Fatalf("inside backoff: %v, want ErrRejected", err)
 	}
-	if r.sm.CreateCalls != 1 {
-		t.Fatalf("create calls = %d inside the backoff, want 1", r.sm.CreateCalls)
+	if n := r.sm.AttemptsOf(TrainingJob, c.Name); n != 1 {
+		t.Fatalf("job create calls = %d inside the backoff, want 1", n)
 	}
 
-	r.sm.CreateErr = nil
+	delete(r.sm.CreateErrFor, TrainingJob)
 	r.m.Backoff = func(int) time.Duration { return 0 }
 	// The stored retry time is an hour away; shorten it the way time would.
 	execSQL(t, r.db, `UPDATE compute_operations SET retry_at = clock_timestamp() - interval '1 second'`)
 	if _, err := r.m.Provision(t.Context(), c); err != nil {
 		t.Fatalf("after backoff: %v", err)
 	}
-	if r.sm.CreateCalls != 2 || r.sm.TotalCreates() != 1 || r.sm.Count() != 1 {
-		t.Fatalf("calls %d creates %d resources %d, want 2, 1, 1", r.sm.CreateCalls, r.sm.TotalCreates(), r.sm.Count())
+	if r.sm.AttemptsOf(TrainingJob, c.Name) != 2 || r.sm.CreatedOf(TrainingJob, c.Name) != 1 || r.sm.Count() != 2 {
+		t.Fatalf("job calls %d job creates %d resources %d, want 2, 1, 2 (job and schedule)",
+			r.sm.AttemptsOf(TrainingJob, c.Name), r.sm.CreatedOf(TrainingJob, c.Name), r.sm.Count())
 	}
 }
 
@@ -122,15 +124,15 @@ func TestRejectedCreateRetriesAfterBackoff(t *testing.T) {
 func TestRetriedQuotaRefusalIsNotDefinitive(t *testing.T) {
 	r := newRig(t)
 	c := smContract(t, "run5", Training, TrainingJob, "fc-run5-training", after(time.Hour))
-	r.sm.CreateErr = &APIError{Code: "ResourceLimitExceeded", HTTPStatus: 400, Retries: 2}
+	r.sm.CreateErrFor[TrainingJob] = &APIError{Code: "ResourceLimitExceeded", HTTPStatus: 400, Retries: 2}
 	if _, err := r.m.Provision(t.Context(), c); !errors.Is(err, ErrOutcomeUnknown) || errors.Is(err, ErrRejected) {
 		t.Fatalf("got %v, want an unknown outcome", err)
 	}
 	if _, err := r.m.Provision(t.Context(), c); !errors.Is(err, ErrOutcomeUnknown) {
 		t.Fatalf("retry: %v", err)
 	}
-	if r.sm.CreateCalls != 1 {
-		t.Fatalf("create calls = %d, want 1", r.sm.CreateCalls)
+	if n := r.sm.AttemptsOf(TrainingJob, c.Name); n != 1 {
+		t.Fatalf("job create calls = %d, want 1", n)
 	}
 }
 
@@ -279,17 +281,17 @@ func TestFailedProvisionCleansUpSageMaker(t *testing.T) {
 	if !errors.As(err, &pe) || !errors.Is(err, ErrInvalid) {
 		t.Fatalf("got %v, want an invalid ProvisionError", err)
 	}
-	// Deletes were issued at once, but only a later describe confirms them.
-	if r.sm.Count() != 0 {
-		t.Fatalf("%d resources left after a failed provision", r.sm.Count())
+	// Deletes were issued at once, but only a later describe confirms them. The
+	// stop schedule stays armed until the resources it protects are confirmed gone.
+	if r.sm.Count() != 1 || !r.sm.Has(Schedule, endpoint.Name) {
+		t.Fatalf("%d resources left after a failed provision, want only the armed schedule", r.sm.Count())
 	}
 	if pe.CleanedUp {
 		t.Fatal("cleanup was reported confirmed before a later read saw the account empty")
 	}
-	done, err := r.m.Shutdown(t.Context(), "run12")
-	must(t, err)
-	if !done || len(openOps(t, r.m, "run12")) != 0 {
-		t.Fatalf("done=%v open=%d, want cleanup confirmed", done, len(openOps(t, r.m, "run12")))
+	shutdownUntilDone(t, r.m, "run12")
+	if len(openOps(t, r.m, "run12")) != 0 || r.sm.Count() != 0 {
+		t.Fatalf("open=%d resources=%d, want cleanup confirmed", len(openOps(t, r.m, "run12")), r.sm.Count())
 	}
 }
 
@@ -350,13 +352,12 @@ func TestShutdownFindsUnrecordedResource(t *testing.T) {
 	if len(r.sm.Actions) != 1 || r.sm.Actions[0] != "stop:"+c.Name {
 		t.Fatalf("actions = %v, want the lost-reply job stopped", r.sm.Actions)
 	}
-	if op := openOps(t, r.m, "run14")[0]; op.Receipt == nil {
+	if op := opOfKind(t, r.m, "run14", TrainingJob); op.Receipt == nil {
 		t.Fatal("receipt found during shutdown was not recorded")
 	}
-	done, err = r.m.Shutdown(t.Context(), "run14")
-	must(t, err)
-	if !done {
-		t.Fatal("stopped job should be confirmed on the next pass")
+	shutdownUntilDone(t, r.m, "run14")
+	if r.sm.Has(Schedule, c.Name) {
+		t.Fatal("the stop schedule was left after cleanup was confirmed")
 	}
 }
 
@@ -375,11 +376,7 @@ func TestShutdownWaitsOutUncertainCreate(t *testing.T) {
 		t.Fatalf("done=%v err=%v: an unconfirmed create must keep its hold before the deadline", done, err)
 	}
 	time.Sleep(700 * time.Millisecond)
-	done, err := r.m.Shutdown(t.Context(), "run15")
-	must(t, err)
-	if !done {
-		t.Fatal("cleanup was still not released after the grace")
-	}
+	shutdownUntilDone(t, r.m, "run15")
 }
 
 // A stop that arrives while a create is in flight does not leak the resource

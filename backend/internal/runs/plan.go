@@ -215,3 +215,28 @@ func (p Plan) Digest() (string, error) {
 	}
 	return sha(b), nil
 }
+
+// Inputs are the approved inputs a run may train on, from its sealed binding.
+type Inputs struct {
+	Method          string
+	DatasetSHA256   string
+	BaseModelSHA256 string
+	MaxSteps        int64
+}
+
+// Inputs returns what the run is bound to. It fails only for a plan that
+// admission would have refused.
+func (o Order) Inputs() (Inputs, error) {
+	b, err := parseBinding(o.Plan.Binding)
+	if err != nil {
+		return Inputs{}, err
+	}
+	return Inputs{Method: b.Method, DatasetSHA256: b.DatasetSHA256, BaseModelSHA256: b.BaseModelSHA, MaxSteps: b.MaxSteps}, nil
+}
+
+// Canonical encodes JSON the way the Python operator does for digests: sorted
+// keys, no insignificant whitespace, numbers as written.
+func Canonical(raw []byte) ([]byte, error) { return canonical(json.RawMessage(raw)) }
+
+// Digest is the SHA-256 of b as lower-case hex.
+func Digest(b []byte) string { return sha(b) }

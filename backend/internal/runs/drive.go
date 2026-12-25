@@ -23,6 +23,36 @@ type Stager interface {
 	Stage(ctx context.Context, o Order) error
 }
 
+// Located is a Stager that says where it stages: the storage location a
+// provider's jobs read their inputs from (for example "s3://bucket"). A
+// provider whose jobs read staged inputs is only used with a Stager that
+// stages exactly there.
+type Located interface {
+	Location() string
+}
+
+// Archive is the private, verified archive of a published checkpoint.
+type Archive struct {
+	// Key names the archive in the checkpoint store. It is derived from the
+	// run and the checkpoint, so a repeat finds the archive it made.
+	Key string `json:"key"`
+	// SHA256 and Bytes are the archive's own digest and size, read back from the
+	// store after the upload.
+	SHA256 string `json:"sha256"`
+	Bytes  int64  `json:"bytes"`
+	// Members is the number of files the archive holds.
+	Members int `json:"members"`
+}
+
+// Archiver publishes a verified checkpoint as one private archive in storage
+// the operator controls, and proves what it published by reading it back. It
+// must be safe to repeat and must produce the same archive for the same
+// artifact. An error wrapping ErrTransient is retried; any other error fails
+// the run and nothing is registered.
+type Archiver interface {
+	Archive(ctx context.Context, o Order, a Artifact) (Archive, error)
+}
+
 // ProgressSource reads how far a training resource has got. It is advisory:
 // an error or a nil answer leaves progress as it was.
 type ProgressSource interface {
@@ -42,11 +72,14 @@ type Orchestrator struct {
 	Budget   budget.Monthly
 	Verifier Verifier
 	Stager   Stager
+	// Archiver, when set, publishes the checkpoint archive before the
+	// checkpoint is registered. Hosts that serve checkpoints set it.
+	Archiver Archiver
 	Progress ProgressSource
 	// Poll is how often a training resource is looked at. Default 2s.
 	Poll time.Duration
 	// Fault is for tests. It is called at named points ("after_submit",
-	// "before_finalize") and a non-nil error ends the step there, as a crash
+	// "before_archive", "after_archive", "before_finalize") and a non-nil error ends the step there, as a crash
 	// would. Production leaves it nil.
 	Fault func(point string) error
 	Log   *slog.Logger
@@ -161,6 +194,7 @@ func reasonOf(err error) string {
 		compute.ErrInvalid, compute.ErrPolicy, compute.ErrDisabled, compute.ErrNoTarget,
 		compute.ErrDeadline, compute.ErrMissing, compute.ErrOwnership, compute.ErrDrift,
 		compute.ErrContractChanged, compute.ErrPlacement, compute.ErrStopped, compute.ErrOutcomeUnknown,
+		compute.ErrGuardLost, compute.ErrGuard,
 	} {
 		if errors.Is(err, sentinel) {
 			return sentinel.Error()
@@ -170,6 +204,14 @@ func reasonOf(err error) string {
 }
 
 func (o *Orchestrator) submit(ctx context.Context, c jobs.Claim, ord Order) (*jobs.Outcome, error) {
+	// A job that reads staged inputs is never created unless the inputs are
+	// staged, in the place the job reads them from.
+	if where, reads := o.Compute.StagedInputs(ord.Contract()); reads {
+		located, ok := o.Stager.(Located)
+		if !ok || where == "" || located.Location() != where {
+			return o.fail(ctx, c, ord, "The training inputs are not staged where the job reads them")
+		}
+	}
 	if o.Stager != nil {
 		if err := o.Stager.Stage(ctx, ord); err != nil {
 			if errors.Is(err, ErrTransient) || ctx.Err() != nil {
@@ -208,6 +250,10 @@ func (o *Orchestrator) train(ctx context.Context, c jobs.Claim, ord Order) (*job
 	case err == nil:
 	case ctx.Err() != nil:
 		return nil, context.Cause(ctx)
+	case errors.Is(err, compute.ErrGuardLost):
+		// The independent stop is missing or changed. Stop now; the stop that
+		// is left, if any, stays until cleanup is confirmed.
+		return o.fail(ctx, c, ord, compute.ErrGuardLost.Error())
 	case errors.Is(err, compute.ErrOutcomeUnknown), errors.Is(err, compute.ErrMissing),
 		errors.Is(err, compute.ErrOwnership), errors.Is(err, compute.ErrDrift),
 		errors.Is(err, compute.ErrNoTarget), errors.Is(err, compute.ErrNoOperation):
@@ -229,6 +275,9 @@ func (o *Orchestrator) train(ctx context.Context, c jobs.Claim, ord Order) (*job
 		patch := map[string]any{}
 		if state.Usage != nil {
 			patch["training_usage"] = state.Usage
+		} else if state.Detail != "" {
+			// Provider time that cannot be verified is never recorded as usage.
+			patch["training_usage_evidence"] = state.Detail
 		}
 		_, err := o.transition(ctx, c, ord, Verifying, patch, "")
 		return nil, err
@@ -293,6 +342,25 @@ func (o *Orchestrator) verify(ctx context.Context, c jobs.Claim, ord Order) (*jo
 	case !done:
 		return nil, errCleanupPending
 	}
+	if o.Archiver != nil {
+		if err := o.fault("before_archive"); err != nil {
+			return nil, err
+		}
+		archive, err := o.Archiver.Archive(ctx, ord, art)
+		switch {
+		case err == nil:
+			art.Archive = &archive
+		case ctx.Err() != nil:
+			return nil, context.Cause(ctx)
+		case errors.Is(err, ErrTransient):
+			return nil, err
+		default:
+			return o.fail(ctx, c, ord, "The checkpoint archive could not be published")
+		}
+		if err := o.fault("after_archive"); err != nil {
+			return nil, err
+		}
+	}
 	if err := o.fault("before_finalize"); err != nil {
 		return nil, err
 	}
@@ -318,6 +386,9 @@ func publish(ctx context.Context, q database.Queries, ord Order, art Artifact) e
 		"artifact": map[string]any{
 			"sha256": art.SHA256, "adapter_sha256": art.AdapterSHA256, "kind": art.Kind, "state": "requires_evaluation",
 		},
+	}
+	if art.Archive != nil {
+		patch["artifact"].(map[string]any)["archive"] = art.Archive
 	}
 	if !local {
 		patch["charge"] = pendingBilling
@@ -412,7 +483,7 @@ func finishStop(ctx context.Context, q database.Queries, ord Order) error {
 		return fmt.Errorf("run %s is stopping without a final phase", cur.ID)
 	}
 	var dispatched bool
-	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM compute_operations WHERE run_id = $1 AND dispatched)`, cur.ID).Scan(&dispatched); err != nil {
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM compute_operations WHERE run_id = $1 AND dispatched AND kind <> 'Schedule')`, cur.ID).Scan(&dispatched); err != nil {
 		return err
 	}
 	local := cur.Plan.Target == compute.Local

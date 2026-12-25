@@ -81,8 +81,9 @@ func TestProvisionJobRetriesWithoutDuplicating(t *testing.T) {
 	if len(result.Receipts) != 1 || result.Receipts[0].UID == "" {
 		t.Fatalf("result = %s", done.Result)
 	}
-	if r.sm.CreateCalls != 1 || r.sm.TotalCreates() != 1 {
-		t.Fatalf("create calls %d creates %d, want 1 and 1 across retries", r.sm.CreateCalls, r.sm.TotalCreates())
+	if r.sm.CreatedOf(TrainingJob, c.Name) != 1 || r.sm.CreatedOf(Schedule, c.Name) != 1 || r.sm.CreateCalls != 2 {
+		t.Fatalf("job creates %d schedule creates %d calls %d, want one of each across retries",
+			r.sm.CreatedOf(TrainingJob, c.Name), r.sm.CreatedOf(Schedule, c.Name), r.sm.CreateCalls)
 	}
 }
 

@@ -44,8 +44,12 @@ type managedService struct {
 	Resource func(profile object, binding object) (runs.Resource, error)
 	// Output is the folder holding the run folders a worker writes to. The
 	// default is the profile's shared root plus "runs", as ManagedFiles does.
-	Output   func(profile object) (string, error)
-	Stager   runs.Stager
+	Output func(profile object) (string, error)
+	Stager runs.Stager
+	// Archiver publishes the verified checkpoint as a private archive before
+	// it is registered. A host that serves checkpoints sets it
+	// (staging.Archiver); without it the checkpoint is registered unarchived.
+	Archiver runs.Archiver
 	Progress runs.ProgressSource
 	// Secret keys the approvals. It must be kept across restarts so a quote
 	// survives one, and be at least 32 bytes.
@@ -146,7 +150,7 @@ func (s *managedService) space(ws workspace) *runs.Orchestrator {
 	}
 	o := &runs.Orchestrator{
 		DB: s.db, Schema: ws.schema, Compute: manager, Budget: budget.Monthly{},
-		Verifier: profileVerifier{s, ws}, Stager: s.Stager, Progress: s.Progress,
+		Verifier: profileVerifier{s, ws}, Stager: s.Stager, Archiver: s.Archiver, Progress: s.Progress,
 		Poll: s.Poll, Fault: s.Fault, Log: s.Log,
 	}
 	s.spaces[ws.schema] = o

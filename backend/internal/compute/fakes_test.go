@@ -65,6 +65,9 @@ func (k *FakeKube) put(kind, name string, o map[string]any) {
 	if meta["uid"] == nil {
 		meta["uid"] = fmt.Sprintf("uid-%d", k.next)
 	}
+	if meta["creationTimestamp"] == nil {
+		meta["creationTimestamp"] = time.Now().UTC().Format(time.RFC3339)
+	}
 	o["metadata"] = meta
 	k.objects[objKey(kind, name)] = o
 }
@@ -204,15 +207,23 @@ type FakeSageMaker struct {
 	// Block holds every create until closed; Started is signaled when one waits.
 	Block   chan struct{}
 	Started chan struct{}
+	// BeforeCreate runs before every create is applied, without the lock held.
+	BeforeCreate func(kind, name string)
+	// DescribeHook runs before every describe, without the lock held. A non-nil
+	// error is the describe's answer, as a timeout would be.
+	DescribeHook func(kind, name string) error
 
 	Creates     map[string]int
+	Requests    map[string]json.RawMessage // "Kind/name", the accepted request
+	ByKind      map[string]int             // "Kind/name", accepted creates
+	Attempts    map[string]int             // "Kind/name", every create call
 	CreateCalls int
 	Actions     []string // "stop:name", "delete:Kind/name", "endwarm:name"
 }
 
 func NewFakeSageMaker() *FakeSageMaker {
 	return &FakeSageMaker{
-		resources: map[string]*SMResource{}, Hide: map[string]int{}, Creates: map[string]int{}, CreateErrFor: map[string]error{},
+		resources: map[string]*SMResource{}, Hide: map[string]int{}, Creates: map[string]int{}, Requests: map[string]json.RawMessage{}, ByKind: map[string]int{}, Attempts: map[string]int{}, CreateErrFor: map[string]error{},
 		Ident: Identity{Account: "123456789012", ARN: "arn:aws:sts::123456789012:assumed-role/faraday-worker/session-1", Method: "container-role"},
 		Bucket_: BucketInfo{
 			Region: "us-east-1", BlockPublicAcls: true, IgnorePublicAcls: true, BlockPublicPolicy: true, RestrictPublicBuckets: true,
@@ -259,6 +270,42 @@ func (s *FakeSageMaker) Count() int {
 	return len(s.resources)
 }
 
+// AttemptsOf is how many create calls a kind and name received.
+func (s *FakeSageMaker) AttemptsOf(kind, name string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Attempts[smKey(kind, name)]
+}
+
+// RequestOf is the request a kind and name were created from.
+func (s *FakeSageMaker) RequestOf(kind, name string) json.RawMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Requests[smKey(kind, name)]
+}
+
+// CreatedOf is how many times a kind and name were created.
+func (s *FakeSageMaker) CreatedOf(kind, name string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ByKind[smKey(kind, name)]
+}
+
+// ActionList is a copy of the stop and delete calls so far, safe to read while
+// a runner is still working.
+func (s *FakeSageMaker) ActionList() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.Actions...)
+}
+
+// Calls is how many create calls arrived, of any kind.
+func (s *FakeSageMaker) Calls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.CreateCalls
+}
+
 func (s *FakeSageMaker) TotalCreates() (n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -270,24 +317,46 @@ func (s *FakeSageMaker) TotalCreates() (n int) {
 
 func (s *FakeSageMaker) Describe(ctx context.Context, kind, name string) (*SMResource, error) {
 	s.mu.Lock()
+	hook := s.DescribeHook
+	s.mu.Unlock()
+	if hook != nil {
+		if err := hook(kind, name); err != nil {
+			return nil, err
+		}
+	}
+	s.mu.Lock()
 	defer s.mu.Unlock()
 	r, ok := s.resources[smKey(kind, name)]
 	if !ok {
 		return nil, nil
 	}
-	if s.Hide[name] > 0 {
-		s.Hide[name]--
+	// A hide on a name applies to the paid resource. A schedule shares that name
+	// and is hidden only by "Schedule/<name>".
+	hide := name
+	if kind == Schedule {
+		hide = smKey(kind, name)
+	}
+	if s.Hide[hide] > 0 {
+		s.Hide[hide]--
 		return nil, nil
 	}
 	copy := *r
+	if r.Schedule != nil {
+		sched := *r.Schedule
+		copy.Schedule = &sched
+	}
 	return &copy, nil
 }
 
 func (s *FakeSageMaker) Create(ctx context.Context, kind, name string, request json.RawMessage, tags map[string]string) error {
 	s.mu.Lock()
 	s.CreateCalls++
-	block, started := s.Block, s.Started
+	s.Attempts[smKey(kind, name)]++
+	block, started, before := s.Block, s.Started, s.BeforeCreate
 	s.mu.Unlock()
+	if before != nil {
+		before(kind, name)
+	}
 	if started != nil {
 		select {
 		case started <- struct{}{}:
@@ -310,15 +379,37 @@ func (s *FakeSageMaker) Create(ctx context.Context, kind, name string, request j
 		return &APIError{Code: "ResourceInUse", HTTPStatus: 400}
 	}
 	s.Creates[name]++
+	s.ByKind[smKey(kind, name)]++
+	s.Requests[smKey(kind, name)] = append(json.RawMessage(nil), request...)
 	s.nextARN++
 	status := "InProgress"
 	if kind == Endpoint {
 		status = "Creating"
 	}
-	s.resources[smKey(kind, name)] = &SMResource{
+	res := &SMResource{
 		ARN:    fmt.Sprintf("arn:aws:sagemaker:us-east-1:123456789012:%s/%s-%d", strings.ToLower(kind), name, s.nextARN),
 		Status: status, Tags: tags,
 	}
+	if kind == Schedule {
+		var req scheduleRequest
+		if json.Unmarshal(request, &req) == nil {
+			res.Status = "ACTIVE"
+			res.Schedule = &ScheduleInfo{
+				State: req.State, Expression: req.ScheduleExpression, Timezone: req.ScheduleExpressionTimezone,
+				FlexibleWindowOff: req.FlexibleTimeWindow.Mode == "OFF", ActionAfter: req.ActionAfterCompletion,
+				TargetARN: req.Target.Arn, RoleARN: req.Target.RoleArn, Input: req.Target.Input,
+				RetryAttempts: req.Target.RetryPolicy.MaximumRetryAttempts, RetryMaxAgeSecond: req.Target.RetryPolicy.MaximumEventAgeInSeconds,
+			}
+		}
+	}
+	if kind == TrainingJob {
+		var req struct {
+			StoppingCondition struct{ MaxRuntimeInSeconds int }
+		}
+		_ = json.Unmarshal(request, &req)
+		res.MaxRuntimeSeconds = req.StoppingCondition.MaxRuntimeInSeconds
+	}
+	s.resources[smKey(kind, name)] = res
 	return err
 }
 
