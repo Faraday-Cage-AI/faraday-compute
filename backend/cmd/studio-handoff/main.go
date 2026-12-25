@@ -24,11 +24,12 @@ const (
 )
 
 type origin struct {
-	dir   string
-	proxy http.Handler
-	wait  time.Duration
-	poll  time.Duration
-	slots chan struct{}
+	dir       string
+	proxy     http.Handler
+	wait      time.Duration
+	writeIdle time.Duration
+	poll      time.Duration
+	slots     chan struct{}
 }
 
 // Keep the original Host, path, query, cookies and company assertion. The
@@ -56,7 +57,7 @@ func newOrigin(dir, upstream string) *origin {
 			http.Error(w, "Studio connection interrupted.", http.StatusBadGateway)
 		},
 	}
-	return &origin{dir: dir, proxy: p, wait: 25 * time.Second, poll: 100 * time.Millisecond, slots: make(chan struct{}, 128)}
+	return &origin{dir: dir, proxy: p, wait: 25 * time.Second, writeIdle: 5 * time.Minute, poll: 100 * time.Millisecond, slots: make(chan struct{}, 128)}
 }
 
 // Each request needs its own open file description. Never replace a lock
@@ -91,6 +92,35 @@ func unavailable(w http.ResponseWriter) {
 	w.Header().Set("X-Faraday-Request-Accepted", "false")
 	w.WriteHeader(http.StatusServiceUnavailable)
 	io.WriteString(w, `{"detail":"Studio is restarting. This request was not submitted. Try again shortly."}`)
+}
+
+// Keep a bounded wait on a stalled client without imposing a maximum size
+// or total duration on weight downloads or event streams.
+type progressWriter struct {
+	http.ResponseWriter
+	idle time.Duration
+}
+
+func (w progressWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w progressWriter) refresh() {
+	// The production HTTP/1 server supports deadlines. Test recorders may not.
+	_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Now().Add(w.idle))
+}
+
+func (w progressWriter) WriteHeader(status int) {
+	w.refresh()
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w progressWriter) Write(data []byte) (int, error) {
+	w.refresh()
+	return w.ResponseWriter.Write(data)
+}
+
+func (w progressWriter) FlushError() error {
+	w.refresh()
+	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
 func (o *origin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -133,7 +163,7 @@ func (o *origin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Context().Err() != nil {
 		return
 	}
-	o.proxy.ServeHTTP(w, r)
+	o.proxy.ServeHTTP(progressWriter{ResponseWriter: w, idle: o.writeIdle}, r)
 }
 
 func main() {
@@ -145,7 +175,7 @@ func main() {
 		}
 	}
 	s := &http.Server{Addr: listenAddr, Handler: o, ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout: 65 * time.Second, ReadTimeout: 90 * time.Second, WriteTimeout: 300 * time.Second,
+		IdleTimeout: 65 * time.Second, ReadTimeout: 90 * time.Second, WriteTimeout: o.writeIdle,
 		MaxHeaderBytes: 64 << 10, ErrorLog: log.New(io.Discard, "", 0)}
 	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer cancel()

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -278,5 +279,38 @@ func TestLocksFailClosedAndNoForwardProxy(t *testing.T) {
 	raw, err := io.ReadAll(f)
 	if err != nil || !strings.HasPrefix(string(raw), "HTTP/1.1 400") {
 		t.Fatal("unexpected request target accepted")
+	}
+}
+
+// Shorten the server's initial deadline to prove an active download can
+// outlive it. Check every byte, not just the successful response headers.
+func TestDownloadCanOutliveWriteDeadline(t *testing.T) {
+	const chunk = 32 << 10
+	const count = 10
+	data := strings.Repeat("a", chunk)
+	o, _ := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(chunk*count))
+		for i := 0; i < count; i++ {
+			if _, err := io.WriteString(w, data); err != nil {
+				return
+			}
+			if i+1 < count {
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+	})
+	s := httptest.NewUnstartedServer(o)
+	o.writeIdle = 400 * time.Millisecond
+	s.Config.WriteTimeout = o.writeIdle
+	s.Start()
+	defer s.Close()
+	resp, err := s.Client().Get(s.URL + "/v1/managed-runs/example/files/adapter.safetensors")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	got, err := io.ReadAll(resp.Body)
+	if err != nil || string(got) != strings.Repeat(data, count) {
+		t.Fatalf("download cut off at %d bytes: %v", len(got), err)
 	}
 }
