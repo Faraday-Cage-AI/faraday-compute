@@ -25,6 +25,35 @@ class Grade(Contract):
     passed: bool = Field(strict=True)
 
 
+def shadow_receipts(db, name, *, stage_id=None, request_id=None):
+    """Resolve one check after a lost response or show the latest five from this stage.
+
+    Look up the applied stage even after a rollback. Never attribute a later
+    request, another model name or a live customer request to this shadow check.
+    Keep these operator-only receipts out of persisted approval health snapshots.
+    """
+    if (stage_id is None) == (request_id is None):
+        raise ValueError("Choose one stage or request")
+    match = "o.stage_id=?" if stage_id is not None else "o.request_id=?"
+    rows = db.execute(
+        f"""
+        SELECT o.request_id, o.stage_id, r.status, r.body::jsonb->>'started_at' AS started_at,
+            CASE WHEN r.status='completed' AND jsonb_typeof(o.verdict::jsonb->'passed')='boolean'
+                 THEN (o.verdict::jsonb->>'passed')::boolean END AS passed
+        FROM rollout_observations o
+        JOIN rollout_attempts a ON a.id=o.stage_id
+        JOIN inference_requests r ON r.id=o.request_id
+        WHERE a.name=? AND a.status='applied' AND o.lane='shadow' AND {match}
+        ORDER BY o.rowid DESC LIMIT 5
+        """,
+        (name, stage_id if stage_id is not None else str(request_id)),
+    ).fetchall()
+    # The store exposes SQL booleans as 0/1. Preserve an absent verdict.
+    return [
+        dict(row, passed=None if row["passed"] is None else bool(row["passed"])) for row in rows
+    ]
+
+
 def report(db, rollout):
     # No prompts or outputs are retained. Incomplete reservations and missing
     # timings block promotion. Count failures even when no reply was returned.

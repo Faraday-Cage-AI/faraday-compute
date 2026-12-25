@@ -154,6 +154,11 @@ expands access, starts a worker or extends its lease.
    Studio compares trimmed answers for exact equality. It never sends the
    candidate reply to the customer or runs tools. Ordinary traffic stays on
    the original model. There is no automatic copying of private prompts.
+   If the reply drops, **Refresh release** looks up that request ID without
+   sending another prompt. **View request & cost** opens the recorded hold
+   and any charge details. Pending checks can still finish. An unconfirmed
+   check could still incur a charge. **Prepare a separate check** clears
+   the selection and opens an empty form without sending a request.
 3. Refresh and review **10%**, **50%** and **100%** separately. Match each
    candidate request ID with its response in your application, then confirm
    the verdict. The earliest completed requests up to your minimum all need
@@ -249,3 +254,11 @@ before acting. Only `applied` confirms a committed version. An identical apply
 retry returns the stored result or resumes interrupted verification. Changing
 the approval requires a new review. A shadow check is a paid inference request.
 Check its ID before submitting another one.
+
+For a lost shadow reply, use `GET /v1/inference/aliases/NAME/rollout?shadow_request_id=UUID`.
+`shadow_check` identifies the request, original stage, start time, status and exact-match
+verdict even after rollback. A missing receipt returns null, which cannot establish
+that the request was free. Only a completed check with a boolean `passed` has a
+verdict. The ordinary status read also lists the five newest admitted checks
+for the active shadow stage in `recent_shadow_checks`. Neither field contains
+prompts or answers. The MCP release monitor continues to return aggregate metrics.

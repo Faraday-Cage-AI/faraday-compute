@@ -16,7 +16,14 @@ from faraday_compute.mcp.server import call
 def test_monitor_release_uses_observed_state_with_no_mutations(pair):
     api, runs, primary, candidate, calls = pair
     stage = transition(api, candidate, "shadow")
-    assert replay(api, stage).json()["passed"]
+    check = replay(api, stage).json()
+    assert check["passed"]
+    shadow = api.get(ROOT, params={"shadow_request_id": check["request_id"]}).json()
+    assert shadow["shadow_check"] == shadow["recent_shadow_checks"][0]
+    projected, _ = probe(shadow, {"name": "orders"})
+    assert projected.structured_content["metrics"]["shadow"]["correct"] == 1
+    assert check["request_id"] not in str(projected)
+    assert "recent_shadow_checks" not in str(projected)
     stage = transition(api, candidate)
     rid, response = send(api, stage, "candidate")
     assert response.status_code == 200

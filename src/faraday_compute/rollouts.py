@@ -135,13 +135,25 @@ class Rollouts:
             raise Conflict("The model name changed. Review its current destination.")
         return record
 
-    def read(self, name):
+    def read(self, name, shadow_request_id: UUID | None = None):
         with self.store.connection() as db:
             db.execute("BEGIN")
             current = self.aliases._current(db, name)
             stage = current.get("rollout")
+            recent = (
+                rollout_health.shadow_receipts(db, name, stage_id=stage["stage_id"])
+                if stage and stage["percent"] == 0
+                else []
+            )
+            found = (
+                rollout_health.shadow_receipts(db, name, request_id=shadow_request_id)
+                if shadow_request_id
+                else []
+            )
             return dict(
                 name=name,
+                recent_shadow_checks=recent,
+                shadow_check=found[0] if found else None,
                 digest=current["digest"],
                 revision=current["revision"],
                 enabled=current["enabled"],

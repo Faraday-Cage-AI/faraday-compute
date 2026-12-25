@@ -7,11 +7,15 @@
     import type { InferenceAlias, InferenceEndpoint } from "../types.ts";
     import { aliasTargets } from "./aliases.ts";
     import ReleaseEvidence from "./release-evidence.svelte";
+    import ReleaseReceipts from "./release-receipts.svelte";
     import ReleaseTiming from "./release-timing.svelte";
     import {
         changeLabel,
         field,
         nextStage,
+        savedCheck,
+        checkUnresolved,
+        type ShadowSubmission,
         type Release,
         type Preview,
         type Proposal,
@@ -58,6 +62,8 @@
     let prompt = $state(""),
         expected = $state(""),
         confirming = $state<{ id: string; passed: boolean }>();
+    let submission = $state.raw<ShadowSubmission>();
+    const receipt = $derived(savedCheck(submission, record));
     const stage = $derived(record?.observed);
     const health = $derived(record?.health);
     const measured = $derived(
@@ -83,9 +89,17 @@
                             serverP95 >= 1 &&
                             serverP95 <= 3600000)))),
     );
+    const awaitingReceipt = $derived(
+        submission &&
+            submission.stageId === stage?.stage_id &&
+            (receipt
+                ? checkUnresolved(receipt)
+                : submission.passed === undefined),
+    );
     const shadowValid = $derived(
         stage &&
             !stage.percent &&
+            !awaitingReceipt &&
             prompt.trim() &&
             expected.trim() &&
             prompt.length <= stage.candidate.max_input_chars,
@@ -93,12 +107,16 @@
     async function read() {
         review = undefined;
         confirming = undefined;
-        const state = await studio.api<Release>(root);
+        const url = submission
+            ? root + "?shadow_request_id=" + encodeURIComponent(submission.id)
+            : root;
+        const state = await studio.api<Release>(url);
         if (!active()) return;
         if (state.digest !== alias.digest) await refreshAlias();
         if (!active()) return;
         if (
-            stage?.candidate.endpoint !== state.observed?.candidate.endpoint ||
+            stage?.stage_id !== state.observed?.stage_id ||
+            record?.digest !== state.digest ||
             state.observed?.percent !== 0
         ) {
             prompt = "";
@@ -131,6 +149,8 @@
             await action();
         } catch (cause) {
             if (active()) {
+                // A failed refresh must never leave a previously passing gate actionable.
+                if (action === read) record = undefined;
                 error = cause instanceof Error ? cause.message : String(cause);
                 if (write)
                     error += " Check the saved status before trying again.";
@@ -214,17 +234,33 @@
             expected,
             max_tokens: stage.candidate.max_output_tokens,
         };
+        const check = { id: body.id, stageId: stage.stage_id };
         return run(async () => {
-            const outcome = await studio.post<{ passed: boolean }>(
-                root + "/shadow",
-                body,
-            );
-            if (!active()) return;
+            submission = check;
             prompt = "";
             expected = "";
-            message = outcome.passed
-                ? "Exact match."
-                : "Response differed from the expected answer.";
+            try {
+                const outcome = await studio.post<{
+                    request_id: string;
+                    passed: boolean;
+                }>(root + "/shadow", body);
+                if (
+                    active() &&
+                    outcome.request_id === check.id &&
+                    typeof outcome.passed === "boolean"
+                )
+                    submission = { ...check, passed: outcome.passed };
+            } catch (cause) {
+                // run() still refreshes this exact ID. Never repeat a paid request.
+                if (active())
+                    submission = {
+                        ...check,
+                        error:
+                            cause instanceof Error
+                                ? cause.message
+                                : "Reply interrupted.",
+                    };
+            }
         }, true);
     }
     function grade() {
@@ -271,6 +307,15 @@
             {error}
         </p>{/if}
     {#if message}<p role="status">{message}</p>{/if}
+    <ReleaseReceipts
+        record={stale ? undefined : record}
+        {receipt}
+        {submission}
+        {busy}
+        onSeparate={() => {
+            submission = undefined;
+        }}
+    />
     {#if opened && record}
         {#if stale}
             <p role="alert">The model name changed. Refresh the release.</p>
@@ -375,7 +420,7 @@
                     the same approved data, limits and request hold.
                 </p>
             {:else}
-                {#if stage && stage.percent === 0}
+                {#if stage && stage.percent === 0 && !awaitingReceipt}
                     <div class="flex min-w-0 flex-col gap-2 border-y py-3">
                         <strong>Check one approved example</strong>
                         <p class="text-xs text-muted-foreground">
@@ -545,6 +590,7 @@
                         disabled={busy ||
                             !valid ||
                             !record.enabled ||
+                            !!awaitingReceipt ||
                             Boolean(health?.blockers.length) ||
                             !!confirming}
                         onclick={() => preview(stage ? "advance" : "shadow")}

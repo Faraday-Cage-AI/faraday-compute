@@ -28,6 +28,7 @@ function open(health: Release["health"] = null, dropServerLimit = false) {
     const writes: (Proposal & { approval_sha256?: string })[] = [];
     let confirmed = false;
     const stage = {
+        stage_id: "a".repeat(32),
         percent: 0,
         baseline: { endpoint: "v1" },
         candidate: {
@@ -86,6 +87,9 @@ function open(health: Release["health"] = null, dropServerLimit = false) {
         context: studioContext(h.studio),
     });
     return {
+        h,
+        stage,
+        original,
         writes,
         digest,
         leave: () => {
@@ -209,4 +213,126 @@ it("requires a fresh review when an older operator drops the server limit", asyn
         .element(button("Approve and start shadow"))
         .not.toBeInTheDocument();
     expect(writes).toHaveLength(1);
+});
+
+async function interruptedShadow() {
+    const { h, stage, original } = open();
+    await review();
+    await button("Approve and start shadow").click();
+    await expect.element(page.getByLabelText("Approved prompt")).toBeVisible();
+    const requests: string[] = [],
+        reads: string[] = [];
+    let state: "pending" | "complete" | "missing" | "offline" = "pending";
+    h.route = (url, opts) => {
+        if (url === root + "/shadow") {
+            const body = JSON.parse(String(opts.body));
+            requests.push(body.id);
+            return response(503, { detail: "Interrupted check" });
+        }
+        if ((url !== root && !url.startsWith(root + "?")) || opts.body)
+            throw Error("Unexpected write");
+        reads.push(url);
+        if (state === "offline")
+            return response(503, { detail: "Unavailable" });
+        const check = {
+            request_id: requests[0],
+            stage_id: stage.stage_id,
+            started_at: "2026-12-01T18:00:00Z",
+            status: state === "pending" ? "pending" : "completed",
+            passed: state === "pending" ? null : false,
+        };
+        return response(200, {
+            digest: original.digest,
+            revision: 2,
+            enabled: true,
+            observed: stage,
+            attempts: [],
+            health: null,
+            // Neither a different stage nor a later passing check is this result.
+            shadow_check:
+                state === "missing"
+                    ? { ...check, stage_id: "b".repeat(32), passed: true }
+                    : check,
+            recent_shadow_checks: [
+                {
+                    ...check,
+                    request_id: "other",
+                    status: "completed",
+                    passed: true,
+                },
+            ],
+        });
+    };
+    await page.getByLabelText("Approved prompt").fill("Approved input");
+    await page.getByLabelText("Expected answer").fill("Approved output");
+    return {
+        requests,
+        reads,
+        set: (next: typeof state) => {
+            state = next;
+        },
+    };
+}
+
+it("locates an interrupted check by ID and stage, then reads its verdict without another request", async () => {
+    const test = await interruptedShadow();
+    await button("Run one shadow check").click();
+    await expect
+        .element(page.getByText(/Your shadow check\s+· Still pending/))
+        .toBeVisible();
+    await expect
+        .element(button("Run one shadow check"))
+        .not.toBeInTheDocument();
+    await page.getByLabelText("Reason for change").fill("Review");
+    await expect.element(button("Review 10%")).toBeDisabled();
+    await expect.element(button("Review rollback")).toBeEnabled();
+    test.set("complete");
+    await button("Refresh release").click();
+    await expect
+        .element(page.getByText(/Your shadow check\s+· Answer differed/))
+        .toBeVisible();
+    await expect
+        .element(page.getByText("Interrupted check"))
+        .not.toBeInTheDocument();
+    await expect
+        .element(page.getByLabelText("Approved prompt"))
+        .toHaveValue("");
+    await expect
+        .element(page.getByLabelText("Expected answer"))
+        .toHaveValue("");
+    await expect.element(button("Run one shadow check")).toBeDisabled();
+    expect(test.requests).toHaveLength(1);
+    const expected = root + "?shadow_request_id=" + test.requests[0];
+    expect(test.reads).toEqual([expected, expected]);
+    await button("View request & cost").click();
+    expect(test.requests).toHaveLength(1);
+});
+
+it("keeps the request ID across a failed read and requires a separate action for an unconfirmed result", async () => {
+    const test = await interruptedShadow();
+    test.set("offline");
+    await button("Run one shadow check").click();
+    await expect
+        .element(page.getByText(/Your shadow check\s+· Unconfirmed/))
+        .toBeVisible();
+    await expect.element(page.getByText(test.requests[0])).toBeVisible();
+    await expect.element(button("Review 10%")).not.toBeInTheDocument();
+    test.set("missing");
+    await button("Refresh release").click();
+    await expect.element(button("Prepare a separate check")).toBeVisible();
+    await expect
+        .element(button("Run one shadow check"))
+        .not.toBeInTheDocument();
+    await button("Prepare a separate check").click();
+    await expect.element(button("Run one shadow check")).toBeDisabled();
+    await page.getByText(/Recent shadow checks/).click();
+    await expect
+        .element(page.getByText("Exact match", { exact: true }))
+        .toBeVisible();
+    await page.getByLabelText("Reason for change").fill("Review");
+    await expect.element(button("Review 10%")).toBeEnabled();
+    test.set("offline");
+    await button("Refresh release").click();
+    await expect.element(button("Review 10%")).not.toBeInTheDocument();
+    expect(test.requests).toHaveLength(1);
 });

@@ -516,7 +516,12 @@ def test_shadow_verdict_and_settlement_are_atomic(pair, monkeypatch):
             ).fetchone()["verdict"]
             is None
         )
-    health = api.get(ROOT).json()["health"]
+    view = api.get(ROOT, params={"shadow_request_id": rid}).json()
+    receipt = view["shadow_check"]
+    assert receipt == view["recent_shadow_checks"][0]
+    assert receipt["request_id"] == rid and receipt["status"] == "pending"
+    assert receipt["passed"] is None
+    health = view["health"]
     assert health["metrics"]["shadow"]["pending"] == 1 and health["blockers"]
     assert api.post(ROOT + "/shadow", json=request).status_code == 409
     assert calls == [(new, "private input")]
@@ -547,8 +552,57 @@ def test_shadow_commit_survives_a_lost_reply(pair, monkeypatch):
         assert response.status_code == 409 and "Lost reply" in response.text
     assert api.post(ROOT + "/shadow", json=request).status_code == 409
     assert runs.inference.request(rid)["status"] == "completed"
-    view = api.get(ROOT).json()
+    view = api.get(ROOT, params={"shadow_request_id": rid}).json()
+    assert view["shadow_check"]["passed"] is True
+    assert view["shadow_check"] == dict(
+        request_id=rid,
+        stage_id=stage["observed"]["stage_id"],
+        started_at=runs.inference.request(rid)["started_at"],
+        status="completed",
+        passed=True,
+    )
     assert view["health"]["metrics"]["shadow"]["correct"] == 1
     assert view["health"]["blockers"] == []
     assert transition(api, new)["observed"]["percent"] == 10
     assert calls == [(new, "private input")]
+
+
+def test_shadow_receipts_match_one_paid_check_even_after_other_traffic_and_rollback(pair):
+    api, runs, primary, new, calls = pair
+    stage = transition(api, new, "shadow")
+    first = uuid4()
+    response = api.post(
+        ROOT + "/shadow",
+        json=dict(
+            id=first.hex,
+            expected_digest=stage["digest"],
+            prompt="private prompt",
+            expected="private reference",
+            max_tokens=4,
+        ),
+    )
+    assert response.json()["passed"] is False
+    live_id, live = send(api, stage, "baseline")
+    assert live.status_code == 200
+    ids = [replay(api, stage).json()["request_id"] for _ in range(5)]
+    runs.inference.aliases.create(AliasCreate(name="other", **target(runs.inference, primary)))
+    before = runs.inference.requests()
+    active = api.get(ROOT).json()
+    assert active["shadow_check"] is None
+    assert [r["request_id"] for r in active["recent_shadow_checks"]] == ids[::-1]
+    assert all(r["passed"] is True for r in active["recent_shadow_checks"])
+    query = {"shadow_request_id": first.hex}
+    view = api.get(ROOT, params=query).json()
+    receipt = view["shadow_check"]
+    assert receipt["request_id"] == str(first) and receipt["passed"] is False
+    assert receipt["stage_id"] == stage["observed"]["stage_id"]
+    assert view["health"] == active["health"]
+    assert "private prompt" not in str(view) and "private reference" not in str(view)
+    assert api.get(ROOT.replace("orders", "other"), params=query).json()["shadow_check"] is None
+    for other in (uuid4().hex, live_id):
+        assert api.get(ROOT, params={"shadow_request_id": other}).json()["shadow_check"] is None
+    assert api.get(ROOT, params={"shadow_request_id": "bad"}).status_code == 422
+    rollback = transition(api, new, "rollback")
+    assert rollback["recent_shadow_checks"] == []
+    assert api.get(ROOT, params=query).json()["shadow_check"] == receipt
+    assert len(calls) == 7 and runs.inference.requests() == before
