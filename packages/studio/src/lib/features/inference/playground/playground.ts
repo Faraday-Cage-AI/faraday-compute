@@ -400,6 +400,14 @@ export function useInferencePrompt(
     void focusPrompt();
 }
 
+/** Only the registered endpoint name leaves Studio. No prompt or provider key. */
+export function requestAwsReadiness(studio: Studio, name: string) {
+    return studio.api<AwsReadiness>(
+        `/v1/inference/endpoints/${encodeURIComponent(name)}/readiness`,
+        { method: "POST", timeoutMs: 120000 },
+    );
+}
+
 /**
  * Checks the chosen AWS endpoint's identity, model access and network route. Sends no
  * prompt and reserves no budget. A late result from an older connection is dropped.
@@ -413,10 +421,7 @@ export async function checkAwsReadiness(studio: Studio): Promise<void> {
     chat.checkingAws = name;
     const current = () => epoch === studio.epoch && chat === studio.inference;
     try {
-        const result = await studio.api<AwsReadiness>(
-            `/v1/inference/endpoints/${encodeURIComponent(name)}/readiness`,
-            { method: "POST", timeoutMs: 120000 },
-        );
+        const result = await requestAwsReadiness(studio, name);
         if (current()) chat.readiness[name] = result;
     } finally {
         if (current()) chat.checkingAws = "";

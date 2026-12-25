@@ -10,9 +10,11 @@
     let {
         setup = $bindable(),
         disabled = false,
+        preview = false,
     }: {
         setup: BenchmarkSetup | null;
         disabled?: boolean;
+        preview?: boolean;
     } = $props();
     const studio = useStudio();
     const modelLabel = $derived(modelLabels(studio));
@@ -27,10 +29,14 @@
         <BoxesIcon class="size-4 shrink-0 text-muted-foreground" />
         <div class="min-w-0 flex-1">
             <label class="cursor-pointer font-medium" for={uid}>
-                Build a reusable evaluation environment
+                {preview && options.length
+                    ? "Compare models and costs"
+                    : "Build a reusable evaluation environment"}
             </label>
             <p class="text-xs text-muted-foreground">
-                Keep a separate copy of the approved tasks and their splits.
+                {preview && options.length
+                    ? "Pick a model to check the budget before you save."
+                    : "Keep a separate copy of the approved tasks and their splits."}
             </p>
         </div>
         <Switch

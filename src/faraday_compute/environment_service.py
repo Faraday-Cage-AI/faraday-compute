@@ -11,7 +11,7 @@ from .environment_accounting import project_requests
 from .environment_checks import ComparisonBlocked, issue
 from .environment_data import EnvironmentStore
 from .environment_metrics import measurements
-from .environment_models import EnvironmentBenchmark, EnvironmentSpec
+from .environment_models import DatasetBenchmarkPreview, EnvironmentBenchmark, EnvironmentSpec
 from .environment_runtime import (
     act_tool,
     native_action,
@@ -109,20 +109,53 @@ class EnvironmentService:
         remaining_by_model=None,
         include_budget_details=False,
     ) -> dict:
+        return self._plan(
+            self.artifacts, identifier, spec, remaining_by_model, include_budget_details
+        )
+
+    def estimate_dataset(
+        self, artifacts: EnvironmentStore, identifier: str, preview: DatasetBenchmarkPreview
+    ):
+        """Price the temporary tasks using workspace limits. Never export a runnable plan."""
+        plan = self._plan(artifacts, identifier, preview.benchmark, None, False)
+        budgets = plan["budgets"]
+        # Several models may share a budget. A partial price would understate the hold.
+        total = None
+        if budgets and all(plan["budget_contracts"].values()):
+            total = format(sum(Decimal(b["reserved_usd"]) for b in budgets.values()), ".6f")
+        return {
+            "spec": plan["spec"],
+            "partition_size": plan["partition_size"],
+            "unique_tasks_per_model": plan["unique_tasks_per_model"],
+            "maximum_model_requests": plan["maximum_model_requests"],
+            "maximum_hold_usd": total,
+            "issues": plan["issues"],
+            "reserved": False,
+            "retained": False,
+        }
+
+    def _plan(
+        self,
+        artifacts: EnvironmentStore,
+        identifier: str,
+        spec: EnvironmentBenchmark,
+        remaining_by_model,
+        include_budget_details: bool,
+    ) -> dict:
         from .harbor_rollouts import execution_contract
 
-        manifest = self.artifacts.load("environments", identifier)
+        manifest = artifacts.load("environments", identifier)
         self.eligibility.require(manifest)
         engine = execution_contract(self.settings)
         if spec.blind_review and not manifest.get("dataset_id"):
             raise Conflict("Choose an environment built from an approved dataset for blind review.")
         if spec.protocol == "direct_answer" and manifest["tool_names"]:
             raise Conflict("Choose a tool protocol for environments with recorded calls")
-        tasks = selected_tasks(self.artifacts.tasks(identifier, spec.split), spec.max_cases)
+        tasks = selected_tasks(artifacts.tasks(identifier, spec.split), spec.max_cases)
         schedule = batches(tasks, spec)
         if spec.prompt_search:
             schedule = prompt_search.schedule(
-                schedule[0], manifest["metric"], self.artifacts.tasks(identifier, "train"), tasks
+                schedule[0], manifest["metric"], artifacts.tasks(identifier, "train"), tasks
             )
         per_model = sum(b["maximum_requests"] for b in schedule if b["model"] == spec.models[0])
         maximum = per_model * len(spec.models)

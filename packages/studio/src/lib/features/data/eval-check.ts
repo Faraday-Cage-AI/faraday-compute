@@ -1,7 +1,11 @@
 import type { Studio } from "#lib/state/studio.svelte.ts";
 import type { ArtifactManifest, DataArtifact } from "./types.ts";
 import { benchmarkRequest } from "../environments/comparisons/benchmark-form.ts";
-import type { ComparisonPlan } from "../environments/comparisons/types.ts";
+import type {
+    ComparisonIssue,
+    ComparisonPlan,
+    ComparisonSpec,
+} from "../environments/comparisons/types.ts";
 
 /** Mirrors prepare_dataset. Existing results remain readable for these sources. */
 export function benchmarkRestriction(version: ArtifactManifest) {
@@ -25,7 +29,50 @@ export interface BenchmarkSetup {
 const splits = ["train", "dev", "test"] as const;
 type Counts = Record<(typeof splits)[number], number>;
 
+interface Estimate {
+    spec: ComparisonSpec;
+    partition_size: number;
+    unique_tasks_per_model: number;
+    maximum_model_requests: number;
+    maximum_hold_usd: string | null;
+    reserved: false;
+    retained: false;
+    worker_accepting: boolean;
+    issues: ComparisonIssue[];
+}
+
+function validEstimate(value: Estimate | undefined, count: number) {
+    if (
+        !value ||
+        value.partition_size !== count ||
+        value.reserved !== false ||
+        value.retained !== false ||
+        "approval_digest" in value ||
+        "environment_id" in value ||
+        value.spec?.blind_review ||
+        value.spec?.evaluation_policy_id ||
+        value.spec?.max_cases !== 5 ||
+        (value.spec?.repetitions ?? 1) !== 1 ||
+        (value.spec?.warmup_cases ?? 0) !== 0 ||
+        "run_id" in value ||
+        typeof value.worker_accepting !== "boolean" ||
+        !Array.isArray(value.issues) ||
+        !value.issues.every(
+            (i) =>
+                typeof i?.message === "string" && typeof i?.code === "string",
+        )
+    )
+        return false;
+    const amount = value.maximum_hold_usd;
+    if (value.issues.some((i) => i.code === "missing_budget"))
+        return amount === null;
+    return (
+        typeof amount === "string" && /^[0-9]{1,10}[.][0-9]{6}$/.test(amount)
+    );
+}
+
 export interface EvalCheck {
+    estimate?: Estimate;
     training_gaps?: boolean;
     cpu_trial?: "records" | "labels";
     previous_dataset?: string;
@@ -70,6 +117,7 @@ export async function checkDataset(
               >;
               setup?: BenchmarkSetup | null;
               expectedDev?: string;
+              preview?: boolean;
           }
         | { practice: { rows: unknown[] } },
     completed?: EvalCheck,
@@ -107,13 +155,20 @@ export async function checkDataset(
               studio.endpoints,
           )
         : undefined;
+    const preview = "dataset" in source && !!source.preview;
+    if (preview && !benchmark)
+        throw new Error("Choose a model to preview the benchmark.");
     const result =
         completed ??
         (await studio.api<EvalCheck>(
             dataset
                 ? "/v1/data/datasets/" +
                       dataset.id +
-                      (setup ? "/benchmark-plan" : "/eval-check")
+                      (preview
+                          ? "/benchmark-preview"
+                          : setup
+                            ? "/benchmark-plan"
+                            : "/eval-check")
                 : "/v1/data/reviewed-uploads/practice",
             {
                 method: "POST",
@@ -121,7 +176,9 @@ export async function checkDataset(
                 ...(setup
                     ? {
                           body: JSON.stringify({
-                              approve_retained_copy: true,
+                              ...(!preview
+                                  ? { approve_retained_copy: true }
+                                  : {}),
                               expected_dev_sha256: expectedDev,
                               benchmark,
                           }),
@@ -134,16 +191,28 @@ export async function checkDataset(
         ));
     const c = result?.controls;
     const n = result?.counts?.dev;
-    const plan = result?.plan;
+    const plan = preview ? result?.estimate : result?.plan;
     if (
         !result ||
         (expectedDev && result.dev_sha256 !== expectedDev) ||
-        (setup
-            ? !digest.test(result.environment_id ?? "")
-            : !!result.environment_id) ||
+        (preview
+            ? !!result.plan ||
+              !!result.environment_id ||
+              "run_id" in result ||
+              "approval_digest" in result ||
+              !validEstimate(result.estimate, n) ||
+              result.estimate?.spec?.max_requests !== benchmark?.max_requests ||
+              JSON.stringify(
+                  result.estimate?.spec?.personal_providers ?? [],
+              ) !== JSON.stringify(benchmark?.personal_providers ?? [])
+            : !!result.estimate ||
+              (setup
+                  ? !digest.test(result.environment_id ?? "")
+                  : !!result.environment_id)) ||
         (benchmark
             ? !plan ||
-              plan.environment_id !== result.environment_id ||
+              (!preview &&
+                  result.plan?.environment_id !== result.environment_id) ||
               plan.spec?.models?.length !== models.length ||
               plan.spec.models.some((name, i) => name !== models[i]) ||
               plan.spec.task_deadline_ms !== benchmark.task_deadline_ms ||
@@ -152,7 +221,7 @@ export async function checkDataset(
               !!plan.spec.prompt_search !== setup?.improve ||
               plan.unique_tasks_per_model !== Math.min(5, n) ||
               plan.maximum_model_requests !== Math.min(5, n) * rounds ||
-              !digest.test(plan.approval_digest ?? "")
+              (!preview && !digest.test(result.plan?.approval_digest ?? ""))
             : !!plan) ||
         !c ||
         result.split !== "dev" ||

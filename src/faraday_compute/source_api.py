@@ -21,7 +21,7 @@ from .connectors import strict_json
 from .dataset_checks import DatasetChecks
 from .db import DatabaseError
 from .environment_api import PERSONAL_KEY_PARAMETERS, comparison_keys, review_actor
-from .environment_models import DatasetBenchmark
+from .environment_models import DatasetBenchmark, DatasetBenchmarkPreview
 from .environment_reply_review import ReplyReview
 from .environment_runs import ComparisonRuns
 from .environment_service import EnvironmentService
@@ -474,6 +474,14 @@ def data_router(
         )
         dataset = await run_in_threadpool(store.load, "datasets", result["preview_id"])
         return {**result, "dataset": describe(dataset)}
+
+    @router.post("/datasets/{identifier}/benchmark-preview")
+    def preview_dataset_benchmark(identifier: str, body: DatasetBenchmarkPreview, request: Request):
+        """Check the grader and estimate a dev hold without saving tasks or calling models."""
+        comparison_keys(request)
+        result = checks.run(identifier, preview=body, can_train=trial_gate(request))
+        result["estimate"]["worker_accepting"] = comparisons.status()["accepting"]
+        return result
 
     @router.post("/datasets/{identifier}/benchmark-plan")
     def dataset_benchmark(identifier: str, body: DatasetBenchmark, request: Request):

@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onDestroy } from "svelte";
+    import { budgetMoney } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { Button } from "#lib/components/ui/button/index.js";
     import { compareEnvironment } from "../environments/comparisons/actions.ts";
@@ -14,6 +15,7 @@
     } from "./eval-check.ts";
     import BenchmarkSetupControl from "./benchmark-setup.svelte";
     import BenchmarkReady from "./benchmark-ready.svelte";
+    import BenchmarkAccess from "./benchmark-access.svelte";
 
     let {
         dataset,
@@ -35,7 +37,17 @@
     let pending = $state(false);
     let checking = $state(false);
     let setup = $state<BenchmarkSetup | null>(null);
-    let report = $state.raw<EvalCheck | null>(null);
+    const selectionKey = $derived(
+        JSON.stringify([studio.epoch, dataset, expectedDev, setup]),
+    );
+    let checked = $state.raw<{ key: string; result: EvalCheck } | null>(null);
+    const report = $derived(
+        checked?.key === selectionKey ? checked.result : null,
+    );
+    // A changed selection needs a fresh estimate even if the old values are restored.
+    $effect(() => {
+        if (checked && checked.key !== selectionKey) checked = null;
+    });
     let problem = $state("");
     let alive = true;
     onDestroy(() => {
@@ -52,12 +64,16 @@
             studio.workspace?.workspace_role !== "viewer";
     }
 
-    async function check() {
+    async function check(preview = false) {
         if (disabled || pending || checking || !studio.requireConnection())
             return;
         const id = dataset;
-        const current = selection(id);
-        report = null;
+        const key = selectionKey;
+        const active = selection(id);
+        const current = () => active() && key === selectionKey;
+        if (setup?.model && !preview && !report?.estimate) return;
+        const pin = expectedDev ?? report?.dev_sha256;
+        checked = null;
         problem = "";
         checking = true;
         try {
@@ -66,10 +82,11 @@
             const result = await checkDataset(studio, {
                 dataset: { id },
                 setup,
-                expectedDev,
+                expectedDev: pin,
+                preview,
             });
             if (current() && result.environment_id) await studio.refresh();
-            if (current()) report = result;
+            if (current()) checked = { key, result };
         } catch (err) {
             if (current())
                 problem =
@@ -147,11 +164,18 @@
             {#if !verifyDraft}
                 <BenchmarkSetupControl
                     bind:setup
+                    preview
                     disabled={disabled || pending || checking}
                 />
             {/if}
             <div class="flex flex-wrap items-center justify-between gap-2">
-                <span>Verify the grader without model calls.</span>
+                <span class="text-muted-foreground">
+                    {setup?.model
+                        ? "No model calls or reservations."
+                        : setup
+                          ? "Saves a separate copy of the approved tasks."
+                          : "Verify the grader without model calls."}
+                </span>
                 <Button
                     size="sm"
                     variant="outline"
@@ -159,17 +183,74 @@
                         pending ||
                         checking ||
                         !validTarget(setup)}
-                    onclick={check}
+                    onclick={() => check(!!setup?.model)}
                 >
                     {checking
                         ? "Checking…"
-                        : setup
-                          ? "Build evals"
-                          : "Check evals"}
+                        : setup?.model
+                          ? "Preview cost"
+                          : setup
+                            ? "Save tasks only"
+                            : "Check evals"}
                 </Button>
             </div>
         {/if}
         {#if report?.dataset_id === dataset && !disabled}
+            {#if report.estimate}
+                {@const estimate = report.estimate}
+                <section
+                    aria-label="Benchmark estimate"
+                    class="space-y-2 rounded-lg border p-3"
+                >
+                    <div role="status">
+                        <p class="font-medium">
+                            {estimate.maximum_hold_usd === null
+                                ? "Budget needed"
+                                : budgetMoney(estimate.maximum_hold_usd) +
+                                  " maximum hold"}
+                        </p>
+                        <p class="text-muted-foreground">
+                            {estimate.unique_tasks_per_model} of {estimate.partition_size}
+                            development tasks per model · up to {estimate.maximum_model_requests}
+                            calls
+                        </p>
+                        {#if !estimate.worker_accepting}
+                            <p>
+                                The worker is unavailable. Check again before
+                                running.
+                            </p>
+                        {/if}
+                        {#each estimate.issues as issue, i (i)}
+                            <p>
+                                {issue.endpoint ?? issue.budget ?? "Benchmark"} ·
+                                {issue.message}
+                                {issue.next_step ?? ""}
+                            </p>
+                        {/each}
+                    </div>
+                    {#key report}
+                        <BenchmarkAccess
+                            models={estimate.spec.models ?? []}
+                            disabled={disabled || checking || pending}
+                        />
+                    {/key}
+                    <div
+                        class="flex flex-wrap items-center justify-between gap-2"
+                    >
+                        <p class="max-w-sm text-xs text-muted-foreground">
+                            Save a separate copy of the tasks. You’ll review the
+                            run and approve spending separately.
+                        </p>
+                        <Button
+                            size="sm"
+                            disabled={disabled || checking || pending}
+                            onclick={() => check(false)}
+                        >
+                            Save for review
+                        </Button>
+                    </div>
+                </section>
+            {/if}
             <EvalSummary {report} />
             {#if !verifyDraft}
                 {#key report}
