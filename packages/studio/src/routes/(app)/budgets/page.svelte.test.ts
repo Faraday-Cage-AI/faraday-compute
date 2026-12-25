@@ -538,6 +538,138 @@ it("keeps a draft on session renewal and dismisses it if admin access ends", asy
     expect(h.calls.every((c) => c.options.method !== "POST")).toBe(true);
 });
 
+it("shows each shortfall before choosing a cap, then clears it when the target fits", async () => {
+    await page.viewport(320, 760);
+    const h = show("admin", {
+        ...active,
+        compute_profile: profile,
+        projects: [
+            {
+                project: "orders",
+                limit_usd: "4",
+                available_usd: "1",
+                recorded_usd: "1",
+                held_usd: "2",
+                over_limit_usd: "0",
+                status: "ok",
+            },
+        ],
+        project_usage: [
+            { project: "orders", recorded_usd: "1", held_usd: "2", usage: {} },
+        ],
+    });
+    await button("Edit budget").click();
+    await button("Calculate limit").click();
+    const calc = page.getByRole("region", { name: "Budget calculator" });
+    const target = calc.getByLabelText("Desired balance (USD)");
+    await target.fill("2");
+    await expect
+        .element(
+            calc.getByText(/Compute for inventory-review is \$0.749999 short/),
+        )
+        .toBeVisible();
+    await expect
+        .element(calc.getByText(/Project orders is \$1.00 short/))
+        .toBeVisible();
+    await expect.element(button("Use $10.00 limit")).toBeEnabled();
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
+        innerWidth,
+    );
+    await target.fill("1");
+    await expect.element(calc.getByText(/short/)).not.toBeInTheDocument();
+    await expect.element(button("Use $9.00 limit")).toBeEnabled();
+    await expect.element(button("Save budget")).toBeDisabled();
+    expect(h.calls.every((c) => c.options.method !== "POST")).toBe(true);
+});
+
+it("includes overages and rounded project archives in the shortfall without increasing the cap", async () => {
+    const h = show("admin", {
+        ...active,
+        archive_bytes: 1,
+        archive_usd_per_gib_month: "0.01",
+        compute_profile: { ...profile, available_usd: "0", held_usd: "10.25" },
+        projects: [
+            {
+                project: "orders",
+                limit_usd: "2",
+                available_usd: "0",
+                recorded_usd: "1",
+                held_usd: "2",
+                over_limit_usd: "1.000001",
+                status: "exhausted",
+            },
+        ],
+        project_usage: [
+            {
+                project: "orders",
+                recorded_usd: "1",
+                held_usd: "2",
+                archive_bytes: 1,
+                usage: {},
+            },
+        ],
+    });
+    await button("Edit budget").click();
+    await button("Calculate limit").click();
+    const calc = page.getByRole("region", { name: "Budget calculator" });
+    const target = calc.getByLabelText("Desired balance (USD)");
+    await target.fill("1");
+    await expect
+        .element(calc.getByText(/Compute for inventory-review is \$2.00 short/))
+        .toBeVisible();
+    await expect
+        .element(calc.getByText(/Project orders is \$2.000001 short/))
+        .toBeVisible();
+    await expect.element(button("Use $9.000001 limit")).toBeEnabled();
+    await target.fill("0");
+    await expect.element(calc.getByText(/short/)).not.toBeInTheDocument();
+    expect(h.calls.every((c) => c.options.method !== "POST")).toBe(true);
+});
+
+it("recalculates a target after a reset change, including reserve and rounded archive bytes", async () => {
+    const h = show("admin", { ...empty, archive_bytes: 1 });
+    await button("Set monthly budget").click();
+    const d = page.getByRole("dialog");
+    await d.getByLabelText("Monthly storage reserve (USD)").fill("0.10");
+    await d.getByLabelText("Archive rate (USD per GiB-month)").fill("0.01");
+    await button("Calculate limit").click();
+    const target = d.getByLabelText("Desired balance (USD)");
+    await target.fill("1e3");
+    await expect.element(d.getByText(/Enter a USD balance/)).toBeVisible();
+    await target.fill("1000000000");
+    await expect.element(d.getByText(/would exceed/)).toBeVisible();
+    await target.fill("5");
+    await expect.element(button("Use $8.100001 limit")).toBeEnabled();
+    await expect
+        .element(d.getByText(/Compute allowance unverified/))
+        .toBeVisible();
+    const pending = deferred<Response>();
+    h.route = () => pending.wait();
+    await d.getByLabelText("Reset day (UTC)").fill("15");
+    await expect.element(button("Use $8.100001 limit")).not.toBeInTheDocument();
+    await expect.element(button("Save budget")).toBeDisabled();
+    pending.resolve(
+        response(200, {
+            ...empty,
+            reset_day: 15,
+            recorded_usd: "2.1",
+            archive_bytes: 1,
+        }),
+    );
+    await button("Use $9.200001 limit").click();
+    await expect
+        .element(d.getByLabelText("Monthly limit (USD)"))
+        .toHaveValue("9.200001");
+    await expect.element(d.getByText("$5.00", { exact: true })).toBeVisible();
+    await button("Calculate limit").click();
+    await d.getByLabelText("Desired balance (USD)").fill("12");
+    await button("Close calculator").click();
+    await expect
+        .element(d.getByLabelText("Monthly limit (USD)"))
+        .toHaveValue("9.200001");
+    expect(h.calls.every((c) => c.options.method !== "POST")).toBe(true);
+});
+
 it("uses only the latest reset day's ledger and never submits a pending preview", async () => {
     const h = show("admin", empty);
     await button("Set monthly budget").click();

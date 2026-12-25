@@ -484,7 +484,11 @@ def create_app(
             content={
                 "detail": str(exc),
                 "request_id": exc.request_id,
-                **({"code": exc.code} if exc.code == "monthly_budget" else {}),
+                **(
+                    {"code": exc.code}
+                    if exc.code in {"monthly_budget", "order_input", "order_review"}
+                    else {}
+                ),
             },
             headers={"X-Faraday-Request-ID": exc.request_id} if exc.request_id else {},
         )

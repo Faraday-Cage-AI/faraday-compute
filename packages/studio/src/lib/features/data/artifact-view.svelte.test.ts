@@ -27,6 +27,7 @@ import {
     snapshotManifest,
 } from "./testing/fixtures.ts";
 import type { ArtifactManifest } from "./types.ts";
+import { endpoint } from "../environments/comparisons/testing/fixtures.ts";
 
 vi.mock("#lib/features/training/open.ts", () => ({
     openManagedRun: vi.fn(),
@@ -688,4 +689,236 @@ it("does not show another source's impact and lets operators retry a partial sca
     });
     expect(attempts).toBe(2);
     expect(h.calls.some((c) => c.path.endsWith("/withdraw"))).toBe(false);
+});
+
+async function previewFlow(aws = false) {
+    const h = await show();
+    h.studio.endpoints = ["current", "new"].map((name) =>
+        endpoint(name, aws ? { aws: { service: "bedrock" } } : {}, {
+            enabled: true,
+        }),
+    );
+    const base = "/v1/data/datasets/" + datasetId;
+    const pin = "c".repeat(64);
+    const requests: { path: string; body: Record<string, unknown> }[] = [];
+    const route = h.route;
+    const changes: Record<string, unknown> = {};
+    h.route = async (path, options) => {
+        if (path === "/v1/environments")
+            return h.response(200, { items: [], errors: [], truncated: false });
+        if (!path.startsWith(base + "/benchmark-")) return route(path, options);
+        const body = JSON.parse(String(options.body));
+        requests.push({ path, body });
+        const summary = {
+            practice: false,
+            dataset_id: datasetId,
+            dev_sha256: pin,
+            evidence_kind: "customer",
+            counts: { train: 12, dev: 4, test: 3 },
+            group_counts: { train: 12, dev: 4, test: 3 },
+            metric: "exact_match",
+            split: "dev",
+            model_requests: 0,
+            engine: "recorded",
+            harbor: null,
+            controls: {
+                checked: 4,
+                correct_accepted: 4,
+                wrong_rejected: 4,
+                constant_hits: 1,
+                distinct_train_answers: 2,
+                distinct_dev_answers: 2,
+            },
+        };
+        const shared = {
+            spec: body.benchmark,
+            partition_size: 4,
+            unique_tasks_per_model: 4,
+            maximum_model_requests: 4 * body.benchmark.models.length,
+        };
+        if (path === base + "/benchmark-preview") {
+            return h.response(200, {
+                ...summary,
+                estimate: {
+                    ...shared,
+                    maximum_hold_usd: "0.080000",
+                    retained: false,
+                    reserved: false,
+                    issues: [],
+                    worker_accepting: true,
+                    ...changes,
+                },
+            });
+        }
+        const environment_id = "e".repeat(64);
+        return h.response(200, {
+            ...summary,
+            environment_id,
+            plan: {
+                ...shared,
+                environment_id,
+                approval_digest: "d".repeat(64),
+            },
+        });
+    };
+    await page
+        .getByRole("switch", { name: "Compare models and costs" })
+        .click();
+    await page
+        .getByRole("combobox", { name: "Current model" })
+        .selectOptions("current");
+    await page
+        .getByRole("combobox", { name: "Compare against" })
+        .selectOptions("new");
+    return {
+        h,
+        requests,
+        changes,
+        base,
+        pin,
+        preview: page.getByRole("button", {
+            name: "Preview cost",
+            exact: true,
+        }),
+        save: page.getByRole("button", {
+            name: "Save for review",
+            exact: true,
+        }),
+    };
+}
+
+it("prices the selected models before retention and keeps the verified split when saving", async () => {
+    const { h, requests, base, pin, preview, save } = await previewFlow();
+    await preview.click();
+    await expect.element(page.getByText("$0.08 maximum hold")).toBeVisible();
+    await expect
+        .element(page.getByRole("button", { name: "Check AWS access" }))
+        .not.toBeInTheDocument();
+    await expect
+        .element(page.getByRole("region", { name: "Benchmark estimate" }))
+        .toHaveTextContent(
+            "4 of 4 development tasks per model · up to 8 calls",
+        );
+    const benchmark = {
+        models: ["current", "new"],
+        protocol: "direct_answer",
+        split: "dev",
+        max_cases: 5,
+        max_requests: 10,
+        task_deadline_ms: 2000,
+    };
+    expect(requests).toEqual([
+        { path: base + "/benchmark-preview", body: { benchmark } },
+    ]);
+    const deadline = page.getByLabelText("Time per task (ms)");
+    await deadline.fill("1500");
+    await expect.element(save).not.toBeInTheDocument();
+    await deadline.fill("2000");
+    await expect.element(save).not.toBeInTheDocument();
+    await deadline.fill("1500");
+    await preview.click();
+    await save.click();
+    await expect
+        .element(page.getByRole("button", { name: "Review benchmark" }))
+        .toBeEnabled();
+    expect(requests).toHaveLength(3);
+    expect(requests[2]).toEqual({
+        path: base + "/benchmark-plan",
+        body: {
+            benchmark: { ...benchmark, task_deadline_ms: 1500 },
+            expected_dev_sha256: pin,
+            approve_retained_copy: true,
+        },
+    });
+    expect(
+        h.calls.some(
+            (call) =>
+                call.path.endsWith("/runs") && call.options.method === "POST",
+        ),
+    ).toBe(false);
+});
+
+it("explains unavailable funding and rejects a partial or stale estimate", async () => {
+    const { changes, preview, save, requests } = await previewFlow();
+    changes.maximum_hold_usd = null;
+    changes.worker_accepting = false;
+    changes.issues = [
+        {
+            code: "missing_budget",
+            message: "Attach a budget.",
+            endpoint: "new",
+        },
+    ];
+    await preview.click();
+    await expect.element(page.getByText("Budget needed")).toBeVisible();
+    await expect
+        .element(page.getByRole("region", { name: "Benchmark estimate" }))
+        .toHaveTextContent("new · Attach a budget.");
+    await expect.element(page.getByText(/worker is unavailable/)).toBeVisible();
+    changes.maximum_hold_usd = "0.000000";
+    await preview.click();
+    await expect
+        .element(page.getByText(/evaluation check is incomplete/))
+        .toBeVisible();
+    await expect.element(save).not.toBeInTheDocument();
+    changes.issues = [];
+    changes.maximum_model_requests = 7;
+    await preview.click();
+    await expect
+        .element(page.getByText(/evaluation check is incomplete/))
+        .toBeVisible();
+    await expect.element(save).not.toBeInTheDocument();
+    expect(requests.every((r) => r.path.endsWith("/benchmark-preview"))).toBe(
+        true,
+    );
+});
+
+it("checks only the selected AWS names on demand and discards blocked or mismatched reports on change", async () => {
+    const { h, preview, requests } = await previewFlow(true);
+    const paths: string[] = [];
+    const base = h.route;
+    h.route = async (path, options) => {
+        if (!path.endsWith("/readiness")) return base(path, options);
+        paths.push(path);
+        const name = path.split("/").at(-2);
+        return h.response(200, {
+            model_requests_made: 0,
+            model: "fixture",
+            endpoint: paths.length > 2 ? "other" : name,
+            ready_for_smoke_test: true,
+            identity: { status: "verified" },
+            route: { status: "reachable" },
+            model_access: {
+                status: name === "current" ? "available" : "blocked",
+            },
+        });
+    };
+    await preview.click();
+    const button = page.getByRole("button", { name: "Check AWS access" });
+    await expect.element(button).toBeEnabled();
+    expect(paths).toHaveLength(0);
+    await button.click();
+    const list = page.getByRole("list", { name: "AWS access" });
+    await expect
+        .element(list)
+        .toHaveTextContent("current · fixture · AWS checks passed.");
+    await expect
+        .element(list)
+        .toHaveTextContent("new · fixture · Model access blocked.");
+    expect(paths.sort()).toEqual([
+        "/v1/inference/endpoints/current/readiness",
+        "/v1/inference/endpoints/new/readiness",
+    ]);
+    for (const call of h.calls.filter((c) => paths.includes(c.path))) {
+        expect(call.options.method).toBe("POST");
+        expect(call.options.body ?? null).toBeNull();
+    }
+    await button.click();
+    await expect.element(list).toHaveTextContent("Access unverified.");
+    await expect.element(list).not.toHaveTextContent("checks passed");
+    await page
+        .getByRole("combobox", { name: "Current model" })
+        .selectOptions("new");
+    await expect.element(list).not.toBeInTheDocument();
+    expect(requests).toHaveLength(1);
 });

@@ -367,3 +367,89 @@ disjoint synthetic panels for at least 90 seconds. Report first-pass accuracy
 separately from repeated traffic. Test the contracts with
 `uv run pytest tests/test_cloud_paired.py`. A successful transport test
 cannot authorize shipments or promote a checkpoint.
+
+## Two authenticated workspaces
+
+Use a disposable Studio database with no live accounts. Generate the two panels with
+`raw_cases.make()` before provisioning. Each worker receives its own
+`raw_cases.payload(cases[provider], workspace_id)` as `adapter/raw-fit.json`.
+The payload includes training labels and omits test labels. It uses the same base and
+adapter hashes as the recovery drill. Verify the new adapter hash after reloading it.
+Bind each rental and physical device to its own workspace in the ownership registry.
+
+Use `raw_studio.issue` for each workspace. After acquiring both leases, call
+`raw_run.qualify` with the two scoped transports and a private artifact writer.
+It sets up `StudioLane` with separate application keys. Run
+`challenge` in both directions before traffic and `verify` after it. Run both lanes
+together for each view. Clients always submit raw worksheets. The inventory view
+computes the balance from those fields inside the controller. Report direct model
+accuracy, withheld decisions and latency separately for each view.
+
+Endpoints that opt in with `"shipment_policy": "qa-stock-v1"` accept a single
+complete order. Shipping requires QA A or B and stock minus reservations at least
+equal to the order. Invalid worksheets return 422. A conflicting decision returns
+409 for human review. The policy never substitutes its own prediction.
+
+For a custom HTTP classifier trained on the inventory view, register
+`"shipment_policy": "qa-stock-inventory-v1"` on the Python operator. The client
+still submits one user message with the exact reviewed instruction
+(`local_lora.orders.HEADER`) and the original worksheet. Only the classifier
+receives `Order.inventory_facts()`. The operator checks the reply against the
+original input. Unknown inputs, caller-provided balances and streaming fail
+before admission. The Go operator refuses policy-bound destinations before
+reserving funds. Keep unverified checkpoints out of customer routing.
+
+The follow-up panel excludes the first run's quantity and reservation pairs.
+Each blocked grade gets eight training orders including both sides of zero.
+The second view includes the signed balance and its sign in words, with the
+original grade unchanged. The adapter sees two passes over both views and
+three more over the inventory view. Compare each score with its own baseline.
+No decision or grade approval flag is supplied to the model.
+
+## Serving new order inputs
+
+Use the Python operator in a dedicated workspace with an application credential
+scoped to one immutable endpoint. Register the custom classifier with
+`shipment_policy` set to `qa-stock-import-v1`. The operator accepts exactly one
+order in the user message. The following request uses the ordinary workspace
+chat route at `POST /w/{workspace_id}/v1/chat/completions`.
+
+```json
+{"model":"orders","messages":[{"role":"user","content":"Order qty: 220 | on hand: 1,200 | reserved: 980 | QA grade: b"}],"stream":false}
+```
+
+The importer also accepts a JSON object encoded as message text, or two lines
+of CSV or TSV with headers. Repeated fields, missing numbers, invalid grouping,
+caller-supplied balances and additional instructions return 422. The signed
+balance is computed from all three quantities. The original QA letter is
+normalized to uppercase. The worker receives only the resulting four fields
+and balance. The operator independently checks the answer before returning it.
+A 409 `order_review` requires review. Do not retry it as a new order.
+
+For a private loopback relay, use `FARADAY_PRIVATE_ORDER_SESSION` as the
+credential selector, pin the adapter SHA-256 and bind a budget. The operator
+starts a short-lived `order_session.active_key` context in the same private
+runtime as the relay. No environment value is used for this selector. Each
+workspace and endpoint configuration has its own token. End the session,
+disable the destination and revoke its application key when the lease ends.
+
+Supply a trusted, verified LoRA bundle with `adapter/live-order.json` containing
+`scope` (workspace digest), `sha` (adapter hash) and `config` (adapter config
+hash). Use separate device leases. The controller checks the manifest, device
+and tenant before each batch. Every batch contains the current projected
+orders, a fresh ID and a binding. Verify the returned input hash and ID.
+Only synthetic orders are authorized in these qualification workers.
+
+The import policy requires the session selector. Supply trusted operator evidence
+to `active_key(..., evidence=rows)` from the pinned adapter's held-out dataset.
+Every row needs `raw`, `sha`, `status` and `answer`. The operator regrades at
+least 96 distinct examples, including stock boundaries and QA exclusions.
+Importing a custom endpoint alone grants no inference access.
+
+For each private relay batch, extract the single user message from each
+authenticated chat request. Pass those projected strings to
+`order_relay.classify` with the lease assignment from `order_relay.manifest`.
+Bind its transport to `live_controller.forward` with the controller's allocation,
+regional claim and single-worker transport. Return one chat completion per
+request, in the submitted order. The controller checks both rental and device
+records before and after dispatch. Never use the index replay interface here.

@@ -69,6 +69,7 @@ type endpointConfig struct {
 	Temperature              *json.Number     `json:"temperature"`
 	ReasoningEffort          *string          `json:"reasoning_effort"`
 	Trace                    json.RawMessage  `json:"trace"`
+	ShipmentPolicy           json.RawMessage  `json:"shipment_policy"`
 	Budget                   *string          `json:"budget"`
 	AWS                      json.RawMessage  `json:"aws"`
 	DataPolicyRef            string           `json:"data_policy_ref"`
@@ -151,6 +152,9 @@ func (c endpointConfig) onPython() string {
 		return "AWS IAM endpoints"
 	case present(c.Trace):
 		return "endpoints with a trace policy"
+	case present(c.ShipmentPolicy):
+		// Do not skip the complete-response check, even for an unknown policy version.
+		return "endpoints with a shipment policy"
 	}
 	return ""
 }

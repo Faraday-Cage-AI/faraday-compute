@@ -18,6 +18,10 @@ export function workspacePath(id: string, path: string): string {
     return "/w/" + id + path;
 }
 
+// A planned operator switch can hold a new read for up to 25 seconds.
+// Give the application time to answer on the other side of the switch.
+export const studioReadTimeout = 30000;
+
 /** Asks which company identity the browser's cookie session belongs to. */
 export function requestSession(
     send: FetchFunction,
@@ -31,7 +35,7 @@ export function requestSession(
             credentials: "same-origin",
             cache: "no-store",
             redirect: "error",
-            signal: AbortSignal.timeout(15000),
+            signal: AbortSignal.timeout(studioReadTimeout),
         },
     );
 }

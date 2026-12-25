@@ -84,6 +84,14 @@ def run():
                 if "adapter/paired-input.json" in files.getnames()
                 else ()
             )
+            if "adapter/raw-fit.json" in files.getnames():
+                if paired:
+                    raise ValueError("Choose only one exercise")
+                paired = ("raw_worker.py", "adapter/raw-fit.json")
+            if "adapter/live-order.json" in files.getnames():
+                if paired:
+                    raise ValueError("Choose only one exercise")
+                paired = ("live_orders.py", "adapter/live-order.json")
             for k in (
                 "gpu.py",
                 "replica.py",
@@ -170,7 +178,12 @@ def run():
             # The progress form is bounded. The authenticated response mailbox
             # carries the full comparison, including baseline predictions.
             report(
-                "ready", **{k: v for k, v in ready.items() if k not in ("historical", "original")}
+                "ready",
+                **{
+                    k: v
+                    for k, v in ready.items()
+                    if k not in ("historical", "original", "baseline", "config")
+                },
             )
             inbox = Inbox(ctx["read"])
             last = None

@@ -77,7 +77,7 @@
                 <Table.Row>
                     <Table.Head>Run</Table.Head>
                     <Table.Head>Model</Table.Head>
-                    <Table.Head>Base → trained</Table.Head>
+                    <Table.Head>Baseline → trained</Table.Head>
                     <Table.Head>Training estimate</Table.Head>
                     <Table.Head>Inference</Table.Head>
                 </Table.Row>
@@ -116,14 +116,14 @@
                                 </small>
                             </div>
                         </Table.Cell>
-                        <Table.Cell data-label="Base → trained">
+                        <Table.Cell data-label="Baseline → trained">
                             <div class="flex flex-col">
                                 <span>
                                     {e.baseline_passed}/{e.total} → {e.trained_passed}/{e.total}
                                 </span>
                                 <small class="text-xs text-muted-foreground">
                                     {belowBaseModel(s)
-                                        ? "Below base model"
+                                        ? "Below baseline"
                                         : "Recorded evaluation"}
                                 </small>
                             </div>

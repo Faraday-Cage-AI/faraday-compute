@@ -65,6 +65,63 @@ test("saves a learning draft and resumes it after reconnecting", async ({
     ).toBeVisible();
 });
 
+test("recovers lost draft replies without replaying a write or starting training", async ({
+    page,
+    request,
+}) => {
+    const name = uniqueName("recover");
+    await openConnected(page, "/training");
+    await openDrafts(page);
+    const writes: string[] = [];
+    let path = "";
+    page.on("request", (r) => {
+        if (!["GET", "HEAD", "OPTIONS"].includes(r.method())) {
+            writes.push(r.method() + " " + new URL(r.url()).pathname);
+        }
+    });
+    // Let the real API commit both revisions. Only the replies are lost.
+    await page.route("**/v1/training-drafts**", async (route) => {
+        const method = route.request().method();
+        if (method !== "POST" && method !== "PATCH") return route.continue();
+        const response = await route.fetch({ maxRetries: 0 });
+        expect(response.ok()).toBe(true);
+        const record = await response.json();
+        if (method === "POST") {
+            path = "/v1/training-drafts/" + record.id;
+            return route.abort("failed");
+        }
+        return route.fulfill({ status: 502, body: "Bad Gateway" });
+    });
+
+    await page.getByRole("button", { name: "New draft" }).click();
+    const form = page.getByRole("dialog", { name: "New learning draft" });
+    await form.getByRole("textbox", { name: "Draft name" }).fill(name);
+    await form.getByRole("button", { name: "Save learning draft" }).click();
+    const detail = page.getByRole("dialog", { name });
+    await expect(detail.getByText("Revision 1")).toBeVisible();
+    await detail.getByRole("button", { name: "Edit choices" }).click();
+    const edit = page.getByRole("dialog", { name: "Edit learning draft" });
+    await edit
+        .getByRole("combobox", { name: "How the model learns" })
+        .selectOption("dpo");
+    await edit.getByRole("button", { name: "Save learning draft" }).click();
+    await expect(edit).toBeHidden();
+    await expect(detail.getByText("Revision 2")).toBeVisible();
+    await expect(detail.getByText("Preferences")).toBeVisible();
+    expect(writes).toEqual(["POST /v1/training-drafts", "PATCH " + path]);
+    expect(await callApi(request, path + "/events")).toHaveLength(2);
+
+    await page.reload();
+    await connect(page);
+    await openDrafts(page);
+    await page.getByRole("button", { name: "Resume " + name }).click();
+    await expect(detail.getByText("Revision 2")).toBeVisible();
+    await expect(detail.getByText("Preferences")).toBeVisible();
+    await expect(
+        detail.getByText("Saving the draft costs nothing."),
+    ).toBeVisible();
+});
+
 test("opens a draft for the exact uploaded data without submitting a run", async ({
     page,
 }) => {

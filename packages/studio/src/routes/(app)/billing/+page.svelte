@@ -23,6 +23,7 @@
         documentUrl,
         type DocumentKind,
         paymentLabel,
+        refundLines,
         portalUrl,
         type Summary,
     } from "#lib/features/billing/billing.ts";
@@ -351,7 +352,12 @@
                     Use test details only. No real payments are taken.
                 </p>
                 {#if summary.state === "linked"}
-                    <dl class="grid gap-3 sm:grid-cols-3">
+                    {@const debits = Object.entries(
+                        summary.next_invoice_debits ?? {},
+                    )}
+                    <dl
+                        class="grid gap-3 sm:grid-cols-2 lg:auto-cols-fr lg:grid-flow-col lg:grid-cols-none"
+                    >
                         <div>
                             <dt class="text-sm text-muted-foreground">
                                 Default method
@@ -372,7 +378,7 @@
                         </div>
                         <div>
                             <dt class="text-sm text-muted-foreground">
-                                Invoice credit
+                                Credit for next invoice
                             </dt>
                             <dd class="font-medium tabular-nums">
                                 {Object.entries(summary.credits)
@@ -380,6 +386,20 @@
                                     .join(" · ") || "None"}
                             </dd>
                         </div>
+                        {#if debits.length}
+                            <div>
+                                <dt class="text-sm text-muted-foreground">
+                                    Added to next invoice
+                                </dt>
+                                <dd class="font-medium tabular-nums">
+                                    {debits
+                                        .map(([code, value]) =>
+                                            amount(value, code),
+                                        )
+                                        .join(" · ")}
+                                </dd>
+                            </div>
+                        {/if}
                     </dl>
                 {/if}
                 <div class="flex flex-wrap gap-2">
@@ -591,14 +611,11 @@
                                                     payment.currency,
                                                 )} on hold
                                             </p>{/if}
-                                        {#if payment.amount_refunded}<p
-                                                class="text-muted-foreground"
-                                            >
-                                                {amount(
-                                                    payment.amount_refunded,
-                                                    payment.currency,
-                                                )} refunded
-                                            </p>{/if}
+                                        {#each refundLines(payment) as line (line)}
+                                            <p class="text-muted-foreground">
+                                                {line}
+                                            </p>
+                                        {/each}
                                     </div>
                                 </li>
                             {:else}

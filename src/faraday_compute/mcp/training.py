@@ -24,7 +24,13 @@ from ..managed_compute_budget import (
 )
 from ..managed_meter import MeterRequest, TrainingMeter
 from ..managed_models import ManagedRunCreate, ManagedRunOptions
-from ..managed_recovery import CheckedStep, StepChoice, StepPage
+from ..managed_recovery import (
+    CheckedStep,
+    StepChoice,
+    StepCleanupPreview,
+    StepCleanupRequest,
+    StepPage,
+)
 from ..managed_request_fit import request_fit
 from ..source_data import encode, sha
 from ..trace_redaction import redact
@@ -140,6 +146,7 @@ class RunStatus(Run):
     include_step_storage: StrictBool = False
     before_step: int | None = Field(default=None, strict=True, ge=1, le=10000)
     verify_step: StepChoice | None = None
+    preview_step_cleanup: StepCleanupRequest | None = None
 
 
 Stage = Literal["data", "training", "evaluation", "deployment", "budget"]
@@ -320,6 +327,16 @@ def compute_owner(op, catalog):
     return owner
 
 
+def compute_amount(value):
+    """Operator balances are decimal strings. Unknown is distinct from a verified zero."""
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,16}(?:\.[0-9]{1,6})?", value):
+        return None
+    try:
+        return money(value)
+    except ValueError:
+        return None
+
+
 def _known_cleanup(record, cleanup):
     if type(cleanup) is not int:
         return False
@@ -381,7 +398,7 @@ async def training_catalog(op, args):
                 catalog["minimum_text_budget_blocks"], minimum
             )
     seconds = (catalog.get("time_limits") or {}).get("serving_seconds")
-    balance = (catalog.get("compute_allowance") or {}).get("available_usd")
+    balance = compute_amount((catalog.get("compute_allowance") or {}).get("available_usd"))
     if (
         type(seconds) is int
         and 1 <= seconds <= 86400
@@ -392,7 +409,7 @@ async def training_catalog(op, args):
         and "run_overhead_usd" in rate
     ):
         preview = serving_preview_limit(
-            available=money(balance),
+            available=balance,
             seconds=seconds,
             rate=money(rate["hourly_usd"]),
             overhead=money(rate["run_overhead_usd"]),
@@ -495,9 +512,12 @@ async def prepare(op, options):
     except OperatorConflict as exc:
         # A conflict can also mean capacity or permissions. Only report the catalog fact.
         allowance = catalog.get("compute_allowance")
-        if not isinstance(allowance, dict) or allowance.get("available_usd") is None:
+        if not isinstance(allowance, dict):
             raise
-        available = dollars(money(allowance["available_usd"]))
+        balance = compute_amount(allowance.get("available_usd"))
+        if balance is None:
+            raise
+        available = dollars(balance)
         raise OperatorConflict(
             f"{exc} Available compute allowance at preview: USD {available}. "
             "No reservation was made. Use inspect_only to review all limits before retrying."
@@ -985,7 +1005,22 @@ async def training_status(op, args):
     Set include_step_storage for the total count and bytes from all private save receipts.
     Use before_step for older saves or verify_step with the exact step and review_sha256
     from a listing to check its files. Verification cannot start a worker or spend funds.
+    File verification and cleanup previews require an operator or admin.
+    For a cleanup preview, send preview_step_cleanup alone with saved_before (YYYY-MM-DD
+    exclusive UTC), optional keep_latest (default 1) and keep_steps. To page, repeat the
+    selection with review_sha256 and next_before as before_step. No files are deleted.
     """
+    preview = args.preview_step_cleanup
+    if preview and (
+        args.include_steps
+        or args.include_step_storage
+        or args.before_step is not None
+        or args.verify_step
+        or args.verify_aws_usage
+        or args.case_start
+        or args.compare_to
+    ):
+        raise Problem("Preview private saves separately from other training checks.")
     prior = args.compare_to
     params = {"compare_to": str(prior)} if prior else {}
     if args.case_start is not None:
@@ -1010,6 +1045,13 @@ async def training_status(op, args):
     if run.get("private_steps") is True:
         result["private_steps"] = True
     root = f"managed-runs/{args.run_id}/training-steps"
+    if preview:
+        review = StepCleanupPreview.model_validate(
+            await op.request(root + "/cleanup-preview", preview.model_dump(mode="json"))
+        )
+        if review.run_id != args.run_id.hex or review.request != preview:
+            raise Problem("The cleanup preview differs from your selection.")
+        result["step_cleanup_preview"] = review.model_dump(mode="json")
     if args.include_steps or args.include_step_storage or args.before_step is not None:
         query = {}
         if args.before_step is not None:

@@ -3,7 +3,7 @@
 Inventory of the Python operator (`faraday_compute.api.create_app`) for FAR-62, taken from
 `main` at `2010a7f4` on 24 Dec 2026. It feeds the route-scope decision in the Go rebuild
 (FC-46): every route has a keep, replace or retire proposal, and the background jobs and other
-processes around it are listed. Nothing here changes behavior.
+processes around it are listed. The dataset benchmark and private checkpoint cleanup previews were added after that snapshot.
 
 Files:
 
@@ -13,11 +13,11 @@ Files:
 
 ## Summary
 
-- The default export has **277 operations on 242 paths**. FC-46 recorded 161 routes at `fbdb129` (13 Dec), so the surface grew by about 116 operations in 11 days. Counting rules may differ.
+- The default export has **279 operations on 244 paths**. FC-46 recorded 161 routes at `fbdb129` (13 Dec), so the surface grew by about 118 operations since then. Counting rules may differ.
 - Another 12 routes mount only when the host enables local LoRA. They are listed in `routes.json` with `"conditional": true` and are not in the export.
-- Proposed decisions for the 277: **220 keep, 55 replace, 2 retire**.
-- Callers by surface (a route can have several): Studio 267 routes, MCP 113, internal ops 29, external clients 20, SDKs 7. Three routes have no runtime caller.
-- 166 routes carry a note in `routes.json` (`flag`). Section "Findings" lists the ones that matter for the rebuild.
+- Proposed decisions for the 279: **221 keep, 56 replace, 2 retire**.
+- Callers by surface (a route can have several): Studio 269 routes, MCP 115, internal ops 29, external clients 20, SDKs 7. Three routes have no runtime caller.
+- 165 routes carry a note in `routes.json` (`flag`). Section "Findings" lists the ones that matter for the rebuild.
 
 What the decisions mean:
 
@@ -119,7 +119,7 @@ Items 2 to 4 and the role gate behind item 1 were checked in the source. The res
 
 ## Open questions for FC-46
 
-- Confirm the 55 replace proposals, in particular who owns the HTTP contract for work that moves to Python workers (the `DecisionBatcher` and `StudentBatcher` URLs must not change).
+- Confirm the 56 replace proposals, in particular who owns the HTTP contract for work that moves to Python workers (the `DecisionBatcher` and `StudentBatcher` URLs must not change).
 - Decide the Go auth model against the access rules above, including whether the `operator` role should be able to start paid work (finding 1).
 - Decide what happens to the CLI paths that bypass HTTP, and to the AWS pilot allowlists.
 - Decide whether `.operator.lock` single-replica operation is acceptable for the first Go milestone or file-backed state moves first.
@@ -141,6 +141,7 @@ Items 2 to 4 and the role gate behind item 1 were checked in the source. The res
 | `POST /v1/improvements/{run_id}/predict` | replace | Model execution belongs in the Python worker; Go should keep approval only. |
 | `POST /v1/improvements/{run_id}/predict/preview` | replace | Approval state is process memory; move to a persisted approval and run predictions in the Python worker. |
 | `POST /v1/data/datasets/{identifier}/benchmark-plan` | replace | Split into 'retain environment' (Python check) plus the existing POST /v1/environments/{id}/benchmark-plan quote. |
+| `POST /v1/data/datasets/{identifier}/benchmark-preview` | replace | Keep the workspace budget check in the operator and delegate the temporary grader check to a Python worker. |
 | `POST /v1/data/datasets/{identifier}/cpu-revisions` | replace | Dataset derivation plus CPU refit are Python; Go route delegates to worker. |
 | `POST /v1/data/datasets/{identifier}/cpu-revisions/preview` | replace | Same CPU trial engine; run in a Python worker. |
 | `POST /v1/data/datasets/{identifier}/cpu-trial` | replace | CPU model fitting is Python ML code; run it in a worker, not in the Go control plane. |
@@ -271,6 +272,7 @@ Callers lists surfaces with a runtime caller. ⚑ marks a route with a note in `
 | `POST /v1/data/column-plan` | admin or operator role | spends money: one approved inference request via the endpoint's provider (budget hold); only headers and counts sent | studio | keep ⚑ |
 | `POST /v1/data/datasets` | admin or operator role | writes dataset (split) to SourceStore from snapshots after eligibility check | studio | keep ⚑ |
 | `POST /v1/data/datasets/{identifier}/benchmark-plan` | admin or operator role | writes retained environment (checks.run retain=True) and returns optional dev-run cost plan; no model calls | studio, mcp | replace ⚑ |
+| `POST /v1/data/datasets/{identifier}/benchmark-preview` | admin or operator role | checks temporary dev tasks and workspace limits without retention, holds or model calls | studio, mcp | replace |
 | `POST /v1/data/datasets/{identifier}/cpu-revisions` | admin or operator role | writes new dataset version (identical dev/test partitions) to SourceStore after CPU refit | studio, mcp | replace |
 | `POST /v1/data/datasets/{identifier}/cpu-revisions/preview` | admin or operator role | read-only (CPU): refits in temp storage with reviewed additions; nothing saved | studio, mcp | replace |
 | `POST /v1/data/datasets/{identifier}/cpu-trial` | admin or operator role | read-only (CPU): fits temporary CPU models on training rows in the API process; compares on dev only | studio, mcp | replace ⚑ |
@@ -454,7 +456,7 @@ Callers lists surfaces with a runtime caller. ⚑ marks a route with a note in `
 
 ### Managed training runs
 
-28 routes: 27 keep, 1 replace.
+29 routes: 28 keep, 1 replace.
 
 | Route | Access | Side effects | Callers | Decision |
 |---|---|---|---|---|
@@ -485,7 +487,8 @@ Callers lists surfaces with a runtime caller. ⚑ marks a route with a note in `
 | `POST /v1/managed-runs/{identifier}/stop` | admin or operator role | writes stop request on journal run, disables its inference endpoint; controller wake tears down compute | mcp, studio, external-client | keep |
 | `POST /v1/managed-runs/{identifier}/training-meter/verify` | admin only | read-only toward holds (verifies billable time and cleanup for a held job against provider evidence) | mcp, studio | keep |
 | `GET /v1/managed-runs/{identifier}/training-steps` | any role | read-only (private save receipts, optional storage totals) | mcp, studio | keep |
-| `POST /v1/managed-runs/{identifier}/training-steps/verify` | admin or operator role | read-only toward the run (verifies one retained step, cannot start or modify a job); reads checkpoint files | mcp, studio | keep ⚑ |
+| `POST /v1/managed-runs/{identifier}/training-steps/cleanup-preview` | admin or operator role | read-only preview of private save receipts, current page file sizes and newest step integrity | mcp, studio | keep |
+| `POST /v1/managed-runs/{identifier}/training-steps/verify` | admin or operator role | read-only toward the run (verifies one retained step, cannot start or modify a job); reads checkpoint files | mcp, studio | keep |
 
 ### Model decisions
 

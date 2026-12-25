@@ -493,6 +493,71 @@ Only `uv run examples/managed_lora.py submit plan.json` starts paid training.
 Use `uv run examples/managed_lora.py status plan.json` to follow the same run.
 For demonstration-only training choose `--method sft_env`.
 
+### Play Night Shift before training
+
+Schedule a telescope when a slot can disappear between lookup and booking.
+Each of 48 synthetic targets has three versions. The first site accepts,
+the first site is taken and a backup fits, or the backup falls one minute
+short. The last case requires deferring the observation. A correct guess
+without the recorded tool calls earns zero.
+
+```sh
+uv run scripts/harbor_observatory.py --play > night-shift.html
+uv run scripts/harbor_observatory.py --tenant "$TENANT" --project "$PROJECT" > workflow.json
+uv run examples/managed_lora.py check-workflow workflow.json
+```
+
+Open the HTML file and select **Play example** or try the controls yourself.
+It embeds just the 21 development cases and the outcomes from Studio's
+replay grader. All actions are offline. An unsupported tool call ends the
+attempt. The JSON import contains the full set, including the 99 training
+cases and 24 held-out cases. All versions of a target stay in one split.
+To vary the windows, pass the same integer `--seed` to both generator calls.
+
+For a candidate such as
+[Nemotron Nano 4B v1.1](https://huggingface.co/nvidia/Llama-3.1-Nemotron-Nano-4B-v1.1),
+check a reviewed local tokenizer before spending compute. The check uses the
+managed prompt template and verifies that each action survives encoding and
+decoding, including the final report. It reads no weights and needs no GPU.
+
+```sh
+uv run --with transformers --with jinja2 scripts/harbor_observatory.py --check-tokenizer "$TOKENIZER_DIR"
+```
+
+A tokenizer check alone cannot establish model quality or GPU compatibility.
+The operator must verify the licensed weights and enable the model for
+`grpo_env` in the workspace. Follow the import and preview steps above with
+`--model "$MODEL_NAME" --requests 0` on the preview. Confirm the base
+model in the quote. The full Harbor gate needs 80 action requests across
+all 24 test cases. With 32 steps the first 16 teach the actions with LoRA
+and the next 16 use grouped rollouts. Inspect reward contrast and policy
+updates before interpreting the held-out score.
+
+### Practice recovery after a booking fails
+
+Generate a separate synthetic environment.
+
+```sh
+uv run scripts/harbor_recovery.py --tenant "$TENANT" --project "$PROJECT" --seed 675 recovery.json
+```
+
+Choose a fresh seed for an independent experiment and lock the splits before training.
+Keep previous test groups out of the training pool. Changing the seed alone
+does not guarantee new targets.
+
+Each target presents four cases. The first booking succeeds, a valid backup
+succeeds, the backup is one minute short, or both sites refuse. Each case
+appears with raw durations and with spare minutes calculated from the same
+durations. Availability is learned only through a reservation. Report each
+display separately so the arithmetic hint cannot hide a regression.
+
+The 640 training, 64 development and 128 test tasks contain disjoint targets.
+There are 16 test targets with eight variants each. A full pass needs 448
+action requests per model. The score requires every tool call and the final
+answer. A 90% goal requires at least 58 of 64 in each display. Compare the
+starting adapter, supervised checkpoint and RL checkpoint on the same draw.
+Do not tune on these results and reuse the draw for a release claim.
+
 ### Use the HTTP API
 
 1. Set `API` to the Studio origin and supply your operator token through `TOKEN`.
@@ -1140,7 +1205,7 @@ Open **Private storage** for the exact saved bytes. If there are more than
 your private volume rate in USD per GiB-month to estimate a month of storage.
 Studio keeps this rate in the open panel. Published model archives have a
 separate rate. These receipts measure checkpoint payloads at save time.
-Only **Verify** checks that the selected files are still intact.
+Use **Verify** to check a specific save against its receipt.
 
 The same flow is available through the operator API.
 
@@ -1162,6 +1227,40 @@ an independently authorized restore. Keep the returned checkpoint handle
 inside the trusted worker integration. The worker must still verify its runtime,
 staged bytes and training binding. Verification alone reserves no funds and
 leaves the job unchanged.
+
+### Preview cleanup of private training saves
+
+Viewers can read receipts and totals. As an operator or administrator,
+open **Preview cleanup** in **Private storage**. Choose a cutoff date,
+how many of the highest steps to keep (at least one) and, optionally, up to
+25 other step numbers. **Review saves** shows the potential reduction in
+recorded bytes, the protected count and the highest verified step. Expand
+a step to see its files. A rate entered in Studio prices the eligible bytes
+for a month. It stays in the browser.
+
+For example, with saves at steps 3, 5, 6 and 9 before the cutoff, keeping
+the latest two and selecting step 3 leaves only step 5 eligible. While a
+run is active or provider cleanup is unconfirmed, all four stay protected.
+
+Send the same selection to
+`POST /v1/managed-runs/{id}/training-steps/cleanup-preview`.
+
+```json
+{"saved_before":"2027-01-01","keep_latest":2,"keep_steps":[3]}
+```
+
+- The cutoff is exclusive at midnight UTC. Only this run’s private training
+  saves count. Exports and serving files have a separate lifecycle.
+- `total` and `eligible` cover the full run. Each page checks file names
+  and sizes for up to 25 saves. The server rehashes the highest step on
+  each request. Runtime compatibility is checked separately at restore.
+- **Check again** repeats the selection with `review_sha256`. To see older
+  saves include that digest and pass `next_before` as `before_step`.
+  Refresh saves after a conflict. A change to the run, selection, access
+  or receipt set invalidates the review.
+- This preview never sets an expiry, saves a pin, deletes data, changes a
+  reservation or confirms a provider credit. There is no confirmation
+  endpoint for deletion.
 
 ### Include stock balance for supervised order models
 

@@ -24,6 +24,15 @@ class Order:
     reserved: int
     qa: str
 
+    def inventory_facts(self) -> str:
+        """Expose arithmetic and the original grade, without a QA verdict or release label."""
+        delta = self.stock - self.reserved - self.order
+        sign = "minus" if delta < 0 else "plus" if delta > 0 else "zero"
+        return (
+            f"Order {self.order} | Reserved {self.reserved} | Stock {self.stock}\n"
+            f"Balance {delta:+d} | Sign {sign}\nQA {self.qa}"
+        )
+
     def format_v1(self) -> str:
         # QA and signed balance are independent features. No decision policy or labels.
         balance = self.stock - self.reserved - self.order

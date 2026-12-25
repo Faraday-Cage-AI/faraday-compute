@@ -281,7 +281,7 @@ validated by `managed_sagemaker_models.SageMakerCompute`:
 
 - `region`, `account_id`, private encrypted `bucket`, and a dedicated `prefix`.
 - `workload_role_arn`, `execution_role_arn`, and `cleanup_role_arn`.
-- `serving_image` and ordered `instance_types` from the supported L4/A10G pool.
+- `serving_image` and ordered `instance_types` from the reviewed single-GPU pool.
 - Bounds for pending capacity, provisioning, download, startup, training, serving,
   cleanup and artifact size. No Spot instances or Capacity Blocks are requested.
 - Optional `enable_thinking` selects the model's documented chat-template mode.
@@ -672,6 +672,32 @@ original job output for as long as the model should be restartable. This avoids
 a second gzip pass and the 5 GiB single-upload limit on serving archives. The
 operator's compressed and expanded size bounds still apply. Existing profiles
 keep their original archive format and digest.
+
+### Size a larger model
+
+Run `faraday managed size-model /path/to/snapshot` on the operator. It hashes the
+local files and prints storage settings, estimated device memory, and candidate
+instances. It makes no upload, profile change or GPU request. Guided AWS setup
+uses the same calculation. For an existing operator, review the proposed storage
+values against the largest snapshot in the pool before issuing a new signed
+profile. Keep the existing limits if they're larger. Preserve prior spend and
+open holds when changing profiles.
+
+The estimate assumes dense BF16 weights. The volume covers the input, two
+copies of the planned output and 8 GiB of workspace. The output estimate
+allows 25% above the snapshot plus 1 GiB. Direct archive reuse avoids a second
+upload for large outputs. Existing signed profiles retain their exact limits.
+Bounded extraction, per-file 5 GiB input shards, the 500 GiB volume limit
+and workspace storage reservations still apply.
+
+The native loader uses one card. In addition to G5 and G6, operators can
+review G6e or G7e (2, 4 or 8xlarge) and P5 (4xlarge) in a pool of up to five
+instances. Each placement needs an approved regional rate, IAM permissions,
+separate training and hosting quota, and a compatible image. Check the
+[instance specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/ac.html)
+and qualify the actual model, context, adapter, optimizer and batch size.
+The estimate does not guarantee runtime fit or live capacity. An empty list
+means the estimate exceeds every supported single card.
 
 ### Run multiple prompts on one GPU
 

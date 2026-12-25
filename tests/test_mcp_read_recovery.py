@@ -19,7 +19,8 @@ def connection(reply):
     )
 
 
-def test_directory_and_session_can_recover_without_changing_workspace():
+@pytest.mark.parametrize("failures", [1, 3])
+def test_directory_and_session_can_recover_without_changing_workspace(failures):
     async def exercise():
         requests = []
         responses = iter(
@@ -38,7 +39,7 @@ def test_directory_and_session_can_recover_without_changing_workspace():
                         email="dev@example.com",
                     ),
                 ),
-                httpx.Response(502),
+                *(httpx.Response(502) for _ in range(failures)),
                 httpx.Response(
                     200,
                     json=dict(
@@ -61,10 +62,13 @@ def test_directory_and_session_can_recover_without_changing_workspace():
                 assert (await account.directory()).workspaces[0].id == "home"
                 await account.home.check_session()
                 assert account.home.tenant == "home"
-                assert [call.args for call in wait.await_args_list] == [(2,), (2,)]
+                assert [call.args for call in wait.await_args_list] == [
+                    (2,),
+                    *[(2,), (4,), (10,)][:failures],
+                ]
                 assert requests == [
                     ("GET", "https://studio.example.com/v1/" + name)
-                    for name in ["workspaces", "workspaces", "session", "session"]
+                    for name in ["workspaces", "workspaces"] + ["session"] * (1 + failures)
                 ]
         finally:
             await account.close()
@@ -72,7 +76,7 @@ def test_directory_and_session_can_recover_without_changing_workspace():
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("status", [502, 503, 504, 530])
+@pytest.mark.parametrize("status", [503, 504, 530])
 def test_still_unavailable_after_one_retry(status):
     async def exercise():
         seen = []
@@ -103,6 +107,24 @@ def test_still_unavailable_after_one_retry(status):
         ("session", {"method": "POST"}, 504, {}),
         ("managed-runs", {}, 502, {}),
         ("workspaces", {}, 503, {"Retry-After": "30"}),
+        ("workspaces", {}, 503, {"Retry-After": "1"}),
+        ("workspaces", {"payload": {"name": "Example"}}, 502, {"Retry-After": "1"}),
+        ("session", {"method": "POST"}, 502, {"Retry-After": "0"}),
+        ("managed-runs", {}, 502, {"Retry-After": "2"}),
+        *(
+            ("session", {}, 502, {"Retry-After": value})
+            for value in (
+                "30",
+                "3600",
+                "9" * 5000,
+                "-1",
+                "1.5",
+                "",
+                "bad",
+                "1, 2",
+                "Fri, 25 Dec 2026 07:11:06 GMT",
+            )
+        ),
         *(("session", {}, code, {}) for code in (302, 401, 403, 409, 429, 500)),
     ],
 )
@@ -170,6 +192,129 @@ def test_cancellation_during_recovery_closes_the_stream_and_stops():
                 with pytest.raises(asyncio.CancelledError):
                     await account.directory()
             assert len(replies) == 1 and replies[0].is_closed
+        finally:
+            await account.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    "codes, delays",
+    [
+        ([502, 502, 502, 502], [2, 4, 10]),
+        ([502, 502, 401], [2, 4]),
+        ([502, 503], [2]),
+        ([530, 502], [2]),
+        ([502, 502, 429], [2, 4]),
+    ],
+)
+def test_only_repeated_bad_gateway_responses_extend_discovery(codes, delays):
+    async def exercise():
+        seen = []
+
+        def reply(request):
+            assert request.method == "GET" and request.url.path == "/v1/workspaces"
+            seen.append(httpx.Response(codes[len(seen)]))
+            return seen[-1]
+
+        account = connection(reply)
+        try:
+            with patch("asyncio.sleep", new_callable=AsyncMock) as wait:
+                error = "company CLI session" if codes[-1] == 401 else f"Operator HTTP {codes[-1]}"
+                with pytest.raises(Problem, match=error):
+                    await account.directory()
+                assert [r.status_code for r in seen] == codes
+                assert all(r.is_closed for r in seen)
+                assert [args[0][0] for args in wait.await_args_list] == delays
+        finally:
+            await account.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    "headers, times", [({}, [0, 0, 2, 19]), ({"Retry-After": "20"}, [0, 0, 2, 3])]
+)
+def test_slow_directory_or_busy_origin_does_not_start_another_retry_window(headers, times):
+    async def exercise():
+        replies = []
+
+        def reply(request):
+            result = httpx.Response(502, headers=headers if replies else {})
+            replies.append(result)
+            return result
+
+        account = connection(reply)
+        try:
+            clock = "faraday_compute.mcp.operator.monotonic"
+            with (
+                patch(clock, side_effect=times),
+                patch("asyncio.sleep", new_callable=AsyncMock) as wait,
+            ):
+                with pytest.raises(Problem, match="Operator HTTP 502"):
+                    await account.directory()
+                assert len(replies) == 2
+                wait.assert_awaited_once_with(2)
+        finally:
+            await account.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("retry_after", [None, *map(str, range(11))])
+def test_discovery_survives_fifteen_second_release_and_obeys_gateway_minimum(retry_after):
+    async def exercise():
+        now = 0.0
+        attempts = []
+
+        def reply(request):
+            nonlocal now
+            assert request.method == "GET" and request.url.path == "/v1/workspaces"
+            attempts.append(now)
+            now += 0.17
+            if attempts[-1] < 15:
+                headers = {"Retry-After": retry_after} if retry_after is not None else {}
+                return httpx.Response(502, headers=headers)
+            return httpx.Response(200, json={"restored": True})
+
+        async def pause(seconds):
+            nonlocal now
+            assert seconds >= int(retry_after or "0")
+            now += seconds
+
+        account = connection(reply)
+        try:
+            with (
+                patch("faraday_compute.mcp.operator.monotonic", side_effect=lambda: now),
+                patch("asyncio.sleep", side_effect=pause),
+            ):
+                assert await account.home.request("workspaces") == {"restored": True}
+                assert 15 <= attempts[-1] <= 22
+                assert len(attempts) <= 4
+        finally:
+            await account.close()
+
+    asyncio.run(exercise())
+
+
+def test_suspended_client_never_resumes_a_stale_retry():
+    async def exercise():
+        seen = []
+
+        def reply(request):
+            seen.append(request.method)
+            return httpx.Response(502, headers={"Retry-After": "5"})
+
+        account = connection(reply)
+        try:
+            with (
+                patch("faraday_compute.mcp.operator.monotonic", side_effect=[0, 0, 60]),
+                patch("asyncio.sleep", new_callable=AsyncMock) as wait,
+            ):
+                with pytest.raises(Problem, match="Operator HTTP 502"):
+                    await account.directory()
+                assert seen == ["GET"]
+                wait.assert_awaited_once_with(5)
         finally:
             await account.close()
 

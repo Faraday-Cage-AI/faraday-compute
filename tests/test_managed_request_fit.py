@@ -516,3 +516,81 @@ def test_preflight_for_older_aws_operator_reports_both_limits_without_adding_the
         asyncio.run(training.training_catalog(Older(), None))
     catalog["training_options"] = [dict(method="reward", models=["tiny"])]
     assert "minimum_text_compute_usd" not in asyncio.run(training.training_catalog(Older(), None))
+
+
+def test_preflight_points_to_the_right_compute_owner_without_inventing_a_balance():
+    from faraday_compute.mcp import compute
+
+    class Catalog:
+        target = "default"
+        max_hold = Decimal(3)
+        checkpoint_stores = {}
+        budget_path = "/studio/budgets?workspace=home"
+
+        async def check_session(self):
+            pass
+
+        async def request(self, path):
+            assert path == "managed-runs/catalog"
+            return catalog
+
+    allowance = dict(active_runs=0, max_active_runs=1, history_full=False)
+    catalog = dict(
+        available=True,
+        models=[],
+        execution="aws-sagemaker",
+        project="orders",
+        synthetic_only=False,
+        customer_uploads=True,
+        save_after_evaluation=True,
+        compute=dict(
+            profile_sha256="a" * 64,
+            device="gpu",
+            gpu_count=1,
+            serve_saved=True,
+            workflow_training=True,
+        ),
+        compute_allowance=allowance,
+        time_limits={"serving_seconds": 900},
+        training_options=[dict(method="sft", models=["tiny"])],
+        compute_rate=dict(hourly_usd="1.515", cleanup_seconds=1800, run_overhead_usd="0.1"),
+        minimum_text_budget_blocks=[],
+    )
+
+    def preflight():
+        target = asyncio.run(compute.describe(Catalog()))
+        assert target["connected"]
+        return target["customer_preflight"]
+
+    for value in (None, "NaN", "1e9", True, "0.0000001", "1000000001", "-1"):
+        if value is not None:
+            allowance["available_usd"] = value
+        result = preflight()
+        assert result["operator_blockers"] == ["compute_allowance_unverified"]
+        assert result["compute_next_step"] == "recheck_allowance"
+        assert not result["ready_for_studio_quote"]
+        assert result["minimum_text_compute_usd"] == "1.665500"
+        assert (
+            not {"minimum_compute_shortfall_usd", "compute_available_usd", "studio_path"}
+            & result.keys()
+        )
+
+    allowance["available_usd"] = "0"
+    assert preflight()["operator_blockers"] == ["no_compute_allowance"]
+    allowance["available_usd"] = "1.546250"
+    check = preflight()
+    assert check["minimum_compute_shortfall_usd"] == "0.119250"
+    assert check["compute_next_step"] == "contact_operator"
+    assert "studio_path" not in check
+    catalog["compute_holds"] = dict(active_usd="0.30", finished=dict(run_count=1, total_usd="0"))
+    assert preflight()["compute_next_step"] == "recheck_after_run"
+    catalog["compute_holds"]["finished"]["total_usd"] = "1.00"
+    review = preflight()
+    assert review["compute_next_step"] == "review_finished_holds"
+    assert review["studio_path"] == Catalog.budget_path + "&review=compute"
+    catalog["minimum_text_budget_blocks"] = None
+    assert preflight()["studio_path"] == Catalog.budget_path
+    catalog["minimum_text_budget_blocks"] = []
+    allowance["available_usd"] = "1.665500"
+    assert preflight()["ready_for_training_quote"]
+    assert "compute_next_step" not in preflight()

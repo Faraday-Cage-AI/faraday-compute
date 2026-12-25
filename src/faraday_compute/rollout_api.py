@@ -1,5 +1,7 @@
 """Workspace operator API for staged, reversible model releases."""
 
+from uuid import UUID
+
 from fastapi import APIRouter, HTTPException, Request
 
 from .db import DatabaseError
@@ -24,15 +26,16 @@ def release_router(runs):
         service = Rollouts(runs, None if operator else member)
         handler = getattr(service, method)
         try:
-            return handler(name, *args, actor) if args else handler(name)
+            return handler(name, *args) if method == "read" else handler(name, *args, actor)
         except (DatabaseError, OSError):
             raise HTTPException(
                 503, "Check the current release before retrying. No automatic retry was made."
             ) from None
 
     @api.get("")
-    def status(name: str, request: Request):
-        return call(request, "read", name)
+    def status(name: str, request: Request, shadow_request_id: UUID | None = None):
+        """Read release state and optionally locate one paid shadow check by request ID."""
+        return call(request, "read", name, shadow_request_id)
 
     @api.post("/preview")
     def preview(name: str, request: Request, body: Proposal):

@@ -5,7 +5,8 @@ from dataclasses import dataclass
 from .evaluator import load_cases
 from .inference_models import InferenceError
 from .local_lora.orders import HEADER
-from .order_practice import order_decision
+from .order_import import parse_import
+from .order_practice import order_decision, release_label
 from .store import Conflict
 
 
@@ -14,9 +15,20 @@ class ShipmentReview:
     """Request-local serving policy derived from an accepted evaluation receipt."""
 
     orders_only: bool
+    import_worksheet: bool = False
 
     def expected(self, request):
         messages = request.messages
+        if self.import_worksheet:
+            if len(messages) == 1 and messages[0].role == "user" and not request.tools:
+                order = parse_import(messages[0].content)
+                if order is not None:
+                    return release_label(order)
+            raise InferenceError(
+                422,
+                "Provide one order with order quantity, stock, reserved units and QA grade.",
+                code="order_input",
+            )
         if not self.orders_only and not any(
             HEADER.rstrip() in (message.content or "") for message in messages
         ):

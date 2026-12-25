@@ -121,6 +121,25 @@ export function sameSettings(
     );
 }
 
+// A matched check can use a different run from the score on the previous
+// screen. Only carry the counts over when the saved receipt is the same.
+export function reusedScore(
+    item: Progress,
+    test: MatchedTest,
+    side: Comparison["baseline"],
+) {
+    return item.state === "graded" &&
+        side.receipt_verified &&
+        side.run_id === item.run_id &&
+        side.model_sha256 === test.models[item.run_id] &&
+        side.evaluation_run_id === item.evaluation_run_id &&
+        side.test_sha256 === test.test_sha256 &&
+        side.scores?.total === test.settings.max_samples &&
+        sameSettings(side.settings, test.settings)
+        ? side.scores
+        : null;
+}
+
 export function checkMatch(
     review: MatchReview,
     a: TrainedModel,
@@ -169,13 +188,8 @@ export function checkMatch(
     if (review.comparison) {
         const c = checkedComparison(review.comparison, a, b, true, workspace);
         if (
-            ![c.baseline, c.candidate].every(
-                (o, i) =>
-                    o.receipt_verified &&
-                    o.test_sha256 === t.test_sha256 &&
-                    o.scores?.total === s.max_samples &&
-                    o.evaluation_run_id === items[i].evaluation_run_id &&
-                    sameSettings(o.settings, s),
+            ![c.baseline, c.candidate].every((side, i) =>
+                reusedScore(items[i], t, side),
             )
         )
             throw new Error("These scores don't match the shared test.");

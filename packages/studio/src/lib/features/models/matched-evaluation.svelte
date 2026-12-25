@@ -7,7 +7,11 @@
     import { modelChoice } from "./identity.ts";
     import type { TrainedModel } from "./types.ts";
     import type { Comparison } from "./comparison.ts";
-    import { checkMatch, type MatchReview } from "./matched-test.ts";
+    import {
+        checkMatch,
+        reusedScore,
+        type MatchReview,
+    } from "./matched-test.ts";
     import Recheck from "./recheck.svelte";
     let {
         a,
@@ -126,7 +130,17 @@
                 case. Both models use the stricter limits. Inference stays off.
             </p>
         </div>
+        {#if remaining === 1 && !active}
+            <p class="font-medium" role="status">
+                1 score reused · 1 evaluation left
+            </p>
+        {/if}
         {#each items as item, i (item.run_id)}
+            {@const score = reusedScore(
+                item,
+                data.matched_test,
+                i ? original.candidate : original.baseline,
+            )}
             {@const model = i ? b : a}
             {@const label = i ? "Candidate" : "Baseline"}
             {@const qualifier = qualifiers.get(item.run_id)}
@@ -155,7 +169,9 @@
                     <div class="min-w-0 [overflow-wrap:anywhere]">
                         <div>{label} · {modelChoice(model, qualifier)}</div>
                         <div class="text-muted-foreground">
-                            {status[item.state]}
+                            {score
+                                ? `Score saved · ${score.passed} of ${score.total} passed`
+                                : status[item.state]}
                         </div>
                     </div>
                     {#if item.state === "active" || item.state === "graded"}
@@ -194,8 +210,7 @@
             {/if}
         {/if}
         <p class="text-xs text-muted-foreground">
-            Only this comparison uses these scores. The original release checks
-            stay in place.
+            This comparison leaves both models’ release checks unchanged.
         </p>
     {:else}<p role="status">Checking saved runs…</p>{/if}
     {#if !checking && (data || error)}

@@ -50,11 +50,13 @@ export interface Attempt {
     outcome: { revision?: number; reason?: string } | null;
 }
 export interface Release {
+    shadow_check?: ShadowReceipt | null;
+    recent_shadow_checks?: ShadowReceipt[];
     revision: number;
     digest: string;
     endpoint: string;
     enabled: boolean;
-    observed: Stage | null;
+    observed: (Stage & { stage_id: string }) | null;
     attempts: Attempt[];
     health: {
         metrics: Partial<Record<"baseline" | "candidate" | "shadow", Metric>>;
@@ -87,3 +89,46 @@ export const percent = (value: number) =>
     }).format(value);
 export const field =
     "block w-full min-w-0 rounded-md border bg-background px-3 py-2 text-sm";
+
+export interface ShadowReceipt {
+    request_id: string;
+    stage_id: string;
+    started_at: string;
+    status: "pending" | "completed" | "failed" | "unknown";
+    passed: boolean | null;
+}
+
+export interface ShadowSubmission {
+    id: string;
+    stageId: string;
+    receipt?: ShadowReceipt;
+    passed?: boolean;
+    error?: string;
+}
+
+export function savedCheck(
+    submission: ShadowSubmission,
+    record: Release,
+): ShadowReceipt | undefined {
+    return [record.shadow_check, ...(record.recent_shadow_checks ?? [])].find(
+        (item): item is ShadowReceipt =>
+            item?.request_id === submission.id &&
+            item.stage_id === submission.stageId,
+    );
+}
+
+export function checkUnresolved(
+    check: Pick<ShadowReceipt, "status" | "passed">,
+) {
+    return (
+        check.status !== "failed" &&
+        (check.status !== "completed" || typeof check.passed !== "boolean")
+    );
+}
+
+export function checkLabel(check: Pick<ShadowReceipt, "status" | "passed">) {
+    if (check.status === "pending") return "Still pending";
+    if (check.status === "failed") return "Request failed";
+    if (checkUnresolved(check)) return "Outcome unknown";
+    return check.passed ? "Exact match" : "Answer differed";
+}

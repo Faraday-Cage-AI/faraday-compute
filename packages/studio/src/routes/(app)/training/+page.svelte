@@ -131,6 +131,11 @@
     );
     $effect(() => {
         if (reviewingHolds) untrack(() => selectTab("runs"));
+        else if (
+            page.url.searchParams.get("tab") === "recorded" &&
+            !page.url.hash
+        )
+            untrack(() => selectTab("recorded"));
     });
 
     const statusFilters: [ManagedState["filter"], string][] = [

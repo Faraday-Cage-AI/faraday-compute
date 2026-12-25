@@ -19,6 +19,13 @@ SageMakerInstance = Literal[
     "ml.g5.xlarge",
     "ml.g5.2xlarge",
     "ml.g5.4xlarge",
+    "ml.g6e.2xlarge",
+    "ml.g6e.4xlarge",
+    "ml.g6e.8xlarge",
+    "ml.g7e.2xlarge",
+    "ml.g7e.4xlarge",
+    "ml.g7e.8xlarge",
+    "ml.p5.4xlarge",
 ]
 L4_TYPES = frozenset({"ml.g6.xlarge", "ml.g6.2xlarge", "ml.g6.4xlarge"})
 # SageMaker limits both training InstancePreferences and serving InstancePools.
@@ -67,7 +74,7 @@ class SageMakerCompute(StrictModel):
     reuse_mixed_prefixes: StrictBool | Literal["aligned", "short"] = False
     serving_attention: Literal["eager", "sdpa"] = "eager"
     serving_precision: Literal["native", "int8", "int4"] = "native"
-    max_artifact_bytes: int = Field(default=4 * 1024**3, strict=True, ge=1024, le=64 * 1024**3)
+    max_artifact_bytes: int = Field(default=4 * 1024**3, strict=True, ge=1024, le=500 * 1024**3)
     use_training_archive: bool = Field(default=False, strict=True)
     session_defaults: SessionDefaults | None = None
     inference_ami: Literal["al2023-ami-sagemaker-inference-gpu-4-1"] = (
@@ -137,6 +144,12 @@ class SageMakerCompute(StrictModel):
 
     @model_validator(mode="after")
     def scoped_roles(self):
+        # Keep old signed profiles valid. Above the former fixed ceiling,
+        # require room for both copies and direct, verified archive reuse.
+        if self.max_artifact_bytes > 64 * 1024**3 and (
+            not self.use_training_archive or 2 * self.max_artifact_bytes > self.volume_gib * 1024**3
+        ):
+            raise ValueError("Large archives require direct reuse and space for both copies")
         if self.continuous_page_admission and not self.continuous_batching:
             raise ValueError("Page admission requires continuous batching")
         if self.continuous_batching and (

@@ -1,6 +1,6 @@
 <!--
     @component
-    A recorded cloud run: its evaluation against the base model, execution, data and
+    A recorded cloud run: its evaluation against the baseline, execution, data and
     weights, and provenance. A record is evidence of a finished job; it offers no serving
     action and approves no release.
 -->
@@ -95,7 +95,7 @@
             <p class="text-sm">{s.task}</p>
         {/if}
         <dl class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {#each [["Base model", `${e.baseline_passed} / ${e.total}`], ["After training", `${e.trained_passed} / ${e.total}`], ["Optimizer steps", String(s.optimizer_steps ?? "—")], ["Training estimate", managedMoney(s.training_compute_estimate_usd)]] as [label, value] (label)}
+            {#each [["Baseline", `${e.baseline_passed} / ${e.total}`], ["After training", `${e.trained_passed} / ${e.total}`], ["Optimizer steps", String(s.optimizer_steps ?? "—")], ["Training estimate", managedMoney(s.training_compute_estimate_usd)]] as [label, value] (label)}
                 <div class="flex flex-col gap-0.5 rounded-lg border p-3">
                     <dt class="text-xs text-muted-foreground">{label}</dt>
                     <dd class="font-medium">{value}</dd>
@@ -106,7 +106,7 @@
             <Alert.Root variant="destructive">
                 <TriangleAlertIcon />
                 <Alert.Title>
-                    Quality fell below the base model. This record does not
+                    Quality fell below the baseline. This record does not
                     approve a release or enable inference.
                 </Alert.Title>
             </Alert.Root>

@@ -6,11 +6,15 @@ process per workspace. Open Studio on the selected operator to see saved dataset
 environments, training jobs and comparisons by ID. Switching browser tabs or
 changing the Studio selection leaves the MCP process pinned to its original workspace.
 
-When the gateway returns 502, 503, 504 or 530 during workspace discovery or
-a session check, MCP waits two seconds and retries that read once. A
-`Retry-After` header stops automatic recovery. Authentication failures
-still require the normal sign-in flow. The retry never repeats a tool call,
-changes workspace, or resubmits a write.
+MCP can retry a workspace lookup or session check after a gateway error.
+It waits two seconds for a 502, 503, 504 or 530. Only consecutive 502s allow
+two more retries, normally after six and sixteen seconds of total waiting.
+A numeric `Retry-After` on a 502 sets the minimum wait for that attempt.
+This counts toward the total. All retries wait at least two seconds.
+Other `Retry-After` values stop recovery.
+No retry starts after 22 seconds, including time spent waiting for responses.
+Authentication failures still follow the normal sign-in flow. Recovery
+never repeats a tool call, changes workspace, or resubmits a write.
 
 For an IAM-only benchmark deployment with a frozen budget and workload, see
 [Private comparison MCP](private-comparison-mcp.md).
@@ -120,6 +124,18 @@ review. A null list signals incomplete accounting. Older operators omit
 the check. Get a [fresh quote](workspace-budgets.md#check-training-limits-before-upload)
 for the actual compute, storage and inference limits.
 
+If compute blocks a quote, read `customer_preflight.compute_next_step`.
+
+| Value | What to do |
+| --- | --- |
+| `recheck_allowance` | Refresh the catalog. For `compute_allowance_unverified`, the balance and shortfall are unknown and omitted. |
+| `review_finished_holds` | Have an admin review outstanding charges from finished AWS runs on this profile. |
+| `recheck_after_run` | Check the balance after active runs finish. Final charges may still apply. |
+| `contact_operator` | Ask the operator to check the profile limit. Monthly caps are independent. |
+
+A verified zero balance still returns `no_compute_allowance`. Recheck each
+limit independently before requesting a quote.
+
 A read-only MCP connection can inspect a funded workspace. In
 `customer_preflight`, `host_blockers` apply to this connection and
 `operator_blockers` apply to Studio. `ready_for_studio_quote` checks only
@@ -207,8 +223,28 @@ Support can use up to $6 of that balance. Read the proposed period, holds,
 charges, storage costs and remaining amounts to the user before asking for
 approval. A preview works on a read-only connection.
 
-- For the first budget, supply `limit_usd`. The reset day defaults to 1 in UTC.
-  Zero stops new paid work. A lower limit leaves current jobs and holds in place.
+If the user wants $10 left for new work, call the same tool with a balance
+target. Use up to six decimal places.
+
+```json
+{"workspace_id": "home", "change": {"desired_balance_usd": "10"}}
+```
+
+With $3 recorded, $2 held and $1 reserved, the preview proposes a $16 monthly
+cap. Review `balance_target.tighter_limits` with the user. Each entry shows
+the project or compute allowance, its shortfall including any overage, and
+who can review it. Also check `balance_target.compute_check.status`.
+It compares the reported compute allowance with the target. If it says
+`unavailable`, ask the operator to verify that allowance even when the list
+is empty. The preview makes no reservation. If `change_required` is
+false the saved cap already matches and there is nothing to approve.
+
+- For the first budget, supply either `limit_usd` or `desired_balance_usd`.
+  The reset day defaults to 1 in UTC. Approval saves the proposed absolute cap,
+  which repeats each month. New spending can reduce the available balance.
+- A zero balance target covers existing commitments. To block new paid work
+  across resets, use `limit_usd: "0"` with compatible reserves and project
+  caps. Lowering a limit leaves current jobs and holds in place.
 - Later edits keep omitted settings. Use `reset_day` (1–31) to change the cycle.
   Supply USD amounts as decimal strings. To remove a project cap, name the
   project in `remove_projects`. An empty `projects` list preserves existing caps.
@@ -1210,6 +1246,24 @@ separate boolean `approve_retained_copy`.
   `dev_sha256`. To keep a separate evaluation copy, call `retain_evaluation` with
   that digest as `expected_dev_sha256`, the dataset ID and explicit copy approval.
   This also works when the dataset saved but the subsequent grader check failed.
+- To check costs before saving any tasks, use `list_endpoints` and call
+  `plan_benchmark` with a saved `dataset_id` and one to four endpoint names.
+
+  ```json
+  {"dataset_id":"<saved dataset ID>","models":["current","candidate"],"max_cases":5,"max_requests":10}
+  ```
+
+  This checks the development grader on temporary tasks. Pass `expected_dev_sha256`
+  to require a previously reviewed split. Read `estimate.maximum_hold_usd`,
+  `estimate.issues` and `estimate.worker_accepting`. A missing budget gives a
+  null amount. This checks workspace limits without reserving funds or testing
+  provider availability. Use `endpoint_readiness` for each AWS endpoint to
+  check identity, model access and routing without a model call.
+  No run ID or approval digest is issued by an estimate. To proceed,
+  ask before retaining the evaluation, use the returned `dev_sha256` as the
+  retention pin, then call `plan_benchmark` again with only the new
+  `environment_id` and the same settings. Review the current price and
+  destinations before requesting separate approval to spend.
 
 ## Compare a CPU candidate
 
@@ -1360,6 +1414,12 @@ previews in memory for 20 minutes. Submitting consumes the preview. Restarting
 clears it. No write retries automatically.
 
 Use `list_runs` with `kind` set to `training` or `benchmark` for recent IDs.
+Use `list_runs(kind="recorded")` to read up to the latest 100 external training
+records in this workspace. The response includes baseline and trained scores,
+the training estimate and the hosting outcome. The baseline may be a prior
+adapter. Use `next_offset` to page through these records. If `truncated` is true,
+open **Training → Recorded** in Studio for older records. Recorded IDs cannot
+start training or serving.
 For a saved dataset pass `kind="benchmark"` and `dataset_id` to see model
 scores across runs. Follow `next_offset` until it is null. This read-only
 view is also in **Evaluations → Datasets → View results**. Compare rows
@@ -1637,7 +1697,13 @@ Use `list_models` with `kind="causal-lm"` and the full `dataset_id` to find
 accessible checkpoints trained on that exact dataset version. Keep both
 filters when passing `next_cursor` as `before`. Call
 `compare_models` with their original training run IDs in `baseline` and
-`candidate`. Set `latest=true` to include rechecks. This is read-only.
+`candidate`. For a pair, omit `latest` to recover missing first scores. This
+can make a second read if the original run had no score and a graded recheck
+exists. If that read would replace another saved score, the default keeps
+both originals. Use `latest=true` to include all graded rechecks or
+`latest=false` to inspect only the originals. Tables default to originals.
+Check the returned `latest` and each `evaluation_run_id`. These reads start
+no jobs and reserve no funds.
 Report changes only when `difference` is present. Otherwise show the available
 totals and explain `reasons`. Never infer a zero cost from missing evidence.
 For `compare_models` and `compare_base`, identify the saved `customer_compute`
@@ -1957,6 +2023,9 @@ and byte total in `training_steps.storage`. Read this total once per run.
 It includes receipts outside the current page and excludes serving archives.
 The receipt total is a record of saved bytes. A file check is separate.
 
+Viewers can list saves and totals. Verifying files and previewing cleanup
+require an operator or administrator.
+
 For a specific entry, use the same tool with `run_id` and `verify_step`
 containing its exact `step` and `review_sha256`. Studio can copy these
 arguments after a successful check.
@@ -1965,3 +2034,24 @@ Read `verified_step.remaining_steps` and `verified_step.verified_at`.
 This operation verifies the retained bytes. It cannot reserve compute,
 download an optimizer or resume a job. A missing or mismatched save requires a
 new review. See [operator storage and permissions](managed-runs.md#review-a-retained-step-in-studio).
+
+To [preview private save cleanup](managed-runs.md#preview-cleanup-of-private-training-saves),
+call `training_status` with only `run_id` and `preview_step_cleanup`.
+
+```json
+{
+  "run_id": "11111111111111111111111111111111",
+  "preview_step_cleanup": {
+    "saved_before": "2027-01-01",
+    "keep_latest": 2,
+    "keep_steps": [3]
+  }
+}
+```
+
+Read `step_cleanup_preview.eligible` for the whole run and
+`verified_latest.step` inside the preview for the highest checked save.
+For another page, repeat the rule with `review_sha256` and
+`before_step` set to the returned `next_before` inside the request object.
+Stop at a null cursor. Studio’s **Copy preview for MCP** repeats the current
+page with its digest. Nothing expires or gets deleted.
