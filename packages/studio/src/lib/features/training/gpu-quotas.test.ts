@@ -41,3 +41,10 @@ it("recognizes larger single-GPU types without conflating L40S with L4", () => {
     expect(() => read(["ml.g7e.16xlarge"])).toThrow();
     expect(() => read(["ml.p5.48xlarge"])).toThrow();
 });
+
+it("distinguishes the number of physical cards on reviewed serving hosts", () => {
+    expect(acceleratorLabel("ml.g5.8xlarge")).toBe("A10G");
+    expect(acceleratorLabel("ml.g5.12xlarge")).toBe("4 × A10G");
+    expect(acceleratorLabel("ml.g6.12xlarge")).toBe("4 × L4");
+    expect(acceleratorLabel("ml.g6e.12xlarge")).toBe("4 × L40S");
+});

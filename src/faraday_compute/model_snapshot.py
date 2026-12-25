@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import stat
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .source_data import encode, sha
@@ -79,10 +80,26 @@ def require_components(names: set[str]):
         raise ValueError("Use a complete model with config, tokenizer and safetensors weights")
 
 
-def inspect_model(directory: Path, expected: str | None = None) -> dict:
+def _verified_files(directory: Path, parallel: bool):
+    if not parallel:
+        for name, path in snapshot_files(directory):
+            yield name, regular_digest(path)
+        return
+
+    # Keep the same filenames, order and no-follow digest check for both passes.
+    # Only a bounded snapshot of the sharded serving model uses concurrent reads.
+    entries = list(snapshot_files(directory))
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = pool.map(regular_digest, (path for _, path in entries))
+        for (name, _), result in zip(entries, results, strict=True):
+            yield name, result
+
+
+def inspect_model(
+    directory: Path, expected: str | None = None, *, parallel_shards: bool = False
+) -> dict:
     files, total = {}, 0
-    for name, path in snapshot_files(directory):
-        digest, size = regular_digest(path)
+    for name, (digest, size) in _verified_files(directory, parallel_shards):
         total += size
         if total > MAX_BYTES:
             raise ValueError("Model snapshot exceeds 4 TiB")

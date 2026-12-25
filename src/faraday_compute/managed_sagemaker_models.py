@@ -27,10 +27,13 @@ SageMakerInstance = Literal[
     "ml.g7e.4xlarge",
     "ml.g7e.8xlarge",
     "ml.p5.4xlarge",
+    "ml.g5.8xlarge",
+    "ml.g5.12xlarge",
+    "ml.g6.12xlarge",
     "ml.g6e.12xlarge",
     "ml.g7e.12xlarge",
 ]
-L4_TYPES = frozenset({"ml.g6.xlarge", "ml.g6.2xlarge", "ml.g6.4xlarge"})
+L4_TYPES = frozenset({"ml.g6.xlarge", "ml.g6.2xlarge", "ml.g6.4xlarge", "ml.g6.12xlarge"})
 # SageMaker limits both training InstancePreferences and serving InstancePools.
 MAX_PLACEMENTS = 5
 
