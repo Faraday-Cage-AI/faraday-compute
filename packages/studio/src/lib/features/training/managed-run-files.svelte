@@ -2,19 +2,22 @@
     @component
     A run's model files from its verified manifest: the merged model and the LoRA
     adapter. Small files download after their size and SHA-256 are checked; large ones
-    get a download command instead.
+    stream to disk or use a verified command.
 -->
 <script lang="ts">
     import ActionButton from "#lib/components/studio/action-button.svelte";
-    import CodeBlock from "#lib/components/studio/code-block.svelte";
+    import { archiveSize } from "#lib/features/models/storage.ts";
+    import WeightDownload from "./weight-download.svelte";
+    import type { DownloadCommand } from "#lib/features/training/weight-download.ts";
+    import WeightCommand from "./weight-command.svelte";
     import * as Table from "#lib/components/ui/table/index.js";
     import { useStudio } from "#lib/state/context.ts";
     import {
         downloadManagedFile,
         downloadManagedManifest,
-        managedDownloadCommand,
+        managedFilePath,
+        currentManagedFile,
         managedDownloadLimit,
-        type ManagedFile,
         type ManagedFiles,
     } from "./files.ts";
 
@@ -25,19 +28,7 @@
     let { files }: Props = $props();
 
     const studio = useStudio();
-    let command = $state("");
-
-    async function download(file: ManagedFile) {
-        if (file.bytes > managedDownloadLimit) {
-            command = managedDownloadCommand(
-                files.runId,
-                file,
-                studio.workspaceId,
-            );
-            return;
-        }
-        await downloadManagedFile(studio, files.runId, file);
-    }
+    let command = $state.raw<DownloadCommand | null>(null);
 </script>
 
 <section aria-label="Model files" class="flex flex-col gap-3">
@@ -62,23 +53,45 @@
                 {#each group.files as file (file.path)}
                     {@const large = file.bytes > managedDownloadLimit}
                     <Table.Row>
-                        <Table.Cell data-wide class="font-mono text-xs">
+                        <Table.Cell
+                            data-wide
+                            class="font-mono text-xs break-all"
+                        >
                             {file.name}
                         </Table.Cell>
                         <Table.Cell data-label="Size">
-                            {(file.bytes / 1048576).toFixed(2)} MB
+                            {archiveSize(file.bytes)}
                         </Table.Cell>
                         <Table.Cell class="text-right">
-                            <ActionButton
-                                variant="ghost"
-                                size="sm"
-                                aria-label="{large
-                                    ? 'Download command'
-                                    : 'Download'} {file.path}"
-                                action={() => download(file)}
-                            >
-                                {large ? "Download command" : "Download"}
-                            </ActionButton>
+                            {#if large}
+                                <WeightDownload
+                                    path={managedFilePath(files.runId, file)}
+                                    info={file}
+                                    label={file.path}
+                                    current={() =>
+                                        currentManagedFile(
+                                            studio,
+                                            files.runId,
+                                            file,
+                                        )}
+                                    showCommand={(selected) =>
+                                        (command = selected)}
+                                />
+                            {:else}
+                                <ActionButton
+                                    variant="ghost"
+                                    size="sm"
+                                    aria-label="Download {file.path}"
+                                    action={() =>
+                                        downloadManagedFile(
+                                            studio,
+                                            files.runId,
+                                            file,
+                                        )}
+                                >
+                                    Download
+                                </ActionButton>
+                            {/if}
                         </Table.Cell>
                     </Table.Row>
                 {/each}
@@ -95,10 +108,6 @@
         </ActionButton>
     </div>
     {#if command}
-        <p class="text-sm text-muted-foreground">
-            Download large weights directly to disk using your configured API
-            access.
-        </p>
-        <CodeBlock code={command} />
+        <WeightCommand {command} />
     {/if}
 </section>

@@ -1,7 +1,6 @@
-import { workspacePath } from "#lib/api/fetch.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
 
-/** Files above this size get a download command instead of a browser download. */
+/** Larger files require a streaming writer or a verified terminal command. */
 export const managedDownloadLimit = 32 * 1048576;
 
 /** A file the verified model manifest lists. */
@@ -74,7 +73,7 @@ const validInfo = (info: unknown): info is ManagedFileInfo => {
         i &&
         typeof i.sha256 === "string" &&
         /^[a-f0-9]{64}$/.test(i.sha256) &&
-        Number.isInteger(i.bytes) &&
+        Number.isSafeInteger(i.bytes) &&
         (i.bytes as number) >= 0,
     );
 };
@@ -145,13 +144,14 @@ export function managedFilePath(
     return `/v1/managed-runs/${encodeURIComponent(runId)}/files/${file.path.split("/").map(encodeURIComponent).join("/")}`;
 }
 
-/** A command that downloads a large file to disk with the person's API access. */
-export function managedDownloadCommand(
+/** Never use a previous review after the manifest changes or Studio reconnects. */
+export function currentManagedFile(
+    studio: Studio,
     runId: string,
-    file: Pick<ManagedFile, "path" | "sha256">,
-    workspaceId: string,
-): string {
-    return `curl --fail --header "Authorization: Bearer $FARADAY_API_TOKEN" "$FARADAY_URL${workspacePath(workspaceId, managedFilePath(runId, file))}" --output model-file\n# SHA-256: ${file.sha256}`;
+    file: ManagedFile,
+) {
+    const info = listed(manifests(studio)[runId], file.path);
+    return info?.sha256 === file.sha256 && info.bytes === file.bytes;
 }
 
 export async function sha256(blob: Blob): Promise<string> {
@@ -167,7 +167,7 @@ export async function sha256(blob: Blob): Promise<string> {
 /**
  * Downloads one model file and saves it only when its size and SHA-256 match the loaded
  * manifest. Rejects files the manifest does not list and files over
- * `managedDownloadLimit`, which need `managedDownloadCommand`. Saves nothing when the
+ * `managedDownloadLimit`, which need a streaming download. Saves nothing when the
  * connection changed or another view opened meanwhile.
  */
 export async function downloadManagedFile(

@@ -9,9 +9,10 @@ import {
     downloadManagedFile,
     downloadManagedManifest,
     loadManagedFiles,
-    managedDownloadCommand,
+    managedFilePath,
     managedDownloadLimit,
 } from "./files.ts";
+import { weightCommand } from "./weight-download.ts";
 import { blobResponse, runId } from "./testing/fixtures.ts";
 
 afterEach(() => {
@@ -123,17 +124,23 @@ describe("managed model files", () => {
         ]);
         const large = groups[0].files[0];
         const space = "ws-d0c0d0c0d0c0d0c0";
-        expect(managedDownloadCommand(runId, large, space)).toContain(
-            "$FARADAY_URL/w/" +
+        const source = { ...large, path: managedFilePath(runId, large) };
+        expect(weightCommand(source, space)).toContain(
+            "$url/w/" +
                 space +
                 "/v1/managed-runs/" +
                 runId +
                 "/files/merged/model-00001.safetensors",
         );
-        expect(() => managedDownloadCommand(runId, large, "../bad")).toThrow();
-        expect(managedDownloadCommand(runId, large, "home")).toBe(
-            `curl --fail --header "Authorization: Bearer $FARADAY_API_TOKEN" "$FARADAY_URL/v1/managed-runs/${runId}/files/merged/model-00001.safetensors" --output model-file\n# SHA-256: ${sha}`,
+        expect(() => weightCommand(source, "../bad")).toThrow();
+        const command = weightCommand(source, "home");
+        expect(command).toContain(
+            "$url/v1/managed-runs/" +
+                runId +
+                "/files/merged/model-00001.safetensors",
         );
+        expect(command).toContain("out='./model-00001.safetensors'");
+        expect(command).toContain(sha);
         const reads = h.calls.length;
         await expect(downloadManagedFile(studio, runId, large)).rejects.toThrow(
             /download command/,

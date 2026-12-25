@@ -1,6 +1,8 @@
 <script lang="ts">
     import { onMount } from "svelte";
-    import { workspacePath } from "#lib/api/fetch.ts";
+    import WeightDownload from "#lib/features/training/weight-download.svelte";
+    import type { DownloadCommand } from "#lib/features/training/weight-download.ts";
+    import WeightCommand from "#lib/features/training/weight-command.svelte";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import CodeBlock from "#lib/components/studio/code-block.svelte";
     import { copyText } from "#lib/features/developer/clipboard.ts";
@@ -21,13 +23,13 @@
     );
     let failed = $state(false);
     let active = false;
-    let command = $state("");
+    let command = $state.raw<DownloadCommand | null>(null);
     const ready = () => active && current();
 
     async function review() {
         failed = false;
         preview = null;
-        command = "";
+        command = null;
         try {
             const reviewed = await reviewAdapter(studio, model);
             if (ready()) preview = reviewed;
@@ -49,14 +51,7 @@
         if (!ready() || !reviewed) return;
         const info = reviewed.checkpoint.files[name];
         const path = "/v1/managed-runs/" + model.id + "/adapter/" + name;
-        if (info.bytes > managedDownloadLimit) {
-            command =
-                'curl --fail --no-clobber --header "Authorization: Bearer $FARADAY_API_TOKEN" "$FARADAY_URL' +
-                workspacePath(studio.workspaceId, path) +
-                '" --output ' +
-                name;
-            return;
-        }
+        if (info.bytes > managedDownloadLimit) return;
         try {
             const blob = await studio.api<Blob>(path, {
                 blob: true,
@@ -72,7 +67,7 @@
             if (ready() && reviewed === preview) {
                 preview = null;
                 failed = true;
-                command = "";
+                command = null;
             }
         }
     }
@@ -113,10 +108,6 @@
         </p>
         {#each names as name (name)}
             {@const file = report.checkpoint.files[name]}
-            {@const label =
-                file.bytes > managedDownloadLimit
-                    ? "Download command"
-                    : "Download"}
             <div
                 class="flex min-w-0 flex-wrap items-center justify-between gap-1"
             >
@@ -126,20 +117,30 @@
                         {archiveSize(file.bytes)}
                     </p>
                 </div>
-                <ActionButton
-                    size="sm"
-                    variant="outline"
-                    aria-label="{label} {name}"
-                    action={() => download(name)}
-                >
-                    {label}
-                </ActionButton>
+                {#if file.bytes > managedDownloadLimit}
+                    <WeightDownload
+                        path={"/v1/managed-runs/" +
+                            model.id +
+                            "/adapter/" +
+                            name}
+                        info={file}
+                        label={name}
+                        current={() => ready() && report === preview}
+                        showCommand={(selected) => (command = selected)}
+                    />
+                {:else}
+                    <ActionButton
+                        size="sm"
+                        variant="outline"
+                        aria-label="Download {name}"
+                        action={() => download(name)}
+                    >
+                        Download
+                    </ActionButton>
+                {/if}
             </div>
         {/each}
-        {#if command}<CodeBlock
-                code={command}
-                class="break-all whitespace-pre-wrap"
-            />{/if}
+        {#if command}<WeightCommand {command} />{/if}
         <details class="min-w-0 text-xs">
             <summary class="cursor-pointer font-medium">
                 SHA-256 checksums

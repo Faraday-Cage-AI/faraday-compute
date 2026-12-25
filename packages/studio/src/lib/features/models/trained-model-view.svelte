@@ -47,7 +47,7 @@
     import ModelBadge from "./model-badge.svelte";
     import AdapterExport from "./adapter-export.svelte";
     import { canExportAdapter } from "./adapter.ts";
-    import ModelFiles from "./model-files.svelte";
+    import ModelFiles from "#lib/features/training/managed-run-files.svelte";
     import {
         canServeTrainedModel,
         openTrainedModel,
@@ -321,7 +321,7 @@
             {/if}
         </KeyValues>
         {#if files}
-            <ModelFiles {files} />
+            {#key files}<ModelFiles {files} />{/key}
         {/if}
         <Collapsible.Root>
             <Collapsible.Trigger

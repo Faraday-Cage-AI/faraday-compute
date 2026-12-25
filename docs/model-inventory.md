@@ -6,8 +6,19 @@ of the artifact or weight digest. Open **Filters** to narrow the full list by
 owner, project, LoRA rank, data origin, starting weights, base model, model type,
 training method and evaluation result. Use
 **Load more** to read older matches and **Clear search and filters** to reset. **Model files** verifies the
-export and offers merged weights, the LoRA adapter and their manifest. Large
-files use a download command so the browser does not buffer them in memory.
+export and offers merged weights, the LoRA adapter and their manifest. For files over
+32 MiB, choose **Save to disk** in a browser with a file picker. Pick a new
+filename in a private folder. Studio streams the file through your current
+sign-in and checks its byte count and SHA-256 before committing the download.
+Keep the model open until you see **Saved and verified**. If you cancel or
+lose the connection, the picker may leave an empty file. Retry from the start.
+
+**Download command** also works without a browser file picker. In a private
+folder, set `FARADAY_URL` to your trusted HTTPS operator origin and configure
+`FARADAY_API_TOKEN` outside shell history. The command uses a POSIX shell,
+curl, `sha256sum` or `shasum`, and a filesystem that supports hard links.
+It saves each verified shard under its own filename and stops if that name
+already exists. For nested files, run it in the matching subfolder.
 
 Stopping compute, removing the active managed profile or restarting the API
 does not remove an exported model. Its original artifact storage, source data
@@ -116,8 +127,7 @@ In **Models**, select an evaluated synthetic language model, then **Export LoRA*
 The check reads the adapter and the original base's tensor headers. It skips
 the merged weights. Review the base, number of layers, rank, file sizes and
 SHA-256 checksums. Save both files in a new folder on the receiving machine.
-For a large file Studio shows a download command. Use a trusted operator URL
-and keep the token out of the command history.
+For large weights use **Save to disk** or **Download command** as described above.
 
 The export covers only `adapter_config.json` and `adapter_model.safetensors`.
 It excludes the dataset, model card, base weights and optimizer state.

@@ -33,6 +33,7 @@ function browserDependencies(): string[] {
             icons.add(icon);
     }
     return [
+        "@noble/hashes/sha2.js",
         "bits-ui",
         "clsx",
         "tailwind-merge",
