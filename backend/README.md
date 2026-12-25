@@ -534,8 +534,8 @@ create reply, cancellation before submission, during training and with a foreign
 resource, failed and tampered training, the deadline, progress and `Resume`.
 
 Not ported here: the Python trainer (the tests' worker stands in for it), staging
-of datasets and base models (`Stager` is the seam), an AWS client, serving and
-candidate evaluation (FAR-79), and HTTP routes. The download routes still read
+of datasets and base models (`Stager` is the seam), an AWS client, serving, and
+HTTP routes. Evaluating and promoting a checkpoint is `internal/evaluation`, below. The download routes still read
 `managed_runs`, so a checkpoint registered by Go is not served until they read
 `run_checkpoints`. Both operators' monthly workspace budget (`workspace_budget.py`
 and `internal/budget`) take a Go run's project and phase from `run_orders`, so its
@@ -544,3 +544,94 @@ Python views that are scoped by compute profile or that join `managed_runs` (the
 profile allowance, `/v1/workspace-budget/compute-holds`, archive reserves and the
 charge review) do not see a Go run. Do not admit runs with both operators for one
 workspace until they do.
+
+## Evaluation, comparisons and promotion
+
+`internal/evaluation` is the held-out test of a checkpoint and the rule that
+decides whether it may be released. Like the other packages it has no HTTP route
+and starts nothing: it never calls a model itself. `Evaluate` takes a `Completer`
+(send these requests, return these raw replies) and the caller owns the endpoint,
+the lease and the money. It needs migration `0010_checkpoint_promotion`.
+
+- **Scoring.** `ScoreAnswer` and `LoadCases` are `evaluator.score_answer` and
+  `load_cases`: `exact_match`, `contains` and `json_match` (JSON equality with
+  Python's number and key rules), and a dataset that must hash to the reviewed
+  digest and hold only nonempty `id`, `input` and `expected` strings.
+- **Evaluation.** `Evaluate` sends each case once at temperature zero, in batches
+  ordered by prompt size as Python orders them, and never retries: a request whose
+  outcome is unknown may already have been charged. A failure is counted under one
+  of a fixed set of kinds, never with a provider's text. The `Report` it returns is
+  the receipt; `Report.Check` recomputes the verdict from the counts and
+  `Report.Passing` is true only when that verdict is a pass, so a stored
+  `gate_passed` is never trusted by itself. Harbor reports have the same shape and
+  pass through the same checks.
+- **Comparisons.** `PairedSummary` and `ComparePaired` are the paired group
+  bootstrap of `workflow_comparisons.py` (9,999 resamples, seed 20261210, at least
+  20 independent groups), `TrialCharges` attributes recorded charges to trials
+  without ever counting a missing one as zero, `Assess` and `Eligible` apply the
+  frozen final-test criteria, and `Compare`, `Scores.Check` and `ComparisonGate`
+  are the checkpoint comparison and the common release gate. A comparison that
+  cannot be made says why and shows no difference.
+- **Promotion.** `Record` stores an evaluation of a checkpoint's exact artifact,
+  idempotent by request key and report. A failing report is recorded too: it is the
+  evidence that keeps an older pass from being promoted. `Promote` marks the
+  checkpoint releasable and refuses a failed evaluation (`ErrFailedEvaluation`), an
+  evaluation under other rules (`ErrRules`), one that is not the newest
+  (`ErrSuperseded`), one of another checkpoint (`ErrNoEvaluation`), and a second,
+  different promotion (`ErrAlreadyPromoted`). Rules (`Rules`: the test file, the
+  metric and the bar) are fixed by the caller before the test runs, so a report
+  cannot choose its own test or lower its own bar. `StatusOf(...).Releasable()` is
+  the one question serving, sharing and model-name code should ask: a failure
+  recorded after a promotion makes it false, and a later pass does not restore it.
+- **In the database too.** The same rule is kept by constraints, so a script or
+  another operator cannot get around the Go code. An evaluation row cannot say it
+  passed when its counts do not (a `CHECK`), a promotion cites its evaluation
+  through a foreign key that includes `gate_passed = true`, so a failed evaluation
+  cannot be cited, a trigger refuses a promotion on an evaluation that is not the
+  newest, and both tables are append-only. `run_checkpoints` is untouched: a
+  finished run cannot change, so evaluation and promotion are separate tables.
+
+The Python parity tests (`python_parity_test.go`) run inputs recorded from the real
+Python functions through the Go port and require identical answers, down to the last
+bit of every float: about 3,300 scoring cases, 26 datasets, 17 scripted evaluations
+(failure kinds, batches, a scripted clock), 15 Mersenne Twister streams of 3,000
+draws, every Wilson bound up to 79 groups, 11,000 `Decimal` quotients, 8 paired
+summaries, 19 charge attributions, 7 whole comparisons, 19 criteria assessments, 21
+checkpoint comparisons and 9 release gates. The fixture is `testdata/python_cases.json`;
+regenerate it from the repository root after changing the Python:
+
+    .venv/bin/python backend/internal/evaluation/testdata/gen_python_cases.py
+
+Matching to the last bit needed three things worth knowing before changing the
+numeric code: CPython's `sum()` of floats is compensated since 3.12 (`floatSum`);
+Go may fuse a multiply into a following add, so products are wrapped in `float64()`;
+and a constant such as the Wilson `z` must be a variable so `z*z` rounds as a
+float64 product. Removing the compensation or a `float64()` makes the paired tests
+fail.
+
+The store tests need `FARADAY_TEST_DATABASE_URL` and `python3` with psycopg, like
+`internal/runs`. They cover a pass that promotes, failed and unanswered evaluations
+that cannot (in Go and by direct `INSERT`), a superseded pass, frozen rules, key
+reuse, a later failure withdrawing a promotion, the checks on contradictory rows,
+append-only records, concurrent promotions and a failure racing a promotion. Removing
+the newest-evaluation trigger, the `gate_passed` part of the foreign key or the
+verdict `CHECK` each makes a test fail.
+
+Known differences from Python, all in malformed input:
+
+- JSON nested deeper than 900 levels is an error. Python raises an uncaught
+  `RecursionError`.
+- A token count above 2^31 - 1 is invalid usage.
+- Criteria rates and limits are echoed as the decimal text that was stored.
+- `failure_counts` is validated only when a report has any.
+
+Not ported: synthetic diagnostics, `worker_metrics` and `on_answer` of `evaluate()`
+(they serve the Python runner), the database-reading half of
+`WorkflowComparisons.get` (only its pure core is here), the Harbor runner, the
+HTTP routes (`/v1/environments/reports/{run_id}/paired-comparison`,
+`/v1/trained-models/.../compare`, `/v1/inference/aliases/{name}/promote`) and the
+Python gates that read `result.evaluation.gate_passed`
+(`approved_export`, `checkpoint_sharing`, `managed_serving`, `managed_workflow`,
+`release_gates`). Those still look at the managed-run record, so a Go
+evaluation is not seen by Python until the MCP and remaining workflows (FAR-80,
+FAR-81) read `checkpoint_evaluations` and ask `Status.Releasable`.
