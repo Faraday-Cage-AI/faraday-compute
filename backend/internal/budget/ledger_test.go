@@ -696,6 +696,7 @@ func TestSettlementsAndAdmissionsInterleave(t *testing.T) {
 	// While three requests settle for less than their holds, new admissions race
 	// for the funds those settlements free. Whatever the order, the books balance.
 	var wg sync.WaitGroup
+	var accepted atomic.Int64
 	for i := range 3 {
 		wg.Add(1)
 		go func() {
@@ -711,7 +712,9 @@ func TestSettlementsAndAdmissionsInterleave(t *testing.T) {
 			defer wg.Done()
 			err := admit(ctx, db, "ep", fmt.Sprintf("b%d", i))
 			var refusal *RequestError
-			if err != nil && !errors.As(err, &refusal) {
+			if err == nil {
+				accepted.Add(1)
+			} else if !errors.As(err, &refusal) || refusal.Code != "budget_request_allowance" {
 				t.Errorf("admit: %v", err)
 			}
 		}()
@@ -721,10 +724,21 @@ func TestSettlementsAndAdmissionsInterleave(t *testing.T) {
 	if s.Held+s.Charged > 6_000_000 || s.OverLimit != 0 || s.RecordedChargesUSD != "0.750000" {
 		t.Fatalf("books %+v", s)
 	}
-	// Three holds of 1.00 remain from the unsettled originals; the freed 2.25
-	// admits at most two more.
-	if s.Requests < 7 || s.Requests > 8 {
-		t.Fatalf("requests %d", s.Requests)
+	// All ten attempts may run before any settlement frees a full dollar.
+	// Check the actual admissions, then prove the freed $2.25 buys exactly two.
+	if s.Requests != 6+accepted.Load() || s.Requests > 8 {
+		t.Fatalf("requests %d, accepted %d", s.Requests, accepted.Load())
+	}
+	totalsAgree(t, db, "alpha")
+	for i := s.Requests; i < 8; i++ {
+		must(t, admit(ctx, db, "ep", fmt.Sprintf("after%d", i)))
+	}
+	var refusal *RequestError
+	if err := admit(ctx, db, "ep", "excess"); !errors.As(err, &refusal) || refusal.Code != "budget_request_allowance" {
+		t.Fatalf("excess admission: %v", err)
+	}
+	if final := summary(t, db, "alpha"); final.Requests != 8 || final.Held != 5_000_000 || final.Charged != 750_000 {
+		t.Fatalf("final books %+v", final)
 	}
 	totalsAgree(t, db, "alpha")
 }
