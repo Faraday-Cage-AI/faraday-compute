@@ -40,7 +40,12 @@ ASSIST = f'{{"role":"assistant","content":null,"tool_calls":[{CALL}]}}'
 def body(messages=U, **extra):
     parts = ['"model":"m"', f'"messages":[{messages}]']
     parts += [f'"{k}":{v}' for k, v in extra.items()]
-    return "{{{}}}".format(",".join(parts))
+    return "{" + ",".join(parts) + "}"
+
+
+def named_tools(count):
+    names = (TOOL.replace('"f"', f'"f{i}"') for i in range(count))
+    return "[" + ",".join(names) + "]"
 
 
 chat = [
@@ -102,8 +107,8 @@ chat = [
     body(tools="[]"),
     body(tools="null"),
     body(tools="[{}]".format(",".join([TOOL] * 2))),
-    body(tools="[{}]".format(",".join(TOOL.replace('"f"', f'"f{i}"') for i in range(17)))),
-    body(tools="[{}]".format(",".join(TOOL.replace('"f"', f'"f{i}"') for i in range(16)))),
+    body(tools=named_tools(17)),
+    body(tools=named_tools(16)),
     body(tools='[{"type":"function"}]'),
     body(
         tools='[{"type":"other","function":{"name":"f","description":"d","parameters":{"type":"object"}}}]'

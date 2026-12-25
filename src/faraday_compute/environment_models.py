@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import (
+    AfterValidator,
     Field,
     JsonValue,
     StrictBool,
@@ -168,21 +169,29 @@ class EnvironmentBenchmark(Contract):
         return self
 
 
+def development_only(spec: EnvironmentBenchmark) -> EnvironmentBenchmark:
+    if spec.protocol != "direct_answer" or spec.split != "dev" or spec.evaluation_policy_id:
+        raise ValueError("Build a direct-answer development benchmark first")
+    return spec
+
+
+DevelopmentBenchmark = Annotated[EnvironmentBenchmark, AfterValidator(development_only)]
+
+
+class DatasetBenchmarkPreview(Contract):
+    benchmark: DevelopmentBenchmark
+    expected_dev_sha256: Digest | None = None
+
+
 class DatasetBenchmark(Contract):
     approve_retained_copy: StrictBool
     expected_dev_sha256: Digest | None = None
-    benchmark: EnvironmentBenchmark | None = None
+    benchmark: DevelopmentBenchmark | None = None
 
     @model_validator(mode="after")
     def dataset_scope(self):
         if not self.approve_retained_copy:
             raise ValueError("Approve the separate evaluation copy first")
-        if self.benchmark and (
-            self.benchmark.protocol != "direct_answer"
-            or self.benchmark.split != "dev"
-            or self.benchmark.evaluation_policy_id
-        ):
-            raise ValueError("Build a direct-answer development benchmark first")
         return self
 
 

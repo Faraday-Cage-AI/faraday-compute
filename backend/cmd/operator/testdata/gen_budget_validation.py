@@ -20,6 +20,7 @@ CHARGE = '"charge_usd":"1","evidence_ref":"e","expected_revision":0'
 POLICY = (
     '"limit_usd":"2","reset_day":1,"storage_reserve_usd":"0","projects":[],"expected_revision":0'
 )
+overflow_projects = ",".join(f'{{"project":"p{i}","limit_usd":"1"}}' for i in range(33))
 bodies = {
     "create": (
         InferenceBudget,
@@ -48,8 +49,8 @@ bodies = {
             f'{{{CREATE},"max_concurrency":"8"}}',
             CREATE.replace('"approval_ref":"x"', '"approval_ref":""').join("{}"),
             CREATE.replace('"approval_ref":"x"', '"approval_ref":"   "').join("{}"),
-            CREATE.replace('"approval_ref":"x"', '"approval_ref":"%s"' % ("y" * 501)).join("{}"),
-            CREATE.replace('"name":"a"', '"name":"%s"' % ("a" * 64)).join("{}"),
+            CREATE.replace('"approval_ref":"x"', f'"approval_ref":"{"y" * 501}"').join("{}"),
+            CREATE.replace('"name":"a"', f'"name":"{"a" * 64}"').join("{}"),
         ],
     ),
     "charge": (
@@ -132,9 +133,7 @@ bodies = {
             ).join("{}"),
             POLICY.replace(
                 '"projects":[]',
-                '"projects":[{}]'.format(
-                    ",".join(f'{{"project":"p{i}","limit_usd":"1"}}' for i in range(33))
-                ),
+                f'"projects":[{overflow_projects}]',
             ).join("{}"),
         ],
     ),

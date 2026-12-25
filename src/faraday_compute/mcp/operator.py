@@ -216,6 +216,14 @@ class Operator(PreviewStore):
                         "Monthly budget data unavailable. Check the workspace and Studio "
                         "operator version before assuming funds are available."
                     )
+                if (
+                    response.status_code == 404
+                    and route.endswith("/benchmark-plan")
+                    and route.startswith("environments/")
+                ):
+                    hint = "Check environment_id. Use dataset_id for a dev estimate."
+                if response.status_code == 404 and route.endswith("/benchmark-preview"):
+                    hint = "Check the dataset_id, workspace and Studio operator version."
                 # Do not forward response text or unknown header values to the client.
                 if response.status_code == 409 and route.split("/", 1)[0] == "local-lora":
                     hint = WORKER_HINTS.get(response.headers.get(WORKER_HEADER, ""), hint)

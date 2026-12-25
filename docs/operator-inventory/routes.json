@@ -507,7 +507,7 @@
   "method": "POST",
   "path": "/v1/data/datasets/{identifier}/benchmark-plan",
   "area": "Company data",
-  "handler": "faraday_compute.source_api:dataset_benchmark:478",
+  "handler": "faraday_compute.source_api:dataset_benchmark:486",
   "access": "admin or operator role",
   "principals": "Operator token or company admin/operator role (viewer 403 on non-GET); Studio writes need Origin + X-Faraday-CSRF; 503 while draining; trace/inference credentials 403; rejects personal provider key headers",
   "scope": "conditional: reviewed supervised dataset",
@@ -531,6 +531,34 @@
   "reason": "Split into 'retain environment' (Python check) plus the existing POST /v1/environments/{id}/benchmark-plan quote.",
   "confidence": "medium",
   "flag": "Overlaps /v1/environments/{id}/benchmark-plan, which Studio also calls; same single-slot check semaphore."
+ },
+ {
+  "method": "POST",
+  "path": "/v1/data/datasets/{identifier}/benchmark-preview",
+  "area": "Company data",
+  "handler": "faraday_compute.source_api:preview_dataset_benchmark:478",
+  "access": "admin or operator role",
+  "principals": "Operator token or company admin/operator role (viewer 403 on non-GET); Studio writes need Origin + X-Faraday-CSRF; 503 while draining; trace/inference credentials 403; rejects personal provider key headers",
+  "scope": "conditional: reviewed supervised dataset",
+  "side_effects": "checks temporary dev tasks and workspace limits without retention, holds or model calls",
+  "callers": [
+   {
+    "surface": "studio",
+    "file": "packages/studio/src/lib/features/data/eval-check.ts"
+   },
+   {
+    "surface": "mcp",
+    "file": "src/faraday_compute/mcp/benchmarks.py"
+   }
+  ],
+  "tests_only": false,
+  "docs": [
+   "docs/training-loop.md",
+   "docs/workspace-mcp.md"
+  ],
+  "decision": "replace",
+  "reason": "Keep the workspace budget check in the operator and delegate the temporary grader check to a Python worker.",
+  "confidence": "high"
  },
  {
   "method": "POST",

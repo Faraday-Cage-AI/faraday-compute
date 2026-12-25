@@ -5,21 +5,35 @@ from typing import ClassVar, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, model_validator
 
-from ..environment_models import EnvironmentReview
+from ..environment_models import EnvironmentReview, development_only
 from ..environment_runs import ACTIVE
 from ..learning_models import Digest, Name
-from . import training
+from . import data, training
 from .operator import Page, Problem, dollars, fields, money
 
 
 class Benchmark(EnvironmentReview):
-    environment_id: Digest
+    environment_id: Digest | None = None
+    dataset_id: Digest | None = None
+    expected_dev_sha256: Digest | None = None
     protocol: Literal["direct_answer", "json_actions", "native_tools"] = "direct_answer"
     # Only workspace-funded endpoints. Neither headers nor provider keys are tool inputs.
     personal_providers: ClassVar[tuple] = ()
     prompt_search: ClassVar[bool] = False
+
+    @model_validator(mode="after")
+    def source(self):
+        if bool(self.environment_id) == bool(self.dataset_id):
+            raise ValueError("Choose dataset_id for an estimate or environment_id for a run plan")
+        if self.dataset_id:
+            development_only(self)
+            if self.resume_run_id:
+                raise ValueError("Resume with the original environment_id")
+        elif self.expected_dev_sha256:
+            raise ValueError("Pin development tasks only when estimating from dataset_id")
+        return self
 
 
 class History(Page):
@@ -83,8 +97,67 @@ async def list_endpoints(op, args):
     return {**args.select(items), "operator_limit": 200}
 
 
+async def dataset_estimate(op, args, spec):
+    body = {"benchmark": spec}
+    if args.expected_dev_sha256:
+        body["expected_dev_sha256"] = args.expected_dev_sha256
+    report = await op.request(f"data/datasets/{args.dataset_id}/benchmark-preview", body)
+    estimate = report["estimate"]
+    dev = TypeAdapter(Digest).validate_python(report["dev_sha256"])
+    n = report["counts"]["dev"]
+    tasks = n if args.max_cases == "all" else min(n, args.max_cases)
+    requests = len(args.models) * (tasks * args.repetitions + min(tasks, args.warmup_cases))
+    controls = report["controls"]
+    if (
+        report["dataset_id"] != args.dataset_id
+        or report["split"] != "dev"
+        or (args.expected_dev_sha256 and dev != args.expected_dev_sha256)
+        or report["model_requests"] != 0
+        or report["practice"] is not False
+        or any(key in report for key in ("environment_id", "plan", "approval_digest", "run_id"))
+        or any(controls[k] != n for k in ("checked", "correct_accepted", "wrong_rejected"))
+        or any(key in estimate for key in ("environment_id", "approval_digest", "run_id"))
+        or estimate["spec"] != spec
+        or estimate["partition_size"] != n
+        or estimate["unique_tasks_per_model"] != tasks
+        or estimate["maximum_model_requests"] != requests
+        or not 0 < requests <= args.max_requests
+        or estimate["retained"] is not False
+        or estimate["reserved"] is not False
+        or not isinstance(estimate["worker_accepting"], bool)
+        or not isinstance(estimate["issues"], list)
+    ):
+        raise Problem("Check the dataset and development estimate in Studio.")
+    total = estimate["maximum_hold_usd"]
+    if (total is None) != any(item["code"] == "missing_budget" for item in estimate["issues"]):
+        raise Problem("Check the model budgets in Studio.")
+    return {
+        **data.assessment(report),
+        "estimate": {
+            **fields(
+                estimate,
+                "partition_size unique_tasks_per_model maximum_model_requests "
+                "worker_accepting reserved retained",
+            ),
+            "spec": spec,
+            "maximum_hold_usd": None if total is None else dollars(money(total)),
+            "issues": [
+                fields(item, "code endpoint budget message next_step")
+                for item in estimate["issues"]
+            ],
+        },
+        "consumes_final_test": False,
+        "next_step": "Provider access was not tested. Resolve issues and check endpoint_readiness. "
+        "After copy approval, call retain_evaluation with dev_sha256 as expected_dev_sha256. "
+        "Requote with the returned environment_id.",
+    }
+
+
 async def plan_benchmark(op, args):
     """Quote up to four endpoint names on the same tasks with no model calls.
+    Choose dataset_id for a dev estimate without saving tasks or reserving funds.
+    Optionally pin expected_dev_sha256 from check_dataset. Only environment_id produces
+    a plan for a run. Never supply both IDs.
     Use max_cases="all" for a full split. Keep the total within max_requests (at most 256).
     Set requests_per_minute by endpoint for a provider quota. It covers this run only.
     Pacing counts in latency and never retries a call. Allow headroom for other traffic.
@@ -96,13 +169,17 @@ async def plan_benchmark(op, args):
     in Studio. Use direct_answer on dev with no repeats or warm-ups.
     Review destinations, capture, partition, request limit and holds. Final tests are single use.
     """
-    spec = args.model_dump(mode="json", exclude={"environment_id"})
+    spec = args.model_dump(
+        mode="json", exclude={"environment_id", "dataset_id", "expected_dev_sha256"}
+    )
     if not args.retry_timeouts:
         spec.pop("retry_timeouts")
     if args.resume_run_id is None:
         spec.pop("resume_run_id")
     if args.task_deadline_ms is None:
         spec.pop("task_deadline_ms")  # The operator omits unused optional deadlines.
+    if args.dataset_id:
+        return await dataset_estimate(op, args, spec)
     plan = await op.request(f"environments/{args.environment_id}/benchmark-plan", spec)
     if (
         plan["environment_id"] != args.environment_id
