@@ -147,6 +147,14 @@ class TrainingRecord(StrictModel):
         return self
 
 
+class PlacementAttempt(StrictModel):
+    """An earlier placement with no completed requests and no associated score."""
+
+    outcome: Literal["capacity_unavailable", "stopped_before_allocation"]
+    elapsed_seconds: Seconds
+    compute_upper_bound_usd: USD
+
+
 class BenchmarkReceipt(StrictModel):
     """A completed, external observation. Never starts compute or qualifies a release."""
 
@@ -160,6 +168,10 @@ class BenchmarkReceipt(StrictModel):
     cost_basis: Literal["billable", "provision_to_removal"]
     startup_seconds: Seconds | None = None
     benchmark: RecordedBenchmark
+    worker_http: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
+    earlier_placements: list[PlacementAttempt] = Field(
+        default_factory=list, max_length=8, exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def clock(self):
@@ -170,6 +182,8 @@ class BenchmarkReceipt(StrictModel):
             raise ValueError("Pass and startup must fit the measured compute window")
         if self.compute_estimate_usd < b.active_compute_estimate_usd:
             raise ValueError("Total compute must cover the timed pass")
+        if self.worker_http and b.scope != "worker":
+            raise ValueError("An internal worker request cannot represent remote endpoint latency")
         if b.scope == "endpoint" and (
             self.startup_seconds is None or self.cost_basis != "provision_to_removal"
         ):

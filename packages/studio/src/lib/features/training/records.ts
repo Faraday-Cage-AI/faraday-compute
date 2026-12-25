@@ -70,6 +70,12 @@ export interface TrainingRecord {
         compute_estimate_usd: string;
         cost_basis: "billable" | "provision_to_removal";
         startup_seconds?: number | null;
+        worker_http?: boolean;
+        earlier_placements?: {
+            outcome: "capacity_unavailable" | "stopped_before_allocation";
+            elapsed_seconds: number;
+            compute_upper_bound_usd: string;
+        }[];
     }[];
     measurement_error?: boolean;
     imported_at?: string;

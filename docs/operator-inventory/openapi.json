@@ -1242,6 +1242,14 @@
       "title": "Cost Basis",
       "type": "string"
      },
+     "earlier_placements": {
+      "items": {
+       "$ref": "#/components/schemas/PlacementAttempt"
+      },
+      "maxItems": 8,
+      "title": "Earlier Placements",
+      "type": "array"
+     },
      "observed_at": {
       "format": "date-time",
       "title": "Observed At",
@@ -1274,6 +1282,11 @@
        }
       ],
       "title": "Startup Seconds"
+     },
+     "worker_http": {
+      "default": false,
+      "title": "Worker Http",
+      "type": "boolean"
      }
     },
     "required": [
@@ -7556,6 +7569,46 @@
      "scores"
     ],
     "title": "Observation",
+    "type": "object"
+   },
+   "PlacementAttempt": {
+    "additionalProperties": false,
+    "description": "An earlier placement with no completed requests and no associated score.",
+    "properties": {
+     "compute_upper_bound_usd": {
+      "anyOf": [
+       {
+        "maximum": 1000000000.0,
+        "minimum": 0.0,
+        "type": "number"
+       },
+       {
+        "type": "string"
+       }
+      ],
+      "title": "Compute Upper Bound Usd"
+     },
+     "elapsed_seconds": {
+      "maximum": 31536000.0,
+      "minimum": 0.0,
+      "title": "Elapsed Seconds",
+      "type": "number"
+     },
+     "outcome": {
+      "enum": [
+       "capacity_unavailable",
+       "stopped_before_allocation"
+      ],
+      "title": "Outcome",
+      "type": "string"
+     }
+    },
+    "required": [
+     "outcome",
+     "elapsed_seconds",
+     "compute_upper_bound_usd"
+    ],
+    "title": "PlacementAttempt",
     "type": "object"
    },
    "PlanRequest": {

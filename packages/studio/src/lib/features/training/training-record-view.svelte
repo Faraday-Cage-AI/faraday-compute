@@ -212,6 +212,32 @@
                             <p class="font-medium tabular-nums">
                                 ${Number(item.compute_estimate_usd).toFixed(5)} est.
                             </p>
+                            {#if item.worker_http}
+                                <p class="w-full text-muted-foreground">
+                                    Private HTTP test inside the worker. No
+                                    external endpoint.
+                                </p>
+                            {/if}
+                            {#if item.earlier_placements?.length}
+                                <details class="w-full">
+                                    <summary class="cursor-pointer">
+                                        Earlier attempts ({item
+                                            .earlier_placements.length})
+                                    </summary>
+                                    {#each item.earlier_placements as attempt (attempt)}
+                                        <p class="mt-1 text-muted-foreground">
+                                            {attempt.outcome ===
+                                            "capacity_unavailable"
+                                                ? "No capacity"
+                                                : "Stopped in queue"} · {recordSeconds(
+                                                attempt.elapsed_seconds,
+                                            )} · up to ${Number(
+                                                attempt.compute_upper_bound_usd,
+                                            ).toFixed(5)} extra
+                                        </p>
+                                    {/each}
+                                </details>
+                            {/if}
                         </div>
                     {/each}
                 </div>

@@ -1435,7 +1435,10 @@ For a recorded run, `evaluation.benchmarks` contains the original comparisons.
 references. Check `benchmark.scope` before comparing latency. Worker timing
 excludes the network round trip, endpoint timing includes it. A measurement's
 `compute_estimate_usd` includes its timed pass. Use the window in `cost_basis`
-and do not add the two costs. A true `measurement_error` means a linked receipt
+and do not add the two costs. When present, `worker_http` indicates a private
+HTTP test inside one worker. `earlier_placements` lists unsuccessful capacity
+requests separately. Their upper bounds are conservative estimates and carry
+no accuracy score. A true `measurement_error` means a linked receipt
 failed its integrity check and is omitted. To attach evidence as an operator,
 POST a `BenchmarkReceipt` to `/v1/training-records/{id}/measurements`. Replaying
 the same resource and scope is idempotent. This changes neither the original

@@ -342,7 +342,7 @@ async def list_runs(op, args):
                         fields(
                             row,
                             "benchmark observed_at compute_seconds compute_estimate_usd "
-                            "cost_basis startup_seconds",
+                            "cost_basis startup_seconds worker_http earlier_placements",
                         )
                         for row in item.get("measurements", [])
                     ],

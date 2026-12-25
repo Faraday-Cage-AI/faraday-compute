@@ -196,7 +196,19 @@ def test_recorded_run_summaries_over_mcp(settings):
 
     saved = TrainingRecords(settings).create(receipt())
 
-    TrainingRecords(settings).measure(saved["id"], observation())
+    TrainingRecords(settings).measure(
+        saved["id"],
+        observation(
+            worker_http=True,
+            earlier_placements=[
+                dict(
+                    outcome="capacity_unavailable",
+                    elapsed_seconds=33,
+                    compute_upper_bound_usd="0.03",
+                )
+            ],
+        ),
+    )
 
     async def exercise():
         async with stdio(api, settings) as client:
@@ -207,6 +219,8 @@ def test_recorded_run_summaries_over_mcp(settings):
             assert item["evaluation"]["baseline_passed"] == 11
             assert item["evaluation"]["trained_passed"] == 4
             (linked,) = item["measurements"]
+            assert linked["worker_http"]
+            assert linked["earlier_placements"][0]["outcome"] == "capacity_unavailable"
             assert linked["benchmark"]["precision"] == "int4"
             assert "resource_name" not in linked and "source_receipt_sha256" not in linked
             assert item["hosting_outcome"] == "capacity_unavailable"
@@ -351,6 +365,7 @@ def test_hosted_reference_api_requires_auth_and_window_without_enabling_serving(
         candidate_sha256="f" * 64,
     )
     for change in [
+        dict(worker_http=True),
         dict(startup_seconds=None),
         dict(cost_basis="billable"),
         dict(compute_seconds=21),
