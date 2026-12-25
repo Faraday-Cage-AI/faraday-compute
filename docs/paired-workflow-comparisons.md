@@ -415,7 +415,9 @@ runs to include them. Sorting keeps the selected pair and makes no model calls.
 
 The change column subtracts the baseline from the candidate. For example,
 going from 75% to 80% is a gain of 5 percentage points. Latency is measured
-per trial. Charges cover recorded model requests including warm-ups and
+per trial and includes waiting for any configured request limit. Check the
+limits on both models before attributing a speed difference to the model.
+Charges cover recorded model requests including warm-ups and
 retries. Divide these charges by the number of passing measured trials to get
 cost per correct answer. A dash means a measurement is missing or undefined,
 including cost per correct answer when no trials passed. Budget holds, token

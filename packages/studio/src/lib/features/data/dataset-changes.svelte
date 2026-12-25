@@ -69,6 +69,8 @@
         model_requests_made: number;
         cost_scope?: string;
         warmup_trials_per_model?: number;
+        baseline_requests_per_minute?: number | null;
+        candidate_requests_per_minute?: number | null;
         metrics?: MatchedMetrics;
     };
     let before = $state(0);
@@ -233,6 +235,8 @@
                         <DatasetMetrics
                             metrics={result.metrics}
                             warmups={result.warmup_trials_per_model ?? 0}
+                            baselineLimit={result.baseline_requests_per_minute}
+                            candidateLimit={result.candidate_requests_per_minute}
                         />
                     {/if}
                     {#each ["regressed", "fixed", "both_missed"] as category (category)}

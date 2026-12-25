@@ -9,6 +9,7 @@ export interface DatasetScore {
     pass_rate: number | null;
     p50_ms: number | null;
     p95_ms: number | null;
+    requests_per_minute?: number | null;
     tokens: number | null;
     recorded_usd: string | null;
     usd_per_correct: string | null;
@@ -64,7 +65,9 @@ export function groupedScores(runs: DatasetRun[]) {
 export function milliseconds(value: number | null) {
     if (value == null) return "Unknown";
     return (
-        value.toLocaleString(undefined, { maximumFractionDigits: 1 }) + " ms"
+        value.toLocaleString(undefined, {
+            maximumFractionDigits: value < 0.1 ? 3 : 1,
+        }) + " ms"
     );
 }
 

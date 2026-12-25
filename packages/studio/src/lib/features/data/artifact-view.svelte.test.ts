@@ -522,12 +522,31 @@ it("keeps repeated group hashes out of the preview but makes exact values recove
 it("compares saves in the same group, resets on swap and hides stale deltas", async () => {
     const h = await show({
         scores: [
-            run,
+            {
+                ...run,
+                rows: [
+                    {
+                        ...run.rows[0],
+                        recorded_usd: "0.000018",
+                        usd_per_correct: "0.000000500000",
+                    },
+                ],
+            },
             {
                 ...run,
                 id: "run-two",
                 rows: [
-                    { ...run.rows[0], endpoint: "endpoint-2", revision: "v2" },
+                    {
+                        ...run.rows[0],
+                        endpoint: "endpoint-2",
+                        revision: "v2",
+                        recorded_usd: "0.000009",
+                        usd_per_correct: "0.000000250000",
+                        requests_per_minute: 9,
+                        tokens: 945,
+                        p50_ms: null,
+                        p95_ms: null,
+                    },
                 ],
             },
         ],
@@ -551,6 +570,8 @@ it("compares saves in the same group, resets on swap and hides stale deltas", as
             ...(params.get("baseline") === "endpoint-1"
                 ? {
                       cost_scope: "recorded_model_charges",
+                      baseline_requests_per_minute: null,
+                      candidate_requests_per_minute: 9,
                       metrics: {
                           pass_rate: {
                               baseline: 36 / 37,
@@ -569,14 +590,14 @@ it("compares saves in the same group, resets on swap and hides stale deltas", as
                           },
                           tokens: { baseline: 900, candidate: 945, delta: 45 },
                           recorded_usd: {
-                              baseline: "0.18",
-                              candidate: "0.09",
-                              delta: "-0.09",
+                              baseline: "0.000018",
+                              candidate: "0.000009",
+                              delta: "-0.000009",
                           },
                           usd_per_correct: {
-                              baseline: "0.005",
-                              candidate: "0.0025",
-                              delta: "-0.0025",
+                              baseline: "0.000000500000",
+                              candidate: "0.000000250000",
+                              delta: "-0.000000250000",
                           },
                       },
                   }
@@ -599,6 +620,16 @@ it("compares saves in the same group, resets on swap and hides stale deltas", as
             ],
         });
     };
+    const history = page.getByRole("table", { name: "Saved scores" });
+    await expect
+        .element(history.getByText("$0.0000005", { exact: true }))
+        .toBeVisible();
+    await expect
+        .element(history.getByText("$0.00000025", { exact: true }))
+        .toBeVisible();
+    await expect
+        .element(history.getByText("Limit 9 requests/min"))
+        .toBeVisible();
     await page.getByText("Compare task outcomes").click();
     expect(seen).toEqual([]);
     const compare = () =>
@@ -609,7 +640,16 @@ it("compares saves in the same group, resets on swap and hides stale deltas", as
     const changes = page.getByRole("table", {
         name: "Candidate minus baseline",
     });
-    await expect.element(changes.getByText("−$0.0025")).toBeVisible();
+    await expect
+        .element(view())
+        .toHaveTextContent("Baseline unpaced · Candidate 9 requests/min");
+    await expect
+        .element(changes.getByText("$0.0000005", { exact: true }))
+        .toBeVisible();
+    await expect
+        .element(changes.getByText("$0.00000025", { exact: true }))
+        .toBeVisible();
+    await expect.element(changes.getByText("−$0.00000025")).toBeVisible();
     await expect.element(changes.getByText("Same")).toBeVisible();
     expect(changes.getByText("—", { exact: true }).elements()).toHaveLength(4);
     await page

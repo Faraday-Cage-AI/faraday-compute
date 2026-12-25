@@ -1483,6 +1483,9 @@ the pass-rate delta by 100 for percentage points. USD values are decimal
 strings. A null delta means at least one value is unavailable. Zero passes
 leave cost per correct answer undefined. Charges include warm-up requests
 and retries. They exclude estimates, holds and other operating costs.
+Latency includes time waiting for request limits. Check
+`baseline_requests_per_minute` and `candidate_requests_per_minute` for
+differences. A null limit means Studio did not pace that endpoint.
 Earlier operators can return task outcomes alone. See
 [saved model comparisons](paired-workflow-comparisons.md#check-what-changed-between-two-saved-models).
 

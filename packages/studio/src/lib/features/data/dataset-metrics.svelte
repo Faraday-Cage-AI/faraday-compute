@@ -5,9 +5,13 @@
     let {
         metrics,
         warmups,
+        baselineLimit,
+        candidateLimit,
     }: {
         metrics: MatchedMetrics;
         warmups: number;
+        baselineLimit?: number | null;
+        candidateLimit?: number | null;
     } = $props();
 
     const labels = {
@@ -20,6 +24,15 @@
     } as const;
     type Key = keyof typeof labels;
     const keys = Object.keys(labels) as Key[];
+    // At phone widths a wrapped digit can change the apparent price. Keep
+    // all three values together in a column when a price needs more room.
+    const longPrices = $derived(
+        (["recorded_usd", "usd_per_correct"] as const).some((key) =>
+            Object.values(metrics[key]).some(
+                (value) => format(key, value, true).length > 9,
+            ),
+        ),
+    );
 
     function format(key: Key, value: number | string | null, change = false) {
         if (value == null || value === "" || !Number.isFinite(Number(value)))
@@ -43,15 +56,27 @@
                 return prefix + n.toLocaleString();
             case "p50_ms":
             case "p95_ms":
-                return (
-                    prefix + (n > 0 && n < 0.1 ? "<0.1 ms" : milliseconds(n))
-                );
+                return prefix + milliseconds(n);
             default:
                 return prefix + measurementCost(n);
         }
     }
 </script>
 
+{#if baselineLimit || candidateLimit}
+    <p class="text-xs text-muted-foreground">
+        Latency includes waits for request limits.
+        {#if baselineLimit === candidateLimit}
+            Both runs allowed {baselineLimit} requests/min.
+        {:else}
+            Baseline {baselineLimit
+                ? baselineLimit + " requests/min"
+                : "unpaced"} · Candidate {candidateLimit
+                ? candidateLimit + " requests/min"
+                : "unpaced"}.
+        {/if}
+    </p>
+{/if}
 <div class="min-w-0 rounded-md border bg-background px-3 py-1">
     <table class="w-full table-fixed text-right text-xs tabular-nums">
         <caption class="sr-only">Candidate minus baseline</caption>
@@ -68,14 +93,25 @@
                 {@const metric = metrics[key]}
                 {@const better =
                     metric.delta != null &&
+                    (!key.endsWith("_ms") ||
+                        baselineLimit === candidateLimit) &&
                     (key === "pass_rate"
                         ? Number(metric.delta) > 0
                         : Number(metric.delta) < 0)}
-                <tr class="border-t">
+                <tr
+                    class="border-t"
+                    class:stack={longPrices &&
+                        (key === "recorded_usd" || key === "usd_per_correct")}
+                >
                     <th scope="row" class="text-left">{labels[key]}</th>
-                    <td>{format(key, metric.baseline)}</td>
-                    <td>{format(key, metric.candidate)}</td>
+                    <td data-label="Baseline">
+                        {format(key, metric.baseline)}
+                    </td>
+                    <td data-label="Candidate">
+                        {format(key, metric.candidate)}
+                    </td>
                     <td
+                        data-label="Change"
                         class={better
                             ? "font-medium text-emerald-700 dark:text-emerald-400"
                             : metric.delta == null
@@ -107,7 +143,7 @@
     th:first-child {
         width: 28%;
     }
-    @container (max-width: 29rem) {
+    @container (max-width: 38rem) {
         thead,
         tbody,
         table {
@@ -138,6 +174,21 @@
         td:nth-child(3),
         thead th:nth-child(3) {
             text-align: center;
+        }
+        tr.stack td {
+            grid-column: 1 / -1;
+            display: flex;
+            justify-content: space-between;
+            gap: 0.5rem;
+            padding-block: 0.2rem;
+        }
+        tr.stack td::before {
+            content: attr(data-label);
+            color: var(--muted-foreground);
+            font-weight: 400;
+        }
+        tr.stack td:last-child {
+            padding-bottom: 0.45rem;
         }
     }
 </style>

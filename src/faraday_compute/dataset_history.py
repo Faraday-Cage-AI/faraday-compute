@@ -85,6 +85,7 @@ def _row(report, row):
         },
         "p50_ms": row["rollout_ms"]["p50"],
         "p95_ms": row["rollout_ms"]["p95"],
+        "requests_per_minute": report["plan"]["spec"].get("requests_per_minute", {}).get(model),
         "tokens": tokens,
         "held_usd": costs["held_usd"],
         "recorded_usd": costs["recorded_charges_usd"] if costs["complete"] else None,

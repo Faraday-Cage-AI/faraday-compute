@@ -248,6 +248,13 @@
                                     >
                                         {milliseconds(row.p95_ms)}
                                     </span>
+                                    {#if row.requests_per_minute}
+                                        <small
+                                            class="block text-xs text-muted-foreground"
+                                        >
+                                            Limit {row.requests_per_minute} requests/min
+                                        </small>
+                                    {/if}
                                 </Table.Cell>
                                 <Table.Cell data-label="Tokens">
                                     {row.tokens?.toLocaleString() ?? "Unknown"}
@@ -286,6 +293,9 @@
                 use token rates.
                 {#if runs.some((r) => r.rows.some((row) => row.warmup_trials))}
                     Tokens and charges include warm-ups.
+                {/if}
+                {#if runs.some( (r) => r.rows.some((row) => row.requests_per_minute) )}
+                    Latency includes waits for request limits.
                 {/if}
             </p>
         {/if}

@@ -123,6 +123,8 @@ def changes(service, dataset_id, run_id, baseline, candidate_run_id, candidate):
         "counts": dict(counts),
         "metrics": _metrics(left_score, right_score),
         "warmup_trials_per_model": left_score["warmup_trials"],
+        "baseline_requests_per_minute": left_score["requests_per_minute"],
+        "candidate_requests_per_minute": right_score["requests_per_minute"],
         "cost_scope": "recorded_model_charges",
         "includes_full_operating_cost": False,
         "provider_verified": False,

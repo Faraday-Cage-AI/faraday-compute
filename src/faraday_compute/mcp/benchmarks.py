@@ -273,7 +273,8 @@ async def compare_results(op, args):
     """Read paired differences within one run. For task outcomes and measured changes,
     also supply dataset_id, candidate_run_id and candidate from list_runs. Compare matching
     saved results within or across runs. Metrics are candidate minus baseline. Null means
-    unknown. Charges cover recorded model requests only. No prompts, answers or model calls.
+    unknown. Latency includes waits for configured request limits. Charges cover recorded
+    model requests only. No prompts, answers or model calls.
     """
     if any((args.dataset_id, args.candidate_run_id, args.candidate)):
         if not all((args.dataset_id, args.candidate_run_id, args.candidate)):
@@ -298,6 +299,7 @@ async def compare_results(op, args):
                 fields(
                     result,
                     "warmup_trials_per_model cost_scope "
+                    "baseline_requests_per_minute candidate_requests_per_minute "
                     "includes_full_operating_cost provider_verified",
                 )
             )
