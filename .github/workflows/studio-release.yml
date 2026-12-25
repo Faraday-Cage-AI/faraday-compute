@@ -21,7 +21,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     environment: studio-production
-    timeout-minutes: 45
+    timeout-minutes: 65
     permissions:
       actions: read
       contents: read
@@ -43,18 +43,26 @@ jobs:
           check_tip
           [[ "$MODE" == Verify ]] && exit 0
           [[ "$MODE" == Deploy ]] || { echo "::error::Unknown mode."; exit 1; }
-          for file in ci.yml studio-cloud.yml; do
-            for attempt in {1..48}; do
+          # Checks regularly take over 12 minutes. Share a 30-minute wait
+          # across both runs and abandon superseded revisions promptly.
+          deadline=$((SECONDS + 1800))
+          while true; do
+            pending=()
+            for file in ci.yml studio-cloud.yml; do
               status=$(gh api "$repo/actions/workflows/$file/runs?head_sha=$GITHUB_SHA&branch=main&per_page=50" \
                 --jq '[.workflow_runs[] | select(.event=="push" or .event=="workflow_dispatch")][0] | (.conclusion // .status // "missing")')
               case "$status" in
-                success) break ;;
-                queued|pending|waiting|in_progress|requested) sleep 15 ;;
+                success) ;;
+                queued|pending|waiting|in_progress|requested) pending+=("$file") ;;
                 missing) echo "::error::Run $file for main before deploying."; exit 1 ;;
                 *) echo "::error::$file did not pass."; exit 1 ;;
               esac
             done
-            [[ "$status" == success ]] || { echo "::error::Timed out waiting for $file."; exit 1; }
+            (( ${#pending[@]} )) || break
+            (( SECONDS < deadline )) ||
+              { echo "::error::Timed out waiting for ${pending[*]}."; exit 1; }
+            sleep 30
+            check_tip
           done
           check_tip
       - name: Request release and wait for AWS verification
