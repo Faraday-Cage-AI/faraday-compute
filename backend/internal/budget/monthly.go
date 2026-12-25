@@ -307,7 +307,8 @@ func inferenceEntries(ctx context.Context, q database.Queries, start time.Time) 
 	rows, err := q.Query(ctx, `
         WITH totals AS (
             SELECT budget, SUM(held_micro) AS held, SUM(charge_micro) AS charged,
-                   MIN(held_micro)<0 OR MIN(charge_micro)<0 AS invalid
+                   -- A group of holds has no charges, so MIN(charge_micro) is NULL.
+                   COALESCE(MIN(held_micro)<0 OR MIN(charge_micro)<0, false) AS invalid
             FROM inference_budget_reservations
             WHERE held_micro>0 OR request_id IN (
                 SELECT request_id FROM inference_budget_events

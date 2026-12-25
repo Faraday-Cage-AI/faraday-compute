@@ -320,6 +320,51 @@ func TestMonthlyAdmission(t *testing.T) {
 	}
 }
 
+// An outstanding hold has no charge, so the recount over receipts must still
+// report it as valid rather than yield a NULL flag.
+func TestMonthlyReadsRecountHoldsWhenIndexIsPartial(t *testing.T) {
+	db := newDB(t)
+	ctx := t.Context()
+	l, m := Ledger{Now: func() time.Time { return fixedNow }}, Monthly{Now: func() time.Time { return fixedNow }}
+	must(t, db.Write(ctx, "home", func(q database.Queries) error {
+		_, err := m.Save(ctx, q, Change{Policy: Policy{LimitUSD: MustUSD("10"), ResetDay: 1, StorageReserveUSD: MustUSD("1"),
+			Projects: []ProjectLimit{{"proj", MustUSD("4")}}}}, "t", nil, nil)
+		return err
+	}))
+	must(t, l.Write(ctx, db, "home", func(q database.Queries) error {
+		if _, err := l.Create(ctx, q, newBudget("alpha", "50", "3", 4)); err != nil {
+			return err
+		}
+		b, err := l.Summarize(ctx, q, "alpha")
+		if err != nil {
+			return err
+		}
+		if _, err := l.Reserve(ctx, q, &b, []string{"r1"}); err != nil {
+			return err
+		}
+		return addRequest(ctx, q, "r1", "ep", "pending")
+	}))
+	must(t, db.Write(ctx, "home", func(q database.Queries) error {
+		_, err := q.Exec(ctx, "DELETE FROM inference_budget_days")
+		return err
+	}))
+	must(t, db.Read(ctx, "home", func(q database.Queries) error {
+		_, err := m.Read(ctx, q, false, true)
+		return err
+	}))
+	must(t, db.Read(ctx, "home", func(q database.Queries) error {
+		_, err := m.Preview(ctx, q, 1, true)
+		return err
+	}))
+	var exceeded *BudgetExceeded
+	err := db.Read(ctx, "home", func(q database.Queries) error {
+		return m.RequireFunds(ctx, q, map[string]int64{"proj": 1_000_001}, 0)
+	})
+	if !asExceeded(err, &exceeded) {
+		t.Fatalf("a hold counted from receipts must still cap admission: %v", err)
+	}
+}
+
 func asExceeded(err error, target **BudgetExceeded) bool {
 	e, ok := err.(*BudgetExceeded)
 	if ok {
