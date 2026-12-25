@@ -125,7 +125,19 @@ test("import, build and download data", async ({ page }) => {
             name: "Build a reusable evaluation environment",
         })
         .click();
-    await detail.getByRole("button", { name: "Build evals" }).click();
+    const [saved] = await Promise.all([
+        page.waitForResponse((response) =>
+            response.url().endsWith("/benchmark-plan"),
+        ),
+        detail.getByRole("button", { name: "Save tasks only" }).click(),
+    ]);
+    expect(saved.ok()).toBe(true);
+    const request = saved.request().postDataJSON();
+    expect(request.approve_retained_copy).toBe(true);
+    expect(request).not.toHaveProperty("benchmark");
+    const result = await saved.json();
+    expect(result.model_requests).toBe(0);
+    expect(result).not.toHaveProperty("plan");
     await expect(
         detail.getByRole("button", { name: "Open environment" }),
     ).toBeVisible({ timeout: 20000 });

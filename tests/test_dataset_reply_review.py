@@ -205,3 +205,99 @@ def test_stdio_review_honors_the_quote_and_leaves_voting_in_studio(dataset, wire
 
     with operator(service.settings) as api:
         asyncio.run(exercise(api))
+
+
+def test_preview_checks_real_limits_without_retaining_or_authorizing(dataset, wire, monkeypatch):
+    service, identifier = dataset
+    url = f"/v1/data/datasets/{identifier}/benchmark-preview"
+    body = {"benchmark": SPEC}
+    with client_for(service.settings) as api:
+        result = api.post(url, json=body).raise_for_status().json()
+        estimate = result["estimate"]
+        assert result["dataset_id"] == identifier
+        assert not result["practice"] and result["model_requests"] == 0
+        assert not estimate["issues"] and estimate["worker_accepting"]
+        assert not estimate["reserved"] and not estimate["retained"]
+        assert estimate["maximum_hold_usd"] == "0.040000"
+        assert estimate["maximum_model_requests"] == 4
+        assert estimate["unique_tasks_per_model"] == 2
+        assert not {"environment_id", "plan", "run_id"} & result.keys()
+        for token in ("approval_digest", "batches", "Private reference", "base_url", "task_ids"):
+            assert token not in str(result)
+        assert not service.list()["items"]
+        for invalid in (
+            {},
+            {**body, "approve_retained_copy": True},
+            {"benchmark": dict(SPEC, blind_review=False, split="test")},
+            {"benchmark": dict(SPEC, blind_review=False, protocol="json_actions")},
+            {"benchmark": dict(SPEC, blind_review=False, evaluation_policy_id=str(uuid4()))},
+        ):
+            assert api.post(url, json=invalid).status_code == 422
+        assert api.post(url, json=body, headers={"X-Faraday-Provider-Key": "x"}).status_code == 422
+        assert api.post(url, json={**body, "expected_dev_sha256": "0" * 64}).status_code == 409
+        assert api.post(url.replace("-preview", "-plan"), json=body).status_code == 422
+        blocked = (
+            api.post(url, json={"benchmark": {**SPEC, "blind_review": False}})
+            .raise_for_status()
+            .json()["estimate"]
+        )
+        assert "capture_policy_mismatch" in {item["code"] for item in blocked["issues"]}
+        assert blocked["maximum_hold_usd"] == "0.040000"
+        original = type(service.inference).endpoint
+
+        def partial(self, name):
+            item = original(self, name)
+            return {**item, "budget": None} if name == "second" else item
+
+        monkeypatch.setattr(type(service.inference), "endpoint", partial)
+        missing = api.post(url, json=body).raise_for_status().json()["estimate"]
+        assert missing["maximum_hold_usd"] is None
+        assert "missing_budget" in {item["code"] for item in missing["issues"]}
+    assert not service.list()["items"]
+    assert not wire["requests"] and not service.inference.requests()
+    assert service.inference.budgets.get("fixture-budget")["held_usd"] == "0.000000"
+
+
+def test_stdio_dataset_preview_matches_retained_quote_and_never_starts_a_run(dataset, wire):
+    service, identifier = dataset
+
+    async def exercise(api):
+        async with stdio(api, service.settings) as client:
+            args = {"dataset_id": identifier, **SPEC}
+            for invalid in (
+                {"models": MODELS},
+                {**args, "environment_id": identifier},
+                {**args, "blind_review": False, "split": "test"},
+                {**args, "resume_run_id": str(uuid4())},
+                {**args, "expected_dev_sha256": "0" * 64},
+            ):
+                await refused(client, "plan_benchmark", **invalid)
+            wrong = await client.call_tool("plan_benchmark", {"environment_id": identifier, **SPEC})
+            assert wrong.is_error and "dataset_id" in wrong.content[0].text
+            preview = await tool(client, "plan_benchmark", **args)
+            assert not {"run_id", "approval_digest", "environment_id"} & preview.keys()
+            assert preview["model_requests"] == 0 and preview["consumes_final_test"] is False
+            assert not service.list()["items"]
+            assert "Private reference" not in str(preview)
+            dev = preview["dev_sha256"]
+            again = await tool(client, "plan_benchmark", expected_dev_sha256=dev, **args)
+            assert again["estimate"] == preview["estimate"]
+            saved = await tool(
+                client,
+                "retain_evaluation",
+                dataset_id=identifier,
+                expected_dev_sha256=dev,
+                approve_retained_copy=True,
+            )
+            plan = await tool(
+                client, "plan_benchmark", environment_id=saved["environment_id"], **SPEC
+            )
+            assert (
+                plan["run_id"] and plan["total_hold_usd"] == preview["estimate"]["maximum_hold_usd"]
+            )
+            assert plan["maximum_model_requests"] == preview["estimate"]["maximum_model_requests"]
+
+    with operator(service.settings) as api:
+        asyncio.run(exercise(api))
+    assert not wire["requests"] and not service.inference.requests()
+    assert service.inference.budgets.get("fixture-budget")["held_usd"] == "0.000000"

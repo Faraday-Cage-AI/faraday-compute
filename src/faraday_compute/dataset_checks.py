@@ -9,6 +9,7 @@ from . import cpu_revisions, cpu_trial, harbor_bridge
 from .config import Settings
 from .dataset_environment import from_dataset
 from .db import scratch_schema
+from .environment_models import DatasetBenchmarkPreview
 from .environment_runtime import ReplaySession
 from .environment_service import EnvironmentService
 from .local_lora.orders import HEADER
@@ -109,8 +110,13 @@ class DatasetChecks:
         expected_dev_sha256=None,
         trial=None,
         can_train=None,
+        preview: DatasetBenchmarkPreview | None = None,
     ):
         practice = isinstance(dataset, ReviewedUpload)
+        if preview is not None:
+            if practice or retain or trial or expected_dev_sha256 is not None:
+                raise Conflict("Preview only a saved dataset without training or retention")
+            expected_dev_sha256 = preview.expected_dev_sha256
         if trial and (practice or retain or not can_train):
             raise Conflict("Use a saved, approved dataset for CPU training")
         if practice and retain:
@@ -123,13 +129,13 @@ class DatasetChecks:
             if not self.slot.acquire(timeout=6):
                 raise Conflict("Another dataset check is running. Retry in a moment.")
             try:
-                return self._check(dataset, retain, expected_dev_sha256, trial, can_train)
+                return self._check(dataset, retain, expected_dev_sha256, trial, can_train, preview)
             finally:
                 self.slot.release()
         finally:
             self.admission.release()
 
-    def _check(self, dataset, retain, expected_dev_sha256, trial, can_train):
+    def _check(self, dataset, retain, expected_dev_sha256, trial, can_train, preview):
         source = self.source.settings
         with (
             TemporaryDirectory(prefix="faraday-eval-check-") as folder,
@@ -189,6 +195,10 @@ class DatasetChecks:
                         train = scratch.artifacts.tasks(package["id"], "train")
                         if mode := cpu_trial.offer(train, package["metric"]):
                             result["cpu_trial"] = mode
+                if preview is not None:
+                    result["estimate"] = self.source.estimate_dataset(
+                        scratch.artifacts, package["id"], preview
+                    )
                 if retain:
                     saved = from_dataset(self.source, dataset)
                     if saved["id"] != package["id"]:
