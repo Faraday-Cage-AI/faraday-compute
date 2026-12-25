@@ -159,6 +159,7 @@ func (r *rig) manager() *Manager {
 					AccountID: "123456789012", Region: "us-east-1", Bucket: "artifacts",
 					WorkloadRoleARN: "arn:aws:iam::123456789012:role/faraday-worker",
 					InstanceTypes:   []string{"ml.g6.xlarge"}, WritesEnabled: true,
+					CleanupRoleARN: "arn:aws:iam::123456789012:role/faraday-cleanup", CleanupSeconds: 3600,
 				},
 			},
 			Local: &LocalProvider{Supervisor: r.sup, Enabled: true},
@@ -192,6 +193,9 @@ func kubeContract(t *testing.T, run string, role Role, kind, name string, deadli
 func smContract(t *testing.T, run string, role Role, kind, name string, deadline time.Time) Contract {
 	t.Helper()
 	req := map[string]any{"ResourceConfig": map[string]any{"InstanceType": "ml.g6.xlarge", "InstanceCount": 1}}
+	if kind == TrainingJob {
+		req["StoppingCondition"] = map[string]any{"MaxRuntimeInSeconds": 1800, "MaxPendingTimeInSeconds": 600}
+	}
 	return Contract{Target: SageMaker, RunID: run, Role: role, Kind: kind, Name: name, Deadline: deadline, Spec: rawJSON(t, req)}
 }
 
@@ -210,4 +214,33 @@ func execSQL(t *testing.T, db *database.DB, sql string, args ...any) {
 		_, err := q.Exec(t.Context(), sql, args...)
 		return err
 	}))
+}
+
+// opOfKind is the open operation of one kind, so a test of a paid resource is
+// not confused by the guard that was recorded beside it.
+func opOfKind(t *testing.T, m *Manager, run, kind string) Op {
+	t.Helper()
+	for _, op := range openOps(t, m, run) {
+		if op.Contract.Kind == kind {
+			return op
+		}
+	}
+	t.Fatalf("run %s has no open %s operation", run, kind)
+	return Op{}
+}
+
+// shutdownUntilDone repeats Shutdown the way the cleanup job does, until the
+// provider confirms everything gone. A guard is only deleted after what it
+// protects is confirmed gone, and its own deletion is confirmed by a later read.
+func shutdownUntilDone(t *testing.T, m *Manager, run string) int {
+	t.Helper()
+	for pass := 1; pass <= 6; pass++ {
+		done, err := m.Shutdown(t.Context(), run)
+		must(t, err)
+		if done {
+			return pass
+		}
+	}
+	t.Fatalf("run %s was not confirmed clean after 6 passes", run)
+	return 0
 }

@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Labels and annotations that tie a Kubernetes object to one run, role and
@@ -48,6 +50,26 @@ type KubernetesProvider struct {
 	API    KubeAPI
 	Config KubeConfig
 	Policy Policy
+	// Now is the clock used to size a Job's deadline. Default time.Now.
+	Now func() time.Time
+	// DeadlineSlack is how far past the contract deadline the cluster's own
+	// view of a Job's end may fall (clock skew between the operator and the
+	// cluster). Default two minutes.
+	DeadlineSlack time.Duration
+}
+
+func (k *KubernetesProvider) now() time.Time {
+	if k.Now != nil {
+		return k.Now()
+	}
+	return time.Now()
+}
+
+func (k *KubernetesProvider) slack() time.Duration {
+	if k.DeadlineSlack > 0 {
+		return k.DeadlineSlack
+	}
+	return 2 * time.Minute
 }
 
 func (k *KubernetesProvider) Target() Target { return Kubernetes }
@@ -60,17 +82,22 @@ type kubeObject struct {
 		Labels            map[string]string `json:"labels"`
 		Annotations       map[string]string `json:"annotations"`
 		DeletionTimestamp string            `json:"deletionTimestamp"`
+		CreationTimestamp string            `json:"creationTimestamp"`
 		OwnerReferences   []struct {
 			UID string `json:"uid"`
 		} `json:"ownerReferences"`
 	} `json:"metadata"`
 	Spec struct {
-		AccessModes []string `json:"accessModes"`
+		AccessModes           []string `json:"accessModes"`
+		ActiveDeadlineSeconds *int64   `json:"activeDeadlineSeconds"`
+		BackoffLimit          *int64   `json:"backoffLimit"`
 	} `json:"spec"`
 	Status struct {
-		Phase      string `json:"phase"`
-		Active     int    `json:"active"`
-		Conditions []struct {
+		Phase          string `json:"phase"`
+		Active         int    `json:"active"`
+		StartTime      string `json:"startTime"`
+		CompletionTime string `json:"completionTime"`
+		Conditions     []struct {
 			Type   string `json:"type"`
 			Status string `json:"status"`
 		} `json:"conditions"`
@@ -218,6 +245,11 @@ func (k *KubernetesProvider) Find(ctx context.Context, c Contract) (*Receipt, er
 	if err := json.Unmarshal(raw, &live); err != nil {
 		return nil, err
 	}
+	// The operator sets a Job's deadline from the clock when it creates the Job.
+	// VerifyGuard checks it; it is not part of the authored contract.
+	if spec, ok := want["spec"].(map[string]any); ok {
+		delete(spec, "activeDeadlineSeconds")
+	}
 	receipt := &Receipt{Kind: c.Kind, Name: c.Name, UID: o.Metadata.UID}
 	if !matchesContract(want, live, "") {
 		// Ownership was proven, so the receipt is returned with the error: a
@@ -241,6 +273,11 @@ func (k *KubernetesProvider) Create(ctx context.Context, c Contract) error {
 	manifest, err := k.stamp(c)
 	if err != nil {
 		return err
+	}
+	if c.Kind == "Job" {
+		if err := k.limitJob(manifest, c); err != nil {
+			return err
+		}
 	}
 	for _, check := range k.Verify(ctx) {
 		if check.OK {
@@ -275,7 +312,11 @@ func (k *KubernetesProvider) Observe(ctx context.Context, c Contract, r Receipt)
 		}
 		switch cond.Type {
 		case "Complete":
-			return State{Phase: PhaseSucceeded}, nil
+			st := State{Phase: PhaseSucceeded}
+			if o.Kind == "Job" {
+				st.Usage, st.Detail = k.jobUsage(o, c)
+			}
+			return st, nil
 		case "Failed":
 			return State{Phase: PhaseFailed}, nil
 		}
@@ -429,4 +470,111 @@ func isEmpty(v any) bool {
 		return len(t) == 0
 	}
 	return false
+}
+
+// Job is the Kubernetes kind that bills.
+const jobKind = "Job"
+
+// Paid reports whether creating the contract can bill: a Job holds a GPU.
+func (k *KubernetesProvider) Paid(c Contract) bool { return c.Kind == jobKind }
+
+// IsGuard is false: a Kubernetes run has no second resource.
+func (k *KubernetesProvider) IsGuard(Contract) bool { return false }
+
+// Guard returns nil. The independent protection of a Job is its own
+// activeDeadlineSeconds: the Job controller ends the pods when it passes, with
+// no help from this operator. Create sets it from the contract's deadline and
+// VerifyGuard reads it back from the live Job.
+func (k *KubernetesProvider) Guard(Contract) (*Contract, error) { return nil, nil }
+
+// limitJob sets the deadline the cluster enforces, so a Job cannot outlive its
+// contract. A run may ask for a shorter deadline, never a longer one.
+func (k *KubernetesProvider) limitJob(manifest map[string]any, c Contract) error {
+	remaining := int64(math.Ceil(c.Deadline.Sub(k.now()).Seconds()))
+	if remaining < 1 {
+		return ErrDeadline
+	}
+	spec, _ := manifest["spec"].(map[string]any)
+	if spec == nil {
+		spec = map[string]any{}
+		manifest["spec"] = spec
+	}
+	limit := remaining
+	switch v := spec["activeDeadlineSeconds"].(type) {
+	case nil:
+	case float64:
+		if v < 1 || v != math.Trunc(v) {
+			return fmt.Errorf("%w: activeDeadlineSeconds must be a positive whole number", ErrInvalid)
+		}
+		limit = min(limit, int64(v))
+	default:
+		return fmt.Errorf("%w: activeDeadlineSeconds must be a positive whole number", ErrInvalid)
+	}
+	spec["activeDeadlineSeconds"] = limit
+	// A replayed pod would restart the work, and the bill, inside one deadline.
+	if v, set := spec["backoffLimit"]; set && v != float64(0) {
+		return fmt.Errorf("%w: a managed Job cannot retry its pods", ErrInvalid)
+	}
+	spec["backoffLimit"] = 0
+	return nil
+}
+
+// VerifyGuard checks a Job's own deadline. Before dispatch there is nothing to
+// read, so the contract must still have time left. Afterwards the live Job must
+// still carry a deadline, no retries, and an end no later than the contract's
+// deadline (allowing for clock skew).
+func (k *KubernetesProvider) VerifyGuard(ctx context.Context, paid Contract, _ *Contract, _ *Receipt, live bool, now time.Time) error {
+	if !paid.Deadline.After(now) {
+		return fmt.Errorf("%w: the deadline has passed", ErrDeadline)
+	}
+	if !live {
+		return nil
+	}
+	o, _, err := k.get(ctx, paid.Kind, paid.Name)
+	if err != nil {
+		return err
+	}
+	if o == nil {
+		return nil // nothing to protect; Observe and Find report absence
+	}
+	if err := k.owned(o, paid, ""); err != nil {
+		return err
+	}
+	ads := o.Spec.ActiveDeadlineSeconds
+	if ads == nil || *ads < 1 {
+		return fmt.Errorf("%w: the Job has no deadline", ErrGuardLost)
+	}
+	if o.Spec.BackoffLimit == nil || *o.Spec.BackoffLimit != 0 {
+		return fmt.Errorf("%w: the Job can retry its pods", ErrGuardLost)
+	}
+	created, err := time.Parse(time.RFC3339, o.Metadata.CreationTimestamp)
+	if err != nil {
+		return fmt.Errorf("%w: the Job has no creation time", ErrGuardLost)
+	}
+	if created.Add(time.Duration(*ads) * time.Second).After(paid.Deadline.Add(k.slack())) {
+		return fmt.Errorf("%w: the Job ends after the contract deadline", ErrGuardLost)
+	}
+	return nil
+}
+
+// jobUsage is the billable evidence of a finished Job: the time between its
+// creation and its completion, the same basis the Python operator prices. It is
+// returned only when the times are consistent with the deadline the cluster
+// enforced; otherwise the code says why there is none.
+func (k *KubernetesProvider) jobUsage(o *kubeObject, c Contract) (*Usage, string) {
+	created, e1 := time.Parse(time.RFC3339, o.Metadata.CreationTimestamp)
+	started, e2 := time.Parse(time.RFC3339, o.Status.StartTime)
+	done, e3 := time.Parse(time.RFC3339, o.Status.CompletionTime)
+	ads := o.Spec.ActiveDeadlineSeconds
+	switch {
+	case e1 != nil || e2 != nil || e3 != nil:
+		return nil, "usage_unverified"
+	case started.Before(created) || done.Before(started):
+		return nil, "usage_unverified"
+	case ads == nil || done.Sub(started) > time.Duration(*ads)*time.Second+time.Second:
+		return nil, "usage_exceeds_limit"
+	case done.After(c.Deadline.Add(k.slack())):
+		return nil, "usage_exceeds_limit"
+	}
+	return &Usage{Instance: "kubernetes_job", Seconds: int64(math.Ceil(done.Sub(created).Seconds()))}, ""
 }

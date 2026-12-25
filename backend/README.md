@@ -454,9 +454,10 @@ in Go yet; until they exist the lifecycle can only be driven against fakes.
   included, in the job payload so a retry on another worker sends the same
   bytes.
 
-Not ported here: staging inputs and archives in S3, SageMaker's independent
-stop schedule, Kubernetes job usage evidence and run budgets and holds. They
-belong to managed-run orchestration. The Python `/v1/cluster/*` plan driver is
+Shutdown protection and usage evidence are in
+[Provisioning guards, staging and checkpoint archives](#provisioning-guards-staging-and-checkpoint-archives).
+Not ported here: run budgets and holds, which belong to managed-run
+orchestration. The Python `/v1/cluster/*` plan driver is
 marked replace in the route inventory and is not ported.
 
 The tests in `internal/compute` need `FARADAY_TEST_DATABASE_URL` and `python3`
@@ -533,9 +534,9 @@ refused. They also cover repeated and conflicting requests, project caps, a lost
 create reply, cancellation before submission, during training and with a foreign
 resource, failed and tampered training, the deadline, progress and `Resume`.
 
-Not ported here: the Python trainer (the tests' worker stands in for it), staging
-of datasets and base models (`Stager` is the seam), an AWS client, serving, and
-HTTP routes. Evaluating and promoting a checkpoint is `internal/evaluation`, below. The download routes still read
+Not ported here: the Python trainer (the tests' worker stands in for it), an AWS
+client, serving, and HTTP routes. Staging and the checkpoint archive are in
+[Provisioning guards, staging and checkpoint archives](#provisioning-guards-staging-and-checkpoint-archives). Evaluating and promoting a checkpoint is `internal/evaluation`, below. The download routes still read
 `managed_runs`, so a checkpoint registered by Go is not served until they read
 `run_checkpoints`. Both operators' monthly workspace budget (`workspace_budget.py`
 and `internal/budget`) take a Go run's project and phase from `run_orders`, so its
@@ -544,6 +545,87 @@ Python views that are scoped by compute profile or that join `managed_runs` (the
 profile allowance, `/v1/workspace-budget/compute-holds`, archive reserves and the
 charge review) do not see a Go run. Do not admit runs with both operators for one
 workspace until they do.
+
+## Provisioning guards, staging and checkpoint archives
+
+FAR-87 extends the managed lifecycle from the first dispatch to publication. The
+three parts below sit behind seams (`compute.Guarded`, `runs.Stager`,
+`runs.Archiver`); no part of it falls back to the Python operator.
+
+**Independent shutdown protection.** A paid resource is never created, and a
+recorded create is never accepted, until protection that does not depend on this
+process exists and has been read back.
+
+- *SageMaker.* The guard is an EventBridge Scheduler one-time schedule named like
+  the job (kind `Schedule`) that calls `StopTrainingJob` (or `DeleteEndpoint`) at the
+  contract deadline, under a separate cleanup role (`SageMakerConfig.CleanupRoleARN`,
+  `CleanupSeconds`, at least 60). It goes through `Manager.Provision`, so it is
+  journaled and never duplicated. `VerifyGuard` requires the schedule to exist, be
+  ours, be enabled, fire at exactly the deadline in UTC with no flexible window, name
+  the right target, role and input, and use the expected retry policy. The training
+  job must also carry `StoppingCondition.MaxRuntimeInSeconds` and not use managed
+  spot. A missing guard is refused with `ErrGuard`.
+- *Kubernetes.* The guard is the Job controller's `activeDeadlineSeconds`, set from
+  the contract deadline (the smaller of the authored value and the time left),
+  `backoffLimit` forced to 0. `VerifyGuard` reads the live Job and refuses a
+  deadline that outlives the contract or a retry.
+- *While it runs.* `Manager.Observe` re-reads the guard at most once per
+  `GuardInterval` (30s) per process; a restart reads at once. A missing, disabled or
+  changed guard is `ErrGuardLost` and the run is failed and stopped.
+- *Cleanup order.* `Shutdown` removes the guard last, and only after the paid
+  resources before it are confirmed gone, so the protection is never removed while
+  money can still be spent. A guard alone never counts as dispatched compute: a run
+  that never created a paid resource still releases its hold.
+- *Usage evidence.* A SageMaker job's usage is recorded only for an approved
+  instance type, one instance, and billable seconds within the stopping condition; a
+  Kubernetes Job's from its own creation and completion times. Anything else is recorded
+  as `training_usage_evidence` (`usage_unverified`, `usage_exceeds_limit`), never as
+  usage. Usage is still not billing: the hold stays until `Reconcile`.
+
+**Staging (`internal/staging`).** `Stager` implements `runs.Stager` over a private
+object store (`ObjectStore`). `DirStore` is the local implementation: owner-checked,
+operator-declared encryption at rest, 0700/0600, atomic writes, sizes and SHA-256
+verified on every `Put` and read back.
+
+- Inputs come from `DirSource`: a dataset in `<sources>/datasets/<sha>/` whose id must
+  be the digest of its canonical manifest and whose files must match its inventory, and
+  a base model snapshot whose per-file digests must produce the approved snapshot
+  digest. Links, extra files and files that change while read are refused. Each
+  input is approved again just before it is marked complete; without an approval
+  function nothing stages.
+- A staged input is complete only when its marker verifies, and the marker is
+  written last and removed before any repair, so a crash never leaves a marker over
+  missing files. A repeat verifies and skips what is already there. Final verdicts
+  (not approved, input changed, bad digest, bad store posture) fail the run before any
+  provider call; everything else is a transient error and is retried.
+
+**Checkpoint archive.** `Archiver` implements `runs.Archiver`. After cleanup is
+confirmed and before the checkpoint is registered it builds a deterministic gzip
+tar (the training receipt and the adapter files, sorted, zero timestamps), uploads
+it, and reads it back: member set, member digests, nothing after the stream, and
+the whole-archive digest. Its receipt is written last, and a repeat reuses an
+archive only when that receipt and the read-back verify. The archive key and
+digest are recorded with the checkpoint (`artifact.archive`). A host sets
+`Orchestrator.Archiver` to turn it on.
+
+The tests need `FARADAY_TEST_DATABASE_URL` and `python3` with psycopg for the
+database parts. `internal/compute` (`guard_test.go`, `guard_kube_test.go`) covers the
+guard rules, `internal/staging` the stager, store and archiver including hostile
+inputs, lying stores and dead processes, and `internal/compute/lifecycle_e2e_test.go`
+runs the real job runner, orchestrator, journal, SageMaker provider, stager and
+archiver over a simulated account: the happy path to a published archive, lost
+replies and a killed worker (one create per kind, guard first), a restarted
+operator, a store that fails halfway through staging (nothing paid for before
+staging completes), withdrawn approval (provider never reached, hold released), a
+guard disabled while training, an archive that cannot be published, a guard whose
+deletion the provider cannot confirm (the run is not settleable until it is), and a
+create whose reply is lost and whose resource is hidden (hold kept). Removing the
+guard before the paid create, or removing it before the job is gone, makes them
+fail.
+
+Not done here: a real AWS (S3, EventBridge Scheduler, SageMaker) or Kubernetes
+client in Go. Everything above is tested against simulated providers, as the issue
+asks. `DirStore`'s encryption is declared by the operator, not measured.
 
 ## Evaluation, comparisons and promotion
 

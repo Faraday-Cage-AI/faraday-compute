@@ -2,20 +2,25 @@ package compute
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 )
 
-// SageMaker resource kinds the lifecycle manages. Staging inputs and archives in
-// S3 and the independent stop schedule belong to managed-run orchestration.
+// SageMaker resource kinds the lifecycle manages. Schedule is the independent
+// stop (an EventBridge Scheduler one-time schedule) that protects a TrainingJob
+// or an Endpoint if this operator is gone.
 const (
 	TrainingJob    = "TrainingJob"
 	Endpoint       = "Endpoint"
 	EndpointConfig = "EndpointConfig"
 	Model          = "Model"
+	Schedule       = "Schedule"
 )
 
 // APIError is a SageMaker or AWS API refusal, reduced to what decisions need.
@@ -81,6 +86,25 @@ type SMResource struct {
 
 	// Endpoints.
 	Instances []Instance
+
+	// Training job stopping condition, in seconds. Zero means it was not set.
+	MaxRuntimeSeconds int
+	// Schedules.
+	Schedule *ScheduleInfo
+}
+
+// ScheduleInfo is a described one-time stop schedule.
+type ScheduleInfo struct {
+	State             string
+	Expression        string
+	Timezone          string
+	FlexibleWindowOff bool
+	ActionAfter       string
+	TargetARN         string
+	RoleARN           string
+	Input             string
+	RetryAttempts     int
+	RetryMaxAgeSecond int
 }
 
 // WarmPool is a training job's retained worker.
@@ -116,6 +140,11 @@ type SageMakerConfig struct {
 	WritesEnabled bool
 	// CustomerOwned makes bucket reads assert the account owns the bucket.
 	CustomerOwned bool
+	// CleanupRoleARN is the role the stop schedule assumes. It may only stop
+	// training jobs and delete endpoints. Without it nothing paid is created.
+	CleanupRoleARN string
+	// CleanupSeconds is how long the schedule keeps retrying a stop that fails.
+	CleanupSeconds int
 }
 
 // SageMakerProvider runs managed training and serving on SageMaker.
@@ -336,7 +365,14 @@ func (s *SageMakerProvider) observeTraining(c Contract, res *SMResource) (State,
 			return State{}, fmt.Errorf("%w: could not verify the selected GPU for training", ErrPlacement)
 		}
 		st := State{Phase: PhaseSucceeded}
-		if s.approvedInstance(res.InstanceType) && res.InstanceCount == 1 && res.BillableSeconds != nil && *res.BillableSeconds >= 0 {
+		switch {
+		case !s.approvedInstance(res.InstanceType) || res.InstanceCount != 1 || res.BillableSeconds == nil || *res.BillableSeconds < 0:
+			st.Detail = "usage_unverified"
+		case limit(c.Spec) > 0 && *res.BillableSeconds > int64(limit(c.Spec)):
+			// Billable time beyond the stopping condition the run was created
+			// with contradicts the contract, so it is not evidence of a charge.
+			st.Detail = "usage_exceeds_limit"
+		default:
 			st.Usage = &Usage{Instance: res.InstanceType, Seconds: *res.BillableSeconds}
 		}
 		return st, nil
@@ -419,4 +455,145 @@ func (s *SageMakerProvider) Remove(ctx context.Context, c Contract, r Receipt) (
 		return false, err
 	}
 	return false, nil
+}
+
+// limit is the longest the job may bill: its runtime plus the time it may wait.
+func limit(spec json.RawMessage) int {
+	var req struct {
+		StoppingCondition struct {
+			MaxRuntimeInSeconds     int
+			MaxPendingTimeInSeconds int
+		}
+	}
+	_ = json.Unmarshal(spec, &req)
+	if req.StoppingCondition.MaxRuntimeInSeconds <= 0 {
+		return 0
+	}
+	return req.StoppingCondition.MaxRuntimeInSeconds + req.StoppingCondition.MaxPendingTimeInSeconds
+}
+
+// Paid reports whether the contract can bill: a training job or an endpoint.
+func (s *SageMakerProvider) Paid(c Contract) bool { return c.Kind == TrainingJob || c.Kind == Endpoint }
+
+// IsGuard reports whether the contract is a stop schedule.
+func (s *SageMakerProvider) IsGuard(c Contract) bool { return c.Kind == Schedule }
+
+// scheduleRequest is the CreateSchedule request the operator sends. Nothing in
+// it comes from the run except the name and the deadline.
+type scheduleRequest struct {
+	Name                       string
+	ClientToken                string
+	ScheduleExpression         string
+	ScheduleExpressionTimezone string
+	FlexibleTimeWindow         struct{ Mode string }
+	State                      string
+	ActionAfterCompletion      string
+	Target                     struct {
+		Arn         string
+		RoleArn     string
+		Input       string
+		RetryPolicy struct {
+			MaximumRetryAttempts     int
+			MaximumEventAgeInSeconds int
+		}
+	}
+}
+
+func atExpression(deadline time.Time) string {
+	return "at(" + deadline.UTC().Truncate(time.Second).Format("2006-01-02T15:04:05") + ")"
+}
+
+// Guard is the schedule that stops or deletes a paid resource at its deadline.
+func (s *SageMakerProvider) Guard(paid Contract) (*Contract, error) {
+	if !s.Paid(paid) {
+		return nil, nil
+	}
+	if s.Config.CleanupRoleARN == "" || s.Config.CleanupSeconds < 60 {
+		return nil, fmt.Errorf("%w: no stop schedule role is configured for this account", ErrGuard)
+	}
+	action, argument := "stopTrainingJob", "TrainingJobName"
+	if paid.Kind == Endpoint {
+		action, argument = "deleteEndpoint", "EndpointName"
+	}
+	input, err := json.Marshal(map[string]string{argument: paid.Name})
+	if err != nil {
+		return nil, err
+	}
+	token := sha256.Sum256([]byte(paid.Name + "\x00" + paid.Deadline.UTC().Truncate(time.Second).Format(time.RFC3339)))
+	var req scheduleRequest
+	req.Name = paid.Name
+	req.ClientToken = hex.EncodeToString(token[:])
+	req.ScheduleExpression = atExpression(paid.Deadline)
+	req.ScheduleExpressionTimezone = "UTC"
+	req.FlexibleTimeWindow.Mode = "OFF"
+	req.State = "ENABLED"
+	req.ActionAfterCompletion = "NONE"
+	req.Target.Arn = "arn:aws:scheduler:::aws-sdk:sagemaker:" + action
+	req.Target.RoleArn = s.Config.CleanupRoleARN
+	req.Target.Input = string(input)
+	req.Target.RetryPolicy.MaximumRetryAttempts = 185
+	req.Target.RetryPolicy.MaximumEventAgeInSeconds = s.Config.CleanupSeconds
+	spec, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	return &Contract{Target: SageMaker, RunID: paid.RunID, Role: paid.Role, Kind: Schedule, Name: paid.Name, Deadline: paid.Deadline, Spec: spec}, nil
+}
+
+// VerifyGuard checks the stop schedule of a paid resource: it exists, carries
+// this run's identity, is enabled, fires at the contract's deadline, and calls
+// the stop or delete of this resource with the configured role. Before
+// dispatch it also requires a stopping condition on a training job, so the job
+// ends by itself too.
+func (s *SageMakerProvider) VerifyGuard(ctx context.Context, paid Contract, guard *Contract, receipt *Receipt, live bool, now time.Time) error {
+	if paid.Kind == TrainingJob {
+		var req struct {
+			StoppingCondition         struct{ MaxRuntimeInSeconds int }
+			EnableManagedSpotTraining bool
+		}
+		if err := json.Unmarshal(paid.Spec, &req); err != nil || req.StoppingCondition.MaxRuntimeInSeconds <= 0 {
+			return fmt.Errorf("%w: a training job needs a maximum runtime", ErrGuard)
+		}
+		if req.EnableManagedSpotTraining {
+			return fmt.Errorf("%w: managed spot training is not allowed", ErrGuard)
+		}
+	}
+	if guard == nil || receipt == nil {
+		return fmt.Errorf("%w: a paid resource needs a stop schedule", ErrGuard)
+	}
+	if !paid.Deadline.After(now) {
+		return fmt.Errorf("%w: the deadline has passed", ErrDeadline)
+	}
+	res, err := s.API.Describe(ctx, Schedule, guard.Name)
+	if err != nil {
+		return err
+	}
+	if res == nil {
+		return fmt.Errorf("%w: the schedule is gone", ErrGuardLost)
+	}
+	if err := s.owned(*guard, res, receipt.UID); err != nil {
+		return err
+	}
+	var want scheduleRequest
+	if err := json.Unmarshal(guard.Spec, &want); err != nil {
+		return err
+	}
+	have := res.Schedule
+	switch {
+	case have == nil:
+		return fmt.Errorf("%w: the schedule cannot be read", ErrGuardLost)
+	case have.State != "ENABLED":
+		return fmt.Errorf("%w: the schedule is not enabled", ErrGuardLost)
+	case have.Expression != want.ScheduleExpression || have.Timezone != "UTC" || have.Expression != atExpression(paid.Deadline):
+		return fmt.Errorf("%w: the schedule fires at another time", ErrGuardLost)
+	case !have.FlexibleWindowOff:
+		return fmt.Errorf("%w: the schedule has a flexible window", ErrGuardLost)
+	case have.TargetARN != want.Target.Arn || have.RoleARN != want.Target.RoleArn || have.RoleARN != s.Config.CleanupRoleARN:
+		return fmt.Errorf("%w: the schedule calls another action or role", ErrGuardLost)
+	case have.Input != want.Target.Input:
+		return fmt.Errorf("%w: the schedule names another resource", ErrGuardLost)
+	case have.RetryMaxAgeSecond != want.Target.RetryPolicy.MaximumEventAgeInSeconds || have.RetryAttempts != want.Target.RetryPolicy.MaximumRetryAttempts:
+		return fmt.Errorf("%w: the schedule retry policy changed", ErrGuardLost)
+	}
+	return nil
 }

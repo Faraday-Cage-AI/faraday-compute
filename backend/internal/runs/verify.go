@@ -24,6 +24,8 @@ type Artifact struct {
 	AdapterSHA256 string
 	Kind          string
 	Files         map[string]File
+	// Archive is set by the Archiver, never by a Verifier.
+	Archive *Archive
 }
 
 // File is one verified file.
@@ -161,39 +163,55 @@ func transient(err error) error {
 }
 
 func readReceipt(folder string) (map[string]any, error) {
+	manifest, _, err := readReceiptBytes(folder)
+	return manifest, err
+}
+
+// ReadReceipt reads and checks a finished run's training receipt in
+// folder (a run's output directory) and returns the exact bytes that were
+// checked with the digest the receipt declares for itself.
+func ReadReceipt(folder string) (raw []byte, sha256 string, err error) {
+	manifest, raw, err := readReceiptBytes(folder)
+	if err != nil {
+		return nil, "", err
+	}
+	return raw, manifest["sha256"].(string), nil
+}
+
+func readReceiptBytes(folder string) (map[string]any, []byte, error) {
 	f, err := os.OpenFile(filepath.Join(folder, receiptFile), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, transient(err)
+		return nil, nil, transient(err)
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return nil, transient(err)
+		return nil, nil, transient(err)
 	}
 	if !info.Mode().IsRegular() {
-		return nil, refused("Training artifact manifest must be a regular file")
+		return nil, nil, refused("Training artifact manifest must be a regular file")
 	}
 	content, err := io.ReadAll(io.LimitReader(f, maxReceiptBytes+1))
 	if err != nil {
-		return nil, transient(err)
+		return nil, nil, transient(err)
 	}
 	if len(content) > maxReceiptBytes {
-		return nil, refused("Training artifact manifest exceeds 1 MiB")
+		return nil, nil, refused("Training artifact manifest exceeds 1 MiB")
 	}
 	if !utf8.Valid(content) {
-		return nil, refused("Invalid training artifact manifest")
+		return nil, nil, refused("Invalid training artifact manifest")
 	}
 	var generic any
 	if err := decodeNumbers(content, &generic); err != nil {
-		return nil, refused("Invalid training artifact manifest")
+		return nil, nil, refused("Invalid training artifact manifest")
 	}
 	manifest, ok := generic.(map[string]any)
 	if !ok || len(manifest) != receiptKeyCount {
-		return nil, refused("Invalid training artifact manifest")
+		return nil, nil, refused("Invalid training artifact manifest")
 	}
 	for _, key := range []string{"schema_version", "kind", "state", "binding", "training", "model", "adapter", "sha256"} {
 		if _, present := manifest[key]; !present {
-			return nil, refused("Invalid training artifact manifest")
+			return nil, nil, refused("Invalid training artifact manifest")
 		}
 	}
 	body := map[string]any{}
@@ -204,12 +222,12 @@ func readReceipt(folder string) (map[string]any, error) {
 	}
 	encoded, err := canonical(body)
 	if err != nil {
-		return nil, refused("Invalid training artifact manifest")
+		return nil, nil, refused("Invalid training artifact manifest")
 	}
 	if declared, _ := manifest["sha256"].(string); !isDigest(declared) || sha(encoded) != declared {
-		return nil, refused("Training artifact identity mismatch")
+		return nil, nil, refused("Training artifact identity mismatch")
 	}
-	return manifest, nil
+	return manifest, content, nil
 }
 
 // adapterSnapshot hashes the adapter directory the way training_artifact does.

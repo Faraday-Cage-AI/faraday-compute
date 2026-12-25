@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"time"
 )
 
@@ -46,7 +47,12 @@ type Manager struct {
 	// Backoff is the wait before a rejected create is tried again. Default
 	// doubles from five seconds to at most five minutes.
 	Backoff func(attempt int) time.Duration
-	Log     *slog.Logger
+	// GuardInterval is how often a running resource's shutdown protection is read
+	// again. Default 30 seconds. A new process always reads it first.
+	GuardInterval time.Duration
+	Log           *slog.Logger
+
+	checks guardChecks
 }
 
 func (m *Manager) backoff(attempt int) time.Duration {
@@ -107,6 +113,14 @@ func (m *Manager) Provision(ctx context.Context, c Contract) (Receipt, error) {
 	case OpRejected:
 		if op.RetryAt == nil {
 			return Receipt{}, fmt.Errorf("%w: %s", ErrInvalid, op.LastError)
+		}
+	}
+
+	// Paid resources are never created, or accepted as created, without
+	// verified shutdown protection that does not depend on this operator.
+	if g, ok := p.(Guarded); ok && g.Paid(c) && op.State != OpObserved {
+		if err := m.arm(ctx, g, c, op.Now); err != nil {
+			return Receipt{}, err
 		}
 	}
 
@@ -264,7 +278,16 @@ func (m *Manager) Observe(ctx context.Context, runID, kind, name string) (State,
 	if err != nil {
 		return State{}, err
 	}
-	return p.Observe(ctx, op.Contract, *op.Receipt)
+	state, err := p.Observe(ctx, op.Contract, *op.Receipt)
+	if err != nil {
+		return State{}, err
+	}
+	if !state.Phase.Terminal() && state.Phase != PhaseAbsent {
+		if err := m.verifyRunning(ctx, op); err != nil {
+			return State{}, err
+		}
+	}
+	return state, nil
 }
 
 // Shutdown tears down every resource of a run, newest first, and reports
@@ -290,9 +313,19 @@ func (m *Manager) Shutdown(ctx context.Context, runID string) (bool, error) {
 			}
 		}
 	}
+	// Guards go last, whatever order their rows were written in: a guard stays
+	// armed until every resource it protects is confirmed gone.
+	isGuard := func(op Op) bool {
+		g, ok := m.Providers[op.Contract.Target].(Guarded)
+		return ok && g.IsGuard(op.Contract)
+	}
+	sort.SliceStable(ops, func(i, j int) bool { return !isGuard(ops[i]) && isGuard(ops[j]) })
 	done := true
 	var errs []error
 	for _, op := range ops {
+		if isGuard(op) && !done {
+			continue
+		}
 		gone, err := m.removeOne(ctx, op)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", op.Contract.Name, err))

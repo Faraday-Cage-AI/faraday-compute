@@ -201,6 +201,12 @@ var (
 	ErrDisabled = errors.New("provisioning is disabled on this host")
 	// ErrNoTarget means no provider is configured for the target.
 	ErrNoTarget = errors.New("compute target is not configured")
+	// ErrGuard means independent shutdown protection could not be created or
+	// verified, so nothing paid is dispatched.
+	ErrGuard = errors.New("independent shutdown protection could not be verified")
+	// ErrGuardLost means protection that was verified before dispatch is now
+	// missing, disabled or changed. The run must be shut down.
+	ErrGuardLost = errors.New("the automatic shutdown protection is missing or changed")
 )
 
 // Retryable reports whether an error leaves the operation in a state that a
