@@ -326,7 +326,11 @@ func (p *endpointProfile) render() object {
 	out["requests_used"] = p.used
 	out["pending"] = p.pending
 	out["requests_remaining"] = p.remaining
-	out["credential_configured"] = p.credentialConfigured
+	if present(p.cfg.AWS) {
+		out["credential_configured"] = nil // an API key does not apply to AWS endpoints
+	} else {
+		out["credential_configured"] = p.credentialConfigured
+	}
 	return out
 }
 

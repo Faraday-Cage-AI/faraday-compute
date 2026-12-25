@@ -469,12 +469,23 @@ func TestChatCompletionDestinationPolicy(t *testing.T) {
 		if resp.StatusCode != c.status || !strings.Contains(raw, c.text) {
 			t.Errorf("%s: %d %s", c.name, resp.StatusCode, raw)
 		}
+		if c.status == 501 && decode(t, raw)["code"] != "python_only" {
+			t.Errorf("%s: no machine-readable code in %s", c.name, raw)
+		}
 	}
 	if up.calls.Load() != 0 || len(f.requests(t)) != 0 {
 		t.Error("a refused destination reached the provider or reserved money")
 	}
+	// An API key does not apply to a hosted AWS endpoint, so Studio must not
+	// read it as a missing key.
+	if got := obj(f.call("GET", "/v1/inference/endpoints/ep2", "", 200)); got["credential_configured"] != nil {
+		t.Errorf("aws endpoint credential_configured %v", got["credential_configured"])
+	}
 	// A disabled endpoint is not dispatched to.
 	f.register(t, up.URL, endpointOptions{name: "off", budget: "alpha"})
+	if got := obj(f.call("GET", "/v1/inference/endpoints/off", "", 200)); got["credential_configured"] != true {
+		t.Errorf("direct endpoint credential_configured %v", got["credential_configured"])
+	}
 	f.a.db.Write(t.Context(), "home", func(q database.Queries) error {
 		_, err := q.Exec(t.Context(), "UPDATE inference_endpoints SET enabled=0 WHERE name='off'")
 		return err
@@ -1164,5 +1175,101 @@ func TestDuplicateAdmissionHoldsOnce(t *testing.T) {
 	}
 	if list := f.requests(t); len(list) != 1 {
 		t.Errorf("stored %+v", list)
+	}
+}
+
+// --- Availability and retries -------------------------------------------------------
+
+func TestInferenceRoutesWithoutDatabase(t *testing.T) {
+	a := &api{rootSchema: "home", tenant: "demo", token: "secret"}
+	for _, c := range []struct{ method, path, body string }{
+		{"GET", "/v1/inference/endpoints", ""},
+		{"GET", "/v1/inference/endpoints/ep", ""},
+		{"POST", "/v1/inference/endpoints/ep/budget", `{"budget":"alpha"}`},
+		{"GET", "/v1/inference/requests", ""},
+		{"GET", "/v1/inference/requests/22222222-2222-4222-8222-222222222222", ""},
+		{"POST", "/v1/chat/completions", chatBody},
+	} {
+		r := httptest.NewRequest(c.method, c.path, strings.NewReader(c.body))
+		r.Header.Set("Authorization", "Bearer secret")
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, r)
+		if w.Code != 503 {
+			t.Errorf("%s %s: %d %s", c.method, c.path, w.Code, w.Body.String())
+		}
+	}
+}
+
+// putAlias stores a model name pointing at an endpoint, with its history event.
+func (f *inferenceFixture) putAlias(t *testing.T, name, endpoint string, revision int) {
+	t.Helper()
+	ep := obj(f.call("GET", "/v1/inference/endpoints/"+endpoint, "", 200))
+	body := fmt.Sprintf(`{"name":%q,"revision":%d,"enabled":true,"endpoint":%q,"project":"proj","endpoint_digest":%q,"budget_digest":%q}`,
+		name, revision, endpoint, ep["digest"], obj(ep["budget"])["digest"])
+	tree, err := looseJSON([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := body[:len(body)-1] + `,"digest":"` + contentDigest(tree) + `"}`
+	ctx := t.Context()
+	err = f.a.db.Write(ctx, "home", func(q database.Queries) error {
+		if _, err := q.Exec(ctx, "INSERT INTO inference_aliases(name,body) VALUES($1,$2) ON CONFLICT(name) DO UPDATE SET body=excluded.body", name, full); err != nil {
+			return err
+		}
+		_, err := q.Exec(ctx, "INSERT INTO inference_alias_events(name,revision,body) VALUES($1,$2,$3)", name, revision, full)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestQueuedRetryKeepsTheModelNameVersion(t *testing.T) {
+	release := make(chan struct{})
+	var first sync.Once
+	f := newInferenceFixture(t)
+	old := newFake(t, func(w http.ResponseWriter, r *http.Request, b string) {
+		first.Do(func() { <-release })
+		okReply(w, r, b)
+	})
+	promoted := newFake(t, okReply)
+	f.fund(t, "alpha", "50.00", "0.50", 8)
+	f.register(t, old.URL, endpointOptions{name: "ep", budget: "alpha", concurrency: 1})
+	f.register(t, promoted.URL, endpointOptions{name: "ep-next", budget: "alpha"})
+	f.putAlias(t, "chat", "ep", 1)
+	aliased := strings.Replace(chatBody, `"ep"`, `"chat"`, 1)
+
+	holder := make(chan int, 1)
+	go func() {
+		resp, _ := f.post(t, aliased, nil)
+		holder <- resp.StatusCode
+	}()
+	for old.calls.Load() == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	// This caller named no version, and waits for the endpoint to free up.
+	waiting := make(chan struct {
+		code int
+		body string
+	}, 1)
+	go func() {
+		resp, raw := f.post(t, aliased, map[string]string{"X-Faraday-Queue-Seconds": "8"})
+		waiting <- struct {
+			code int
+			body string
+		}{resp.StatusCode, raw}
+	}()
+	time.Sleep(400 * time.Millisecond)
+	// The name is promoted to another endpoint while it waits.
+	f.putAlias(t, "chat", "ep-next", 2)
+	close(release)
+	<-holder
+	got := <-waiting
+	if got.code != 409 || decode(t, got.body)["detail"] == nil {
+		t.Fatalf("queued retry: %d %s", got.code, got.body)
+	}
+	if promoted.calls.Load() != 0 {
+		t.Errorf("a prompt written for the old version reached the promoted endpoint %d times", promoted.calls.Load())
 	}
 }

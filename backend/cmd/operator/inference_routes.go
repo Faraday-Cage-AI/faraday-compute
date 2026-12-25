@@ -57,9 +57,22 @@ func (a *api) inference(w http.ResponseWriter, r *http.Request, ws workspace, p 
 
 // --- Reads ----------------------------------------------------------------------
 
+// available answers 503 when the operator runs without a database, as the
+// chat handler does, instead of dereferencing it.
+func (a *api) available(w http.ResponseWriter) bool {
+	if a.db == nil {
+		reject(w, 503, unavailable.detail)
+		return false
+	}
+	return true
+}
+
 func (a *api) endpointGet(w http.ResponseWriter, r *http.Request, ws workspace, name string) {
 	if r.Method != "GET" {
 		methodNotAllowed(w, "GET")
+		return
+	}
+	if !a.available(w) {
 		return
 	}
 	var out object
@@ -84,6 +97,9 @@ func describeWithFunding(ctx context.Context, q database.Queries, name string, f
 func (a *api) endpointList(w http.ResponseWriter, r *http.Request, ws workspace) {
 	if r.Method != "GET" {
 		methodNotAllowed(w, "GET")
+		return
+	}
+	if !a.available(w) {
 		return
 	}
 	ctx := r.Context()
@@ -128,6 +144,9 @@ func (a *api) endpointList(w http.ResponseWriter, r *http.Request, ws workspace)
 func (a *api) requestList(w http.ResponseWriter, r *http.Request, ws workspace) {
 	if r.Method != "GET" {
 		methodNotAllowed(w, "GET")
+		return
+	}
+	if !a.available(w) {
 		return
 	}
 	ctx := r.Context()
@@ -178,6 +197,9 @@ func (a *api) requestGet(w http.ResponseWriter, r *http.Request, ws workspace, p
 	id, ok := pathUUID(raw)
 	if !ok {
 		respondValidation(w, validationErrors{{[]any{"request_id"}, "uuid_parsing"}})
+		return
+	}
+	if !a.available(w) {
 		return
 	}
 	ctx := r.Context()
@@ -244,6 +266,9 @@ func inferenceResult(w http.ResponseWriter, status int, out any, err error) {
 func (a *api) bindBudget(w http.ResponseWriter, r *http.Request, ws workspace, name string) {
 	if r.Method != "POST" {
 		methodNotAllowed(w, "POST")
+		return
+	}
+	if !a.available(w) {
 		return
 	}
 	body, errs, ok := decodeForm(w, r)
@@ -321,8 +346,7 @@ func (a *api) chat(w http.ResponseWriter, r *http.Request, ws workspace, p princ
 		methodNotAllowed(w, "POST")
 		return
 	}
-	if a.db == nil {
-		reject(w, 503, unavailable.detail)
+	if !a.available(w) {
 		return
 	}
 	raw, ok := readLimited(w, r, chatBodyLimit)
@@ -558,6 +582,17 @@ func (a *api) chatComplete(w http.ResponseWriter, r *http.Request, ws workspace,
 		owner = "operator"
 	}
 	if call.queueSeconds > 0 {
+		// Pin the model name's version for every retry, even for a caller who
+		// did not ask for one: a promotion while waiting must not send the
+		// prompt to the new endpoint.
+		_, alias, err := a.route(ctx, ws, call.req, call.expectedAlias)
+		if err != nil {
+			inferenceFailure(w, err)
+			return
+		}
+		if alias != nil {
+			call.expectedAlias = alias.digest
+		}
 		deadline = started.Add(time.Duration(call.queueSeconds) * time.Second)
 		check = func() error {
 			if call.p.expires != 0 && call.p.expires <= time.Now().Unix() {

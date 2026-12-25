@@ -77,7 +77,7 @@ func inferenceFailure(w http.ResponseWriter, err error) {
 			body["request_id"] = ie.requestID
 			w.Header().Set("X-Faraday-Request-ID", ie.requestID)
 		}
-		if ie.code == "monthly_budget" {
+		if ie.code == "monthly_budget" || ie.code == "python_only" {
 			body["code"] = ie.code
 		}
 		respond(w, ie.status, body)
