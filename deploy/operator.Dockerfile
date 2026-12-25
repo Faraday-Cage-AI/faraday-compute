@@ -59,7 +59,9 @@ RUN uv build --wheel --out-dir /wheels && \
 # The read-only runtime can load validated caches but cannot build its own.
 # Compile just the modules imported on the way to a usable Studio operator.
 COPY deploy/compile_operator.py /tmp/compile_operator.py
-RUN --network=none /app/.venv/bin/python -I -B /tmp/compile_operator.py && \
+# bootstrap.sh also supports plain docker build without the Buildx plugin.
+RUN AWS_EC2_METADATA_DISABLED=true DO_NOT_TRACK=1 HARBOR_TELEMETRY=off \
+    /app/.venv/bin/python -I -B /tmp/compile_operator.py && \
     find /bytecode -exec touch -h -d @946684800 {} +
 
 FROM operator-base AS operator

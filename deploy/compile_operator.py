@@ -51,4 +51,16 @@ def build(release: Path, cache: Path) -> None:
 
 
 if __name__ == "__main__":
+    # Catch accidental connection attempts during discovery, including libraries
+    # that swallow network errors. Only the standalone build process gets the hook.
+    attempts = []
+
+    def block_network(event, args):
+        if event in {"socket.connect", "socket.getaddrinfo", "socket.sendto"}:
+            attempts.append(event)
+            raise RuntimeError("Unexpected network access during operator compilation")
+
+    sys.addaudithook(block_network)
     build(Path("/release"), Path("/bytecode"))
+    if attempts:
+        raise RuntimeError("Operator startup imports attempted network access")
