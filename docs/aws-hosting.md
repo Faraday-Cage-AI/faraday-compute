@@ -150,14 +150,24 @@ and S3 objects. There is no automatic failure alert in this first-host setup.
 An enabled timer is not proof of a completed or recoverable backup.
 
 For a paired PostgreSQL backup, [check it against the stopped operator](database.md#back-up-and-recover)
-before changing schemas. Use the original data mount and a verifier compatible
-with the running schema. Pin the exact encrypted S3 object version. In Bash
-with the authorized operator profile and runtime database login, run
+before changing schemas. Stop all writers. Set `BUCKET`, `KEY` and `VERSION`
+to the pinned backup object and `VERIFIER_IMAGE` to a locally staged, reviewed
+operator image with `--current` and the **pre-upgrade** migrations. On the
+private EC2 host, run this in Bash with the authorized operator profile.
+Use a one-off container with the original mount and restricted login.
+Both mounts are read-only. The installed service stays stopped.
 
 ```bash
-set -o pipefail
+set -euo pipefail
+mountpoint -q /var/lib/faraday-compute/volume
 aws s3api get-object --bucket "$BUCKET" --key "$KEY" --version-id "$VERSION" \
-  --checksum-mode ENABLED /dev/fd/3 3>&1 >/dev/null | faraday host verify-backup - --current
+  --checksum-mode ENABLED /dev/fd/3 3>&1 >/dev/null |
+  docker run --rm -i --pull=never --read-only --no-healthcheck --cap-drop ALL \
+    --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,size=64m,mode=1777 \
+    --mount type=bind,src=/var/lib/faraday-compute/volume/operator,dst=/data,readonly \
+    --mount type=bind,src=/etc/faraday-compute/database-url,dst=/run/database-url,readonly \
+    -e AWS_EC2_METADATA_DISABLED=true -e FARADAY_DATABASE_URL_FILE=/run/database-url \
+    "$VERIFIER_IMAGE" host verify-backup - --current
 ```
 
 If either command fails, stop the release. The automatic backup timer normally

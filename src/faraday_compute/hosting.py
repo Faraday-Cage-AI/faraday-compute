@@ -23,11 +23,15 @@ hosting = typer.Typer(help="Run a single operator on persistent local storage.")
 
 
 @contextmanager
-def operator_lock(directory: Path):
+def operator_lock(directory: Path, *, read_only: bool = False):
     if not directory.is_absolute() or not directory.is_dir():
         raise ValueError("FARADAY_DATA_DIR must be an existing absolute directory")
     # O_NOFOLLOW prevents an accidentally substituted lock path from truncating data.
-    fd = os.open(directory / ".operator.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    path = directory / ".operator.lock"
+    if read_only and not path.is_file():
+        raise ValueError("Missing operator lock. Check the original data mount.")
+    flags = os.O_RDONLY if read_only else os.O_CREAT | os.O_RDWR
+    fd = os.open(path, flags | os.O_NOFOLLOW, 0o600)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -127,7 +131,7 @@ def verify_recovery(source: Path, current: bool = False):
         directory = settings.data_dir
         if manifest.get("data_dir") != str(directory) or directory.is_symlink():
             raise ValueError("Use the original operator data directory")
-        with operator_lock(directory):
+        with operator_lock(directory, read_only=True):
             at = host_backup.check_current(manifest, directory, settings.database_url)
         typer.echo(f"Current operator files and PostgreSQL match at {at}.")
         return

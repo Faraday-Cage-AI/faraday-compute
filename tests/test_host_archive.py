@@ -185,3 +185,14 @@ def test_rejects_manifest_larger_than_the_stream_limit(paired, monkeypatch):
     monkeypatch.setattr(host_archive, "_MAX_MANIFEST", 128)
     result = verify("-", input=archive(backup))
     assert result.exit_code == 1 and "too large" in result.output
+
+
+def test_current_uses_existing_lock_without_writing_the_data_mount(paired):
+    volume, backup = paired
+    lock = volume / ".operator.lock"
+    lock.chmod(0o400)
+    assert verify(backup).exit_code == 0
+    lock.unlink()
+    result = verify(backup)
+    assert result.exit_code == 1 and "Missing operator lock" in result.output
+    assert not lock.exists()

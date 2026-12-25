@@ -153,7 +153,7 @@ even when someone added an artifact to the original volume after the backup.
 faraday host verify-backup /backups/stopped-operator --current
 ```
 
-This takes the operator lock, checks that the original path matches, then reads
+This takes the existing operator lock on the original mount and reads
 the database and files twice. It compares content hashes, including changes
 that preserve row and file counts. On a mismatch, stop the release and take
 a new paired backup. Keep writers stopped through the migration. A successful
