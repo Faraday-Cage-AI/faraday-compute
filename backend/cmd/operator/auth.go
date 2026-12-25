@@ -29,6 +29,9 @@ type api struct {
 	retentions                map[string]*retention
 	dataDir                   string
 	stores                    sync.Map // artifact stores by directory
+	// managed is the training controller. Nil means managed compute is not
+	// configured, and every route that would start work refuses.
+	managed *managedService
 }
 
 type workspace struct{ space, schema, tenant string }
@@ -200,7 +203,10 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if (strings.HasPrefix(path, "/v1/managed-runs/") || strings.HasPrefix(path, "/v1/checkpoint-grants/")) && a.checkpointShares(w, r, ws, p) {
 		return
 	}
-	if strings.HasPrefix(path, "/v1/managed-runs/") && a.managed(w, r, ws, p) {
+	if strings.HasPrefix(path, "/v1/managed-runs/") && a.managedReads(w, r, ws, p) {
+		return
+	}
+	if (path == "/v1/managed-runs" || strings.HasPrefix(path, "/v1/managed-runs/")) && a.managedLifecycle(w, r, ws, p) {
 		return
 	}
 	if (strings.HasPrefix(path, "/v1/inference/budgets") || strings.HasPrefix(path, "/v1/inference/requests/") || strings.HasPrefix(path, "/v1/workspace-budget")) && a.budgets(w, r, ws, p) {
@@ -211,17 +217,7 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case path == "/v1/managed-runs/catalog":
-		// Saved profiles describe historical runs. This HTTP server has no
-		// active training controller and must not advertise them as launchable.
-		if r.Method != "GET" {
-			methodNotAllowed(w, "GET")
-			return
-		}
-		if r.URL.Query().Has("include_workspace_policy") {
-			reject(w, 503, "Workspace upload policy unavailable")
-			return
-		}
-		respond(w, 200, object{"available": false, "reason": "Managed compute is not configured", "models": []object{}})
+		unconfiguredCatalog(w, r)
 		return
 	case strings.HasPrefix(path, "/v1/learning/") || strings.HasPrefix(path, "/v1/decisions/"):
 		a.learningRoutes(w, r, ws)

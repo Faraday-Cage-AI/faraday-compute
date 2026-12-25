@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 from faraday_compute.api import create_app
 from faraday_compute.cli import app
 from faraday_compute.store import Conflict
-from faraday_compute.training_records import TrainingRecord, TrainingRecords
+from faraday_compute.training_records import BenchmarkReceipt, TrainingRecord, TrainingRecords
 
 
 def receipt(**changes):
@@ -196,6 +196,20 @@ def test_recorded_run_summaries_over_mcp(settings):
 
     saved = TrainingRecords(settings).create(receipt())
 
+    TrainingRecords(settings).measure(
+        saved["id"],
+        observation(
+            worker_http=True,
+            earlier_placements=[
+                dict(
+                    outcome="capacity_unavailable",
+                    elapsed_seconds=33,
+                    compute_upper_bound_usd="0.03",
+                )
+            ],
+        ),
+    )
+
     async def exercise():
         async with stdio(api, settings) as client:
             page = await tool(client, "list_runs", kind="recorded")
@@ -204,6 +218,11 @@ def test_recorded_run_summaries_over_mcp(settings):
             assert item["id"] == saved["id"]
             assert item["evaluation"]["baseline_passed"] == 11
             assert item["evaluation"]["trained_passed"] == 4
+            (linked,) = item["measurements"]
+            assert linked["worker_http"]
+            assert linked["earlier_placements"][0]["outcome"] == "capacity_unavailable"
+            assert linked["benchmark"]["precision"] == "int4"
+            assert "resource_name" not in linked and "source_receipt_sha256" not in linked
             assert item["hosting_outcome"] == "capacity_unavailable"
             assert item["training_compute_estimate_usd"] == "0.221608"
             assert not item["serving_available"] and not item["release_eligible"]
@@ -258,3 +277,108 @@ def test_recorded_measurements_match_holdout_and_leave_previous_receipts_intact(
             with_rows([{**row, **invalid}])
     with pytest.raises(ValidationError, match="Duplicate"):
         with_rows([row, row])
+
+
+def observation(**changes):
+    return BenchmarkReceipt.model_validate(
+        dict(
+            resource_name="worker-packed",
+            source_receipt_sha256="e" * 64,
+            parent_artifact_sha256="b" * 64,
+            candidate_sha256="b" * 64,
+            observed_at="2026-12-11T19:00:00Z",
+            compute_seconds=50,
+            compute_estimate_usd="0.05",
+            cost_basis="billable",
+            benchmark=dict(
+                variant="packed",
+                model="synthetic/model",
+                precision="int4",
+                dataset_sha256="c" * 64,
+                total=12,
+                passed=7,
+                scope="worker",
+                instance_type="ml.g5.8xlarge",
+                gpu_count=1,
+                batch_size=4,
+                elapsed_seconds=20,
+                p50_task_ms=4300,
+                p95_task_ms=5300,
+                input_tokens=1100,
+                output_tokens=131,
+                active_compute_estimate_usd="0.02",
+            ),
+        )
+        | changes
+    )
+
+
+def test_follow_up_is_separate_repeatable_tenant_scoped_and_detects_corruption(settings):
+    service = TrainingRecords(settings)
+    original = service.create(receipt())
+    key = original["id"]
+    event = observation()
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(lambda _: service.measure(key, event), range(3)))
+    assert results == [event.model_dump(mode="json")] * 3
+    expected = original | dict(measurements=results[:1])
+    assert service.get(key) == service.list()["items"][0] == service.create(receipt()) == expected
+    with pytest.raises(KeyError):
+        TrainingRecords(replace(settings, tenant="other")).measure(key, event)
+    for change in [
+        dict(compute_seconds=52),
+        dict(parent_artifact_sha256="8" * 64),
+        dict(candidate_sha256="7" * 64),
+        dict(observed_at="2025-07-10T15:33:04Z"),
+    ]:
+        with pytest.raises(Conflict):
+            service.measure(key, observation(**change))
+    for change in [
+        dict(model="different"),
+        dict(total=20),
+        dict(passed=13),
+        dict(dataset_sha256="f" * 64),
+    ]:
+        with pytest.raises(Conflict):
+            service.measure(key, observation(benchmark=event.benchmark.model_dump() | change))
+    with service.store.connection() as db:
+        db.execute("UPDATE recorded_measurements SET digest=?", ("f" * 64,))
+    assert service.get(key) == original | dict(measurement_error=True)
+    with pytest.raises(Conflict, match="integrity"):
+        service.measure(key, event)
+
+
+def test_hosted_reference_api_requires_auth_and_window_without_enabling_serving(settings):
+    parent = TrainingRecords(settings).create(receipt())
+    url = f"/v1/training-records/{parent['id']}"
+    row = observation().benchmark.model_dump() | dict(
+        scope="endpoint",
+        variant="reference",
+        model="synthetic/other",
+        precision="bf16",
+        gpu_count=4,
+    )
+    params = dict(
+        benchmark=row,
+        cost_basis="provision_to_removal",
+        startup_seconds=20,
+        candidate_sha256="f" * 64,
+    )
+    for change in [
+        dict(worker_http=True),
+        dict(startup_seconds=None),
+        dict(cost_basis="billable"),
+        dict(compute_seconds=21),
+        dict(compute_estimate_usd="0.01"),
+    ]:
+        with pytest.raises(ValidationError):
+            observation(**(params | change))
+    payload = observation(**params).model_dump(mode="json")
+    with TestClient(create_app(settings)) as client:
+        route = url + "/measurements"
+        assert client.post(route, json=payload).status_code == 401
+        client.headers["Authorization"] = f"Bearer {settings.token}"
+        assert client.post(route, json=payload).status_code == 201
+        assert client.post(route, json=payload | {"compute_seconds": 120}).status_code == 409
+        assert client.get(url).json() == parent | dict(measurements=[payload])
+        assert client.get("/v1/inference/endpoints").json() == []

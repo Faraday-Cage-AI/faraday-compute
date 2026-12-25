@@ -1,4 +1,8 @@
-import { isRetryableRead, transportError } from "#lib/api/errors.ts";
+import {
+    nextReadDelay,
+    retryAfterMs,
+    transportError,
+} from "#lib/api/errors.ts";
 import { requestSession, type FetchFunction } from "#lib/api/fetch.ts";
 import type { Timers } from "#lib/polling/registry.ts";
 import {
@@ -37,6 +41,7 @@ export interface SessionEnvironment {
 interface ConnectionView {
     epoch: number;
     failures: number;
+    waitedMs: number;
     timer?: unknown;
 }
 
@@ -125,7 +130,7 @@ export class CompanySessionMachine {
         const host = this.#host;
         if (!view) {
             this.stop();
-            view = { epoch: host.epoch, failures: 0 };
+            view = { epoch: host.epoch, failures: 0, waitedMs: 0 };
             this.#view = view;
             host.sessionIssue = "";
             host.connectionIssue = "";
@@ -167,6 +172,7 @@ export class CompanySessionMachine {
             }
             if (!response.ok) {
                 const error = transportError(true);
+                error.retryAfterMs = retryAfterMs(response);
                 error.retryableRead =
                     response.status >= 500 && response.status <= 599;
                 throw error;
@@ -227,9 +233,14 @@ export class CompanySessionMachine {
             this.stop();
         } catch (error) {
             if (!this.#current(view)) return;
-            const delay = retryDelays[view.failures++];
-            if (isRetryableRead(error) && delay !== undefined) {
-                host.connectionIssue = `Workspace temporarily unavailable. Checking again in ${delay / 1000} seconds. No work was submitted.`;
+            const delay = nextReadDelay(
+                error,
+                retryDelays[view.failures++],
+                view.waitedMs,
+            );
+            if (delay !== undefined) {
+                view.waitedMs += delay;
+                host.connectionIssue = `Workspace temporarily unavailable. Checking again in ${delay / 1000} seconds.`;
                 const retry = view;
                 view.timer = this.#env.timers.setTimeout(
                     () => this.connect(retry),
@@ -238,7 +249,7 @@ export class CompanySessionMachine {
             } else {
                 this.stop();
                 host.connectionIssue =
-                    "Could not open your workspace. Retry the connection, or reload the page to check company sign-in. No work was submitted.";
+                    "Could not open your workspace. Retry the connection, or reload the page to check company sign-in.";
             }
         }
     }

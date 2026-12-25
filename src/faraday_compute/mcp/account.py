@@ -36,6 +36,10 @@ class Membership(NewWorkspace):
     expires: int | float | None
 
 
+class WorkspaceLookup(Contract):
+    wait_for_restart: StrictBool = False
+
+
 class Directory(Contract):
     workspaces: list[Membership] = Field(max_length=16)
     can_create: StrictBool
@@ -95,10 +99,11 @@ class Apply(Contract):
 
 DIRECTORY_TOOLS = {
     "list_workspaces": (
-        Contract,
+        WorkspaceLookup,
         (
             "List accessible Studio workspaces, pending invitations, roles and host limits. "
-            "Start here. Call again after company sign-in to load the new session."
+            "Start here. Call again after company sign-in to load the new session. "
+            "Set wait_for_restart=true to allow one longer gateway wait of up to 60 seconds."
         ),
     ),
     "list_workspace_members": (
@@ -232,9 +237,11 @@ class Account(StudioScope):
             self.clients[space.id] = self._make(space.id)
         return self.clients[space.id]
 
-    async def directory(self):
+    async def directory(self, *, wait_for_restart=False):
         try:
-            directory = Directory.model_validate(await self.home.request("workspaces"))
+            directory = Directory.model_validate(
+                await self.home.request("workspaces", wait_for_restart=wait_for_restart)
+            )
         except Problem as exc:
             if self.home.email and str(exc).startswith(("Operator HTTP 30", "Operator HTTP 401")):
                 if self.home.oauth:
@@ -368,7 +375,9 @@ class Account(StudioScope):
                     "and project names. Specify each project once and choose one archive option. "
                     "Use limit_usd or desired_balance_usd, never both."
                 ) from None
-            directory = await self.directory()
+            directory = await self.directory(
+                wait_for_restart=isinstance(args, WorkspaceLookup) and args.wait_for_restart
+            )
             if name == "list_workspaces":
                 return self.result(
                     {

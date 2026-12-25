@@ -61,6 +61,23 @@ export interface TrainingRecordSpec {
 export interface TrainingRecord {
     id: string;
     spec: TrainingRecordSpec;
+    measurements?: {
+        benchmark: NonNullable<
+            TrainingRecordSpec["evaluation"]["benchmarks"]
+        >[number];
+        observed_at: string;
+        compute_seconds: number;
+        compute_estimate_usd: string;
+        cost_basis: "billable" | "provision_to_removal";
+        startup_seconds?: number | null;
+        worker_http?: boolean;
+        earlier_placements?: {
+            outcome: "capacity_unavailable" | "stopped_before_allocation";
+            elapsed_seconds: number;
+            compute_upper_bound_usd: string;
+        }[];
+    }[];
+    measurement_error?: boolean;
     imported_at?: string;
     imported_by?: string;
     digest?: string;
@@ -116,7 +133,17 @@ export function trainingRecordItems(
 
 /** The text the recorded runs search matches. */
 export function trainingRecordFilterText(r: TrainingRecord): string {
-    return `${r.spec?.name ?? ""} ${r.spec?.model ?? ""} ${r.spec?.provider_job_name ?? ""}`;
+    return [
+        r.spec?.name,
+        r.spec?.model,
+        r.spec?.provider_job_name,
+        ...[
+            ...(r.spec?.evaluation?.benchmarks ?? []),
+            ...(r.measurements ?? []).map((m) => m.benchmark),
+        ].flatMap((b) => [b.model, b.instance_type, b.precision]),
+    ]
+        .filter(Boolean)
+        .join(" ");
 }
 
 /** Whether the trained model passed fewer held-out cases than the base model. */

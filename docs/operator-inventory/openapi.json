@@ -1203,6 +1203,106 @@
     "title": "BedrockInferenceProfile",
     "type": "object"
    },
+   "BenchmarkReceipt": {
+    "additionalProperties": false,
+    "description": "A completed, external observation. Never starts compute or qualifies a release.",
+    "properties": {
+     "benchmark": {
+      "$ref": "#/components/schemas/RecordedBenchmark"
+     },
+     "candidate_sha256": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Candidate Sha256",
+      "type": "string"
+     },
+     "compute_estimate_usd": {
+      "anyOf": [
+       {
+        "maximum": 1000000000.0,
+        "minimum": 0.0,
+        "type": "number"
+       },
+       {
+        "type": "string"
+       }
+      ],
+      "title": "Compute Estimate Usd"
+     },
+     "compute_seconds": {
+      "maximum": 31536000.0,
+      "minimum": 0.0,
+      "title": "Compute Seconds",
+      "type": "number"
+     },
+     "cost_basis": {
+      "enum": [
+       "billable",
+       "provision_to_removal"
+      ],
+      "title": "Cost Basis",
+      "type": "string"
+     },
+     "earlier_placements": {
+      "items": {
+       "$ref": "#/components/schemas/PlacementAttempt"
+      },
+      "maxItems": 8,
+      "title": "Earlier Placements",
+      "type": "array"
+     },
+     "observed_at": {
+      "format": "date-time",
+      "title": "Observed At",
+      "type": "string"
+     },
+     "parent_artifact_sha256": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Parent Artifact Sha256",
+      "type": "string"
+     },
+     "resource_name": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,62}$",
+      "title": "Resource Name",
+      "type": "string"
+     },
+     "source_receipt_sha256": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Source Receipt Sha256",
+      "type": "string"
+     },
+     "startup_seconds": {
+      "anyOf": [
+       {
+        "maximum": 31536000.0,
+        "minimum": 0.0,
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Startup Seconds"
+     },
+     "worker_http": {
+      "default": false,
+      "title": "Worker Http",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "resource_name",
+     "source_receipt_sha256",
+     "parent_artifact_sha256",
+     "candidate_sha256",
+     "observed_at",
+     "compute_seconds",
+     "compute_estimate_usd",
+     "cost_basis",
+     "benchmark"
+    ],
+    "title": "BenchmarkReceipt",
+    "type": "object"
+   },
    "BudgetBinding": {
     "additionalProperties": false,
     "properties": {
@@ -5941,7 +6041,9 @@
          "ml.g7e.2xlarge",
          "ml.g7e.4xlarge",
          "ml.g7e.8xlarge",
-         "ml.p5.4xlarge"
+         "ml.p5.4xlarge",
+         "ml.g6e.12xlarge",
+         "ml.g7e.12xlarge"
         ],
         "type": "string"
        },
@@ -6250,7 +6352,9 @@
          "ml.g7e.2xlarge",
          "ml.g7e.4xlarge",
          "ml.g7e.8xlarge",
-         "ml.p5.4xlarge"
+         "ml.p5.4xlarge",
+         "ml.g6e.12xlarge",
+         "ml.g7e.12xlarge"
         ],
         "type": "string"
        },
@@ -6437,7 +6541,9 @@
          "ml.g7e.2xlarge",
          "ml.g7e.4xlarge",
          "ml.g7e.8xlarge",
-         "ml.p5.4xlarge"
+         "ml.p5.4xlarge",
+         "ml.g6e.12xlarge",
+         "ml.g7e.12xlarge"
         ],
         "type": "string"
        },
@@ -7465,6 +7571,46 @@
     "title": "Observation",
     "type": "object"
    },
+   "PlacementAttempt": {
+    "additionalProperties": false,
+    "description": "An earlier placement with no completed requests and no associated score.",
+    "properties": {
+     "compute_upper_bound_usd": {
+      "anyOf": [
+       {
+        "maximum": 1000000000.0,
+        "minimum": 0.0,
+        "type": "number"
+       },
+       {
+        "type": "string"
+       }
+      ],
+      "title": "Compute Upper Bound Usd"
+     },
+     "elapsed_seconds": {
+      "maximum": 31536000.0,
+      "minimum": 0.0,
+      "title": "Elapsed Seconds",
+      "type": "number"
+     },
+     "outcome": {
+      "enum": [
+       "capacity_unavailable",
+       "stopped_before_allocation"
+      ],
+      "title": "Outcome",
+      "type": "string"
+     }
+    },
+    "required": [
+     "outcome",
+     "elapsed_seconds",
+     "compute_upper_bound_usd"
+    ],
+    "title": "PlacementAttempt",
+    "type": "object"
+   },
    "PlanRequest": {
     "additionalProperties": false,
     "properties": {
@@ -8229,6 +8375,146 @@
     "title": "RecordPractice",
     "type": "object"
    },
+   "RecordedBenchmark": {
+    "additionalProperties": false,
+    "description": "One complete pass over the parent evaluation, excluding provisioning.",
+    "properties": {
+     "active_compute_estimate_usd": {
+      "anyOf": [
+       {
+        "maximum": 1000000000.0,
+        "minimum": 0.0,
+        "type": "number"
+       },
+       {
+        "type": "string"
+       }
+      ],
+      "title": "Active Compute Estimate Usd"
+     },
+     "batch_size": {
+      "maximum": 1024.0,
+      "minimum": 1.0,
+      "title": "Batch Size",
+      "type": "integer"
+     },
+     "dataset_sha256": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Dataset Sha256",
+      "type": "string"
+     },
+     "elapsed_seconds": {
+      "maximum": 31536000.0,
+      "minimum": 0.0,
+      "title": "Elapsed Seconds",
+      "type": "number"
+     },
+     "gpu_count": {
+      "maximum": 128.0,
+      "minimum": 1.0,
+      "title": "Gpu Count",
+      "type": "integer"
+     },
+     "input_tokens": {
+      "maximum": 1000000000.0,
+      "minimum": 0.0,
+      "title": "Input Tokens",
+      "type": "integer"
+     },
+     "instance_type": {
+      "maxLength": 50,
+      "pattern": "^ml\\.[a-z0-9]+\\.[a-z0-9]+$",
+      "title": "Instance Type",
+      "type": "string"
+     },
+     "model": {
+      "maxLength": 120,
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Model",
+      "type": "string"
+     },
+     "output_tokens": {
+      "maximum": 1000000000.0,
+      "minimum": 0.0,
+      "title": "Output Tokens",
+      "type": "integer"
+     },
+     "p50_task_ms": {
+      "maximum": 31536000.0,
+      "minimum": 0.0,
+      "title": "P50 Task Ms",
+      "type": "number"
+     },
+     "p95_task_ms": {
+      "maximum": 31536000.0,
+      "minimum": 0.0,
+      "title": "P95 Task Ms",
+      "type": "number"
+     },
+     "passed": {
+      "maximum": 1000000000.0,
+      "minimum": 0.0,
+      "title": "Passed",
+      "type": "integer"
+     },
+     "precision": {
+      "enum": [
+       "bf16",
+       "fp16",
+       "fp32",
+       "int8",
+       "int4"
+      ],
+      "title": "Precision",
+      "type": "string"
+     },
+     "scope": {
+      "enum": [
+       "worker",
+       "endpoint"
+      ],
+      "title": "Scope",
+      "type": "string"
+     },
+     "total": {
+      "maximum": 1000000.0,
+      "minimum": 1.0,
+      "title": "Total",
+      "type": "integer"
+     },
+     "variant": {
+      "enum": [
+       "base",
+       "trained",
+       "packed",
+       "reference"
+      ],
+      "title": "Variant",
+      "type": "string"
+     }
+    },
+    "required": [
+     "variant",
+     "model",
+     "precision",
+     "dataset_sha256",
+     "total",
+     "passed",
+     "scope",
+     "instance_type",
+     "gpu_count",
+     "batch_size",
+     "elapsed_seconds",
+     "p50_task_ms",
+     "p95_task_ms",
+     "input_tokens",
+     "output_tokens",
+     "active_compute_estimate_usd"
+    ],
+    "title": "RecordedBenchmark",
+    "type": "object"
+   },
    "RecordedCall": {
     "additionalProperties": false,
     "properties": {
@@ -8271,6 +8557,14 @@
       "minimum": 0.0,
       "title": "Baseline Passed",
       "type": "integer"
+     },
+     "benchmarks": {
+      "items": {
+       "$ref": "#/components/schemas/RecordedBenchmark"
+      },
+      "maxItems": 12,
+      "title": "Benchmarks",
+      "type": "array"
      },
      "dataset_sha256": {
       "pattern": "^[a-f0-9]{64}$",
@@ -11696,7 +11990,9 @@
        "ml.g7e.2xlarge",
        "ml.g7e.4xlarge",
        "ml.g7e.8xlarge",
-       "ml.p5.4xlarge"
+       "ml.p5.4xlarge",
+       "ml.g6e.12xlarge",
+       "ml.g7e.12xlarge"
       ],
       "title": "Instance",
       "type": "string"
@@ -31084,6 +31380,62 @@
      }
     ],
     "summary": "Detail",
+    "tags": [
+     "Recorded training"
+    ]
+   }
+  },
+  "/v1/training-records/{identifier}/measurements": {
+   "post": {
+    "operationId": "measure_v1_training_records__identifier__measurements_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "identifier",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Identifier",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/BenchmarkReceipt"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Measure",
     "tags": [
      "Recorded training"
     ]

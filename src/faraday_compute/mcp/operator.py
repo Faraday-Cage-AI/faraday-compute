@@ -25,6 +25,17 @@ class Problem(Exception):
     """Only messages safe for the MCP client belong here."""
 
 
+class SubmissionDeclined(Problem):
+    """The operator explicitly declined this specific managed run POST."""
+
+
+def _gateway_wait(response):
+    value = response.headers.get("Retry-After")
+    if value is not None and re.fullmatch(r"[0-9]{1,2}", value):
+        return int(value)
+    return None
+
+
 class MissingHoldRoute(Problem):
     """The operator has no stage-level budget report at this path."""
 
@@ -164,12 +175,13 @@ class Operator(PreviewStore):
         self.tenant = tenant
 
     @asynccontextmanager
-    async def _stream(self, method, route, payload, headers):
+    async def _stream(self, method, route, payload, headers, wait_for_restart):
         # Only the two identity reads can repeat. Never replay the enclosing tool.
         retry_read = method == "GET" and route in {"workspaces", "session"} and payload is None
         # A release can return fast 502s for 15 seconds. Count earlier
         # gateway waits toward the 16 s target, but keep retries spaced out.
-        deadline = monotonic() + 22
+        started = monotonic()
+        deadline = started + 22
         waited = 0
         for attempt, target in enumerate((2, 6, 16, None)):
             async with self.http.stream(method, route, json=payload, headers=headers) as response:
@@ -185,14 +197,18 @@ class Operator(PreviewStore):
                 # Only a continuous run of 502s gets more than one retry.
                 retry_read = status == 502
                 delay = max(2, target - waited)
-                minimum = response.headers.get("Retry-After")
-                if minimum is not None:
-                    # Respect even a short instruction to wait. Do not guess
-                    # about dates, conflicting headers, or busy origins.
-                    if status != 502 or not re.fullmatch(r"[0-9]{1,2}", minimum):
+                if "Retry-After" in response.headers:
+                    minimum = _gateway_wait(response)
+                    # Do not guess about dates, conflicting headers or busy origins.
+                    if status != 502 or minimum is None:
                         yield response
                         return
-                    delay = max(delay, int(minimum))
+                    delay = max(delay, minimum)
+                    # Only an explicit directory lookup may extend the deadline.
+                    # Allow one more GET, with no second recovery window.
+                    if wait_for_restart and route == "workspaces" and 22 <= minimum <= 60:
+                        deadline = started + 65
+                        retry_read = False
                 if monotonic() + delay > deadline:
                     yield response
                     return
@@ -211,6 +227,7 @@ class Operator(PreviewStore):
         profile_sha256=None,
         workflow_sha256=None,
         method=None,
+        wait_for_restart=False,
     ):
         # Routes are constants, optionally extended with validated UUIDs, digests or slugs.
         headers = {"Idempotency-Key": str(key)} if key else {}
@@ -223,7 +240,7 @@ class Operator(PreviewStore):
                 workflow_sha256
             )
         verb = method or ("GET" if payload is None else "POST")
-        async with self._stream(verb, route, payload, headers) as response:
+        async with self._stream(verb, route, payload, headers, wait_for_restart) as response:
             if not response.is_success:
                 # Error pages, validation details and provider failures can include private inputs.
                 hint = {
@@ -234,6 +251,23 @@ class Operator(PreviewStore):
                     413: "Reduce the input size.",
                     422: "Check the fields and operator version.",
                 }.get(response.status_code, "Check the operator connection and health.")
+                if response.status_code in {502, 503, 504, 530}:
+                    seconds = _gateway_wait(response)
+                    wait = ""
+                    if seconds:
+                        unit = "second" if seconds == 1 else "seconds"
+                        wait = f" Wait at least {seconds} {unit} before another request."
+                    if (
+                        response.status_code == 503
+                        and verb == "POST"
+                        and route == "managed-runs"
+                        and response.headers.get("X-Faraday-Request-Accepted") == "false"
+                    ):
+                        raise SubmissionDeclined(
+                            f"Operator HTTP 503. This submission was declined.{wait} "
+                            "Review and approve a fresh training quote before starting."
+                        )
+                    hint = "Studio is temporarily unavailable." + wait
                 if response.status_code == 404 and route.split("/", 1)[0] == "workspace-budget":
                     hint = (
                         "Monthly budget data unavailable. Check the workspace and Studio "

@@ -104,6 +104,32 @@ it("test_report_polling_discards_stale_reads_and_stops_on_disconnect", async () 
     expect(worker.refreshEnvironmentWorker).not.toHaveBeenCalled();
 });
 
+it("keeps the last result while respecting the gateway wait and the local backoff", async () => {
+    const h = connectHarness(createHarness());
+    let wait = "";
+    h.route = (path) =>
+        path !== reportUrl
+            ? h.normal(path)
+            : wait
+              ? h.response(502, {}, false, { "Retry-After": wait })
+              : h.response(200, report("running", 1));
+    openEnvironmentReport(h.studio, runId);
+    const view = new ReportView(h.studio, runId);
+    await view.open();
+    wait = "12";
+    expect(await h.tick()).toBe(1000);
+    expect(view.status).toContain("Checking again in 12 seconds");
+    expect(view.report?.responses_received).toBe(1);
+    wait = "1";
+    expect(await h.tick()).toBe(12000);
+    expect(view.status).toContain("Checking again in 5 seconds");
+    wait = "1, 2";
+    expect(await h.tick()).toBe(5000);
+    expect(view.status).toBe(reportPaused);
+    expect(h.readTimers()).toHaveLength(0);
+    expect(writes(h)).toHaveLength(0);
+});
+
 it("test_comparison_read_recovery_is_bounded_resets_on_success_and_stops_after_navigation", async () => {
     const h = connectHarness(createHarness());
     let mode = "healthy";

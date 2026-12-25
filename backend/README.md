@@ -470,10 +470,9 @@ journal makes the duplicate-allocation tests fail.
 ## Managed training orchestration
 
 `internal/runs` takes one managed training run from admission to a registered
-checkpoint. Like jobs and compute it has no HTTP route yet and the operator
-starts no runner: register `Orchestrator.Handlers()` with a `jobs.Runner`
-beside `compute.Handlers`, and call `Resume` when the operator starts. It needs
-migration `0009_managed_orchestration`.
+checkpoint. `cmd/operator/managed_service.go` and `managed_lifecycle.go` serve it
+over HTTP (see [Managed-run routes](#managed-run-routes)). It needs migration
+`0009_managed_orchestration`.
 
 It adds no new way to spend money or allocate compute. Money stays in
 `managed_compute_holds` and `managed_events`, the tables both operators' budgets
@@ -545,6 +544,94 @@ Python views that are scoped by compute profile or that join `managed_runs` (the
 profile allowance, `/v1/workspace-budget/compute-holds`, archive reserves and the
 charge review) do not see a Go run. Do not admit runs with both operators for one
 workspace until they do.
+
+### Managed-run routes
+
+The operator serves the training lifecycle of `/v1/managed-runs` itself, with no
+Python fallback: `GET /catalog`, `POST /verify-connection`, `POST /prepare`,
+`POST /` (create), `GET /{id}`, `GET /{id}/events`, `GET /{id}/metrics` and
+`POST /{id}/stop`. Other `/v1/managed-runs` routes (drafts, serving, rechecks,
+steps, samples, budget sessions) are not claimed and are still Python's.
+
+`api.managed` is the controller (`managedService`): the providers
+(`compute.Registry`), a function that builds the provider's document for a run
+(`Resource`), an approval secret, and one orchestrator and job runner per
+workspace. **An installation without one is unconfigured.** The catalog says
+`available: false, reason: "Managed compute is not configured"`, and prepare,
+create, verify and stop return 409 without reading or writing anything. A saved
+profile alone never makes compute launchable. `startManaged` recovers every
+workspace's unfinished runs (`Orchestrator.Resume`) when the operator starts and
+picks up new workspaces every 30 seconds.
+
+**Not wired in production yet.** `main` does not build a controller, because Go
+has no SageMaker client, local supervisor or Kubernetes job builder yet (see
+FAR-77, FAR-78). Until they exist every real installation is unconfigured, and
+the lifecycle is exercised with simulated providers in
+`managed_lifecycle_test.go`. Wiring a real provider means setting `api.managed`
+before `startManaged`.
+
+The active profile is the one saved row of `managed_profiles` for the workspace's
+tenant (or the one `managedService.Profile` names). Its digest is checked on
+every read, and `X-Faraday-Profile-SHA256` pins it: verify-connection and create
+require the header, prepare accepts it, and a mismatch is 409.
+
+- **Verify.** Admins only. Reads the account and storage through
+  `Registry.Verify`; allocates, reserves and records nothing. A second check at
+  once is 409.
+- **Quote (prepare).** Admins and members. Checks the model and method the
+  profile approves, the profile's reserve limit, that the reservation pays for
+  the whole training time limit (the deadline plus the profile's cleanup time at
+  its `full_hourly_usd`, plus `per_run_overhead_usd`, as Python's
+  `training_pricing` does; a longer deadline than the money covers is 422),
+  source consent for the dataset (`approvedSource`, hashing the files) and that
+  the data belongs to the profile's project, then asks the workspace budget
+  (`FundingBlocks`), the profile's `max_active_runs` and what is left of its
+  `max_reserved_usd`. That allowance is one budget for every run the profile
+  funds: holds and recorded charges of earlier runs, finished runs with a pending
+  hold included, come off it. Nothing is held. A blocked quote is 409, or 200 with
+  `blocked` and no approval when `include_blocked=true`. A good quote carries an
+  approval: an HMAC over the workspace, the reviewer, the run ID, the plan digest
+  and an expiry (15 minutes), sent back in `X-Faraday-Approval`.
+- **Create.** Admins only. Needs the pin and an approval for exactly this plan,
+  this run ID and this person. The request ID is the run ID and the idempotency
+  key. An exact retry of a request that already made its run returns that run
+  (202) without a fresh approval and without touching the budget, the queue or a
+  provider; the same ID with another request is 409. Otherwise the approval must
+  be unexpired (409 when not). Admission is `Orchestrator.Admit`, and its `Guard`
+  runs under the workspace write lock before any money is held: it reads the
+  profile and source consent again, counts the profile's active runs and
+  its committed allowance, so concurrent submissions and a limit lowered after
+  review cannot slip through. A retry that changes the name, model, method,
+  source, step limit, spending limit or time limit is 409.
+  The run, its hold and its drive job exist together or not at all.
+- **Follow.** `GET /{id}` shows the phase, request, compute and progress without
+  host paths or provider documents. `/events` is the audit trail, `/metrics`
+  the reported step progress. An unknown run is 404.
+- **Stop.** Admins only. `Orchestrator.Cancel`: it records the request, the
+  driver shuts down what exists, and the run ends `stopped` only after the
+  provider confirms. Asking again, or stopping a finished run, changes nothing.
+
+Credentials for tracing or model calls never reach these routes (403), viewers
+cannot write, and members can only quote.
+
+`managed_lifecycle_test.go` needs `FARADAY_TEST_DATABASE_URL` and the Python
+environment (it migrates a database with the Python migrations). It runs a
+simulated cluster whose worker writes a real training receipt and adapter. It
+covers the catalog for unconfigured, saved and misconfigured workspaces; verify,
+quote, approve, follow and finish; roles, pins, models, limits, withdrawn consent
+and budget refusals that leave no run, hold, job or create behind; expired,
+forged, borrowed and replayed approvals; twelve concurrent identical submissions
+making one run; the profile's run limit enforced under the lock; stop to
+confirmed cleanup; and a controller restart during training and one right after
+the provider accepted the job, each finishing with one provider create, one hold
+and one checkpoint.
+
+Known limits: the lifecycle takes a Go request shape (`source`, `model`,
+`recipe`, `max_training_usd`), not Python's `ManagedRunCreate`, and runs live in
+`run_orders`, not `managed_runs`, so the Python run list, serving and download
+routes do not see them (the README above already says not to admit runs with
+both operators for one workspace). A cloud run keeps its hold with
+`charge: pending_billing_evidence` until `Reconcile` is called.
 
 ## Provisioning guards, staging and checkpoint archives
 

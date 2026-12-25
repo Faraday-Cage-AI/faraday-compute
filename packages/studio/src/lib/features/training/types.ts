@@ -415,6 +415,8 @@ export type CheckedManagedRun = ManagedRun &
 
 /** A submission whose response was interrupted. */
 export interface ManagedPending {
+    /** Earliest local time for a receipt check or explicit resubmission. */
+    retryAt?: number;
     /** Serialize the initial write, status checks and explicit retries across views. */
     operation?: "submitting" | "checking" | "retrying";
     workflow?: string;

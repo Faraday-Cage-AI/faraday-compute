@@ -318,16 +318,16 @@ func TestManagedRoutesValidateBeforeStorage(t *testing.T) {
 		"/v1/managed-runs/" + strings.Repeat("a", 32) + "/adapter": 503,
 	} {
 		w := httptest.NewRecorder()
-		if !a.managed(w, httptest.NewRequest("GET", path, nil), workspace{"home", "home", "demo"}, principal{}) || w.Code != status {
+		if !a.managedReads(w, httptest.NewRequest("GET", path, nil), workspace{"home", "home", "demo"}, principal{}) || w.Code != status {
 			t.Errorf("%s: %d %s", path, w.Code, w.Body)
 		}
 	}
 	w := httptest.NewRecorder()
-	a.managed(w, httptest.NewRequest("POST", "/v1/managed-runs/"+strings.Repeat("a", 32)+"/artifact", nil), workspace{}, principal{})
+	a.managedReads(w, httptest.NewRequest("POST", "/v1/managed-runs/"+strings.Repeat("a", 32)+"/artifact", nil), workspace{}, principal{})
 	if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != "GET" {
 		t.Errorf("%d %v", w.Code, w.Header())
 	}
-	if a.managed(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/managed-runs/catalog", nil), workspace{}, principal{}) {
+	if a.managedReads(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/managed-runs/catalog", nil), workspace{}, principal{}) {
 		t.Error("another managed route was taken")
 	}
 }

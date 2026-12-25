@@ -60,7 +60,26 @@ def pack_projection(weight, bits):
     return values, scales
 
 
-def quantize_decoder(model, bits):
+def prepare_decoder(model, bits):
+    """Place the already merged decoder without copying oversized weights to CUDA."""
+    import torch
+
+    model.eval()
+    if bits != 16 and model.device.type == "cpu" and torch.cuda.device_count() == 1:
+        # Keep the existing fast path for small models. Reserve space for the
+        # temporary quantization buffers when using the resident-weight path.
+        weight_bytes = sum(p.numel() * p.element_size() for p in model.parameters())
+        free, _ = torch.cuda.mem_get_info(0)
+        if weight_bytes + 1024**3 >= free:
+            quantize_decoder(model, bits, stage_from_host=True)
+            return model
+    model = model.to("cuda")
+    if bits != 16:
+        quantize_decoder(model, bits)
+    return model
+
+
+def quantize_decoder(model, bits, *, stage_from_host=False):
     """Replace decoder projections in place once. Call only before accepting traffic."""
     import gc
 
@@ -71,7 +90,8 @@ def quantize_decoder(model, bits):
         bits not in (4, 8)
         or model.training
         or model.config.model_type != "qwen3"
-        or model.device.type != "cuda"
+        or model.device.type != ("cpu" if stage_from_host else "cuda")
+        or (stage_from_host and torch.cuda.device_count() != 1)
         or not torch.cuda.is_bf16_supported()
     ):
         raise ValueError("Packed inference requires a merged, BF16 CUDA Qwen3 model")
@@ -119,6 +139,12 @@ def quantize_decoder(model, bits):
     with torch.no_grad():
         for index, (owner, name) in enumerate(targets, start=1):
             layer = getattr(owner, name)
+            # A 32B checkpoint can fit after packing even when its BF16 copy
+            # cannot. Move one projection at a time and release it before the next.
+            if stage_from_host:
+                if layer.weight.device.type != "cpu":
+                    raise ValueError("Expected host-resident decoder projections")
+                layer.to("cuda:0")
             if layer.weight.device.type != "cuda":
                 raise ValueError("Packed inference requires CUDA weights on every layer")
             with torch.cuda.device(layer.weight.device):
@@ -128,6 +154,12 @@ def quantize_decoder(model, bits):
             del layer
             if index % 7 == 0:
                 gc.collect()
+    if stage_from_host:
+        # Only residual weights, embeddings, norms and the head still need copying.
+        torch.cuda.empty_cache()
+        model.to("cuda:0")
+        if any(t.device.type != "cuda" for t in (*model.parameters(), *model.buffers())):
+            raise ValueError("Packed model placement failed")
     # Fail startup if this build cannot execute the selected kernel.
     with torch.inference_mode():
         checked = set()

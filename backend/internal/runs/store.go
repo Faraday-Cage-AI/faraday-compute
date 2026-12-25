@@ -216,6 +216,16 @@ type Request struct {
 	Plan Plan
 	// By says who asked, for the audit trail.
 	By string
+	// ID names the run. Empty means a random one. A caller that already has
+	// a stable identifier (a request ID) uses it so the run can be found by it.
+	ID string
+	// Guard runs in the admission transaction, under the workspace write lock
+	// and before any money is held, for a run that is about to be created. It
+	// is where a caller rechecks what must still be true when capacity is
+	// consumed (approval, source consent, how many runs are active). An error
+	// refuses the run and nothing is written. It is not called for a repeat of
+	// a request that already created its run.
+	Guard func(ctx context.Context, q database.Queries) error
 }
 
 // Admit checks the plan and the budget, then records the run, its hold and
@@ -237,9 +247,13 @@ func (o *Orchestrator) Admit(ctx context.Context, r Request) (order Order, creat
 	if err != nil {
 		return Order{}, false, err
 	}
-	id, err := newID()
-	if err != nil {
-		return Order{}, false, err
+	id := r.ID
+	if id == "" {
+		if id, err = newID(); err != nil {
+			return Order{}, false, err
+		}
+	} else if len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" {
+		return Order{}, false, errors.New("run id must be 32 lowercase hex digits")
 	}
 	by := r.By
 	if by == "" {
@@ -263,6 +277,11 @@ func (o *Orchestrator) Admit(ctx context.Context, r Request) (order Order, creat
 		}
 		// Admission is under the workspace write lock, so concurrent requests
 		// see each other's holds.
+		if r.Guard != nil {
+			if err := r.Guard(ctx, q); err != nil {
+				return err
+			}
+		}
 		if err := o.Budget.RequireFunds(ctx, q, map[string]int64{r.Plan.Project: hold}, 0); err != nil {
 			return err
 		}
@@ -285,6 +304,20 @@ func (o *Orchestrator) Admit(ctx context.Context, r Request) (order Order, creat
 		return driver(ctx, q, id, 0)
 	})
 	return order, created, err
+}
+
+// Lookup returns the run a request key created, if there is one.
+func (o *Orchestrator) Lookup(ctx context.Context, key string) (order Order, found bool, err error) {
+	err = o.DB.Read(ctx, o.Schema, func(q database.Queries) error {
+		var rerr error
+		order, rerr = scanOrder(q.QueryRow(ctx, `SELECT `+orderColumns+` FROM run_orders WHERE request_key = $1`, key))
+		if errors.Is(rerr, pgx.ErrNoRows) {
+			return nil
+		}
+		found = rerr == nil
+		return rerr
+	})
+	return order, found, err
 }
 
 // Get returns one run.

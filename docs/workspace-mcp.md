@@ -12,9 +12,18 @@ two more retries, normally after six and sixteen seconds of total waiting.
 A numeric `Retry-After` on a 502 sets the minimum wait for that attempt.
 This counts toward the total. All retries wait at least two seconds.
 Other `Retry-After` values stop recovery.
-No retry starts after 22 seconds, including time spent waiting for responses.
-Authentication failures still follow the normal sign-in flow. Recovery
-never repeats a tool call, changes workspace, or resubmits a write.
+The default retry window is 22 seconds, including time waiting for responses.
+For a client that can stay connected longer, call
+`list_workspaces({"wait_for_restart": true})`. A 502 asking for 22–60 seconds
+can then schedule one final lookup within 65 seconds of the first attempt.
+Closing the call cancels the wait. Other tools keep their usual limits.
+Authentication failures still follow the normal sign-in flow.
+
+Recovery never repeats a tool call, changes workspace, or resubmits a write.
+An explicit refusal on the final training submission consumes the approval.
+Review a fresh quote before starting again. If the receipt was lost, wait
+for the indicated interval and call `training_status` with the original
+`run_id`, workspace and compute target before considering another start.
 
 For an IAM-only benchmark deployment with a frozen budget and workload, see
 [Private comparison MCP](private-comparison-mcp.md).
@@ -1420,6 +1429,21 @@ the training estimate and the hosting outcome. The baseline may be a prior
 adapter. Use `next_offset` to page through these records. If `truncated` is true,
 open **Training → Recorded** in Studio for older records. Recorded IDs cannot
 start training or serving.
+
+For a recorded run, `evaluation.benchmarks` contains the original comparisons.
+`measurements` lists subsequent full passes on that same test split, including
+references. Check `benchmark.scope` before comparing latency. Worker timing
+excludes the network round trip, endpoint timing includes it. A measurement's
+`compute_estimate_usd` includes its timed pass. Use the window in `cost_basis`
+and do not add the two costs. When present, `worker_http` indicates a private
+HTTP test inside one worker. `earlier_placements` lists unsuccessful capacity
+requests separately. Their upper bounds are conservative estimates and carry
+no accuracy score. A true `measurement_error` means a linked receipt
+failed its integrity check and is omitted. To attach evidence as an operator,
+POST a `BenchmarkReceipt` to `/v1/training-records/{id}/measurements`. Replaying
+the same resource and scope is idempotent. This changes neither the original
+training result nor the budget.
+
 For a saved dataset pass `kind="benchmark"` and `dataset_id` to see model
 scores across runs. Follow `next_offset` until it is null. This read-only
 view is also in **Evaluations → Datasets → View results**. Compare rows
