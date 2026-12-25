@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -13,8 +14,10 @@ from test_workspace_mcp import operator, stdio, tool
 from faraday_compute import api
 from faraday_compute.managed_recovery import (
     StepChoice,
+    StepCleanupRequest,
     list_steps,
     operator_archive,
+    preview_step_cleanup,
     verified_checkpoint,
 )
 from faraday_compute.mcp.operator import Problem
@@ -34,7 +37,7 @@ def training_run(aws_managed, tmp_path):
     archive = operator_archive(runs.settings, binding)
     scope = archive.plan(tmp_path / "worker", every_steps=1)
 
-    def save(step):
+    def save(step, *, scaler=False):
         folder = scope.directory / f"checkpoint-{step}"
         folder.mkdir(parents=True)
         for name in (
@@ -48,6 +51,8 @@ def training_run(aws_managed, tmp_path):
         (folder / "trainer_state.json").write_text(
             json.dumps(dict(global_step=step, max_steps=binding.max_steps))
         )
+        if scaler:
+            (folder / "scaler.pt").write_bytes(b"scaled")
         publish(scope, step, binding, {"torch": "test"})
 
     cloud.calls.clear()
@@ -295,4 +300,201 @@ def test_mcp_refuses_missing_or_inconsistent_save_totals(training_run, report):
     args = RunStatus(run_id=run, include_step_storage=True)
     with pytest.raises(Problem, match="private save total"):
         asyncio.run(training_status(Operator(), args))
+    assert not cloud.calls
+
+
+def stopped(training_run):
+    runs, run, _, _, cloud = training_run
+    runs.stop(run, "test")
+    for _ in range(4):
+        runs.controller.tick(run)
+    record = runs.journal.get(run)
+    assert record["phase"] == "stopped" and record["result"]["cleanup_complete"]
+    cloud.calls.clear()
+
+
+def test_cleanup_review_in_http_and_stdio_protects_running_and_latest(
+    training_run, settings, monkeypatch
+):
+    runs, run, archive, save, cloud = training_run
+    for step in (3, 5, 6, 9):
+        save(step, scaler=step == 5)
+    monkeypatch.setattr(api, "ManagedRuns", lambda *args: runs)
+    monkeypatch.setattr(api, "ManagedController", lambda *args: runs.controller)
+    monkeypatch.setattr(runs.controller, "start", lambda: None)
+    monkeypatch.setattr(runs.controller, "close", lambda: None)
+    path = f"/v1/managed-runs/{run}/training-steps/cleanup-preview"
+    request = {"saved_before": "2099-01-01", "keep_latest": 2, "keep_steps": [3]}
+    with operator(settings) as http:
+        active = http.post(path, json=request)
+        assert active.status_code == 200
+        assert active.json()["eligible"] == {"count": 0, "bytes": 0}
+        assert all(item["reason"] == "active" for item in active.json()["items"])
+        assert not cloud.calls
+        stopped(training_run)
+        before = runs.journal.get(run)
+        previous = {**request, "review_sha256": active.json()["review_sha256"]}
+        assert http.post(path, json=previous).status_code == 409
+        for invalid in [
+            {"confirm": True},
+            {"keep_latest": 0},
+            {"keep_steps": [3, 3]},
+            {"saved_before": "2026-02-29"},
+            {"keep_steps": [True]},
+            {"before_step": 3},
+        ]:
+            assert http.post(path, json={**request, **invalid}).status_code == 422
+        assert http.post(path, json={**request, "keep_steps": [8]}).status_code == 409
+        result = http.post(path, json=request)
+        assert result.status_code == 200
+        data = result.json()
+        assert data["run_id"] == run and data["preview_only"] and data["compute_reserved"] is False
+        assert (
+            data["verified_latest"]["step"] == 9
+            and data["verified_latest"]["remaining_steps"] == 31
+        )
+        assert data["eligible"] == {"count": 1, "bytes": archive.receipt(5).bytes}
+        assert data["total"] == {"count": 4, "bytes": sum(x.bytes for x in archive.steps())}
+        assert [item["reason"] for item in data["items"]] == [
+            "latest",
+            "latest",
+            "eligible",
+            "selected",
+        ]
+        assert "scaler.pt" not in data["items"][0]["files"]
+        assert "scaler.pt" in data["items"][2]["files"]
+        assert "optimizer.pt" in data["items"][2]["files"]
+        for private in [
+            "private-fixture",
+            "training-state",
+            "binding",
+            "contract_sha256",
+            str(archive.roots[0]),
+        ]:
+            assert private not in result.text
+
+        async def exercise():
+            async with stdio(http, settings) as client:
+                response = await tool(
+                    client,
+                    "training_status",
+                    run_id=run,
+                    preview_step_cleanup={**request, "review_sha256": data["review_sha256"]},
+                )
+                preview = response["step_cleanup_preview"]
+                assert preview["review_sha256"] == data["review_sha256"]
+                assert preview["items"] == data["items"] and preview["eligible"] == data["eligible"]
+
+        asyncio.run(exercise())
+        assert not cloud.calls and before == runs.journal.get(run)
+        for step in (3, 5, 6, 9):
+            assert archive.select(step).step == step
+
+
+def test_cleanup_review_is_pinned_across_pages_and_midnight_utc(training_run):
+    runs, run, archive, save, cloud = training_run
+    for n in range(1, 28):
+        save(n)
+    stopped(training_run)
+    for step, saved_at in [(1, "2026-12-10T00:59:59+01:00"), (2, "2026-12-09T19:00:00-05:00")]:
+        file = archive.roots[1] / archive.namespace / f"step-{step}" / "step.json"
+        file.write_text(json.dumps({**json.loads(file.read_text()), "saved_at": saved_at}))
+    request = StepCleanupRequest(saved_before="2026-12-10", keep_steps=[5])
+    first = preview_step_cleanup(runs, run, request)
+    assert first.offset == 0 and first.next_before == 3 and first.total.count == 27
+    assert first.eligible.bytes == sum(
+        s.bytes
+        for s in archive.steps()
+        if s.step not in (27, 5) and s.saved_at < datetime(2026, 12, 10, tzinfo=UTC)
+    )
+    follow = StepCleanupRequest(
+        **{
+            **request.model_dump(),
+            "before_step": first.next_before,
+            "review_sha256": first.review_sha256,
+        }
+    )
+    second = preview_step_cleanup(runs, run, follow)
+    assert second.offset == 25
+    assert [(row.step, row.reason) for row in second.items] == [(2, "recent"), (1, "eligible")]
+    assert (
+        second.total == first.total
+        and second.eligible == first.eligible
+        and second.next_before is None
+    )
+    for change in [
+        {"keep_steps": []},
+        {"keep_latest": 2},
+        {"before_step": 5},
+        {"saved_before": "2099-01-01"},
+    ]:
+        with pytest.raises(Conflict):
+            preview_step_cleanup(runs, run, follow.model_copy(update=change))
+    save(28)
+    with pytest.raises(Conflict):
+        preview_step_cleanup(runs, run, follow)
+    assert not cloud.calls
+
+
+@pytest.mark.parametrize("change", ["new", "source", "missing", "unknown", "tampered", "cleanup"])
+def test_cleanup_review_fails_closed_when_saves_or_permissions_change(
+    training_run, monkeypatch, change
+):
+    runs, run, archive, save, cloud = training_run
+    save(1)
+    save(2)
+    stopped(training_run)
+    request = StepCleanupRequest(saved_before="2099-01-01")
+    checked = preview_step_cleanup(runs, run, request)
+    original = type(archive).select
+
+    def changed(self, step):
+        point = original(self, step)
+        if change == "new":
+            save(4)
+        if change == "source":
+
+            def deny(*args, **kwargs):
+                raise Conflict("withdrawn")
+
+            monkeypatch.setattr(runs.drafts.eligibility, "require", deny)
+        return point
+
+    if change == "missing":
+        (archive.select(1).directory / "scheduler.pt").unlink()
+    elif change == "unknown":
+        (archive.select(1).directory / "private-label").write_bytes(b"unknown")
+    elif change == "tampered":
+        file = archive.select(2).directory / "optimizer.pt"
+        file.write_bytes(b"X" * file.stat().st_size)
+    elif change == "cleanup":
+        update_record(runs, run, lambda body: body["result"].update(cleanup_complete=False))
+        assert preview_step_cleanup(runs, run, request).eligible.count == 0
+    monkeypatch.setattr(type(archive), "select", changed)
+    with pytest.raises(Conflict):
+        preview_step_cleanup(
+            runs, run, request.model_copy(update={"review_sha256": checked.review_sha256})
+        )
+    assert not cloud.calls
+
+
+def test_cleanup_mcp_rejects_wrong_review_and_conflicting_checks(training_run):
+    runs, run, _, save, cloud = training_run
+    save(2)
+    request = StepCleanupRequest(saved_before="2099-01-01")
+    preview = preview_step_cleanup(runs, run, request)
+    args = RunStatus(run_id=run, preview_step_cleanup=request)
+
+    class Operator:
+        async def request(self, path, body=None):
+            if body is None:
+                return runs.get(run)
+            assert path.endswith("/training-steps/cleanup-preview")
+            assert body == request.model_dump()
+            return {**preview.model_dump(), "request": {**body, "keep_latest": 2}}
+
+    with pytest.raises(Problem, match="selection"):
+        asyncio.run(training_status(Operator(), args))
+    with pytest.raises(Problem, match="separately"):
+        asyncio.run(training_status(None, args.model_copy(update={"verify_aws_usage": True})))
     assert not cloud.calls

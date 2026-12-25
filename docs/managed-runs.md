@@ -1205,7 +1205,7 @@ Open **Private storage** for the exact saved bytes. If there are more than
 your private volume rate in USD per GiB-month to estimate a month of storage.
 Studio keeps this rate in the open panel. Published model archives have a
 separate rate. These receipts measure checkpoint payloads at save time.
-Only **Verify** checks that the selected files are still intact.
+Use **Verify** to check a specific save against its receipt.
 
 The same flow is available through the operator API.
 
@@ -1227,6 +1227,40 @@ an independently authorized restore. Keep the returned checkpoint handle
 inside the trusted worker integration. The worker must still verify its runtime,
 staged bytes and training binding. Verification alone reserves no funds and
 leaves the job unchanged.
+
+### Preview cleanup of private training saves
+
+Viewers can read receipts and totals. As an operator or administrator,
+open **Preview cleanup** in **Private storage**. Choose a cutoff date,
+how many of the highest steps to keep (at least one) and, optionally, up to
+25 other step numbers. **Review saves** shows the potential reduction in
+recorded bytes, the protected count and the highest verified step. Expand
+a step to see its files. A rate entered in Studio prices the eligible bytes
+for a month. It stays in the browser.
+
+For example, with saves at steps 3, 5, 6 and 9 before the cutoff, keeping
+the latest two and selecting step 3 leaves only step 5 eligible. While a
+run is active or provider cleanup is unconfirmed, all four stay protected.
+
+Send the same selection to
+`POST /v1/managed-runs/{id}/training-steps/cleanup-preview`.
+
+```json
+{"saved_before":"2027-01-01","keep_latest":2,"keep_steps":[3]}
+```
+
+- The cutoff is exclusive at midnight UTC. Only this run’s private training
+  saves count. Exports and serving files have a separate lifecycle.
+- `total` and `eligible` cover the full run. Each page checks file names
+  and sizes for up to 25 saves. The server rehashes the highest step on
+  each request. Runtime compatibility is checked separately at restore.
+- **Check again** repeats the selection with `review_sha256`. To see older
+  saves include that digest and pass `next_before` as `before_step`.
+  Refresh saves after a conflict. A change to the run, selection, access
+  or receipt set invalidates the review.
+- This preview never sets an expiry, saves a pin, deletes data, changes a
+  reservation or confirms a provider credit. There is no confirmation
+  endpoint for deletion.
 
 ### Include stock balance for supervised order models
 

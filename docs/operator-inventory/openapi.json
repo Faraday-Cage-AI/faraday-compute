@@ -2095,6 +2095,60 @@
     "title": "CheckpointPlan",
     "type": "object"
    },
+   "CleanupItem": {
+    "additionalProperties": false,
+    "properties": {
+     "bytes": {
+      "exclusiveMinimum": 0.0,
+      "title": "Bytes",
+      "type": "integer"
+     },
+     "files": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Files",
+      "type": "array"
+     },
+     "reason": {
+      "enum": [
+       "active",
+       "latest",
+       "selected",
+       "recent",
+       "eligible"
+      ],
+      "title": "Reason",
+      "type": "string"
+     },
+     "review_sha256": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Review Sha256",
+      "type": "string"
+     },
+     "saved_at": {
+      "format": "date-time",
+      "title": "Saved At",
+      "type": "string"
+     },
+     "step": {
+      "exclusiveMaximum": 10000.0,
+      "minimum": 1.0,
+      "title": "Step",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "step",
+     "review_sha256",
+     "saved_at",
+     "bytes",
+     "reason",
+     "files"
+    ],
+    "title": "CleanupItem",
+    "type": "object"
+   },
    "ClusterProfile": {
     "additionalProperties": false,
     "properties": {
@@ -5330,6 +5384,22 @@
       ],
       "title": "Reasoning Effort"
      },
+     "shipment_policy": {
+      "anyOf": [
+       {
+        "enum": [
+         "qa-stock-v1",
+         "qa-stock-inventory-v1",
+         "qa-stock-import-v1"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Shipment Policy"
+     },
      "temperature": {
       "anyOf": [
        {
@@ -5864,7 +5934,14 @@
          "ml.g6.4xlarge",
          "ml.g5.xlarge",
          "ml.g5.2xlarge",
-         "ml.g5.4xlarge"
+         "ml.g5.4xlarge",
+         "ml.g6e.2xlarge",
+         "ml.g6e.4xlarge",
+         "ml.g6e.8xlarge",
+         "ml.g7e.2xlarge",
+         "ml.g7e.4xlarge",
+         "ml.g7e.8xlarge",
+         "ml.p5.4xlarge"
         ],
         "type": "string"
        },
@@ -6166,7 +6243,14 @@
          "ml.g6.4xlarge",
          "ml.g5.xlarge",
          "ml.g5.2xlarge",
-         "ml.g5.4xlarge"
+         "ml.g5.4xlarge",
+         "ml.g6e.2xlarge",
+         "ml.g6e.4xlarge",
+         "ml.g6e.8xlarge",
+         "ml.g7e.2xlarge",
+         "ml.g7e.4xlarge",
+         "ml.g7e.8xlarge",
+         "ml.p5.4xlarge"
         ],
         "type": "string"
        },
@@ -6346,7 +6430,14 @@
          "ml.g6.4xlarge",
          "ml.g5.xlarge",
          "ml.g5.2xlarge",
-         "ml.g5.4xlarge"
+         "ml.g5.4xlarge",
+         "ml.g6e.2xlarge",
+         "ml.g6e.4xlarge",
+         "ml.g6e.8xlarge",
+         "ml.g7e.2xlarge",
+         "ml.g7e.4xlarge",
+         "ml.g7e.8xlarge",
+         "ml.p5.4xlarge"
         ],
         "type": "string"
        },
@@ -10007,6 +10098,149 @@
     "title": "StepChoice",
     "type": "object"
    },
+   "StepCleanupPreview": {
+    "additionalProperties": false,
+    "properties": {
+     "active": {
+      "title": "Active",
+      "type": "boolean"
+     },
+     "compute_reserved": {
+      "const": false,
+      "title": "Compute Reserved",
+      "type": "boolean"
+     },
+     "eligible": {
+      "$ref": "#/components/schemas/StepStorage"
+     },
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/CleanupItem"
+      },
+      "maxItems": 25,
+      "minItems": 1,
+      "title": "Items",
+      "type": "array"
+     },
+     "next_before": {
+      "anyOf": [
+       {
+        "exclusiveMaximum": 10000.0,
+        "minimum": 1.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next Before"
+     },
+     "offset": {
+      "exclusiveMaximum": 10000.0,
+      "minimum": 0.0,
+      "title": "Offset",
+      "type": "integer"
+     },
+     "preview_only": {
+      "const": true,
+      "title": "Preview Only",
+      "type": "boolean"
+     },
+     "request": {
+      "$ref": "#/components/schemas/StepCleanupRequest"
+     },
+     "review_sha256": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Review Sha256",
+      "type": "string"
+     },
+     "run_id": {
+      "pattern": "^[0-9a-f]{32}$",
+      "title": "Run Id",
+      "type": "string"
+     },
+     "total": {
+      "$ref": "#/components/schemas/StepStorage"
+     },
+     "verified_latest": {
+      "$ref": "#/components/schemas/CheckedStep"
+     }
+    },
+    "required": [
+     "run_id",
+     "request",
+     "review_sha256",
+     "preview_only",
+     "compute_reserved",
+     "active",
+     "total",
+     "eligible",
+     "verified_latest",
+     "offset",
+     "items",
+     "next_before"
+    ],
+    "title": "StepCleanupPreview",
+    "type": "object"
+   },
+   "StepCleanupRequest": {
+    "additionalProperties": false,
+    "description": "One preview. Protect the highest steps and any other selected saves.",
+    "properties": {
+     "before_step": {
+      "anyOf": [
+       {
+        "exclusiveMaximum": 10000.0,
+        "minimum": 1.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Before Step"
+     },
+     "keep_latest": {
+      "default": 1,
+      "exclusiveMaximum": 10000.0,
+      "minimum": 1.0,
+      "title": "Keep Latest",
+      "type": "integer"
+     },
+     "keep_steps": {
+      "items": {
+       "exclusiveMaximum": 10000.0,
+       "minimum": 1.0,
+       "type": "integer"
+      },
+      "maxItems": 25,
+      "title": "Keep Steps",
+      "type": "array"
+     },
+     "review_sha256": {
+      "anyOf": [
+       {
+        "pattern": "^[a-f0-9]{64}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Review Sha256"
+     },
+     "saved_before": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "title": "Saved Before",
+      "type": "string"
+     }
+    },
+    "required": [
+     "saved_before"
+    ],
+    "title": "StepCleanupRequest",
+    "type": "object"
+   },
    "StepPage": {
     "additionalProperties": false,
     "properties": {
@@ -11455,7 +11689,14 @@
        "ml.g6.4xlarge",
        "ml.g5.xlarge",
        "ml.g5.2xlarge",
-       "ml.g5.4xlarge"
+       "ml.g5.4xlarge",
+       "ml.g6e.2xlarge",
+       "ml.g6e.4xlarge",
+       "ml.g6e.8xlarge",
+       "ml.g7e.2xlarge",
+       "ml.g7e.4xlarge",
+       "ml.g7e.8xlarge",
+       "ml.p5.4xlarge"
       ],
       "title": "Instance",
       "type": "string"
@@ -26754,6 +26995,65 @@
      }
     ],
     "summary": "Training Steps",
+    "tags": [
+     "Managed training"
+    ]
+   }
+  },
+  "/v1/managed-runs/{identifier}/training-steps/cleanup-preview": {
+   "post": {
+    "description": "Review private save retention at midnight UTC. This never expires or deletes files.",
+    "operationId": "preview_saves_v1_managed_runs__identifier__training_steps_cleanup_preview_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "identifier",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Identifier",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/StepCleanupRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/StepCleanupPreview"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Preview Saves",
     "tags": [
      "Managed training"
     ]

@@ -405,6 +405,12 @@ class Account(StudioScope):
                 raise Problem("Accept the invitation before using this workspace.")
             if space.role == "viewer" and name in server.reviews.TOOLS:
                 raise Problem("Sign in as a workspace operator to review replies.")
+            if (
+                space.role == "viewer"
+                and name == "training_status"
+                and any(inputs.get(k) is not None for k in ("preview_step_cleanup", "verify_step"))
+            ):
+                raise Problem("Ask an operator to check files. Use include_steps to list saves.")
             if space.role == "viewer" and name in server.WRITES:
                 raise Problem("Viewer access cannot change this workspace.")
             op = self.client(space)

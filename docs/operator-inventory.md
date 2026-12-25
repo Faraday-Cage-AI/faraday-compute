@@ -3,7 +3,7 @@
 Inventory of the Python operator (`faraday_compute.api.create_app`) for FAR-62, taken from
 `main` at `2010a7f4` on 24 Dec 2026. It feeds the route-scope decision in the Go rebuild
 (FC-46): every route has a keep, replace or retire proposal, and the background jobs and other
-processes around it are listed. The dataset benchmark preview was added after that snapshot.
+processes around it are listed. The dataset benchmark and private checkpoint cleanup previews were added after that snapshot.
 
 Files:
 
@@ -13,11 +13,11 @@ Files:
 
 ## Summary
 
-- The default export has **278 operations on 243 paths**. FC-46 recorded 161 routes at `fbdb129` (13 Dec), so the surface grew by about 117 operations in 11 days. Counting rules may differ.
+- The default export has **279 operations on 244 paths**. FC-46 recorded 161 routes at `fbdb129` (13 Dec), so the surface grew by about 118 operations since then. Counting rules may differ.
 - Another 12 routes mount only when the host enables local LoRA. They are listed in `routes.json` with `"conditional": true` and are not in the export.
-- Proposed decisions for the 278: **220 keep, 56 replace, 2 retire**.
-- Callers by surface (a route can have several): Studio 268 routes, MCP 114, internal ops 29, external clients 20, SDKs 7. Three routes have no runtime caller.
-- 166 routes carry a note in `routes.json` (`flag`). Section "Findings" lists the ones that matter for the rebuild.
+- Proposed decisions for the 279: **221 keep, 56 replace, 2 retire**.
+- Callers by surface (a route can have several): Studio 269 routes, MCP 115, internal ops 29, external clients 20, SDKs 7. Three routes have no runtime caller.
+- 165 routes carry a note in `routes.json` (`flag`). Section "Findings" lists the ones that matter for the rebuild.
 
 What the decisions mean:
 
@@ -456,7 +456,7 @@ Callers lists surfaces with a runtime caller. ⚑ marks a route with a note in `
 
 ### Managed training runs
 
-28 routes: 27 keep, 1 replace.
+29 routes: 28 keep, 1 replace.
 
 | Route | Access | Side effects | Callers | Decision |
 |---|---|---|---|---|
@@ -487,7 +487,8 @@ Callers lists surfaces with a runtime caller. ⚑ marks a route with a note in `
 | `POST /v1/managed-runs/{identifier}/stop` | admin or operator role | writes stop request on journal run, disables its inference endpoint; controller wake tears down compute | mcp, studio, external-client | keep |
 | `POST /v1/managed-runs/{identifier}/training-meter/verify` | admin only | read-only toward holds (verifies billable time and cleanup for a held job against provider evidence) | mcp, studio | keep |
 | `GET /v1/managed-runs/{identifier}/training-steps` | any role | read-only (private save receipts, optional storage totals) | mcp, studio | keep |
-| `POST /v1/managed-runs/{identifier}/training-steps/verify` | admin or operator role | read-only toward the run (verifies one retained step, cannot start or modify a job); reads checkpoint files | mcp, studio | keep ⚑ |
+| `POST /v1/managed-runs/{identifier}/training-steps/cleanup-preview` | admin or operator role | read-only preview of private save receipts, current page file sizes and newest step integrity | mcp, studio | keep |
+| `POST /v1/managed-runs/{identifier}/training-steps/verify` | admin or operator role | read-only toward the run (verifies one retained step, cannot start or modify a job); reads checkpoint files | mcp, studio | keep |
 
 ### Model decisions
 

@@ -11,16 +11,9 @@
     import { timestamp } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
 
-    interface Item {
-        step: number;
-        bytes: number;
-        saved_at: string;
-        review_sha256: string;
-    }
-    interface Storage {
-        count: number;
-        bytes: number;
-    }
+    import StepCleanup from "./step-cleanup.svelte";
+    import type { Save as Item, Storage } from "./step-cleanup.ts";
+
     interface Page {
         storage?: Storage;
         run_id: string;
@@ -37,6 +30,7 @@
 
     let { id, current }: { id: string; current: () => boolean } = $props();
     const studio = useStudio();
+    const canVerify = $derived(studio.workspace?.workspace_role !== "viewer");
     let busy = $state(false),
         issue = $state(""),
         expanded = $state(false);
@@ -142,7 +136,7 @@
         }
     }
     async function check(row: Item) {
-        if (!ready() || busy || !page) return;
+        if (!ready() || !canVerify || busy || !page) return;
         busy = true;
         issue = "";
         verified = null;
@@ -151,7 +145,7 @@
                 link() + "/verify",
                 choice(row),
             );
-            if (!ready()) return;
+            if (!ready() || !canVerify) return;
             if (
                 checked.run_id !== id ||
                 checked.step !== row.step ||
@@ -175,7 +169,7 @@
         }
     }
     async function copy(row: Checked) {
-        if (!ready() || busy || row !== verified) return;
+        if (!ready() || !canVerify || busy || row !== verified) return;
         try {
             await copyText(
                 studio,
@@ -208,8 +202,13 @@
     </div>
     {#if expanded}
         <p class="text-muted-foreground">
-            Check the optimizer and training position for this run. Verification
-            won’t start a worker.
+            {#if canVerify}
+                Check the optimizer and training position for this run.
+                Verification won’t start a worker.
+            {:else}
+                View save dates and storage here. An operator can verify files
+                and preview cleanup.
+            {/if}
         </p>
         {#if page}
             {#if total && total.count > 0}
@@ -244,6 +243,16 @@
                             </span>
                         {/if}
                     </div>
+                    {#if canVerify}
+                        <StepCleanup
+                            {id}
+                            {total}
+                            {rate}
+                            current={ready}
+                            maxSteps={page.max_steps}
+                            newest={page.items[0]}
+                        />
+                    {/if}
                 </details>
             {:else if !total}
                 <Button
@@ -266,17 +275,19 @@
                             {timestamp(row.saved_at)} · {archiveSize(row.bytes)}
                         </div>
                     </div>
-                    <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={busy}
-                        aria-label={"Verify step " + row.step}
-                        onclick={() => check(row)}
-                    >
-                        Verify
-                    </Button>
+                    {#if canVerify}
+                        <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busy}
+                            aria-label={"Verify step " + row.step}
+                            onclick={() => check(row)}
+                        >
+                            Verify
+                        </Button>
+                    {/if}
                 </div>
-                {#if verified?.step === row.step}
+                {#if canVerify && verified?.step === row.step}
                     {@const checked = verified}
                     <div
                         class="grid justify-items-start gap-1 rounded-md bg-muted p-3"
