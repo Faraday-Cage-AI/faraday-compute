@@ -42,5 +42,32 @@ for path in ("/backups", "/data"):
     info = pathlib.Path(path).stat()
     assert (info.st_uid, info.st_gid, info.st_mode & 0o777) == (10000, 10000, 0o700)
 '
+# Use the actual interpreter in both builds. The edited probe must have
+# matching bytecode too, and none of these modules should need recompilation.
+for tag in check next; do
+    docker run --rm -i --network none --read-only --cap-drop ALL \
+        --security-opt no-new-privileges --entrypoint python \
+        "faraday-compute:$tag" -I -B - <<'PYTHON'
+import importlib, importlib.util, pathlib, sys, time
+
+compiled = set()
+def observe(event, args):
+    if event == "compile":
+        compiled.add(args[1])
+
+sys.addaudithook(observe)
+start = time.monotonic()
+for name in ("faraday_compute.cli", "faraday_compute.api", "faraday_compute.health_probe",
+             "fastapi.applications", "typer.main"):
+    mod = importlib.import_module(name)
+    source = pathlib.Path(mod.__file__)
+    assert str(source) not in compiled, f"Recompiled {source} at startup"
+    header = pathlib.Path(mod.__cached__).read_bytes()[:16]
+    assert header[4:8] == (3).to_bytes(4, "little"), f"Expected checked hash for {source}"
+    assert header[8:] == importlib.util.source_hash(source.read_bytes()), f"Stale {source}"
+print(f"Loaded verified application and library caches in {time.monotonic() - start:.3f}s")
+PYTHON
+done
+
 docker image history --no-trunc --format '{{.Size}} {{.CreatedBy}}' faraday-compute:next |
-    grep -E 'COPY (/runtime/|/fixed/|/release/)' || true
+    grep -E 'COPY (/runtime/|/fixed/|/bytecode/|/release/)' || true

@@ -207,8 +207,12 @@ training. Installing Studio does not automatically grant GitHub deployment acces
 ### Check operator storage
 
 The operator image groups its locked Python environment and tools in one
-layer, and Studio's media and the host handoff binary in another. Changes
-to application code should replace only the final layer. The first release
+layer, Studio media and the handoff binary in another, and the bytecode for
+imported dependencies in a third. The build imports the CLI, API and probe
+offline without starting a server. Python checks cached bytecode against the
+source hash at import time. Application bytecode ships with its source in the
+final layer. Editing application code should replace only that layer unless
+the set of imported dependencies also changes. The first release
 with this layout still needs room for a complete pull alongside the previous
 image. A build with new dependencies, assets or base images can also require
 more space. Keep the existing free-space and rollback checks.
