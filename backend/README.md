@@ -161,6 +161,42 @@ environment and set `FARADAY_TEST_DATABASE_URL` to a disposable PostgreSQL 17
 instance before running `go test -race ./...` here. The fixture creates and
 drops a database and the Python migrator can create a cluster-wide group role.
 
+## Budgets and usage accounting
+
+`internal/budget` ports `inference_budget.py` and `workspace_budget.py`; the
+routes are in `cmd/operator/budgets.go`. Go serves `POST/GET /v1/inference/budgets`,
+`GET /v1/inference/budgets/{name}` with `/events`, `/holds` and `/state`,
+`POST /v1/inference/requests/{uuid}/charge`, and `GET/POST /v1/workspace-budget`
+with `/notice` and `/preview`. Money is integer microdollars; JSON carries
+Python's `str(Decimal)` text, and the stored config digest is reproduced exactly.
+
+- **Holds.** Admission runs inside `DB.Write`, so every writer in a workspace
+  serializes on the schema lock and concurrent reservations add up. A hold is
+  never released on a token estimate. Only a charge that carries
+  `expected_revision` and `evidence_ref` settles it.
+- **Duplicate and stale settlement.** A second settlement of the same revision
+  gets 409 "Charge revision changed" and changes nothing. A pending request
+  cannot be settled. A charge above the reservation, or one that pushes the
+  budget over its limit, pauses the budget. Resume is blocked until overruns
+  are reconciled.
+- **Daily index.** A writer checks that `inference_budget_days` is complete and
+  rebuilds it from receipts when it is not. Reads fall back to receipts, so a
+  partial index never creates headroom.
+
+Still on Python: `POST /v1/inference/endpoints/{name}/budget` (FAR-76),
+`/v1/workspace-budget/{storage,compute-holds,request-holds,aws-billing,email}`,
+`/v1/managed-runs/budget-sessions`, `/v1/managed-runs/inference-budget`, and the
+Stripe billing routes. Known deviations: `GET /v1/workspace-budget` omits the
+`compute_profile` overlay (FAR-78), so a save with a non-null
+`expected_profile_sha256` returns 409; USD strings with underscores, which
+Python accepts, get 422.
+
+Tests need `FARADAY_TEST_DATABASE_URL` and the Python environment on `PATH`
+(they run real Python against the same database). Regenerate
+`internal/budget/testdata/python_budget_cases.json` with `gen_python_cases.py`
+there, and `cmd/operator/testdata/budget_validation.json` with
+`gen_budget_validation.py`.
+
 ## Python–Go contract tests
 
 From the repository root, with Go, uv and a disposable Postgres admin connection
@@ -241,8 +277,9 @@ revocation creates no duplicate audit event.
 `internal/jobs` keeps background work in the `jobs` table of each workspace
 schema (migration `0007_job_claims`, which `faraday db migrate` applies; the Go
 server will not start without it). Nothing serves jobs over HTTP yet, and the
-operator starts no runner. The Go ports of billing (FAR-74), compute discovery
-(FAR-75) and the execution contract (FAR-77) register handlers on a `Runner`.
+operator starts no runner. The Go ports of compute discovery
+(FAR-75) and the execution contract (FAR-77) register handlers on a `Runner`;
+billing (FAR-74) settles synchronously and registers none.
 
 - **Claims and leases.** `Claim` takes the oldest runnable job of the requested
   kinds and gives it a lease and a new `generation`. `Heartbeat` extends the
