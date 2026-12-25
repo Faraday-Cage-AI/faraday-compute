@@ -149,6 +149,31 @@ Inspect `systemctl status faraday-backup.timer`, the backup service's exit statu
 and S3 objects. There is no automatic failure alert in this first-host setup.
 An enabled timer is not proof of a completed or recoverable backup.
 
+For a paired PostgreSQL backup, [check it against the stopped operator](database.md#back-up-and-recover)
+before changing schemas. Stop all writers. Set `BUCKET`, `KEY` and `VERSION`
+to the pinned backup object and `VERIFIER_IMAGE` to a locally staged, reviewed
+operator image with `--current` and the **pre-upgrade** migrations. On the
+private EC2 host, run this in Bash with the authorized operator profile.
+Use a one-off container with the original mount and restricted login.
+Both mounts are read-only. The installed service stays stopped.
+
+```bash
+set -euo pipefail
+mountpoint -q /var/lib/faraday-compute/volume
+aws s3api get-object --bucket "$BUCKET" --key "$KEY" --version-id "$VERSION" \
+  --checksum-mode ENABLED /dev/fd/3 3>&1 >/dev/null |
+  docker run --rm -i --pull=never --read-only --no-healthcheck --cap-drop ALL \
+    --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,size=64m,mode=1777 \
+    --mount type=bind,src=/var/lib/faraday-compute/volume/operator,dst=/data,readonly \
+    --mount type=bind,src=/etc/faraday-compute/database-url,dst=/run/database-url,readonly \
+    -e AWS_EC2_METADATA_DISABLED=true -e FARADAY_DATABASE_URL_FILE=/run/database-url \
+    "$VERIFIER_IMAGE" host verify-backup - --current
+```
+
+If either command fails, stop the release. The automatic backup timer normally
+restarts the writer after copying, so check again with writers stopped. A match
+does not prove that the database provider can restore to the recorded time.
+
 Before admitting customer data, download one snapshot with the authorized
 operator profile, extract it with Python's `tarfile` **data** extraction filter,
 and restore its snapshot directory into a fresh empty volume mounted at `/data`.
@@ -182,8 +207,9 @@ training. Installing Studio does not automatically grant GitHub deployment acces
 ### Check an EC2 release
 
 * Before a database change, record the schema version and ledger totals. Verify a
-  paired file backup and database recovery point. Rehearse pending SQL in a
-  rollback transaction. Apply it with the migration identity and verify the
+  [paired file backup and database recovery point](#check-backup-and-recovery)
+  with `host verify-backup --current`. Rehearse pending SQL in a rollback
+  transaction. Apply it with the migration identity and verify the
   runtime login can read the upgraded schema. The release job cannot migrate data.
 * Check that the immutable image matches the requested commit. The release
   workflow sends a versioned Systems Manager command to one instance. Only

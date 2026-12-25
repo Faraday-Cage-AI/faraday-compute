@@ -144,6 +144,28 @@ time for two full scans. It fails on changes between the checks. This is
 a consistency check. Keep the original archive protected against replacement,
 and retain a separate database backup covering the recorded time.
 
+Before a migration, keep every writer stopped and check that the backup still
+covers the original volume and database. Run this with the **pre-migration**
+schema and the restricted runtime login. An ordinary restore check can pass
+even when someone added an artifact to the original volume after the backup.
+
+```sh
+faraday host verify-backup /backups/stopped-operator --current
+```
+
+This takes the existing operator lock on the original mount and reads
+the database and files twice. It compares content hashes, including changes
+that preserve row and file counts. On a mismatch, stop the release and take
+a new paired backup. Keep writers stopped through the migration. A successful
+check covers the observed state only. Verify the database provider's recovery
+window separately and rehearse recovery on an isolated instance.
+
+Both verification modes also accept an absolute path to the operator's
+single-directory `.tar.gz` archive or `-` on stdin. The reader streams regular
+files without extracting them and rejects links, repeated paths and incomplete
+archives. The archive limits are 100,000 entries and a 16 MiB manifest. Use the
+directory check for larger backups. Restore still requires an extracted directory.
+
 Recover the database separately into an isolated instance at
 `postgres.restore_at`. Configure the runtime connection for the recovered
 instance. With all writers still stopped, check the extracted backup and
