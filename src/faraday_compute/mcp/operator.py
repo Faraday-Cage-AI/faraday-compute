@@ -166,26 +166,38 @@ class Operator(PreviewStore):
     @asynccontextmanager
     async def _stream(self, method, route, payload, headers):
         # Only the two identity reads can repeat. Never replay the enclosing tool.
-        discovery = method == "GET" and route in {"workspaces", "session"} and payload is None
-        # The origin can return fast 502s for 6-12 seconds during a restart.
-        # Do not extend the window after slow upstream responses or a new error.
-        restarting = True
-        deadline = monotonic() + 15
-        for delay in (2, 4, 8, None):
+        retry_read = method == "GET" and route in {"workspaces", "session"} and payload is None
+        # A release can return fast 502s for 15 seconds. Place the last
+        # attempt at 16 s, with some room for network time or gateway advice.
+        deadline = monotonic() + 22
+        for attempt, delay in enumerate((2, 4, 10, None)):
             async with self.http.stream(method, route, json=payload, headers=headers) as response:
+                status = response.status_code
                 if (
-                    not discovery
+                    not retry_read
                     or delay is None
-                    or response.status_code not in {502, 503, 504, 530}
-                    or "Retry-After" in response.headers
-                    or (delay > 2 and (not restarting or response.status_code != 502))
-                    or monotonic() + delay > deadline
+                    or status not in {502, 503, 504, 530}
+                    or (attempt > 0 and status != 502)
                 ):
                     yield response
                     return
-                restarting = response.status_code == 502
+                # Only a continuous run of 502s gets more than one retry.
+                retry_read = status == 502
+                minimum = response.headers.get("Retry-After")
+                if minimum is not None:
+                    # Respect even a short instruction to wait. Do not guess
+                    # about dates, conflicting headers, or busy origins.
+                    if status != 502 or not re.fullmatch(r"[0-9]{1,2}", minimum):
+                        yield response
+                        return
+                    delay = max(delay, int(minimum))
+                if monotonic() + delay > deadline:
+                    yield response
+                    return
             # Release the failed stream before waiting. Cancellation must stop discovery.
             await asyncio.sleep(delay)
+            if monotonic() > deadline:
+                raise Problem(f"Operator HTTP {status}. Workspace discovery timed out.")
 
     async def request(
         self,

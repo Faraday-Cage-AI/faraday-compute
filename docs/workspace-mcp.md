@@ -6,11 +6,11 @@ process per workspace. Open Studio on the selected operator to see saved dataset
 environments, training jobs and comparisons by ID. Switching browser tabs or
 changing the Studio selection leaves the MCP process pinned to its original workspace.
 
-When the gateway returns 502, 503, 504 or 530 during workspace discovery or
-a session check, MCP waits two seconds before trying that read again.
-If the origin keeps returning 502 during a restart, MCP can wait another
-four seconds, then eight seconds. It schedules these attempts within the
-first 15 seconds. A `Retry-After` header stops automatic recovery.
+MCP can retry a workspace lookup or session check after a gateway error.
+It waits two seconds for a 502, 503, 504 or 530. Only consecutive 502s allow
+two more retries, after four and ten seconds. A numeric `Retry-After` on a
+502 sets the minimum wait. Other `Retry-After` values stop recovery.
+No retry starts after 22 seconds, including time spent waiting for responses.
 Authentication failures still follow the normal sign-in flow. Recovery
 never repeats a tool call, changes workspace, or resubmits a write.
 
