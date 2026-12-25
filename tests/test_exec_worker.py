@@ -198,6 +198,30 @@ def test_an_approval_withdrawn_during_the_run_leaves_no_result(fixture, tmp_path
     assert not any(e["type"] == "result" for e in progress + [last])
 
 
+@pytest.mark.parametrize(
+    "patch",
+    [
+        # Opening the store connects to the database and checks the schema.
+        "SourceEligibility.__init__ = down",
+        # A failure inside the approval query itself.
+        "SourceEligibility.inspect = lambda *a, **k: {'state': 'unavailable', 'usable': False,"
+        " 'reason': 'Source approval cannot be checked. Retry when storage is available.'}",
+    ],
+)
+def test_a_database_outage_is_retryable_not_internal(fixture, tmp_path, patch):
+    settings, _, report, manifest = fixture
+    code = (
+        "import sys, psycopg, faraday_compute.exec_worker as w\n"
+        "from faraday_compute.source_eligibility import SourceEligibility\n"
+        "def down(*a, **k):\n"
+        "    raise psycopg.OperationalError('connection refused')\n"
+        f"{patch}\n"
+        "sys.exit(w.main(sys.argv[1:]))\n"
+    )
+    _, last, status = outcome(tmp_path, request_for(settings, report, manifest), code)
+    assert (last["type"], last["code"], status) == ("failure", "runtime_unavailable", 1), last
+
+
 def test_a_missing_or_unreadable_request_is_invalid(tmp_path):
     process = subprocess.Popen(
         [sys.executable, "-m", "faraday_compute.exec_worker", "--workdir", str(tmp_path)],

@@ -44,8 +44,10 @@ what to run and on what; it has no paths, credentials or job identity.
 - **Limits**: `deadline_seconds`, 1 to 3600, default 300. It is a wall-clock limit on the
   whole worker.
 
-The adapter, not the payload, supplies the data directory and tenant (operator
-configuration), and the job's id, generation and attempt (from the claim). A payload
+The adapter, not the payload, supplies the data directory, tenant and workspace database
+schema (operator configuration, required), and the job's id, generation and attempt (from
+the claim). The schema is the one the jobs live in: the worker checks source approval
+there, and a withdrawal recorded in another workspace's schema would go unseen. A payload
 cannot point a worker at another directory.
 
 ## Starting a worker
@@ -110,8 +112,8 @@ Before it runs, and again before it sends a result, the worker re-reads the envi
 compares its file digests with the reference, and asks `SourceEligibility` whether the
 source is still usable (a withdrawn upload, or traces that were withdrawn or expired,
 block it). A source that was withdrawn while the job ran leaves no result: the job fails
-`input_rejected`. If the database cannot be reached the failure is `runtime_unavailable`,
-which is retried. Whether this workspace may train on a dataset at all (the managed
+`input_rejected`. If the database cannot be reached, whether at start-up or during the check, the failure
+is `runtime_unavailable`, which is retried. Whether this workspace may train on a dataset at all (the managed
 profile and upload policy that `cpu_trial.permitted` reads) depends on operator state the
 worker does not have, so the Go caller decides that before it enqueues the job.
 
@@ -171,7 +173,7 @@ event is `worker_crashed`.
 
 ```go
 adapter := &pyexec.Adapter{
-    DataDir: "/var/lib/faraday", Tenant: "demo",
+    DataDir: "/var/lib/faraday", Tenant: "demo", Schema: "home", // the jobs store's schema
     Env: map[string]string{"FARADAY_DATABASE_URL": url, "PYTHONPATH": "/app/src"},
 }
 runner := &jobs.Runner{Store: store, Worker: name, Handlers: adapter.Handlers()}

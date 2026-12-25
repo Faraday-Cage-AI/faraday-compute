@@ -130,7 +130,7 @@ func realAdapter(t *testing.T, f *fixture) *Adapter {
 	t.Helper()
 	return &Adapter{
 		Command: []string{pythonPath(), "-m", "faraday_compute.exec_worker"},
-		DataDir: f.DataDir, Tenant: f.Tenant, TempDir: t.TempDir(),
+		DataDir: f.DataDir, Tenant: f.Tenant, Schema: "home", TempDir: t.TempDir(),
 		Env: map[string]string{
 			"FARADAY_DATABASE_URL": f.DatabaseURL,
 			"PYTHONPATH":           filepath.Join(repoRoot(), "src"),

@@ -81,7 +81,7 @@ func newHarness(t *testing.T, script string) *harness {
 	out := t.TempDir()
 	return &harness{t: t, out: out, a: &Adapter{
 		Command: []string{"sh", "-c", script, "worker"},
-		DataDir: t.TempDir(), Tenant: "demo", TempDir: t.TempDir(),
+		DataDir: t.TempDir(), Tenant: "demo", Schema: "ws_0123456789abcdef", TempDir: t.TempDir(),
 		Env:   map[string]string{"OUT": out, "FARADAY_DATABASE_URL": "postgres://db/example"},
 		Grace: 300 * time.Millisecond,
 		Log:   slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -183,7 +183,7 @@ echo "$2" > "$OUT/workdir"; env > "$OUT/env"
 			t.Errorf("worker environment leaks %s", secret)
 		}
 	}
-	for _, line := range []string{"FARADAY_DATABASE_URL=postgres://db/example", "HARBOR_TELEMETRY=off", "HOME=" + strings.TrimSpace(string(workdir))} {
+	for _, line := range []string{"FARADAY_DATABASE_URL=postgres://db/example", "HARBOR_TELEMETRY=off", "FARADAY_DATABASE_SCHEMA=ws_0123456789abcdef", "HOME=" + strings.TrimSpace(string(workdir))} {
 		if !strings.Contains(string(env), line+"\n") {
 			t.Errorf("worker environment lacks %s", line)
 		}
@@ -629,8 +629,34 @@ func TestParseSpecIsStrict(t *testing.T) {
 }
 
 func TestAdapterNeedsConfiguration(t *testing.T) {
-	h := newHarness(t, emit(resultLine(cpuResult)))
-	h.a.DataDir = "relative/path"
-	_, err := h.run(cpuSpec())
-	wantCode(t, err, Internal)
+	for name, edit := range map[string]func(*Adapter){
+		"relative data dir": func(a *Adapter) { a.DataDir = "relative/path" },
+		"no tenant":         func(a *Adapter) { a.Tenant = "" },
+		"no schema":         func(a *Adapter) { a.Schema = "" },
+		"invalid schema":    func(a *Adapter) { a.Schema = "public" },
+		"schema injection":  func(a *Adapter) { a.Schema = "home; drop schema home" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, `touch "$OUT/ran"`)
+			edit(h.a)
+			_, err := h.run(cpuSpec())
+			wantCode(t, err, Internal)
+			if _, err := os.Stat(filepath.Join(h.out, "ran")); !os.IsNotExist(err) {
+				t.Error("the worker ran")
+			}
+		})
+	}
+}
+
+// The schema is the adapter's, whatever the caller put in Env.
+func TestSchemaCannotBeOverriddenThroughEnv(t *testing.T) {
+	h := newHarness(t, `env > "$OUT/env"; `+emit(resultLine(cpuResult)))
+	h.a.Env["FARADAY_DATABASE_SCHEMA"] = "home"
+	if _, err := h.run(cpuSpec()); err != nil {
+		t.Fatal(err)
+	}
+	env, _ := os.ReadFile(filepath.Join(h.out, "env"))
+	if !strings.Contains(string(env), "FARADAY_DATABASE_SCHEMA=ws_0123456789abcdef\n") || strings.Contains(string(env), "SCHEMA=home") {
+		t.Errorf("worker environment:\n%s", env)
+	}
 }

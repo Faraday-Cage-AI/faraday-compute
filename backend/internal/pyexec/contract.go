@@ -102,6 +102,8 @@ func clip(s string, n int) string {
 var (
 	digestRE = regexp.MustCompile(`^[a-f0-9]{64}$`)
 	stageRE  = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+	// The same shapes as Settings.database_schema.
+	schemaRE = regexp.MustCompile(`^(home|ws_[0-9a-f]{16}|tmp_[0-9a-f]{16})$`)
 )
 
 // ArtifactRef names one stored artifact and the digests it must still have.

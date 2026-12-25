@@ -28,6 +28,10 @@ type Adapter struct {
 	// tenant. They come from operator configuration, never from a job payload.
 	DataDir string
 	Tenant  string
+	// Schema is the workspace's database schema ("home" or "ws_<16 hex>"), the
+	// one the jobs store uses. The worker rechecks source approval there, and a
+	// withdrawal recorded in another schema would go unseen, so it is required.
+	Schema string
 	// Env is added to the worker's environment (for example the database URL
 	// and PYTHONPATH). Nothing else is inherited except PATH, TMPDIR, LANG and
 	// SYSTEMROOT, so provider and cloud credentials never reach a worker.
@@ -92,6 +96,8 @@ func (a *Adapter) environment(workdir string) []string {
 	for k, v := range a.Env {
 		env[k] = v
 	}
+	// Set last: the schema the jobs live in is the schema approvals are checked in.
+	env["FARADAY_DATABASE_SCHEMA"] = a.Schema
 	out := make([]string, 0, len(env))
 	for k, v := range env {
 		out = append(out, k+"="+v)
@@ -107,8 +113,8 @@ func (a *Adapter) Run(ctx context.Context, id Identity, spec Spec) (json.RawMess
 	if err := spec.Validate(); err != nil {
 		return nil, err
 	}
-	if a.DataDir == "" || a.Tenant == "" || !filepath.IsAbs(a.DataDir) {
-		return nil, fail(Internal, "adapter is not configured with an absolute data dir and a tenant")
+	if a.DataDir == "" || a.Tenant == "" || !filepath.IsAbs(a.DataDir) || !schemaRE.MatchString(a.Schema) {
+		return nil, fail(Internal, "adapter needs an absolute data dir, a tenant and a workspace schema")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, &Error{Code: Canceled, Message: "job was canceled before it started", cause: context.Cause(ctx)}

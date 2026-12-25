@@ -15,6 +15,7 @@ import os
 import re
 import signal
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -140,6 +141,17 @@ def verify_artifacts(request):
             raise Failure("artifact_mismatch", f"{ref['kind']} {ref['id']} changed")
         manifests[(ref["kind"], ref["id"])] = manifest
     return store, manifests
+
+
+@contextmanager
+def database_outage_retryable():
+    """Opening the store connects and checks the schema, which can fail before any check runs."""
+    from .db import DatabaseError
+
+    try:
+        yield
+    except DatabaseError:
+        raise Failure("runtime_unavailable", "The database is unavailable") from None
 
 
 class Approval:
@@ -273,11 +285,13 @@ def run(workdir, events):
     request["workdir"] = str(workdir)
     events.progress("verify_artifacts", 0, 3, "Verifying artifacts")
     store, manifests = verify_artifacts(request)
-    approval = Approval(request, store)
-    approval.check()
+    with database_outage_retryable():
+        approval = Approval(request, store)
+        approval.check()
     result = HANDLERS[request["kind"]](request, events, store, manifests)
     # An approval withdrawn while the job ran must not leave a result behind.
-    approval.check()
+    with database_outage_retryable():
+        approval.check()
     events.progress("finish", 3, 3)
     events.result(result)
 
