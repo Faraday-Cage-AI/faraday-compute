@@ -204,6 +204,30 @@ training. Installing Studio does not automatically grant GitHub deployment acces
    dispatching again. The application has one writer, so schedule the restart
    between active jobs. A brief interruption is possible during replacement.
 
+### Check operator storage
+
+The operator image groups its locked Python environment and tools in one
+layer, and Studio's media and the host handoff binary in another. Changes
+to application code should replace only the final layer. The first release
+with this layout still needs room for a complete pull alongside the previous
+image. A build with new dependencies, assets or base images can also require
+more space. Keep the existing free-space and rollback checks.
+
+When the packaging inputs change, the operator CI job builds a second image
+with a source edit and freshly installed dependencies. It compares the ordered
+filesystem layer digests and runs the changed code under the unprivileged
+operator account. To repeat locally, start from a clean checkout of the commit
+to test and run these commands from the repository root with Docker Buildx.
+
+```bash
+bash scripts/build_ci_image.sh -f deploy/operator.Dockerfile -t faraday-compute:check .
+bash scripts/check_operator_layers.sh
+```
+
+Compare consecutive deployed images on the same platform to confirm reuse
+on the host. Check actual free space on the Docker volume before and after
+release. Summing displayed image sizes counts shared layers repeatedly.
+
 ### Check an EC2 release
 
 * Before a database change, record the schema version and ledger totals. Verify a
