@@ -81,9 +81,19 @@ func clipError(s string) string {
 	return s
 }
 
+// Stop records that a run is shutting down. From then on Begin refuses every
+// operation of the run, including ones that were never recorded.
+func (j *Journal) Stop(ctx context.Context, runID string) error {
+	return j.db.Write(ctx, j.schema, func(q database.Queries) error {
+		_, err := q.Exec(ctx, `INSERT INTO compute_run_stops (run_id) VALUES ($1) ON CONFLICT DO NOTHING`, runID)
+		return err
+	})
+}
+
 // Begin records the intent to create a resource, or returns the operation that
-// is already recorded for the same run and name. A recorded operation with a
-// different contract digest is refused.
+// is already recorded for the same run, kind and name. A recorded operation
+// with a different contract digest is refused, and so is any operation of a run
+// that was stopped.
 func (j *Journal) Begin(ctx context.Context, c Contract) (op Op, err error) {
 	if err := c.validate(); err != nil {
 		return Op{}, err
@@ -94,14 +104,21 @@ func (j *Journal) Begin(ctx context.Context, c Contract) (op Op, err error) {
 	}
 	digest := c.Digest()
 	err = j.db.Write(ctx, j.schema, func(q database.Queries) error {
+		var stopped bool
+		if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM compute_run_stops WHERE run_id = $1)`, c.RunID).Scan(&stopped); err != nil {
+			return err
+		}
+		if stopped {
+			return ErrStopped
+		}
 		if _, err := q.Exec(ctx, `
 			INSERT INTO compute_operations (run_id, name, target, role, kind, digest, contract, deadline)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-			ON CONFLICT (run_id, name) DO NOTHING`,
+			ON CONFLICT (run_id, kind, name) DO NOTHING`,
 			c.RunID, c.Name, string(c.Target), string(c.Role), c.Kind, digest, canonical, c.Deadline); err != nil {
 			return err
 		}
-		op, err = scanOp(q.QueryRow(ctx, `SELECT `+opColumns+` FROM compute_operations WHERE run_id = $1 AND name = $2`, c.RunID, c.Name))
+		op, err = scanOp(q.QueryRow(ctx, `SELECT `+opColumns+` FROM compute_operations WHERE run_id = $1 AND kind = $2 AND name = $3`, c.RunID, c.Kind, c.Name))
 		return err
 	})
 	if err != nil {
@@ -113,10 +130,14 @@ func (j *Journal) Begin(ctx context.Context, c Contract) (op Op, err error) {
 	return op, nil
 }
 
+type opKey struct{ run, kind, name string }
+
+func keyOf(c Contract) opKey { return opKey{c.RunID, c.Kind, c.Name} }
+
 // transition runs one conditional update. It returns false when the operation
 // was not in one of the from states, which is how a stop that raced with a
-// create is noticed.
-func (j *Journal) transition(ctx context.Context, runID, name string, from []OpState, set string, args ...any) (bool, error) {
+// create is noticed. Extra arguments start at $5.
+func (j *Journal) transition(ctx context.Context, k opKey, from []OpState, set string, args ...any) (bool, error) {
 	states := make([]string, len(from))
 	for i, s := range from {
 		states[i] = string(s)
@@ -125,8 +146,8 @@ func (j *Journal) transition(ctx context.Context, runID, name string, from []OpS
 	err := j.db.Write(ctx, j.schema, func(q database.Queries) error {
 		tag, err := q.Exec(ctx, `
 			UPDATE compute_operations SET `+set+`, updated_at = clock_timestamp()
-			WHERE run_id = $1 AND name = $2 AND state = ANY($3)`,
-			append([]any{runID, name, states}, args...)...)
+			WHERE run_id = $1 AND kind = $2 AND name = $3 AND state = ANY($4)`,
+			append([]any{k.run, k.kind, k.name, states}, args...)...)
 		ok = err == nil && tag.RowsAffected() == 1
 		return err
 	})
@@ -134,84 +155,108 @@ func (j *Journal) transition(ctx context.Context, runID, name string, from []OpS
 }
 
 // Dispatching commits the intent to create, before the provider is called.
-// It is the only way to start a create, and it fails with ErrStopped once the
-// run is shutting down.
-func (j *Journal) Dispatching(ctx context.Context, runID, name string) error {
-	ok, err := j.transition(ctx, runID, name, []OpState{OpPending, OpRejected},
-		`state = 'dispatching', dispatched = true, attempts = attempts + 1, retry_at = NULL, last_error = NULL`)
+// It is the only way to start a create. The deadline and the run's stop are
+// checked in the same statement, against the database clock: a slow lookup
+// before it cannot carry an allocation past the deadline, and a run that is
+// shutting down never starts one.
+func (j *Journal) Dispatching(ctx context.Context, c Contract) error {
+	k := keyOf(c)
+	var ok bool
+	err := j.db.Write(ctx, j.schema, func(q database.Queries) error {
+		tag, err := q.Exec(ctx, `
+			UPDATE compute_operations SET
+				state = 'dispatching', dispatched = true, attempts = attempts + 1,
+				retry_at = NULL, last_error = NULL, updated_at = clock_timestamp()
+			WHERE run_id = $1 AND kind = $2 AND name = $3 AND state IN ('pending', 'rejected')
+				AND deadline > clock_timestamp()
+				AND NOT EXISTS (SELECT 1 FROM compute_run_stops WHERE run_id = $1)`,
+			k.run, k.kind, k.name)
+		ok = err == nil && tag.RowsAffected() == 1
+		return err
+	})
 	if err != nil || ok {
 		return err
 	}
-	// Someone else got there first, or the run is shutting down.
-	op, err := j.Get(ctx, runID, name)
+	// Refused: find out why.
+	var stopped bool
+	err = j.db.Read(ctx, j.schema, func(q database.Queries) error {
+		return q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM compute_run_stops WHERE run_id = $1)`, k.run).Scan(&stopped)
+	})
 	if err != nil {
 		return err
 	}
-	if op.State == OpRemoving || op.State == OpRemoved {
+	op, err := j.Get(ctx, k.run, k.kind, k.name)
+	if err != nil {
+		return err
+	}
+	switch {
+	case stopped || op.State == OpRemoving || op.State == OpRemoved:
 		return ErrStopped
+	case op.State == OpPending || op.State == OpRejected:
+		return ErrDeadline
 	}
 	return fmt.Errorf("%w: another worker is already creating this resource", ErrOutcomeUnknown)
 }
 
 // Rejected records a definitive refusal: nothing was created. retryAfter nil
 // means retrying cannot help.
-func (j *Journal) Rejected(ctx context.Context, runID, name string, retryAfter *time.Duration, cause error) error {
+func (j *Journal) Rejected(ctx context.Context, c Contract, retryAfter *time.Duration, cause error) error {
 	var secs *float64
 	if retryAfter != nil {
 		s := retryAfter.Seconds()
 		secs = &s
 	}
-	_, err := j.transition(ctx, runID, name, []OpState{OpDispatching},
+	_, err := j.transition(ctx, keyOf(c), []OpState{OpDispatching},
 		`state = 'rejected', dispatched = false,
-		 retry_at = CASE WHEN $4::float8 IS NULL THEN NULL ELSE clock_timestamp() + make_interval(secs => $4::float8) END,
-		 last_error = $5`, secs, clipError(cause.Error()))
+		 retry_at = CASE WHEN $5::float8 IS NULL THEN NULL ELSE clock_timestamp() + make_interval(secs => $5::float8) END,
+		 last_error = $6`, secs, clipError(cause.Error()))
 	return err
 }
 
 // Observed saves the receipt of a resource that was seen. It reports false when
 // the run started shutting down in the meantime; the caller then owns cleanup.
-func (j *Journal) Observed(ctx context.Context, runID, name string, r Receipt) (bool, error) {
+func (j *Journal) Observed(ctx context.Context, c Contract, r Receipt) (bool, error) {
 	b, err := json.Marshal(r)
 	if err != nil {
 		return false, err
 	}
-	return j.transition(ctx, runID, name, []OpState{OpPending, OpDispatching, OpRejected, OpObserved},
-		`state = 'observed', dispatched = true, receipt = $4, retry_at = NULL, last_error = NULL`, b)
+	return j.transition(ctx, keyOf(c), []OpState{OpPending, OpDispatching, OpRejected, OpObserved},
+		`state = 'observed', dispatched = true, receipt = $5, retry_at = NULL, last_error = NULL`, b)
 }
 
 // Failed records why an operation could not continue, without changing its state.
-func (j *Journal) Failed(ctx context.Context, runID, name string, cause error) error {
-	_, err := j.transition(ctx, runID, name, []OpState{OpPending, OpDispatching, OpRejected, OpObserved, OpRemoving},
-		`last_error = $4`, clipError(cause.Error()))
+func (j *Journal) Failed(ctx context.Context, c Contract, cause error) error {
+	_, err := j.transition(ctx, keyOf(c), []OpState{OpPending, OpDispatching, OpRejected, OpObserved, OpRemoving},
+		`last_error = $5`, clipError(cause.Error()))
 	return err
 }
 
 // Removing marks an operation for removal. From here nothing is created for it.
-func (j *Journal) Removing(ctx context.Context, runID, name string) error {
-	_, err := j.transition(ctx, runID, name, []OpState{OpPending, OpDispatching, OpRejected, OpObserved}, `state = 'removing'`)
+func (j *Journal) Removing(ctx context.Context, c Contract) error {
+	_, err := j.transition(ctx, keyOf(c), []OpState{OpPending, OpDispatching, OpRejected, OpObserved}, `state = 'removing'`)
 	return err
 }
 
 // RecordReceipt saves a receipt found during removal without leaving 'removing'.
-func (j *Journal) RecordReceipt(ctx context.Context, runID, name string, r Receipt) error {
+func (j *Journal) RecordReceipt(ctx context.Context, c Contract, r Receipt) error {
 	b, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	_, err = j.transition(ctx, runID, name, []OpState{OpRemoving}, `receipt = $4, dispatched = true`, b)
+	_, err = j.transition(ctx, keyOf(c), []OpState{OpRemoving}, `receipt = $5, dispatched = true`, b)
 	return err
 }
 
 // Removed records that the provider confirmed the resource is gone.
-func (j *Journal) Removed(ctx context.Context, runID, name string) error {
-	_, err := j.transition(ctx, runID, name, []OpState{OpRemoving}, `state = 'removed', removed_at = clock_timestamp()`)
+func (j *Journal) Removed(ctx context.Context, c Contract) error {
+	_, err := j.transition(ctx, keyOf(c), []OpState{OpRemoving}, `state = 'removed', removed_at = clock_timestamp()`)
 	return err
 }
 
 // Get returns one operation.
-func (j *Journal) Get(ctx context.Context, runID, name string) (op Op, err error) {
+func (j *Journal) Get(ctx context.Context, runID, kind, name string) (op Op, err error) {
 	err = j.db.Read(ctx, j.schema, func(q database.Queries) error {
-		op, err = scanOp(q.QueryRow(ctx, `SELECT `+opColumns+` FROM compute_operations WHERE run_id = $1 AND name = $2`, runID, name))
+		op, err = scanOp(q.QueryRow(ctx, `SELECT `+opColumns+` FROM compute_operations WHERE run_id = $1 AND kind = $2 AND name = $3`, runID, kind, name))
 		return err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -30,7 +30,9 @@ CREATE TABLE compute_operations (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     removed_at TIMESTAMPTZ,
-    PRIMARY KEY (run_id, name),
+    -- Kubernetes scopes names by kind, so a ConfigMap, a NetworkPolicy and a Job
+    -- of one run share a name.
+    PRIMARY KEY (run_id, kind, name),
     CHECK (state <> 'observed' OR receipt IS NOT NULL),
     CHECK ((state = 'removed') = (removed_at IS NOT NULL)),
     CHECK (NOT (state = 'pending' AND dispatched))
@@ -53,3 +55,12 @@ END
 $$;
 CREATE TRIGGER compute_operations_removed_is_final BEFORE UPDATE ON compute_operations
     FOR EACH ROW EXECUTE FUNCTION compute_operations_removed_is_final();
+
+-- A run that was told to shut down. Begin refuses new operations for it in the
+-- same transaction that reads this table, so a queued provision job cannot
+-- allocate after shutdown finished, and a later contract of the same run
+-- cannot start after shutdown began.
+CREATE TABLE compute_run_stops (
+    run_id TEXT PRIMARY KEY CHECK (run_id <> ''),
+    stopped_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

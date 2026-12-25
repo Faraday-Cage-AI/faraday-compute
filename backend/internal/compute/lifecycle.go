@@ -16,7 +16,8 @@ type Provider interface {
 	Verify(ctx context.Context) []Check
 	// Find returns the receipt of the resource a contract names, nil if there
 	// is none. A resource that carries another run's or contract's identity is
-	// ErrOwnership, and one that no longer matches the contract is ErrDrift.
+	// ErrOwnership. One that is owned but no longer matches the contract is
+	// ErrDrift, returned together with its receipt so shutdown can remove it.
 	Find(ctx context.Context, c Contract) (*Receipt, error)
 	// Create submits the contract once. It returns ErrRejected when the provider
 	// definitively refused before accepting work, ErrInvalid (or ErrPolicy,
@@ -66,6 +67,18 @@ func (m *Manager) log() *slog.Logger {
 	return slog.Default()
 }
 
+// readFailure says a failed lookup is a reason to wait unless it is a verdict
+// about the resource or the request. A read that failed tells nothing about
+// whether anything exists, so it never tears a run down.
+func readFailure(err error) error {
+	for _, verdict := range []error{ErrOwnership, ErrDrift, ErrInvalid, ErrPolicy, ErrDisabled, ErrOutcomeUnknown, ErrUnreachable} {
+		if errors.Is(err, verdict) {
+			return err
+		}
+	}
+	return fmt.Errorf("%w: reading the provider: %v", ErrUnreachable, err)
+}
+
 func (m *Manager) provider(t Target) (Provider, error) {
 	p, ok := m.Providers[t]
 	if !ok || p == nil {
@@ -99,7 +112,7 @@ func (m *Manager) Provision(ctx context.Context, c Contract) (Receipt, error) {
 
 	found, err := p.Find(ctx, c)
 	if err != nil {
-		return Receipt{}, err
+		return Receipt{}, readFailure(err)
 	}
 	if op.State == OpObserved {
 		// A recorded resource is checked, never recreated.
@@ -131,19 +144,19 @@ func (m *Manager) Provision(ctx context.Context, c Contract) (Receipt, error) {
 	}
 
 	// The intent is committed before the provider hears of it.
-	if err := m.Journal.Dispatching(ctx, c.RunID, c.Name); err != nil {
+	if err := m.Journal.Dispatching(ctx, c); err != nil {
 		return Receipt{}, err
 	}
 	createErr := p.Create(ctx, c)
 	switch {
 	case errors.Is(createErr, ErrRejected):
 		wait := m.backoff(op.Attempts + 1)
-		if err := m.Journal.Rejected(ctx, c.RunID, c.Name, &wait, createErr); err != nil {
+		if err := m.Journal.Rejected(ctx, c, &wait, createErr); err != nil {
 			return Receipt{}, err
 		}
 		return Receipt{}, createErr
 	case errors.Is(createErr, ErrInvalid), errors.Is(createErr, ErrPolicy), errors.Is(createErr, ErrDisabled):
-		if err := m.Journal.Rejected(ctx, c.RunID, c.Name, nil, createErr); err != nil {
+		if err := m.Journal.Rejected(ctx, c, nil, createErr); err != nil {
 			return Receipt{}, err
 		}
 		return Receipt{}, createErr
@@ -175,7 +188,7 @@ func (m *Manager) Provision(ctx context.Context, c Contract) (Receipt, error) {
 // observed saves a receipt. If the run started shutting down in the meantime
 // the resource was created after the stop request, so remove it here.
 func (m *Manager) observed(ctx context.Context, p Provider, c Contract, r Receipt) (Receipt, error) {
-	ok, err := m.Journal.Observed(ctx, c.RunID, c.Name, r)
+	ok, err := m.Journal.Observed(ctx, c, r)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -239,8 +252,8 @@ func (m *Manager) ProvisionAll(ctx context.Context, cs []Contract) ([]Receipt, e
 }
 
 // Observe reports the state of one provisioned resource.
-func (m *Manager) Observe(ctx context.Context, runID, name string) (State, error) {
-	op, err := m.Journal.Get(ctx, runID, name)
+func (m *Manager) Observe(ctx context.Context, runID, kind, name string) (State, error) {
+	op, err := m.Journal.Get(ctx, runID, kind, name)
 	if err != nil {
 		return State{}, err
 	}
@@ -260,13 +273,19 @@ func (m *Manager) Observe(ctx context.Context, runID, name string) (State, error
 // first, so nothing new is created, and a create that was already in flight is
 // found by name and removed.
 func (m *Manager) Shutdown(ctx context.Context, runID string) (bool, error) {
+	// Stop first: from here Begin refuses every operation of the run, so a
+	// provision job that has not started, or a later contract of one that has,
+	// cannot allocate behind the shutdown.
+	if err := m.Journal.Stop(ctx, runID); err != nil {
+		return false, err
+	}
 	ops, err := m.Journal.Open(ctx, runID)
 	if err != nil {
 		return false, err
 	}
 	for _, op := range ops {
 		if op.State != OpRemoving {
-			if err := m.Journal.Removing(ctx, runID, op.Contract.Name); err != nil {
+			if err := m.Journal.Removing(ctx, op.Contract); err != nil {
 				return false, err
 			}
 		}
@@ -295,7 +314,10 @@ func (m *Manager) removeOne(ctx context.Context, op Op) (bool, error) {
 		found, err := p.Find(ctx, c)
 		if errors.Is(err, ErrInvalid) && !op.Dispatched {
 			// A contract the provider rejects as malformed was never created.
-			return true, m.Journal.Removed(ctx, c.RunID, c.Name)
+			return true, m.Journal.Removed(ctx, c)
+		}
+		if errors.Is(err, ErrDrift) && found != nil {
+			err = nil // owned but changed by the cluster: still ours to remove
 		}
 		if err != nil {
 			return false, err
@@ -304,20 +326,20 @@ func (m *Manager) removeOne(ctx context.Context, op Op) (bool, error) {
 			if op.Dispatched && op.Now.Before(c.Deadline.Add(m.CleanupGrace)) {
 				return false, nil // may still appear; keep looking until the grace ends
 			}
-			return true, m.Journal.Removed(ctx, c.RunID, c.Name)
+			return true, m.Journal.Removed(ctx, c)
 		}
-		if err := m.Journal.RecordReceipt(ctx, c.RunID, c.Name, *found); err != nil {
+		if err := m.Journal.RecordReceipt(ctx, c, *found); err != nil {
 			return false, err
 		}
 		receipt = found
 	}
 	gone, err := p.Remove(ctx, c, *receipt)
 	if err != nil {
-		_ = m.Journal.Failed(ctx, c.RunID, c.Name, err)
+		_ = m.Journal.Failed(ctx, c, err)
 		return false, err
 	}
 	if !gone {
 		return false, nil
 	}
-	return true, m.Journal.Removed(ctx, c.RunID, c.Name)
+	return true, m.Journal.Removed(ctx, c)
 }

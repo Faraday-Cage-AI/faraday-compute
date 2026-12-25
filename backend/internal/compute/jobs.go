@@ -100,8 +100,16 @@ func Handlers(m *Manager, store *jobs.Store) map[string]jobs.Handler {
 					}
 				}
 				return jobs.Outcome{}, jobs.Permanent(err)
-			case Retryable(err):
+			case Retryable(err) && c.Attempt < c.MaxAttempts:
 				return jobs.Outcome{}, err // wait, then continue from the journal
+			case Retryable(err):
+				// The last attempt is spent. What the run already created would
+				// keep running, so hand it to a shutdown job before giving up.
+				if len(p.Contracts) > 0 {
+					if _, _, qerr := EnqueueShutdown(context.WithoutCancel(ctx), store, p.Contracts[0].RunID, 0); qerr != nil {
+						return jobs.Outcome{}, fmt.Errorf("attempts are spent and cleanup could not be queued: %w", qerr)
+					}
+				}
 			}
 			return jobs.Outcome{}, jobs.Permanent(err)
 		},

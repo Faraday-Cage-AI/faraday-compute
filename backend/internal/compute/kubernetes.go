@@ -34,11 +34,6 @@ type KubeAPI interface {
 	Pods(ctx context.Context, selector string) ([]json.RawMessage, error)
 }
 
-// ErrUnreachable marks a cluster or provider read that failed for a reason that
-// says nothing about the resource (network, throttling). Connection checks report it
-// as "unreachable", and creates are refused as retryable.
-var ErrUnreachable = errors.New("provider unreachable")
-
 // KubeConfig is the operator-approved placement. A run cannot supply any of it.
 type KubeConfig struct {
 	Tenant                string
@@ -223,10 +218,14 @@ func (k *KubernetesProvider) Find(ctx context.Context, c Contract) (*Receipt, er
 	if err := json.Unmarshal(raw, &live); err != nil {
 		return nil, err
 	}
+	receipt := &Receipt{Kind: c.Kind, Name: c.Name, UID: o.Metadata.UID}
 	if !matchesContract(want, live, "") {
-		return nil, ErrDrift
+		// Ownership was proven, so the receipt is returned with the error: a
+		// resource the cluster changed (admission, defaulting) must still be
+		// removable by shutdown.
+		return receipt, ErrDrift
 	}
-	return &Receipt{Kind: c.Kind, Name: c.Name, UID: o.Metadata.UID}, nil
+	return receipt, nil
 }
 
 // Create submits the manifest after the placement is verified again. The
@@ -385,10 +384,14 @@ func matchesContract(expected, actual any, key string) bool {
 	case map[string]any:
 		a, ok := actual.(map[string]any)
 		if !ok {
-			return false
+			// The API omits empty collections when it serializes an object.
+			return len(e) == 0 && actual == nil
 		}
 		for k, v := range e {
 			av, present := a[k]
+			if !present && isEmpty(v) {
+				continue
+			}
 			if !present || !matchesContract(v, av, k) {
 				return false
 			}
@@ -396,6 +399,9 @@ func matchesContract(expected, actual any, key string) bool {
 		return true
 	case []any:
 		a, ok := actual.([]any)
+		if actual == nil && len(e) == 0 {
+			return true // an empty list may come back omitted (a deny-all NetworkPolicy)
+		}
 		if !ok || len(a) != len(e) {
 			return false
 		}
@@ -412,4 +418,15 @@ func matchesContract(expected, actual any, key string) bool {
 		return okx && oky && x.Cmp(y) == 0
 	}
 	return expected == actual // JSON scalars are comparable
+}
+
+// isEmpty reports an empty list or map: what the API leaves out when it serializes.
+func isEmpty(v any) bool {
+	switch t := v.(type) {
+	case []any:
+		return len(t) == 0
+	case map[string]any:
+		return len(t) == 0
+	}
+	return false
 }

@@ -302,8 +302,9 @@ in Go yet; until they exist the lifecycle can only be driven against fakes.
   `network_policy`, `tenant_namespace` and `shared_volume`. Details are fixed
   codes, never provider text, because provider errors name customer resources.
   Only one check runs at a time; a second caller gets `ErrBusy`.
-- **Journal.** Every resource is a row in `compute_operations`, keyed by run and
-  provider name, written before the provider is called. The contract digest is
+- **Journal.** Every resource is a row in `compute_operations`, keyed by run,
+  kind and provider name (a run's ConfigMap, NetworkPolicy and Job share one
+  name), written before the provider is called. The contract digest is
   stored with it, so a retry with a different contract (including a different
   deadline) is refused. A removed row never changes again.
 - **No duplicate allocation.** `Manager.Provision` finds the named resource
@@ -323,12 +324,15 @@ in Go yet; until they exist the lifecycle can only be driven against fakes.
   defaulting and quantity spelling (`1Gi` equals `1024Mi`).
 - **Cleanup.** `ProvisionAll` stops on a "not yet" error and keeps what exists.
   Any other failure shuts the run down and returns a `ProvisionError` that says
-  whether cleanup was confirmed. `Shutdown` marks every operation first, so
-  nothing new is created, removes newest first, finds a resource whose create
-  reply was lost, and reports done only when the provider confirms: a delete
+  whether cleanup was confirmed. `Shutdown` first records a run-level stop that
+  makes `Begin` refuse every operation of the run, then marks every operation,
+  so nothing new is created, even by a provision job that has not started. It then
+  removes newest first, finds a resource whose create reply was lost, and
+  reports done only when the provider confirms: a delete
   request alone never counts. An unconfirmed create that cannot be found stays
   held until its deadline plus `CleanupGrace`. A stop that races a create in
-  flight removes what the create then makes.
+  flight removes what the create then makes. A resource the cluster changed
+  before its receipt was recorded (admission, defaulting) is still removed.
 - **Jobs.** `Handlers` registers `compute.provision` and `compute.shutdown` on a
   `jobs.Runner`. A provision job that fails for good queues its own shutdown job,
   which repeats until cleanup is confirmed. Keep the contracts, deadline

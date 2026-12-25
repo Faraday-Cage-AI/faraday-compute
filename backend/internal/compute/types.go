@@ -187,6 +187,10 @@ var (
 	ErrDeadline = errors.New("operation deadline passed before allocation")
 	// ErrStopped means the run is being shut down and nothing new is created.
 	ErrStopped = errors.New("run is shutting down")
+	// ErrUnreachable marks a provider read that failed for a reason that says
+	// nothing about the resource (network, throttling, an unclassified error). It
+	// is retried; it never tears a run down.
+	ErrUnreachable = errors.New("provider unreachable")
 	// ErrPolicy means host policy forbids the target (cloud-only hosts).
 	ErrPolicy = errors.New("host policy does not allow this compute target")
 	// ErrPlacement means the provider confirmed ownership but not the requested hardware.
@@ -202,5 +206,5 @@ var (
 // Retryable reports whether an error leaves the operation in a state that a
 // later attempt can continue, so partial work must be kept rather than cleaned up.
 func Retryable(err error) bool {
-	return errors.Is(err, ErrOutcomeUnknown) || errors.Is(err, ErrRejected)
+	return errors.Is(err, ErrOutcomeUnknown) || errors.Is(err, ErrRejected) || errors.Is(err, ErrUnreachable)
 }

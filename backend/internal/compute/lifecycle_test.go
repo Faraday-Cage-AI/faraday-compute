@@ -413,19 +413,19 @@ func TestStopDuringCreateRemovesTheResource(t *testing.T) {
 func TestObserve(t *testing.T) {
 	r := newRig(t)
 	c := kubeContract(t, "run17", Training, "Job", "fc-run17-training", after(time.Hour))
-	if st, err := r.m.Observe(t.Context(), "run17", c.Name); !errors.Is(err, ErrNoOperation) {
+	if st, err := r.m.Observe(t.Context(), "run17", c.Kind, c.Name); !errors.Is(err, ErrNoOperation) {
 		t.Fatalf("unknown op: %+v %v", st, err)
 	}
 	if _, err := r.m.Provision(t.Context(), c); err != nil {
 		t.Fatal(err)
 	}
-	if st, err := r.m.Observe(t.Context(), "run17", c.Name); err != nil || st.Phase != PhasePending {
+	if st, err := r.m.Observe(t.Context(), "run17", c.Kind, c.Name); err != nil || st.Phase != PhasePending {
 		t.Fatalf("state = %+v %v, want pending", st, err)
 	}
 	r.kube.Mutate("Job", c.Name, func(o map[string]any) {
 		o["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Complete", "status": "True"}}}
 	})
-	if st, err := r.m.Observe(t.Context(), "run17", c.Name); err != nil || st.Phase != PhaseSucceeded {
+	if st, err := r.m.Observe(t.Context(), "run17", c.Kind, c.Name); err != nil || st.Phase != PhaseSucceeded {
 		t.Fatalf("state = %+v %v, want succeeded", st, err)
 	}
 }
