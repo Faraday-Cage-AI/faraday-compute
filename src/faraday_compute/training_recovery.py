@@ -71,9 +71,18 @@ def validate(plan: Recovery, binding: TrainingBinding | None, output: Path) -> N
             raise ValueError("Keep recovery data separate from the model export and new attempt")
 
 
+def _state_files(scaler: bool) -> tuple[str, ...]:
+    return (*_REQUIRED, "scaler.pt") if scaler else _REQUIRED
+
+
+def recovery_files(*, scaler: bool) -> tuple[str, ...]:
+    """The fixed set of files that a private save records, including the manifest."""
+    return (*_state_files(scaler), _RECEIPT)
+
+
 def _files(folder):
     scaler = folder / "scaler.pt"
-    return (*_REQUIRED, "scaler.pt") if scaler.exists() or scaler.is_symlink() else _REQUIRED
+    return _state_files(scaler.exists() or scaler.is_symlink())
 
 
 def _check_file(path):

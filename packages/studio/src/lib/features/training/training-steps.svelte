@@ -11,16 +11,9 @@
     import { timestamp } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
 
-    interface Item {
-        step: number;
-        bytes: number;
-        saved_at: string;
-        review_sha256: string;
-    }
-    interface Storage {
-        count: number;
-        bytes: number;
-    }
+    import StepCleanup from "./step-cleanup.svelte";
+    import type { Save as Item, Storage } from "./step-cleanup.ts";
+
     interface Page {
         storage?: Storage;
         run_id: string;
@@ -244,6 +237,14 @@
                             </span>
                         {/if}
                     </div>
+                    <StepCleanup
+                        {id}
+                        {total}
+                        {rate}
+                        current={ready}
+                        maxSteps={page.max_steps}
+                        newest={page.items[0]}
+                    />
                 </details>
             {:else if !total}
                 <Button

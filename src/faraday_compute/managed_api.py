@@ -28,7 +28,16 @@ from .managed_models import (
     ManagedRunOptions,
     ServeSavedModel,
 )
-from .managed_recovery import CheckedStep, StepChoice, StepPage, list_steps, verified_checkpoint
+from .managed_recovery import (
+    CheckedStep,
+    StepChoice,
+    StepCleanupPreview,
+    StepCleanupRequest,
+    StepPage,
+    list_steps,
+    preview_step_cleanup,
+    verified_checkpoint,
+)
 from .managed_serving import SavedServing
 from .managed_workflow import check_version
 from .model_snapshot import plain_path
@@ -239,6 +248,12 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     ):
         """Optionally total the entire run's private save receipts, independent of the page."""
         return call(list_steps, runs, identifier.hex, before, include_storage=include_storage)
+
+    @router.post("/{identifier}/training-steps/cleanup-preview", response_model=StepCleanupPreview)
+    def preview_saves(identifier: UUID, body: StepCleanupRequest, response: Response):
+        """Review private save retention at midnight UTC. This never expires or deletes files."""
+        response.headers["Cache-Control"] = "no-store"
+        return call(preview_step_cleanup, runs, identifier.hex, body)
 
     @router.post("/{identifier}/training-steps/verify", response_model=CheckedStep)
     def check_step(identifier: UUID, body: StepChoice):

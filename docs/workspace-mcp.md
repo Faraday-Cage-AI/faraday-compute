@@ -2031,3 +2031,24 @@ Read `verified_step.remaining_steps` and `verified_step.verified_at`.
 This operation verifies the retained bytes. It cannot reserve compute,
 download an optimizer or resume a job. A missing or mismatched save requires a
 new review. See [operator storage and permissions](managed-runs.md#review-a-retained-step-in-studio).
+
+To [preview private save cleanup](managed-runs.md#preview-cleanup-of-private-training-saves),
+call `training_status` with only `run_id` and `preview_step_cleanup`.
+
+```json
+{
+  "run_id": "11111111111111111111111111111111",
+  "preview_step_cleanup": {
+    "saved_before": "2027-01-01",
+    "keep_latest": 2,
+    "keep_steps": [3]
+  }
+}
+```
+
+Read `step_cleanup_preview.eligible` for the whole run and
+`verified_latest.step` inside the preview for the highest checked save.
+For another page, repeat the rule with `review_sha256` and
+`before_step` set to the returned `next_before` inside the request object.
+Stop at a null cursor. Studio’s **Copy preview for MCP** repeats the current
+page with its digest. Nothing expires or gets deleted.

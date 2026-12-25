@@ -1,16 +1,18 @@
 """Review retained LoRA steps independently from model downloads and compute admission."""
 
-from datetime import datetime
-from typing import Literal
+from datetime import UTC, date, datetime
+from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, StrictBool, field_validator, model_validator
 
+from .managed_store import TERMINAL
 from .managed_workflow import budget_version
 from .models import StrictModel
 from .recovery_archive import RecoveryArchive, SavedStep
 from .source_data import encode, sha
 from .store import Conflict, now
 from .training_artifact import DIGEST, TrainingBinding
+from .training_recovery import recovery_files
 
 
 class StepChoice(StrictModel):
@@ -188,4 +190,180 @@ def verified_checkpoint(runs, identifier, choice: StepChoice):
     except (KeyError, ValueError, TypeError, OSError):
         raise Conflict(
             "Cannot verify this training step. Refresh the saved steps and check access."
+        ) from None
+
+
+StepNumber = Annotated[int, Field(strict=True, ge=1, lt=10000)]
+
+
+class StepCleanupRequest(StrictModel):
+    """One preview. Protect the highest steps and any other selected saves."""
+
+    saved_before: str = Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+    keep_latest: StepNumber = 1
+    keep_steps: list[StepNumber] = Field(default_factory=list, max_length=25)
+    review_sha256: str | None = Field(None, pattern=DIGEST)
+    before_step: StepNumber | None = None
+
+    @model_validator(mode="after")
+    def check_selection(self):
+        date.fromisoformat(self.saved_before)
+        if len(self.keep_steps) != len(set(self.keep_steps)):
+            raise ValueError("Choose each saved step once")
+        if self.before_step is not None and self.review_sha256 is None:
+            raise ValueError("Use the review digest from the previous page")
+        return self
+
+    def reason(self, save, index, active):
+        if active:
+            return "active"
+        if index < self.keep_latest:
+            return "latest"
+        if save.step in self.keep_steps:
+            return "selected"
+        if save.saved_at.tzinfo is None:
+            raise ValueError("Missing save timezone")
+        if save.saved_at.astimezone(UTC).date().isoformat() >= self.saved_before:
+            return "recent"
+        return "eligible"
+
+
+class CleanupItem(StepRecord):
+    reason: Literal["active", "latest", "selected", "recent", "eligible"]
+    files: list[str]
+
+    @field_validator("files")
+    @classmethod
+    def check_files(cls, names):
+        if tuple(names) != recovery_files(scaler="scaler.pt" in names):
+            raise ValueError("Unexpected save inventory")
+        return names
+
+
+class StepCleanupPreview(StrictModel):
+    run_id: str = Field(pattern="^[0-9a-f]{32}$")
+    request: StepCleanupRequest
+    review_sha256: str = Field(pattern=DIGEST)
+    preview_only: Literal[True]
+    compute_reserved: Literal[False]
+    active: StrictBool
+    total: StepStorage
+    eligible: StepStorage
+    verified_latest: CheckedStep
+    offset: int = Field(strict=True, ge=0, lt=10000)
+    items: list[CleanupItem] = Field(min_length=1, max_length=25)
+    next_before: StepNumber | None
+
+    @model_validator(mode="after")
+    def check_review(self):
+        latest = self.verified_latest
+        steps = [s.step for s in self.items]
+        first = self.request.before_step is None
+        if (
+            latest.run_id != self.run_id
+            or (self.request.review_sha256 and self.request.review_sha256 != self.review_sha256)
+            or steps != sorted(set(steps), reverse=True)
+            or (not first and steps[0] >= self.request.before_step)
+            or (
+                first
+                and (
+                    steps[0] != latest.step
+                    or self.items[0].review_sha256 != latest.review_sha256
+                    or self.items[0].bytes != latest.bytes
+                )
+            )
+            or first != (self.offset == 0)
+            or self.offset % 25
+            or len(steps) != min(25, self.total.count - self.offset)
+            or self.next_before
+            != (steps[-1] if self.offset + len(steps) < self.total.count else None)
+            or self.eligible.count > max(0, self.total.count - self.request.keep_latest)
+            or self.eligible.bytes > self.total.bytes - latest.bytes
+            or (self.active and (self.eligible.count or self.eligible.bytes))
+            or any(
+                row.reason != self.request.reason(row, index, self.active)
+                for index, row in enumerate(self.items, self.offset)
+            )
+        ):
+            raise ValueError("Unexpected private save preview")
+        for tally, rows in [
+            (self.total, self.items),
+            (self.eligible, [r for r in self.items if r.reason == "eligible"]),
+        ]:
+            pending = tally.count - len(rows)
+            extra = tally.bytes - sum(r.bytes for r in rows)
+            if (
+                pending < 0
+                or extra < pending
+                or (pending == 0 and extra)
+                or (first and not self.next_before and pending)
+            ):
+                raise ValueError("Private save totals differ from the selection")
+        return self
+
+
+def preview_step_cleanup(runs, identifier, request: StepCleanupRequest) -> StepCleanupPreview:
+    """Preview one run without mutating retention, holds, provider state or files."""
+    try:
+        run, binding, archive = _access(runs, identifier)
+        saves = archive.steps()
+        positions = {save.step: i for i, save in enumerate(saves)}
+        if not saves or not set(request.keep_steps).issubset(positions):
+            raise ValueError()
+        digest = sha(
+            encode(
+                {
+                    "run": run["digest"],
+                    "rule": request.model_dump(exclude={"review_sha256", "before_step"}),
+                    "receipts": [save.model_dump(mode="json") for save in saves],
+                }
+            )
+        )
+        if request.review_sha256 is not None and request.review_sha256 != digest:
+            raise ValueError()
+        start = positions[request.before_step] + 1 if request.before_step is not None else 0
+        if start >= len(saves) or start % 25:
+            raise ValueError()
+        active = run["phase"] not in TERMINAL or run["result"].get("cleanup_complete") is not True
+
+        def reason(save):
+            return request.reason(save, positions[save.step], active)
+
+        def totals(rows):
+            return StepStorage(count=len(rows), bytes=sum(save.bytes for save in rows))
+
+        page = saves[start : start + 25]
+        items = [
+            CleanupItem(
+                **_record(run, s).model_dump(), reason=reason(s), files=list(archive.inventory(s))
+            )
+            for s in page
+        ]
+        newest = _record(run, saves[0])
+        checked, _ = verified_checkpoint(
+            runs, identifier, StepChoice(step=newest.step, review_sha256=newest.review_sha256)
+        )
+        # Recheck the entire set, including older pages, before returning any rows.
+        if archive.steps() != saves:
+            raise ValueError()
+        current, after, _ = _access(runs, identifier)
+        if after != binding or current["digest"] != run["digest"]:
+            raise ValueError()
+        return StepCleanupPreview(
+            run_id=identifier,
+            request=request,
+            review_sha256=digest,
+            preview_only=True,
+            compute_reserved=False,
+            active=active,
+            total=totals(saves),
+            eligible=totals([s for s in saves if reason(s) == "eligible"]),
+            verified_latest=checked,
+            items=items,
+            offset=start,
+            next_before=page[-1].step if start + 25 < len(saves) else None,
+        )
+    except (KeyError, ValueError, TypeError, OSError, OverflowError):
+        raise Conflict(
+            "Refresh the saves and check access, the selection and retained files."
         ) from None

@@ -1315,3 +1315,140 @@ it("renders all passing orders and hides a mismatched or unsafe report", async (
         .not.toBeInTheDocument();
     expect(writesOf(other.calls)).toHaveLength(0);
 });
+
+const reviewPath = stepsPath + "/cleanup-preview";
+const saveNames = [
+    "adapter_config.json",
+    "adapter_model.safetensors",
+    "optimizer.pt",
+    "scheduler.pt",
+    "rng_state.pth",
+    "trainer_state.json",
+    "recovery.json",
+];
+const earlier = { ...fourth, step: 2, bytes: 2 ** 30 };
+const cleanupBody = {
+    saved_before: "2026-12-13",
+    keep_latest: 1,
+    keep_steps: [],
+};
+const cleanupPage = {
+    offset: 0,
+    run_id: runId,
+    preview_only: true,
+    compute_reserved: false,
+    active: false,
+    request: cleanupBody,
+    review_sha256: "c".repeat(64),
+    total: { count: 2, bytes: earlier.bytes + fourth.bytes },
+    verified_latest: verified,
+    items: [
+        { ...fourth, reason: "latest", files: saveNames },
+        { ...earlier, reason: "eligible", files: saveNames },
+    ],
+    next_before: null,
+    eligible: { count: 1, bytes: earlier.bytes },
+};
+
+async function cleanupPanel(response = {}) {
+    const h = connectHarness(createHarness());
+    let requests = 0;
+    const view = await show(
+        h,
+        runId,
+        { [runId]: { ...managedRun("failed"), private_steps: true } },
+        (url) => {
+            if (url === stepsPath)
+                return Promise.resolve(
+                    h.response(200, { ...retained, items: [fourth, earlier] }),
+                );
+            if (url === reviewPath)
+                return Promise.resolve(
+                    ++requests === 1
+                        ? h.response(200, { ...cleanupPage, ...response })
+                        : h.response(409, { detail: "Changed" }),
+                );
+            return undefined;
+        },
+    );
+    await view.getByRole("button", { name: "View saves" }).click();
+    await view.getByText(/Private storage · 1 GiB · 2 saves/).click();
+    await view.getByText("Preview cleanup").click();
+    await view
+        .getByLabelText("Saved before (UTC)")
+        .fill(cleanupBody.saved_before);
+    return { h, view };
+}
+
+it("reviews eligible private saves, lists files, prices locally and pins a recheck", async () => {
+    const { h, view } = await cleanupPanel();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    const more = view.getByLabelText("Also keep steps");
+    await more.fill("2, 2");
+    const submit = view.getByRole("button", { name: "Review saves" });
+    await expect.element(submit).toBeDisabled();
+    await more.fill("");
+    await submit.click();
+    await expect
+        .element(view.getByText("1 of 2 eligible · 1 GiB"))
+        .toBeVisible();
+    await expect
+        .element(view.getByText(/1 protected · Step 4 verified · 6 steps left/))
+        .toBeVisible();
+    await view.getByLabelText("USD per GiB-month").fill("0.025");
+    await expect
+        .element(view.getByText(/\$0.025 per month at your rate/))
+        .toBeVisible();
+    await view.getByText(/Step 2 · Eligible/).click();
+    await expect.element(view.getByText("optimizer.pt").nth(1)).toBeVisible();
+    const clipboard = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText: clipboard } });
+    await view.getByRole("button", { name: "Copy preview for MCP" }).click();
+    const pinned = { ...cleanupBody, review_sha256: cleanupPage.review_sha256 };
+    expect(JSON.parse(clipboard.mock.calls[0][0])).toEqual({
+        run_id: runId,
+        preview_step_cleanup: pinned,
+    });
+    await view.getByRole("button", { name: "Check again" }).click();
+    await expect
+        .element(view.getByText(/Couldn’t verify this preview/))
+        .toBeVisible();
+    expect(view.getByText(/1 of 2 eligible/).query()).toBeNull();
+    const posts = writesOf(h.calls);
+    expect(posts.map((c) => c.path)).toEqual([reviewPath, reviewPath]);
+    expect(posts.map((c) => JSON.parse(String(c.options.body)))).toEqual([
+        cleanupBody,
+        pinned,
+    ]);
+});
+
+it("clears the prior review as soon as the rule changes", async () => {
+    const { view } = await cleanupPanel();
+    await view.getByRole("button", { name: "Review saves" }).click();
+    await expect.element(view.getByText(/1 of 2 eligible/)).toBeVisible();
+    await view.getByLabelText("Also keep steps").fill("2");
+    expect(view.getByText(/1 of 2 eligible/).query()).toBeNull();
+    expect(view.getByText("Copy preview for MCP").query()).toBeNull();
+});
+
+it.each([
+    { run_id: sessionId },
+    { verified_latest: { ...verified, review_sha256: "b".repeat(64) } },
+    { request: { ...cleanupBody, keep_steps: [2] } },
+    { active: true },
+    { eligible: { count: 2, bytes: earlier.bytes } },
+    {
+        items: [
+            cleanupPage.items[0],
+            { ...cleanupPage.items[1], files: ["/private/file"] },
+        ],
+    },
+])("hides a stale or inconsistent preview %j", async (bad) => {
+    const { view } = await cleanupPanel(bad);
+    await view.getByRole("button", { name: "Review saves" }).click();
+    await expect
+        .element(view.getByText(/Couldn’t verify this preview/))
+        .toBeVisible();
+    expect(view.getByText("Copy preview for MCP").query()).toBeNull();
+    expect(view.getByText(/eligible ·/).query()).toBeNull();
+});

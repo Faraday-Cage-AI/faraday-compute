@@ -24,7 +24,13 @@ from ..managed_compute_budget import (
 )
 from ..managed_meter import MeterRequest, TrainingMeter
 from ..managed_models import ManagedRunCreate, ManagedRunOptions
-from ..managed_recovery import CheckedStep, StepChoice, StepPage
+from ..managed_recovery import (
+    CheckedStep,
+    StepChoice,
+    StepCleanupPreview,
+    StepCleanupRequest,
+    StepPage,
+)
 from ..managed_request_fit import request_fit
 from ..source_data import encode, sha
 from ..trace_redaction import redact
@@ -140,6 +146,7 @@ class RunStatus(Run):
     include_step_storage: StrictBool = False
     before_step: int | None = Field(default=None, strict=True, ge=1, le=10000)
     verify_step: StepChoice | None = None
+    preview_step_cleanup: StepCleanupRequest | None = None
 
 
 Stage = Literal["data", "training", "evaluation", "deployment", "budget"]
@@ -998,7 +1005,21 @@ async def training_status(op, args):
     Set include_step_storage for the total count and bytes from all private save receipts.
     Use before_step for older saves or verify_step with the exact step and review_sha256
     from a listing to check its files. Verification cannot start a worker or spend funds.
+    For a cleanup preview, send preview_step_cleanup alone with saved_before (YYYY-MM-DD
+    exclusive UTC), optional keep_latest (default 1) and keep_steps. To page, repeat the
+    selection with review_sha256 and next_before as before_step. No files are deleted.
     """
+    preview = args.preview_step_cleanup
+    if preview and (
+        args.include_steps
+        or args.include_step_storage
+        or args.before_step is not None
+        or args.verify_step
+        or args.verify_aws_usage
+        or args.case_start
+        or args.compare_to
+    ):
+        raise Problem("Preview private saves separately from other training checks.")
     prior = args.compare_to
     params = {"compare_to": str(prior)} if prior else {}
     if args.case_start is not None:
@@ -1023,6 +1044,13 @@ async def training_status(op, args):
     if run.get("private_steps") is True:
         result["private_steps"] = True
     root = f"managed-runs/{args.run_id}/training-steps"
+    if preview:
+        review = StepCleanupPreview.model_validate(
+            await op.request(root + "/cleanup-preview", preview.model_dump(mode="json"))
+        )
+        if review.run_id != args.run_id.hex or review.request != preview:
+            raise Problem("The cleanup preview differs from your selection.")
+        result["step_cleanup_preview"] = review.model_dump(mode="json")
     if args.include_steps or args.include_step_storage or args.before_step is not None:
         query = {}
         if args.before_step is not None:

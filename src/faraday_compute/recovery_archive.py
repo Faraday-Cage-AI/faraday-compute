@@ -19,7 +19,7 @@ from .model_snapshot import plain_path
 from .models import StrictModel
 from .source_data import encode, sha
 from .training_artifact import DIGEST, TrainingBinding
-from .training_recovery import Checkpoint, Recovery, manifest, restore
+from .training_recovery import Checkpoint, Recovery, manifest, recovery_files, restore
 
 
 class SavedStep(StrictModel):
@@ -155,6 +155,32 @@ class RecoveryArchive:
     @staticmethod
     def _size(body):
         return len(body) + sum(f["bytes"] for f in strict_json(body.decode())["files"].values())
+
+    def inventory(self, saved: SavedStep) -> tuple[str, ...]:
+        """Check recorded file names and sizes. Only select() verifies the payload hashes."""
+        folder = self._folder(0) / saved.sha256
+        body, _ = self._metadata(Checkpoint(folder, saved.step, saved.sha256))
+        data = strict_json(body.decode())
+        files = data["files"]
+        names = recovery_files(scaler="scaler.pt" in files)
+        if (
+            data["binding"] != self._binding.model_dump(mode="json")
+            or data["step"] != saved.step
+            or not isinstance(files, dict)
+            or set(files) != set(names[:-1])
+            or {f.name for f in folder.iterdir()} != set(names)
+            or self._size(body) != saved.bytes
+        ):
+            raise ValueError("Private save inventory changed")
+        for name in names[:-1]:
+            stat_info = (folder / name).lstat()
+            if (
+                not stat.S_ISREG(stat_info.st_mode)
+                or stat_info.st_nlink != 1
+                or stat_info.st_size != files[name]["bytes"]
+            ):
+                raise ValueError("Private save files changed")
+        return names
 
     def select(self, step: int) -> Checkpoint:
         saved = self.receipt(step)
