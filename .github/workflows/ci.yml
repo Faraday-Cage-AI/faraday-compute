@@ -99,11 +99,20 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
       # Use the same pinned Docker Official Images via ECR on shared runners.
       - name: Build the CPU operator
         run: >-
           bash scripts/build_ci_image.sh
           -f deploy/operator.Dockerfile -t faraday-compute:check .
+      - name: Check layer reuse across independent operator builds
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+        run: |
+          if ! git diff --quiet HEAD^ HEAD -- deploy/operator.Dockerfile deploy/install-kubectl.py \
+              scripts/check_operator_layers.sh .dockerignore pyproject.toml uv.lock; then
+            bash scripts/check_operator_layers.sh
+          fi
       - name: Verify the pinned Kubernetes client without network or credentials
         run: >-
           docker run --rm --network none --read-only --cap-drop ALL
