@@ -6,7 +6,9 @@
 -->
 <script lang="ts">
     import ActionButton from "#lib/components/studio/action-button.svelte";
+    import { archiveSize } from "#lib/features/models/storage.ts";
     import WeightDownload from "./weight-download.svelte";
+    import type { DownloadCommand } from "#lib/features/training/weight-download.ts";
     import WeightCommand from "./weight-command.svelte";
     import * as Table from "#lib/components/ui/table/index.js";
     import { useStudio } from "#lib/state/context.ts";
@@ -26,7 +28,7 @@
     let { files }: Props = $props();
 
     const studio = useStudio();
-    let command = $state("");
+    let command = $state.raw<DownloadCommand | null>(null);
 </script>
 
 <section aria-label="Model files" class="flex flex-col gap-3">
@@ -58,7 +60,7 @@
                             {file.name}
                         </Table.Cell>
                         <Table.Cell data-label="Size">
-                            {(file.bytes / 1048576).toFixed(2)} MB
+                            {archiveSize(file.bytes)}
                         </Table.Cell>
                         <Table.Cell class="text-right">
                             {#if large}
@@ -72,7 +74,8 @@
                                             files.runId,
                                             file,
                                         )}
-                                    showCommand={(text) => (command = text)}
+                                    showCommand={(selected) =>
+                                        (command = selected)}
                                 />
                             {:else}
                                 <ActionButton

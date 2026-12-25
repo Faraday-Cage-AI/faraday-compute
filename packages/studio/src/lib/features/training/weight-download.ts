@@ -2,6 +2,11 @@ import { workspacePath } from "#lib/api/fetch.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
 import type { ManagedFileInfo } from "./files.ts";
 
+export interface DownloadCommand {
+    label: string;
+    code: string;
+}
+
 interface Weight extends ManagedFileInfo {
     path: string;
 }

@@ -425,8 +425,9 @@ it("lists the verified model files and gives a command for large ones", async ()
     await expect
         .element(page.getByText("<b>adapter.json</b>", { exact: true }))
         .toBeVisible();
+    await expect.element(page.getByText("10 B", { exact: true })).toBeVisible();
     await expect
-        .element(page.getByText("64.00 MB", { exact: true }))
+        .element(page.getByText("64 MiB", { exact: true }))
         .toBeVisible();
     await page
         .getByRole("button", {

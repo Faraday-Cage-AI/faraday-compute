@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onMount } from "svelte";
     import WeightDownload from "#lib/features/training/weight-download.svelte";
+    import type { DownloadCommand } from "#lib/features/training/weight-download.ts";
     import WeightCommand from "#lib/features/training/weight-command.svelte";
     import ActionButton from "#lib/components/studio/action-button.svelte";
     import CodeBlock from "#lib/components/studio/code-block.svelte";
@@ -22,13 +23,13 @@
     );
     let failed = $state(false);
     let active = false;
-    let command = $state("");
+    let command = $state.raw<DownloadCommand | null>(null);
     const ready = () => active && current();
 
     async function review() {
         failed = false;
         preview = null;
-        command = "";
+        command = null;
         try {
             const reviewed = await reviewAdapter(studio, model);
             if (ready()) preview = reviewed;
@@ -66,7 +67,7 @@
             if (ready() && reviewed === preview) {
                 preview = null;
                 failed = true;
-                command = "";
+                command = null;
             }
         }
     }
@@ -125,7 +126,7 @@
                         info={file}
                         label={name}
                         current={() => ready() && report === preview}
-                        showCommand={(text) => (command = text)}
+                        showCommand={(selected) => (command = selected)}
                     />
                 {:else}
                     <ActionButton

@@ -63,6 +63,8 @@ test("large training files keep distinct commands and canceling the picker reads
         await detail
             .getByRole("button", { name: "Download command merged/" + name })
             .click();
+        await expect(command).toBeFocused();
+        await expect(command).toBeInViewport();
         await expect(command).toContainText("out='./" + name + "'");
         await expect(command).toContainText(String(index + 1).repeat(64));
         await expect(command).not.toContainText(names[1 - index]);

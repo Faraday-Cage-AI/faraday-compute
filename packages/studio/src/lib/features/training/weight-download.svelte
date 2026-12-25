@@ -5,6 +5,7 @@
     import { useStudio } from "#lib/state/context.ts";
     import type { ManagedFileInfo } from "./files.ts";
     import {
+        type DownloadCommand,
         WeightError,
         diskPicker,
         saveWeight,
@@ -22,7 +23,7 @@
         info: ManagedFileInfo;
         label: string;
         current: () => boolean;
-        showCommand: (text: string) => void;
+        showCommand: (command: DownloadCommand) => void;
     } = $props();
     const studio = useStudio();
     const picker = typeof window === "undefined" ? undefined : diskPicker();
@@ -35,12 +36,13 @@
     function command() {
         if (!current())
             throw new Error("Reopen the model to verify this file.");
-        showCommand(
-            weightCommand(
+        showCommand({
+            label,
+            code: weightCommand(
                 { path, bytes: info.bytes, sha256: info.sha256 },
                 studio.workspaceId,
             ),
-        );
+        });
     }
 
     async function save() {
@@ -113,7 +115,7 @@
                 aria-label="Download command {label}"
                 action={command}
             >
-                Download command
+                Command
             </ActionButton>
         </div>
         {#if message}<span role="status" class="text-xs text-muted-foreground">
