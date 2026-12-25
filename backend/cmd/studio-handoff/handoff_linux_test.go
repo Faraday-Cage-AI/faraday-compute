@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // Exercise the actual Bash hooks and kernel flock semantics on the Linux host.
@@ -29,7 +31,9 @@ func TestMaintenanceHooks(t *testing.T) {
 	if err = os.WriteFile(path, []byte(strings.Replace(string(script), lockDir, o.dir, 1)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("bash", "-euc", `
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", "-euc", `
 		systemctl(){ [[ $1 == is-active && $2 == --quiet && $3 == faraday-studio-handoff.service ]]; }
 		source "$1"
 		studio_drain
@@ -50,7 +54,12 @@ func TestMaintenanceHooks(t *testing.T) {
 	if err = cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer cmd.Process.Kill()
+	defer func() {
+		if cmd.ProcessState == nil {
+			cancel()
+			_ = cmd.Wait()
+		}
+	}()
 	line, err := bufio.NewReader(stdout).ReadString('\n')
 	if err != nil || line != "drained\n" {
 		t.Fatalf("hook failed: %q %v", line, err)
@@ -75,7 +84,9 @@ func TestMaintenanceHooks(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatal("forwarded during maintenance")
 	}
-	fmt.Fprintln(stdin, "resume")
+	if _, err = fmt.Fprintln(stdin, "resume"); err != nil {
+		t.Fatal(err)
+	}
 	if err = cmd.Wait(); err != nil {
 		t.Fatal(err)
 	}

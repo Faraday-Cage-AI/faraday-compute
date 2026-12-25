@@ -31,6 +31,7 @@ func fixture(t *testing.T, handler http.HandlerFunc) (*origin, *httptest.Server)
 	o.wait = time.Second
 	o.poll = 5 * time.Millisecond
 	public := httptest.NewServer(o)
+	public.Client().Timeout = 8 * time.Second
 	t.Cleanup(public.Close)
 	return o, public
 }
@@ -140,6 +141,9 @@ func TestDrainWaitsForStreamAndRejectsNewWrites(t *testing.T) {
 		select {
 		case <-finish:
 		case <-r.Context().Done():
+			return
+		case <-time.After(6 * time.Second):
+			t.Error("stream never resumed")
 			return
 		}
 		io.WriteString(w, "last")
@@ -303,6 +307,7 @@ func TestDownloadCanOutliveWriteDeadline(t *testing.T) {
 	o.writeIdle = 400 * time.Millisecond
 	s.Config.WriteTimeout = o.writeIdle
 	s.Start()
+	s.Client().Timeout = 8 * time.Second
 	defer s.Close()
 	resp, err := s.Client().Get(s.URL + "/v1/managed-runs/example/files/adapter.safetensors")
 	if err != nil {
