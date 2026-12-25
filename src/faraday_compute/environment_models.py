@@ -97,6 +97,13 @@ class EnvironmentBenchmark(Contract):
     warmup_cases: int = Field(default=0, ge=0, le=5)
     seed: int = Field(default=0, ge=0, le=2**32 - 1)
     deadline_seconds: int = Field(default=600, ge=1, le=600)
+    requests_per_minute: dict[Name, Annotated[int, Field(strict=True, ge=1, le=60000)]] = Field(
+        default_factory=dict,
+        max_length=4,
+        exclude_if=lambda value: not value,
+        description="Optional per-endpoint pacing within this comparison. "
+        "Counts every tool step. Waiting counts toward latency and the run deadline.",
+    )
     task_deadline_ms: int | None = Field(
         default=None,
         ge=1,
@@ -111,6 +118,8 @@ class EnvironmentBenchmark(Contract):
 
     @model_validator(mode="after")
     def unique_models(self):
+        if self.requests_per_minute.keys() - set(self.models):
+            raise ValueError("Set request rates only for selected endpoints")
         if self.blind_review and (
             self.split != "dev"
             or self.protocol != "direct_answer"

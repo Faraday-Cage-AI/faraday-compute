@@ -167,6 +167,9 @@ class EnvironmentService:
             if not endpoint["enabled"]:
                 issues.append(issue("endpoint_paused", endpoint=name))
             required = per_model if remaining_by_model is None else remaining_by_model[name]
+            rpm = spec.requests_per_minute.get(name)
+            if rpm and (required - 1) * 60 >= spec.deadline_seconds * rpm:
+                issues.append(issue("comparison_rate_deadline", endpoint=name))
             if endpoint["requests_remaining"] < required:
                 issues.append(issue("request_allowance", endpoint=name))
             if endpoint["config"]["limits"]["max_concurrency"] < spec.concurrency:

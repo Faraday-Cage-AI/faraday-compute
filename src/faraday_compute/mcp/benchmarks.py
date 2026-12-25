@@ -86,6 +86,8 @@ async def list_endpoints(op, args):
 async def plan_benchmark(op, args):
     """Quote up to four endpoint names on the same tasks with no model calls.
     Use max_cases="all" for a full split. Keep the total within max_requests (at most 256).
+    Set requests_per_minute by endpoint for a provider quota. It covers this run only.
+    Pacing counts in latency and never retries a call. Allow headroom for other traffic.
     To continue an interrupted full direct-answer comparison, supply resume_run_id and
     exactly the same settings. To retry confirmed development timeouts only, also set
     retry_timeouts=true. Original holds remain. Review the new hold and get fresh approval.

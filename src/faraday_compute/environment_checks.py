@@ -58,6 +58,10 @@ MESSAGES = {
         "The requested concurrency exceeds this endpoint's approved limit.",
         "Reduce concurrent tasks or use an endpoint with a reviewed higher limit.",
     ),
+    "comparison_rate_deadline": (
+        "The request rate cannot fit the full allowance before the run deadline.",
+        "Choose fewer tasks or a longer deadline. Leave room for provider and grader latency.",
+    ),
     "comparison_tasks": (
         "There are fewer evaluation tasks than requested concurrent tasks.",
         "Choose more tasks or reduce concurrency before comparing throughput.",

@@ -38,6 +38,7 @@ class ComparisonExecution:
         self.target_met = False
         self.verify_externally = False
         self.guard = RLock()
+        self.next_dispatch: dict[str, float] = {}
         self.batches = report["plan"]["batches"]
         self.request_limit = report["plan"]["maximum_model_requests"]
         if report.get("original_timeouts"):
@@ -234,7 +235,34 @@ class ComparisonCase:
             return None
         return request_id, attempt
 
+    def _pace(self, rpm):
+        """Share one clock per endpoint across cases, batches and Harbor channels."""
+        execution = self.execution
+        started = time.monotonic()
+        deadline = execution.started + execution.spec.deadline_seconds
+        while True:
+            with execution.guard:
+                if execution.stopped:
+                    return False
+                current = time.monotonic()
+                due = execution.next_dispatch.get(self.model, current)
+                if max(current, due) >= deadline:
+                    self.end("run_deadline", stop_reason="run_deadline")
+                    return False
+                if due <= current:
+                    # No catch-up burst after an idle period. Nothing is journaled
+                    # or reserved until prepare rechecks authorization and expiry.
+                    execution.next_dispatch[self.model] = current + 60 / rpm
+                    self.row["pacing_wait_ms"] = round(
+                        self.row.get("pacing_wait_ms", 0) + (current - started) * 1000, 3
+                    )
+                    return True
+            time.sleep(min(due - current, 0.25))
+
     def advance(self):
+        rpm = self.execution.spec.requests_per_minute.get(self.model)
+        if rpm and not self._pace(rpm):
+            return None
         prepared = self.prepare()
         if prepared is None:
             return None
