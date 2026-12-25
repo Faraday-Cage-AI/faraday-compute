@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+
+	"github.com/Faraday-Cage-AI/faraday-compute/backend/internal/database"
 )
 
 // Match source_api.workspace: pin the interleaved inventory before filtering,
@@ -102,6 +104,13 @@ func (a *api) inventory(w http.ResponseWriter, r *http.Request, ws workspace, p 
 		reject(w, 422, "Invalid inventory page")
 		return
 	}
+	var name string
+	if err := a.db.Read(r.Context(), "control", func(q database.Queries) error {
+		return q.QueryRow(r.Context(), "SELECT name FROM workspaces WHERE id=$1", ws.space).Scan(&name)
+	}); err != nil {
+		reject(w, 503, unavailable.detail)
+		return
+	}
 	datasets, err := store.recent("datasets")
 	if err != nil {
 		reject(w, 503, unavailable.detail)
@@ -143,5 +152,5 @@ func (a *api) inventory(w http.ResponseWriter, r *http.Request, ws workspace, p 
 	if end < len(entries) {
 		next = end
 	}
-	respond(w, 200, object{"tenant": ws.tenant, "workspace_role": p.role, "artifacts": items, "errors": errors, "inventory": revision, "total": len(entries), "offset": offset, "limit": limit, "next_offset": next, "truncated": next != nil})
+	respond(w, 200, object{"tenant": ws.tenant, "workspace_name": name, "workspace_role": p.role, "artifacts": items, "errors": errors, "inventory": revision, "total": len(entries), "offset": offset, "limit": limit, "next_offset": next, "truncated": next != nil})
 }

@@ -53,6 +53,7 @@ async def main(url, token, scoped):
         targets = await call("list_compute_targets")
         assert targets["targets"][0]["connected"], targets
         inventory = await call("workspace")
+        assert inventory["workspace_name"] == "demo"
         assert inventory["items"][0]["name"] == "inventory", inventory
         blocked = await client.call_tool(
             "quote_training",

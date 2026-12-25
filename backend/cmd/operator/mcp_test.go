@@ -9,6 +9,9 @@ import (
 
 func TestMCPClient(t *testing.T) {
 	f, up := readyFixture(t, okReply)
+	if err := f.a.bootstrap(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	f.a.dataDir = t.TempDir()
 	store := f.a.sources(workspace{"home", "home", "demo"})
 	metadata := object{"spec": object{"name": "inventory"}, "counts": object{"train": jsonNumber(1)}}
@@ -29,11 +32,19 @@ func TestMCPClient(t *testing.T) {
 
 func TestMCPInventoryPages(t *testing.T) {
 	a, call := budgetAPI(t)
+	if err := a.bootstrap(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	a.dataDir = t.TempDir()
 	store := a.sources(workspace{"home", "home", "demo"})
 	saveSnapshot(t, store, "{}\n")
 	const path = "/v1/data/workspace"
 	first := obj(call("GET", path, "", 200))
+	id := str(obj(call("POST", "/v1/workspaces", `{"name":"Research Lab"}`, 201))["id"])
+	child := obj(call("GET", "/w/"+id+path, "", 200))
+	if first["workspace_name"] != "demo" || child["workspace_name"] != "Research Lab" || child["tenant"] != id || child["total"] != float64(0) {
+		t.Fatal(first, child)
+	}
 	pin := str(first["inventory"])
 	if len(pin) != 64 {
 		t.Fatal(first)
