@@ -7,13 +7,26 @@ import os
 import socket
 
 
-def start():
+def private_network():
+    """A Shadeform model process must never share the bootstrap network."""
+    link = "/proc/self/ns/net"
+    previous = os.readlink(link)
+    os.unshare(os.CLONE_NEWNET)
+    if os.readlink(link) == previous or [name for _, name in socket.if_nameindex()] != ["lo"]:
+        raise RuntimeError("Expected a new loopback-only network namespace")
+
+
+def start(*, shade=False):
     # This is the existing Studio worker fence, bundled alongside the replica.
     from worker_egress import lock_egress
 
     if any(k.startswith(("AWS_", "MODAL_", "SHADEFORM_")) for k in os.environ):
         raise RuntimeError("Worker inherited provider configuration")
+    if shade:
+        private_network()
     proof = lock_egress()
+    if shade:
+        proof["network_namespace"] = "loopback-only"
     if os.geteuid() == 0 or proof.get("effective_capabilities") != 0:
         raise RuntimeError("Worker privileges are still present")
     # Test a denied syscall without sending data to any external address.

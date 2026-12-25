@@ -49,6 +49,54 @@ def command(args, timeout=180, env=None):
     ).stdout.decode()
 
 
+def require_isolation(proof):
+    """Require evidence from the CUDA child, not the networked installer."""
+    import re
+
+    if not (
+        isinstance(proof, dict)
+        and proof.get("network_namespace") == "loopback-only"
+        and proof.get("policy_version") == "linux-x86_64-v2"
+        and all(
+            proof.get(k) is True for k in ("seccomp_installed", "denied", "outbound_connect_denied")
+        )
+        and proof.get("provider_env") is False
+        and type(proof.get("uid")) is int
+        and proof["uid"] > 0
+        and type(proof.get("effective_capabilities")) is int
+        and proof["effective_capabilities"] == 0
+        and isinstance(proof.get("device_sha256"), str)
+        and re.fullmatch("[0-9a-f]{64}", proof["device_sha256"])
+    ):
+        raise RuntimeError("Shadeform model worker did not prove network isolation")
+    return proof
+
+
+def offline():
+    """Entered via python -I. Install the fence before importing the runtime or data."""
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import worker_proof
+
+    proof = worker_proof.start(shade=True)
+    import gpu
+
+    gpu.run(Path(os.environ["MODEL_DIR"]), Path(os.environ["RESULT_DIR"]), "balance")
+    print(json.dumps(require_isolation(worker_proof.device(proof))), flush=True)
+
+
+def allow_runtime():
+    # The temporary root and the upload credentials stay private. Give only the
+    # unprivileged worker read access to the pinned environment and model files.
+    Path.cwd().chmod(0o711)
+    for path in ("env", "model", "interpreter"):
+        if Path(path).is_dir():
+            command(["chmod", "-R", "a+rX", path])
+    for path in ("gpu.py", "worker_egress.py", "worker_proof.py"):
+        Path(path).chmod(0o444)
+
+
 def run():
     inputs = json.loads(Path("uploads.json").read_bytes())
     Path("uploads.json").unlink()
@@ -70,6 +118,8 @@ def run():
         cu = "cu130" if driver >= 580 else "cu128"
         command(["python3", "-m", "pip", "install", "--target", "tool", "uv==0.9.18"])
         uv = "tool/bin/uv"
+        os.environ["UV_PYTHON_INSTALL_DIR"] = str(Path("interpreter").resolve())
+        os.environ["UV_LINK_MODE"] = "copy"
         command([uv, "venv", "--python", "3.12", "env"])
         stage("install")
         install = [uv, "pip", "install", "--python", "env/bin/python"]
@@ -103,7 +153,7 @@ def run():
         }
         env = {k: v for k, v in os.environ.items() if k in safe}
         env.update(
-            HOME=str(Path.cwd()),
+            HOME=str(Path("output").resolve()),
             MODEL_DIR=str(Path("model").resolve()),
             ORDER_PROTOCOL="balance",
             RESULT_DIR=str(Path("output").resolve()),
@@ -112,7 +162,12 @@ def run():
             USE_HUB_KERNELS="0",
             DO_NOT_TRACK="1",
         )
-        command(["env/bin/python", "-I", "gpu.py"], timeout=480, env=env)
+        allow_runtime()
+        output = Path("output")
+        output.mkdir(mode=0o700)
+        os.chown(output, 10000, 10000)
+        result = command(["env/bin/python", "-I", "shade_node.py", "offline"], timeout=480, env=env)
+        proof = require_isolation(json.loads(result.splitlines()[-1]))
         stream = io.BytesIO()
         with tarfile.open(fileobj=stream, mode="w:gz") as tar:
             for name in (
@@ -122,14 +177,24 @@ def run():
                 "adapter/adapter_config.json",
                 "adapter/adapter_model.safetensors",
             ):
-                tar.add("output/" + name, arcname=name, recursive=False)
+                path = output / name
+                if not path.is_file() or path.is_symlink() or path.resolve() != path.absolute():
+                    raise ValueError("Unexpected artifact")
+                tar.add(path, arcname=name, recursive=False)
         data = stream.getvalue()
         upload(inputs["artifact"], data)
-        stage("done", sha=hashlib.sha256(data).hexdigest())
+        stage("done", sha=hashlib.sha256(data).hexdigest(), isolation=proof)
     except Exception:
         stage("failed")
         raise
 
 
 if __name__ == "__main__":
-    run()
+    import sys
+
+    if sys.argv[1:] == ["offline"]:
+        offline()
+    elif not sys.argv[1:]:
+        run()
+    else:
+        raise SystemExit("Unknown mode")

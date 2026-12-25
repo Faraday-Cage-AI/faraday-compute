@@ -20,10 +20,10 @@ BRANCHES = ("aws", "modal", "shadeform")
 SEED = 2612231701
 
 
-def fresh():
+def fresh(*, seed=SEED):
     """Same underlying order in both views. Exclude ALL historical fixture partitions."""
     prior = {r["id"] for protocol in gpu.SEEDS for part in gpu.split(protocol) for r in part}
-    rng = random.Random(SEED)
+    rng = random.Random(seed)
     orders = []
     while len(orders) < COUNT:
         k = len(orders) % 8

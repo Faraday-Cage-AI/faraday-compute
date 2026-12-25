@@ -340,6 +340,14 @@ def script(dispatch):
         for path, raw in (
             ("gpu.py", Path(gpu.__file__).read_bytes()),
             ("shade_node.py", Path(shade_node.__file__).read_bytes()),
+            (
+                "worker_proof.py",
+                Path(shade_node.__file__).with_name("worker_proof.py").read_bytes(),
+            ),
+            (
+                "worker_egress.py",
+                Path(shade_node.__file__).with_name("worker_egress.py").read_bytes(),
+            ),
             ("uploads.json", json.dumps(forms).encode()),
         ):
             member = tarfile.TarInfo(path)
@@ -466,6 +474,7 @@ def shade_run(dispatch):
             if stage == "failed" or row["status"] in ("deleted", "deleting", "failed", "error"):
                 break
             if stage == "done":
+                shade_node.require_isolation(progress.get("isolation"))
                 data = dispatch.read("model.tar.gz", verify.MAX_BYTES)
                 if hashlib.sha256(data).hexdigest() != progress["sha"]:
                     raise ValueError("Wrong upload")

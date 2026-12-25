@@ -16,8 +16,19 @@ def package(ui, output):
                 root.parents[1] / "qualification",
                 [
                     root.parents[1] / "qualification" / name
-                    for name in ("gpu.py", "verify.py", "modal_job.py", "shade_node.py")
+                    for name in (
+                        "gpu.py",
+                        "verify.py",
+                        "modal_job.py",
+                        "shade_node.py",
+                        "worker_proof.py",
+                    )
                 ],
+                "deploy/qualification/",
+            ),
+            (
+                root.parents[2] / "src/faraday_compute",
+                [root.parents[2] / "src/faraday_compute/worker_egress.py"],
                 "deploy/qualification/",
             ),
             (ui, ui.rglob("*"), "cloud/static/"),
