@@ -304,6 +304,16 @@ it("locates an interrupted check by ID and stage, then reads its verdict without
     expect(test.requests).toHaveLength(1);
     const expected = root + "?shadow_request_id=" + test.requests[0];
     expect(test.reads).toEqual([expected, expected]);
+
+    // The saved verdict is immutable even when we cannot verify the current route.
+    test.set("offline");
+    await button("Refresh release").click();
+    await expect.element(button("Review 10%")).not.toBeInTheDocument();
+    await expect
+        .element(page.getByText(/Your shadow check\s+· Answer differed/))
+        .toBeVisible();
+    await expect.element(page.getByText(test.requests[0])).toBeVisible();
+    expect(test.reads).toEqual([expected, expected, expected]);
     await button("View request & cost").click();
     expect(test.requests).toHaveLength(1);
 });

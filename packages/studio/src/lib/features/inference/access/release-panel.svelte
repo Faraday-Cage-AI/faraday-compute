@@ -63,7 +63,7 @@
         expected = $state(""),
         confirming = $state<{ id: string; passed: boolean }>();
     let submission = $state.raw<ShadowSubmission>();
-    const receipt = $derived(savedCheck(submission, record));
+    const receipt = $derived(submission?.receipt);
     const stage = $derived(record?.observed);
     const health = $derived(record?.health);
     const measured = $derived(
@@ -112,6 +112,17 @@
             : root;
         const state = await studio.api<Release>(url);
         if (!active()) return;
+        // Keep a confirmed check separate from the current route. A later
+        // failed refresh invalidates the gate but cannot undo a saved verdict.
+        if (submission) {
+            const saved = savedCheck(submission, state);
+            if (saved)
+                submission = {
+                    ...submission,
+                    receipt: saved,
+                    error: undefined,
+                };
+        }
         if (state.digest !== alias.digest) await refreshAlias();
         if (!active()) return;
         if (

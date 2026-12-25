@@ -101,15 +101,15 @@ export interface ShadowReceipt {
 export interface ShadowSubmission {
     id: string;
     stageId: string;
+    receipt?: ShadowReceipt;
     passed?: boolean;
     error?: string;
 }
 
 export function savedCheck(
-    submission: ShadowSubmission | undefined,
-    record: Release | undefined,
+    submission: ShadowSubmission,
+    record: Release,
 ): ShadowReceipt | undefined {
-    if (!submission || !record) return;
     return [record.shadow_check, ...(record.recent_shadow_checks ?? [])].find(
         (item): item is ShadowReceipt =>
             item?.request_id === submission.id &&
