@@ -2120,13 +2120,13 @@ it("rejects a repeated checkpoint before fetching the comparison", async () => {
     expect(h.calls).toHaveLength(0);
 });
 
-function recoveredPairScreen(rotated: boolean) {
+function recoveredPairScreen(rotated: boolean, priorId?: string) {
     const result = report();
     result.latest = true;
     result.difference = null;
     result.reasons = ["different_settings"];
     result.baseline.settings = limits;
-    result.candidate.settings = stricter;
+    result.candidate.settings = sharedTest.settings;
     result.candidate.settings_sha256 = "8".repeat(64);
     const items = [checkpoint, b].map((m, i) => {
         const side = i ? result.candidate : result.baseline;
@@ -2181,7 +2181,8 @@ function recoveredPairScreen(rotated: boolean) {
                     candidate: {
                         run_id: b.id,
                         state: "graded",
-                        evaluation_run_id: items[1].evaluation_run_id,
+                        evaluation_run_id:
+                            priorId ?? items[1].evaluation_run_id,
                     },
                     comparison: null,
                 });
@@ -2205,6 +2206,13 @@ it.each([false, true])(
         await button("Match test settings").click();
         await expect.element(button("Review baseline cost")).toBeVisible();
         await expect
+            .element(page.getByText("1 score reused · 1 evaluation left"))
+            .toBeVisible();
+        await expect
+            .element(page.getByText("Score saved · 3 of 4 passed"))
+            .toBeVisible();
+        expect(h.calls.some((x) => x.path.includes("/recheck"))).toBe(false);
+        await expect
             .element(button("Review candidate cost"))
             .not.toBeInTheDocument();
         await button("Review baseline cost").click();
@@ -2219,6 +2227,20 @@ it.each([false, true])(
         expect(writesOf(h.calls)).toHaveLength(0);
     },
 );
+
+it("does not display a saved score from another evaluation", async () => {
+    const h = recoveredPairScreen(false, "9".repeat(32));
+    await button("Match test settings").click();
+    await expect.element(button("Review baseline cost")).toBeVisible();
+    await expect
+        .element(page.getByText("Score saved", { exact: true }))
+        .toBeVisible();
+    await expect
+        .element(page.getByText(/Score saved ·/))
+        .not.toBeInTheDocument();
+    expect(h.calls.some((x) => x.path.includes("/recheck"))).toBe(false);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
 
 it("recomputes the default for a new pair but keeps an explicit score choice", async () => {
     const child = "1".repeat(32);

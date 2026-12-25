@@ -424,6 +424,97 @@ def recovered_pair(aws_managed, monkeypatch):
     return a, b, private, child
 
 
+def test_mcp_recovers_the_first_scores_without_hiding_a_mismatch(
+    aws_managed, recovered_pair, monkeypatch, settings
+):
+    import asyncio
+
+    from test_workspace_mcp import operator, stdio, tool
+
+    from faraday_compute import api
+
+    runs, _, cloud, _ = aws_managed
+    a, b, private, peer = recovered_pair
+    monkeypatch.setattr(api, "ManagedRuns", lambda *args: runs)
+    monkeypatch.setattr(api, "ManagedController", lambda *args: runs.controller)
+    monkeypatch.setattr(runs.controller, "start", lambda: None)
+    monkeypatch.setattr(runs.controller, "close", lambda: None)
+    before = runs.list()
+    with operator(settings) as http:
+
+        async def exercise():
+            async with stdio(http, settings, max_hold="3") as client:
+                ids = dict(baseline=a, candidate=b)
+                original = await tool(client, "compare_models", **ids, latest=False)
+                assert not original["latest"] and "missing_scores" in original["reasons"]
+                result = await tool(client, "compare_models", **ids)
+                assert result["latest"] and result["difference"] is None
+                assert result["reasons"] == ["different_settings"]
+                for side, key in ((result["baseline"], private), (result["candidate"], peer)):
+                    assert side["receipt_verified"] and side["evaluation_run_id"] == key
+                    assert side["scores"]["total"] == 10
+                review = await tool(client, "compare_models", **ids, matched=True)
+                assert review["baseline"]["state"] == "ready"
+                assert review["candidate"]["state"] == "graded"
+                assert review["candidate"]["evaluation_run_id"] == peer
+                quote = await tool(
+                    client,
+                    "quote_recheck",
+                    run_id=a,
+                    target="checkpoint",
+                    match_with=b,
+                    serving_seconds=900,
+                )
+                assert quote["remaining_checks"] == 1
+                assert quote["total_hold_usd"] == quote["remaining_hold_usd"]
+
+        asyncio.run(exercise())
+    assert not cloud.calls and runs.list() == before
+
+
+def test_mcp_recovery_checks_both_reads(aws_managed, recovered_pair):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from faraday_compute.mcp import serving
+
+    runs, _, cloud, _ = aws_managed
+    a, b, _, _ = recovered_pair
+    args = serving.Compare(baseline=a, candidate=b)
+    original = compare_models(runs, a, b)
+    checked = compare_models(runs, a, b, latest=True)
+
+    async def exercise():
+        # A different export on the second read must never be presented as recovery.
+        changed = {**checked, "candidate": {**checked["candidate"], "model_sha256": "0" * 64}}
+        op = SimpleNamespace(request=AsyncMock(side_effect=[original, changed]))
+        with pytest.raises(serving.Problem, match="verify the recovered scores"):
+            await serving.compare_models(op, args)
+
+        # One parent has a grade AND a later recheck. Keep that parent score
+        # rather than silently switching the pair to the latest session.
+        from faraday_compute.checkpoint_comparison import Observation, _compare
+
+        graded = Observation.model_validate(checked["baseline"])
+        previous = graded.model_copy(
+            update={
+                "evaluation_run_id": a,
+                "scores": graded.scores.model_copy(
+                    update={"serving_charge": None, "recorded_usd_per_correct": None}
+                ),
+            }
+        )
+        mixed = _compare(previous, Observation.model_validate(original["candidate"]), False)
+        op.request = AsyncMock(return_value=mixed.model_dump(mode="json"))
+        reply = await serving.compare_models(op, args)
+        assert not reply["latest"] and reply["baseline"]["evaluation_run_id"] == a
+        assert op.request.await_count == 1
+
+    asyncio.run(exercise())
+    assert not cloud.calls
+
+
 def test_match_recovered_grades_after_pool_change(aws_managed, recovered_pair, monkeypatch):
     runs, _, cloud, _ = aws_managed
     a, b, private, peer = recovered_pair

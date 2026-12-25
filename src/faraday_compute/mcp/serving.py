@@ -71,7 +71,13 @@ class Compare(Contract):
     additional_candidates: list[UUID] | None = Field(
         None, min_length=1, max_length=MAX_CANDIDATES - 1
     )
-    latest: StrictBool = False
+    latest: StrictBool = Field(
+        default_factory=bool,
+        description=(
+            "True for latest graded rechecks, false for originals. Omit for automatic "
+            "first-score recovery on a pair. Tables default to originals."
+        ),
+    )
 
 
 class Base(Run):
@@ -209,7 +215,10 @@ def _check_accounts(op, *observations):
 
 
 async def compare_models(op, args):
-    """Compare saved training runs without new compute. Set latest for graded rechecks.
+    """Compare saved training runs without new compute. For a pair, omit latest to
+    recover missing first scores when no existing grade would be replaced. Check the
+    returned latest and evaluation_run_id. Use latest=false for the original runs or
+    latest=true for all graded rechecks, including runs with an existing grade.
     Add 1–8 additional_candidates for a table. Each row compares to the same baseline.
     Only report changes when difference is present. Timed costs are estimates.
     Compare list_models method, metadata.lora_rank, training.steps and training.max_length
@@ -280,20 +289,47 @@ async def compare_models(op, args):
         return table.model_dump(mode="json")
     if args.baseline == args.candidate:
         raise Problem("Choose two different saved models.")
+    original = await _read_pair(op, args, args.latest)
+    sides = original.baseline, original.candidate
+    # The server selects "latest" for both sides together. Never replace an
+    # existing grade to fill a gap on the other side, even after a failed gate.
+    if (
+        "latest" not in args.model_fields_set
+        and any(s.has_recheck for s in sides)
+        and all(not s.has_recheck or s.scores is None for s in sides)
+    ):
+        recovered = await _read_pair(op, args, True)
+        for before, after in zip(sides, (recovered.baseline, recovered.candidate), strict=True):
+            if (
+                before.model_sha256 != after.model_sha256
+                or before.has_recheck != after.has_recheck
+                or before.settings != after.settings
+                or (before.test_sha256 is not None and before.test_sha256 != after.test_sha256)
+                or (
+                    after.has_recheck
+                    and not (after.receipt_verified and after.scores and after.test_sha256)
+                )
+            ):
+                raise Problem("Could not verify the recovered scores. Reopen both saved runs.")
+        return recovered.model_dump(mode="json")
+    return original.model_dump(mode="json")
+
+
+async def _read_pair(op, args, latest):
     response = Comparison.model_validate(
         await op.request(
-            f"trained-models/{args.baseline}/compare/{args.candidate}?latest={str(args.latest).lower()}"
+            f"trained-models/{args.baseline}/compare/{args.candidate}?latest={str(latest).lower()}"
             "&include_compute=true&include_charges=true&include_settings=true"
         )
     )
     if (
         response.baseline.run_id != args.baseline.hex
         or response.candidate.run_id != args.candidate.hex
-        or response.latest != args.latest
+        or response.latest != latest
     ):
         raise Problem("Saved model comparison mismatch. Check the workspace.")
     _check_accounts(op, response.baseline, response.candidate)
-    return response.model_dump(mode="json")
+    return response
 
 
 async def compare_base(op, args):
