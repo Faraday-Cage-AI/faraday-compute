@@ -430,3 +430,37 @@ def test_host_packing_requires_exactly_one_visible_device(monkeypatch, devices):
     monkeypatch.setattr(torch.cuda, "device_count", lambda: devices)
     with pytest.raises(ValueError, match="Packed inference"):
         quantize_decoder(model, 4, stage_from_host=True)
+
+
+@pytest.mark.parametrize(
+    ("free_gib", "bits", "actions"),
+    [(24, 4, ["stage"]), (96, 4, ["cuda", "resident"]), (96, 16, ["cuda"])],
+)
+def test_cuda_load_orders_packing_before_whole_model_transfer_if_needed(
+    monkeypatch, free_gib, bits, actions
+):
+    import sys
+    from types import SimpleNamespace
+
+    from faraday_compute.efficiency import precision
+
+    calls = []
+    cuda = SimpleNamespace(
+        device_count=lambda: 1, mem_get_info=lambda _: (free_gib * 1024**3, 96 * 1024**3)
+    )
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=cuda))
+    param = SimpleNamespace(numel=lambda: 32_000_000_000, element_size=lambda: 2)
+    net = SimpleNamespace(
+        eval=lambda: None,
+        device=SimpleNamespace(type="cpu"),
+        parameters=lambda: iter([param]),
+        to=lambda where: calls.append(where) or net,
+    )
+
+    def pack(model, nbits, *, stage_from_host=False):
+        assert model is net and nbits == bits
+        calls.append("stage" if stage_from_host else "resident")
+
+    monkeypatch.setattr(precision, "quantize_decoder", pack)
+    assert precision.prepare_decoder(net, bits) is net
+    assert calls == actions

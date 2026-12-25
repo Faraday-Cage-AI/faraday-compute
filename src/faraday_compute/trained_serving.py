@@ -160,6 +160,7 @@ class TrainedModel:
         placement = {}
         if (
             limits.gpu_count == 1
+            and limits.serving_precision == "native"
             and torch.cuda.is_available()
             and self.artifact.get("model", {}).get("bytes", 0) >= 32 * 1024**3
         ):
@@ -188,15 +189,21 @@ class TrainedModel:
             if torch.cuda.is_available() and torch.cuda.is_bf16_supported()
             else torch.float32,
         )
+        self.model.eval()
         if limits.gpu_count > 1:
             verify_shards(self.model, limits.gpu_count)
+        if limits.serving_precision != "native":
+            from .efficiency.precision import prepare_decoder, quantize_decoder
+
+            bits = {"int4": 4, "int8": 8}[limits.serving_precision]
+            if limits.gpu_count == 1:
+                if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
+                    raise RuntimeError("Expected a single CUDA device for packed inference")
+                self.model = prepare_decoder(self.model, bits)
+            else:
+                quantize_decoder(self.model, bits)
         elif torch.cuda.is_available() and not placement:
             self.model = self.model.to("cuda")
-        self.model.eval()
-        if limits.serving_precision != "native":
-            from .efficiency.precision import quantize_decoder
-
-            quantize_decoder(self.model, {"int4": 4, "int8": 8}[limits.serving_precision])
         self.weights_load_ms = round((time.monotonic() - load_started) * 1000)
         # Detect an ordinary file change during loading. The controller must mount
         # this verified snapshot read-only; the worker never modifies its files.

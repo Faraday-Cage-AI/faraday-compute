@@ -7467,7 +7467,7 @@
   "method": "GET",
   "path": "/v1/training-records",
   "area": "Recorded training",
-  "handler": "faraday_compute.training_records:listing:195",
+  "handler": "faraday_compute.training_records:listing:383",
   "access": "any role",
   "principals": "Operator token or company sign-in, any workspace role incl. viewer; trace/inference credentials get 403",
   "scope": "any workspace",
@@ -7495,7 +7495,7 @@
   "method": "POST",
   "path": "/v1/training-records",
   "area": "Recorded training",
-  "handler": "faraday_compute.training_records:create:202",
+  "handler": "faraday_compute.training_records:create:390",
   "access": "admin or operator role",
   "principals": "Operator token or company admin/operator role (viewer 403 on non-GET); Studio writes need Origin + X-Faraday-CSRF; 503 while draining; trace/inference credentials 403",
   "scope": "any workspace",
@@ -7514,7 +7514,7 @@
   "method": "GET",
   "path": "/v1/training-records/{identifier}",
   "area": "Recorded training",
-  "handler": "faraday_compute.training_records:detail:206",
+  "handler": "faraday_compute.training_records:detail:403",
   "access": "any role",
   "principals": "Operator token or company sign-in, any workspace role incl. viewer; trace/inference credentials get 403",
   "scope": "any workspace",
@@ -7533,6 +7533,25 @@
   "reason": "Record detail view.",
   "confidence": "high",
   "flag": "No HTTP-level Python test for the detail route (Studio unit tests only)."
+ },
+ {
+  "method": "POST",
+  "path": "/v1/training-records/{identifier}/measurements",
+  "area": "Recorded training",
+  "handler": "faraday_compute.training_records:measure:394",
+  "access": "admin or operator role",
+  "principals": "Operator token or company admin/operator role (viewer 403 on non-GET); Studio writes need Origin + X-Faraday-CSRF; 503 while draining; trace/inference credentials 403",
+  "scope": "any workspace",
+  "side_effects": "appends an immutable benchmark measurement to a recorded run, idempotent by resource and scope",
+  "callers": [],
+  "tests_only": true,
+  "docs": [
+   "docs/workspace-mcp.md"
+  ],
+  "decision": "keep",
+  "reason": "Operator import for follow-up benchmarks on the same held-out tasks.",
+  "confidence": "medium",
+  "flag": "External receipt import only. Studio and MCP read saved evidence."
  },
  {
   "method": "GET",

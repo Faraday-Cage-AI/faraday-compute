@@ -21,7 +21,7 @@ def cuda(base, adapter, bits, *, head=None):
     from transformers import AutoModelForCausalLM
 
     from .cuda import Cuda
-    from .precision import quantize_decoder
+    from .precision import prepare_decoder
 
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise ValueError("CUDA and BF16 required")
@@ -39,9 +39,7 @@ def cuda(base, adapter, bits, *, head=None):
     net = PeftModel.from_pretrained(net, adapter, local_files_only=True, is_trainable=False)
     net = net.merge_and_unload()
     info = head.torch(net) if head else {}
-    net = net.to("cuda").eval()
-    if bits != 16:
-        quantize_decoder(net, bits)
+    net = prepare_decoder(net, bits)
     torch.cuda.synchronize()
     return Cuda(net, head), dict(
         **info,

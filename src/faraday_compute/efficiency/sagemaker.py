@@ -37,7 +37,7 @@ def main():
     from efficiency.cuda import Cuda
     from efficiency.measure import measure
     from efficiency.plan import extra_modes
-    from efficiency.precision import quantize_decoder
+    from efficiency.precision import prepare_decoder
     from peft import PeftModel
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -100,9 +100,7 @@ def main():
         if model.config.model_type != "qwen3":
             raise ValueError("Expected Qwen3")
         adapter = PeftModel.from_pretrained(model, data, local_files_only=True, is_trainable=False)
-        net = adapter.merge_and_unload().to("cuda").eval()
-        if bits != 16:
-            quantize_decoder(net, bits)
+        net = prepare_decoder(adapter.merge_and_unload(), bits)
         torch.cuda.synchronize()
         load_s = perf_counter() - start
         weight_bytes = sum(x.numel() * x.element_size() for x in net.state_dict().values())

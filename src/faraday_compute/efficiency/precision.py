@@ -60,6 +60,25 @@ def pack_projection(weight, bits):
     return values, scales
 
 
+def prepare_decoder(model, bits):
+    """Place the already merged decoder without copying oversized weights to CUDA."""
+    import torch
+
+    model.eval()
+    if bits != 16 and model.device.type == "cpu" and torch.cuda.device_count() == 1:
+        # Keep the existing fast path for small models. Reserve space for the
+        # temporary quantization buffers when using the resident-weight path.
+        weight_bytes = sum(p.numel() * p.element_size() for p in model.parameters())
+        free, _ = torch.cuda.mem_get_info(0)
+        if weight_bytes + 1024**3 >= free:
+            quantize_decoder(model, bits, stage_from_host=True)
+            return model
+    model = model.to("cuda")
+    if bits != 16:
+        quantize_decoder(model, bits)
+    return model
+
+
 def quantize_decoder(model, bits, *, stage_from_host=False):
     """Replace decoder projections in place once. Call only before accepting traffic."""
     import gc
