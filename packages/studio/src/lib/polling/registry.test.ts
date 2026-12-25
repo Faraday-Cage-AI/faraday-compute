@@ -34,6 +34,27 @@ describe("PollRegistry", () => {
         expect(vi.getTimerCount()).toBe(0);
     });
 
+    it("cancels an immediate read and discards its delay on replacement", async () => {
+        const polls = new PollRegistry();
+        const first = vi.fn(async (tick: PollTick) => {
+            await Promise.resolve();
+            expect(tick.signal.aborted).toBe(true);
+            return 1000;
+        });
+        polls.start("training", {
+            scope: "detail",
+            delay: "immediate",
+            run: first,
+        });
+        expect(first).toHaveBeenCalledOnce();
+        const next = vi.fn(() => null);
+        polls.start("training", { scope: "page", delay: 2000, run: next });
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(first).toHaveBeenCalledOnce();
+        expect(next).toHaveBeenCalledOnce();
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
     it("replaces a poll that uses the same key", async () => {
         const polls = new PollRegistry();
         const old = vi.fn(() => 10);

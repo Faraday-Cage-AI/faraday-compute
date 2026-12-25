@@ -21,6 +21,7 @@ import { writesOf } from "./testing/fixtures.ts";
 
 afterEach(() => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
 });
 
 const id = "run";
@@ -162,7 +163,29 @@ describe("managed run metrics", () => {
         ).toThrow(/incomplete/);
     });
 
+    it("keeps a metrics wait across newer run revisions without losing the new digest", async () => {
+        const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
+        const h = connectHarness(createHarness());
+        const view = newManagedMetricsView(id);
+        h.route = async () => response(503, {}, false, { "Retry-After": "60" });
+        await refreshManagedMetrics(h.studio, view, run(), () => true);
+        expect(managedMetricsWarning(view)).toBe(
+            "Could not load training metrics.",
+        );
+        h.route = async () => response(200, { ...fixture(), run_revision: 3 });
+        clock.mockReturnValue(60999);
+        await refreshManagedMetrics(h.studio, view, run(2, "b"), () => true);
+        expect(h.calls).toHaveLength(1);
+        clock.mockReturnValue(61000);
+        await refreshManagedMetrics(h.studio, view, run(3, "c"), () => true);
+        expect(h.calls).toHaveLength(2);
+        expect(view.digest).toBe("c");
+        expect(view.error).toBe(false);
+        expect(writesOf(h.calls)).toEqual([]);
+    });
+
     it("test_temporarily_unavailable_metrics_keep_the_last_observations", async () => {
+        const clock = vi.spyOn(Date, "now").mockReturnValue(0);
         const h = connectHarness(createHarness());
         const view = newManagedMetricsView(id);
         h.route = async () => response(200, fixture());
@@ -175,6 +198,7 @@ describe("managed run metrics", () => {
             "Updates interrupted. Showing the last saved observations.",
         );
         expect(view.data?.snapshot?.steps).toBe(3);
+        clock.mockReturnValue(3000);
         h.route = async () =>
             response(200, {
                 ...fixture(),

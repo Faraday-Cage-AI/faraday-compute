@@ -39,6 +39,7 @@ import {
     newManagedState,
     managedUpdatesInterrupted,
     recoverManagedRun,
+    refreshManagedRuns,
     retryManagedRun,
     retryPendingManagedRun,
     sessionDuration,
@@ -1136,6 +1137,112 @@ describe("managed run polling", () => {
     const managedReads = (h: ReturnType<typeof createHarness>) =>
         h.calls.filter((c) => c.path.startsWith("/v1/managed-runs"));
 
+    it("refreshes other panels without bypassing a training retry deadline", async () => {
+        const h = connectHarness(createHarness());
+        const { studio } = h;
+        studio.managed.items = [record()];
+        h.route = async (path) =>
+            path.startsWith("/v1/managed-runs")
+                ? response(502, {}, false, { "Retry-After": "60" })
+                : h.normal(path);
+        startManagedListPolling(studio, () => {});
+        await h.tick();
+        const schedule = studio.managed.listUpdates;
+        expect(schedule.remaining).toBeGreaterThan(0);
+        await studio.refresh();
+        await expect(refreshManagedRuns(studio)).rejects.toThrow(/60 seconds/);
+        expect(h.calls.some((c) => c.path === "/v1/plans")).toBe(true);
+        expect(managedReads(h)).toHaveLength(2);
+        expect(studio.managed.listUpdates).toBe(schedule);
+        expect(studio.managed.items[0].id).toBe(runId);
+        expect(writesOf(h.calls)).toEqual([]);
+    });
+
+    it("respects the later catalog failure even when the run list fails first", async () => {
+        const h = connectHarness(createHarness());
+        const messages: string[] = [];
+        const catalog = deferred<Response>();
+        h.route = async (path) =>
+            path.endsWith("/catalog")
+                ? catalog.wait()
+                : response(502, {}, false, { "Retry-After": "2" });
+        startManagedListPolling(h.studio, (text) => messages.push(text));
+        const reading = h.tick();
+        await until(() => catalog.requested);
+        catalog.resolve(response(503, {}, false, { "Retry-After": "60" }));
+        await reading;
+        expect([...h.timers.values()].map((t) => t.delay)).toEqual([60000]);
+        expect(messages.at(-1)).toMatch(/60 seconds/);
+        const [[id, timer]] = h.timers;
+        h.timers.delete(id);
+        h.route = async (path) =>
+            response(
+                200,
+                path.endsWith("/catalog")
+                    ? sagemakerCatalog()
+                    : { items: [record()] },
+            );
+        await timer.fn();
+        expect(h.studio.managed.items).toHaveLength(1);
+        expect(messages.at(-1)).toBe("");
+        expect(await h.tick()).toBe(3000);
+        expect(writesOf(h.calls)).toEqual([]);
+    });
+
+    it("bounds failed reads, resets on recovery and leaves the last run visible", async () => {
+        const h = connectHarness(createHarness());
+        const { studio } = h;
+        studio.openDetail(managedRunDetail(record()));
+        const messages: string[] = [];
+        startManagedRunPolling(studio, runId, (text) => messages.push(text));
+        h.route = async () => response(502, {});
+        expect(await h.tick()).toBe(2500);
+        expect(await h.tick()).toBe(3000);
+        h.route = async () => response(200, record("training", 3));
+        expect(await h.tick()).toBe(5000);
+        expect(messages.at(-1)).toBe("");
+        h.route = async () => {
+            throw new Error("connection ended");
+        };
+        const delays = [];
+        for (let n = 0; n < 5; n++) delays.push(await h.tick());
+        expect(delays).toEqual([3000, 3000, 5000, 15000, 30000]);
+        expect(studio.polls.has(managedPoll)).toBe(false);
+        expect(messages.at(-1)).toMatch(/paused/i);
+        expect(studio.managed.items[0].revision).toBe(3);
+        expect(writesOf(h.calls)).toEqual([]);
+    });
+
+    it("does not keep asking the gateway past 90 seconds", async () => {
+        const h = connectHarness(createHarness());
+        h.studio.openDetail(managedRunDetail(record()));
+        h.route = async () => response(502, {}, false, { "Retry-After": "60" });
+        startManagedRunPolling(h.studio, runId, () => {});
+        await h.tick();
+        const [[id, timer]] = h.timers;
+        expect(timer.delay).toBe(60000);
+        h.timers.delete(id);
+        await timer.fn();
+        expect(h.studio.polls.has(managedPoll)).toBe(false);
+        expect(h.calls).toHaveLength(2);
+    });
+
+    it.each([
+        ["429", "not a date"],
+        ["503", "120"],
+        ["403", "2"],
+    ])("pauses on %s with %s", async (status, wait) => {
+        const h = connectHarness(createHarness());
+        h.route = async (path) =>
+            path.endsWith("/catalog")
+                ? response(502, {}, false, { "Retry-After": "3" })
+                : response(Number(status), {}, false, { "Retry-After": wait });
+        startManagedListPolling(h.studio, () => {});
+        await h.tick();
+        expect(h.studio.polls.has(managedPoll)).toBe(false);
+        expect(writesOf(h.calls)).toEqual([]);
+    });
+
     it("test_late_run_list_cannot_replace_drafts_and_run_polling_resumes_on_return", async () => {
         const h = connectHarness(createHarness());
         const { studio } = h;
@@ -1215,7 +1322,7 @@ describe("managed run polling", () => {
         await second;
         expect(studio.managed.items[0].revision).toBe(2);
         expect(h.readTimers()).toHaveLength(0);
-        expect(seen).toEqual([1]);
+        expect(seen).toEqual([]);
         expect(writesOf(h.calls)).toHaveLength(0);
     });
 
@@ -1276,7 +1383,8 @@ describe("managed run polling", () => {
         );
         await h.tick();
         stop();
-        expect(messages).toEqual([managedUpdatesInterrupted]);
+        expect(messages).toEqual(["Run identity was not confirmed."]);
+        expect(h.readTimers()).toHaveLength(0);
         expect(seen).toEqual([]);
         await expect(stopManagedRun(studio, runId)).rejects.toThrow(
             "Run identity",

@@ -199,6 +199,21 @@ describe("api requests", () => {
         expect(error.notAccepted).toBe(false);
     });
 
+    it("retries a rate-limited read only with a usable server delay", async () => {
+        const h = createHarness();
+        h.studio.token = "t";
+        for (const wait of ["6", "601", "invalid", ""]) {
+            h.route = async () =>
+                response(429, {}, false, wait ? { "Retry-After": wait } : {});
+            const read = await failure(h.studio.api("/v1/managed-runs"));
+            expect(read.retryableRead).toBe(wait === "6");
+            const write = await failure(
+                h.studio.api("/v1/managed-runs", { method: "POST" }),
+            );
+            expect(write.retryableRead).toBe(false);
+        }
+    });
+
     it("falls back to the status when the error body is unreadable", async () => {
         const h = createHarness();
         h.studio.token = "t";

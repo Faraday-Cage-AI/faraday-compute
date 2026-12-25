@@ -28,8 +28,8 @@ export interface PollTick {
 export interface PollOptions {
     /** Which events stop this poll. Disconnecting stops every scope. */
     scope: PollScope;
-    /** Milliseconds before the first run. */
-    delay: number;
+    /** Milliseconds before the first run, or start now under the same cancellation guard. */
+    delay: number | "immediate";
     /** One poll step. Returns the delay before the next step, or null to finish. */
     run(tick: PollTick): number | null | Promise<number | null>;
 }
@@ -81,24 +81,23 @@ export class PollRegistry {
             },
             signal: poll.controller.signal,
         };
-        const schedule = (ms: number) => {
-            poll.timer = this.#timers.setTimeout(async () => {
-                poll.timer = undefined;
-                let next: number | null;
-                try {
-                    next = await run(tick);
-                } catch (error) {
-                    // A failing step must not keep polling, and the error must not vanish.
-                    if (tick.active) this.stop(key);
-                    this.#onError(error, key);
-                    return;
-                }
-                if (!tick.active) return;
-                if (next === null) this.stop(key);
-                else schedule(next);
-            }, ms);
+        const step = async () => {
+            poll.timer = undefined;
+            let next: number | null;
+            try {
+                next = await run(tick);
+            } catch (error) {
+                // A failing step must not keep polling, and the error must not vanish.
+                if (tick.active) this.stop(key);
+                this.#onError(error, key);
+                return;
+            }
+            if (!tick.active) return;
+            if (next === null) this.stop(key);
+            else poll.timer = this.#timers.setTimeout(step, next);
         };
-        schedule(delay);
+        if (delay === "immediate") void step();
+        else poll.timer = this.#timers.setTimeout(step, delay);
     }
 
     stop(key: string): void {

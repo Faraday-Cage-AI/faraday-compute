@@ -8,7 +8,8 @@
 -->
 <script lang="ts">
     import { hasExport } from "../models/identity.ts";
-    import { onMount, untrack } from "svelte";
+    import { untrack } from "svelte";
+    import { RunUpdates } from "./run-updates.ts";
     import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
     import CheckCircleIcon from "@lucide/svelte/icons/circle-check";
     import AlertCircleIcon from "@lucide/svelte/icons/circle-alert";
@@ -35,7 +36,6 @@
     import ManagedStatusBadge from "./managed-status-badge.svelte";
     import {
         loadManagedActivity,
-        loadManagedRun,
         managedActive,
         managedEvaluationRows,
         checkedEvaluationCases,
@@ -72,8 +72,8 @@
     const key = untrack(() => detail.key);
     const epoch = untrack(() => studio.epoch);
 
-    let loaded = $state(false);
-    let error = $state("");
+    let updates = $state.raw(new RunUpdates());
+    let paused = $state(false);
     let live = $state("");
     let now = $state(Date.now());
     let files = $state<ManagedFiles | null>(null);
@@ -121,9 +121,6 @@
         studio.connected &&
         studio.detail?.key === key;
 
-    const message = (reason: unknown) =>
-        reason instanceof Error ? reason.message : String(reason);
-
     async function recheckBudget() {
         await refreshManagedRuns(studio);
         if (current() && studio.managed.catalog?.inference_budget_unavailable)
@@ -143,31 +140,40 @@
         return refreshManagedMetrics(studio, metrics, r, current);
     }
 
-    onMount(async () => {
-        try {
-            const r = await loadManagedRun(studio, id, key);
-            if (!r) return;
-            adopt(r);
-            loaded = true;
-            await refreshMetrics(r);
-        } catch (reason) {
-            if (current()) error = message(reason);
-        }
-    });
+    function retryMetrics() {
+        if (!run || !current() || metrics.pending || !metrics.paused) return;
+        metrics.updates.reset();
+        metrics.paused = false;
+        void refreshMetrics(run);
+    }
 
-    // The run updates while no form covers it, as an open form stops managed polling.
+    function retryRead() {
+        live = "";
+        paused = false;
+        updates = new RunUpdates();
+    }
+
+    // One owner for the initial read and subsequent updates. Opening a form
+    // cancels the read without losing the gateway's requested wait.
     $effect(() => {
-        if (!loaded || studio.form || !studio.connected) return;
+        const schedule = updates;
+        if (studio.form || !current()) return;
         return untrack(() =>
             startManagedRunPolling(
                 studio,
                 id,
-                (text) => (live = text),
+                (text, stopped) => {
+                    live = text;
+                    paused = stopped;
+                },
                 (r) => {
                     now = Date.now();
                     adopt(r);
-                    return refreshMetrics(r);
+                    // A slow chart must not stall the next status poll.
+                    void refreshMetrics(r);
                 },
+                schedule,
+                true,
             ),
         );
     });
@@ -183,17 +189,28 @@
     }
 </script>
 
-{#if error && !run}
-    <Alert.Root variant="destructive">
-        <Alert.Title>{error}</Alert.Title>
+{#if live}
+    <Alert.Root class="mb-4" variant={paused ? "destructive" : "default"}>
+        <Alert.Title>{live}</Alert.Title>
+        {#if run}
+            <Alert.Description>Showing the last saved run.</Alert.Description>
+        {/if}
+        {#if paused}
+            <Alert.Action>
+                <Button size="sm" variant="outline" onclick={retryRead}>
+                    Refresh run
+                </Button>
+            </Alert.Action>
+        {/if}
     </Alert.Root>
-{:else if !run}
+{/if}
+{#if !run && !paused}
     <div class="flex flex-col gap-2" aria-busy="true">
         <span class="sr-only">Loading run…</span>
         <Skeleton class="h-6 w-40" />
         <Skeleton class="h-16 w-full" />
     </div>
-{:else}
+{:else if run}
     {@const progress = run.progress ?? {}}
     {@const evaluation = progress.evaluation}
     <div class="flex flex-col gap-5 text-sm">
@@ -531,9 +548,10 @@
                     />
                 {/key}
             {/if}
-            <MetricsPanel view={metrics} />
+            {#if !live || metrics.data || metrics.error || metrics.pending}
+                <MetricsPanel view={metrics} retry={retryMetrics} />
+            {/if}
         {/if}
-        <p role="status" class="text-muted-foreground empty:hidden">{live}</p>
 
         {#if files}
             <ManagedRunFiles {files} />

@@ -1,3 +1,4 @@
+import { RunUpdates } from "./run-updates.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
 import type { ManagedRun } from "./types.ts";
 
@@ -153,6 +154,9 @@ export interface ManagedMetricsView {
     data: TrainingMetrics | null;
     /** The run's metrics digest `data` was read for. */
     digest: string | null;
+    /** Independent of run status, so a chart outage never stops status checks. */
+    updates: RunUpdates;
+    paused: boolean;
     /** The last read failed. The last saved observations stay shown. */
     error: boolean;
 }
@@ -164,6 +168,8 @@ export function newManagedMetricsView(id: string): ManagedMetricsView {
         pending: false,
         data: null,
         digest: null,
+        updates: new RunUpdates(),
+        paused: false,
         error: false,
     };
 }
@@ -199,7 +205,13 @@ export async function refreshManagedMetrics(
     current: () => boolean,
 ): Promise<void> {
     const digest = run.progress?.training_metrics?.digest || "none";
-    if (!current() || view.pending || (view.data && view.digest === digest))
+    if (
+        !current() ||
+        view.pending ||
+        view.paused ||
+        view.updates.remaining ||
+        (view.data && view.digest === digest)
+    )
         return;
     view.pending = true;
     try {
@@ -210,8 +222,10 @@ export async function refreshManagedMetrics(
         view.data = validateTrainingMetrics(data, run);
         view.digest = digest;
         view.error = false;
-    } catch {
+        view.updates.reset();
+    } catch (error) {
         if (current()) {
+            view.paused = view.updates.interrupted(error) === null;
             view.error = true;
             view.digest = null;
         }
@@ -223,7 +237,9 @@ export async function refreshManagedMetrics(
 /** The notice above the metrics after a failed or unavailable read, else empty. */
 export function managedMetricsWarning(view: ManagedMetricsView): string {
     if (view.error)
-        return "Updates interrupted. Showing the last saved observations.";
+        return view.data?.snapshot
+            ? "Updates interrupted. Showing the last saved observations."
+            : "Could not load training metrics.";
     return view.data?.state === "unavailable"
         ? "Metrics unavailable. Showing any previously saved observations."
         : "";

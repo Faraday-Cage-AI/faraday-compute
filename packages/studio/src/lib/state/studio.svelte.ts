@@ -40,7 +40,7 @@ import {
     tracePageChanged,
 } from "#lib/features/traces/live.ts";
 import {
-    readManagedState,
+    readTrainingOverview,
     stopManagedPolling,
 } from "#lib/features/training/managed.ts";
 import { readTrainingRecords } from "#lib/features/training/records.ts";
@@ -564,9 +564,7 @@ export class Studio {
             this.api<Workspace>("/v1/data/workspace"),
             this.api<Plan[]>("/v1/plans"),
             this.api<TrainingDrafts>("/v1/training-drafts"),
-            readManagedState(this).catch(() => ({
-                error: "Training runs could not be loaded. Showing the last saved state.",
-            })),
+            readTrainingOverview(this),
             readTrainingRecords(this),
             this.api<Correction[]>("/v1/learning/corrections"),
             this.api<Capability[]>("/v1/learning/capabilities"),
@@ -609,7 +607,9 @@ export class Studio {
         if (epoch !== this.epoch) return;
         this.#checkWorkspace(workspace);
         this.accountOnly = false;
-        Object.assign(this.managed, managed);
+        // A list poll can receive Retry-After while other panels are loading.
+        if (!this.managed.listUpdates.remaining)
+            Object.assign(this.managed, managed);
         applyTraceRead(this, traceRead, {
             traces,
             traceDelivery,

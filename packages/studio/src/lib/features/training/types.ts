@@ -432,6 +432,8 @@ export interface ManagedPending {
 }
 
 export interface ManagedState {
+    /** Gateway delays belong to this workspace and survive tab changes. */
+    listUpdates: import("./run-updates.ts").RunUpdates;
     refreshingProfile?: boolean;
     draftUpload?: import("./drafts.ts").DraftTarget & { epoch: number };
     catalog: ManagedCatalog | null;
