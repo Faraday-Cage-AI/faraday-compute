@@ -62,8 +62,17 @@ def inference_router(service: InferenceService, draining, traces=None) -> APIRou
                 503, "Could not confirm the change. Reopen the model name before retrying"
             ) from None
 
-    @router.post("/models/{name}/activate")
+    @router.post(
+        "/models/{name}/activate",
+        responses={
+            200: {"description": "The requested checkpoint is already ready."},
+            202: {"description": "Activation accepted. Poll the activation status."},
+            409: {"description": "Check the revision and operator approval."},
+            429: {"description": "No request allowance is available for a new session."},
+        },
+    )
     def activate(name: str, body: ActivateCheckpoint, request: Request, response: Response):
+        """Activate an approved model once per workspace lease using its application key."""
         result = activation(service, request.state.principal, name, body)
         response.status_code = 200 if result["state"] == "ready" else 202
         response.headers["Cache-Control"] = "no-store"

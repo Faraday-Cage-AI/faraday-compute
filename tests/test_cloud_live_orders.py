@@ -493,3 +493,34 @@ def test_automatic_delivery_is_per_approval(monkeypatch, tmp_path):
         assert called.wait(2)
     assert jobs == [ep.model_revision]
     assert not list(tmp_path.iterdir())
+
+
+def test_private_batch_sends_only_normalized_inputs():
+    import io
+    from types import SimpleNamespace
+
+    from faraday_compute import order_batch
+    from faraday_compute.portable_runtime import content_digest
+
+    ep = endpoint()
+    sent = []
+
+    def send(request, timeout):
+        assert request.full_url == ep.base_url + "/order-batch"
+        assert timeout == ep.limits.timeout_seconds
+        body = json.loads(request.data)
+        sent.append(body)
+        reply = {"items": [{}, {}], "binding": content_digest(sent[0])}
+        return io.BytesIO(json.dumps(reply).encode())
+
+    client = SimpleNamespace(opener=SimpleNamespace(open=send), keys={ep.name: "temporary"})
+    rows = [{"messages": [{"role": "user", "content": r["raw"]}]} for r in examples()[:2]]
+    assert order_batch.evaluate(client, ep, rows) == [{}, {}]
+    assert sent[0]["orders"] == [parse_import(r["raw"]).inventory_facts() for r in examples()[:2]]
+    with pytest.raises(ValueError, match="Mismatched"):
+        order_batch.evaluate(client, ep, list(reversed(rows)))
+    with pytest.raises(ValueError, match="Invalid order"):
+        order_batch.evaluate(
+            client, ep, [rows[0], {"messages": [{"role": "user", "content": "unreviewed"}]}]
+        )
+    assert len(sent) == 2

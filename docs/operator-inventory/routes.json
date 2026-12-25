@@ -5632,6 +5632,54 @@
  },
  {
   "method": "POST",
+  "path": "/v1/models/{name}/activate",
+  "area": "Inference gateway",
+  "handler": "faraday_compute.inference_api:inference_router.<locals>.activate:65",
+  "access": "scoped inference application credential",
+  "principals": "Application key bound to the active lease. Public requests also require authenticated company workspace membership.",
+  "scope": "Dedicated workspace, operator-approved checkpoint, application and budget.",
+  "side_effects": "A first accepted request signals one funded launcher. A retry reads its status.",
+  "callers": [
+   {
+    "surface": "external-client",
+    "file": "examples/private-orders/activate_order.py"
+   }
+  ],
+  "tests_only": false,
+  "docs": [
+   "docs/private-order-activation.md"
+  ],
+  "decision": "keep",
+  "reason": "Applications activate a qualified revision and poll until the worker is ready.",
+  "confidence": "high",
+  "flag": "Requires a short-lived operator lease and a separately running launcher."
+ },
+ {
+  "method": "GET",
+  "path": "/v1/models/{name}/activation",
+  "area": "Inference gateway",
+  "handler": "faraday_compute.inference_api:inference_router.<locals>.activation_status:81",
+  "access": "scoped inference application credential",
+  "principals": "Application key bound to the active lease. Public requests also require authenticated company workspace membership.",
+  "scope": "Dedicated workspace, operator-approved checkpoint, application and budget.",
+  "side_effects": "Read only. Does not request a GPU.",
+  "callers": [
+   {
+    "surface": "external-client",
+    "file": "examples/private-orders/activate_order.py"
+   }
+  ],
+  "tests_only": false,
+  "docs": [
+   "docs/private-order-activation.md"
+  ],
+  "decision": "keep",
+  "reason": "Applications activate a qualified revision and poll until the worker is ready.",
+  "confidence": "high",
+  "flag": "Requires a short-lived operator lease and a separately running launcher."
+ },
+ {
+  "method": "POST",
   "path": "/v1/operator/drain",
   "area": "Platform and health",
   "handler": "faraday_compute.api:drain:503",

@@ -20,6 +20,21 @@
     "title": "AccessChange",
     "type": "object"
    },
+   "ActivateCheckpoint": {
+    "additionalProperties": false,
+    "properties": {
+     "checkpoint_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Checkpoint Sha256",
+      "type": "string"
+     }
+    },
+    "required": [
+     "checkpoint_sha256"
+    ],
+    "title": "ActivateCheckpoint",
+    "type": "object"
+   },
    "Activation": {
     "additionalProperties": false,
     "properties": {
@@ -27569,6 +27584,116 @@
      }
     ],
     "summary": "Models",
+    "tags": [
+     "Inference"
+    ]
+   }
+  },
+  "/v1/models/{name}/activate": {
+   "post": {
+    "description": "Activate an approved model once per workspace lease using its application key.",
+    "operationId": "activate_v1_models__name__activate_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "name",
+      "required": true,
+      "schema": {
+       "title": "Name",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ActivateCheckpoint"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "The requested checkpoint is already ready."
+     },
+     "202": {
+      "description": "Activation accepted. Poll the activation status."
+     },
+     "409": {
+      "description": "Check the revision and operator approval."
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     },
+     "429": {
+      "description": "No request allowance is available for a new session."
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Activate",
+    "tags": [
+     "Inference"
+    ]
+   }
+  },
+  "/v1/models/{name}/activation": {
+   "get": {
+    "operationId": "activation_status_v1_models__name__activation_get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "name",
+      "required": true,
+      "schema": {
+       "title": "Name",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Activation Status",
     "tags": [
      "Inference"
     ]

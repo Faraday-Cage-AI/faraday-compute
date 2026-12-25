@@ -1,5 +1,9 @@
 # Give a teammate or service access to a model
 
+For a private order endpoint, see [Activate a qualified checkpoint](private-order-activation.md).
+That flow uses an application key scoped to one workspace and a separate company
+sign-in on the public gateway.
+
 ## Teammates
 
 In a workspace with company sign-in, open **Inference → Manage → Application
