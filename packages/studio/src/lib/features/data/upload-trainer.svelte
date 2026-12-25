@@ -38,6 +38,7 @@
     } from "./upload-labels.ts";
     import { loadArtifact } from "./artifact.ts";
     import {
+        addedExamples,
         savedIssue,
         savedUploads,
         verifySavedUpload,
@@ -1330,7 +1331,15 @@
         problem = "";
         busy = true;
         try {
-            const manifest = await loadArtifact(studio, entry);
+            const [manifest, original] = await Promise.all([
+                loadArtifact(studio, entry),
+                entry.training_variants
+                    ? loadArtifact(studio, {
+                          kind: "datasets",
+                          id: entry.training_variants.source_dataset,
+                      })
+                    : undefined,
+            ]);
             if (!activeEditor || epoch !== studio.epoch || !studio.connected)
                 return;
             if (
@@ -1344,14 +1353,19 @@
                 throw new Error(
                     "The data or connection changed. Review the dataset again.",
                 );
-            rights = verifySavedUpload(entry, manifest, workspace.tenant);
+            rights = verifySavedUpload(
+                candidate,
+                manifest,
+                workspace.tenant,
+                original,
+            );
             // Recheck the existing evaluation without retaining another copy.
             setup = null;
-            origin = entry.evidence_kind;
+            origin = candidate.evidence_kind;
             fromSaved = true;
             approver = studio.session?.email || "operator-token";
             dataset = {
-                ...entry,
+                ...candidate,
                 follow_ups_available: manifest.follow_ups_available,
             };
             await checkAndQuote(undefined, target);
@@ -1895,7 +1909,9 @@
                             <option value="">Choose reviewed examples</option>
                             {#each saved as d (d.id)}
                                 <option value={d.id}>
-                                    {d.name} · {d.project} · {d.id.slice(0, 8)}
+                                    {d.name}{d.training_variants
+                                        ? " · " + addedExamples(d)
+                                        : ""} · {d.id.slice(0, 8)} · {d.project}
                                 </option>
                             {/each}
                         </select>
@@ -1925,6 +1941,14 @@
                             ? "Company data"
                             : "Synthetic data"} · {candidate.counts?.train} train
                         · {candidate.counts?.dev} dev · {candidate.counts?.test} test.
+                        {#if candidate.training_variants}
+                            <span class="block font-mono text-xs">
+                                Version {candidate.id.slice(0, 8)} · Original {candidate.training_variants.source_dataset.slice(
+                                    0,
+                                    8,
+                                )}
+                            </span>
+                        {/if}
                         Checking starts no jobs.
                     </p>
                 {/if}
@@ -2903,7 +2927,9 @@
     {:else if dataset && report}
         <div class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
             <p class="min-w-0 text-sm wrap-anywhere text-muted-foreground">
-                {dataset.name} · Dataset saved
+                {dataset.name} · {fromSaved
+                    ? "Version " + dataset.id.slice(0, 8)
+                    : "Dataset saved"}
                 {#if fromSaved && dataset.name && runLabel(dataset.name) !== dataset.name}
                     · Run name <strong>{runLabel(dataset.name)}</strong>
                 {/if}
@@ -2999,7 +3025,15 @@
             </p>
         {:else if dataset.training_variants}
             <p class="mt-1 text-xs text-muted-foreground">
-                {dataset.training_variants.added} synthetic training examples added.
+                {#if dataset.training_variants.recipe === "follow-up-v1"}
+                    {addedExamples(dataset)} in training.
+                {:else}
+                    {dataset.training_variants.added} synthetic training {dataset
+                        .training_variants.added === 1
+                        ? "example"
+                        : "examples"} added.
+                {/if}
+                Original {dataset.training_variants.source_dataset.slice(0, 8)}.
                 Development and test sets are unchanged.
             </p>
         {:else if !paired}

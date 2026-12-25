@@ -88,7 +88,7 @@ export interface ManifestSource {
 export interface ArtifactManifest {
     follow_ups_available?: boolean;
     withdrawal_supported?: boolean;
-    training_variants?: TrainingVariants;
+    training_variants?: TrainingVariants & { approved_by?: string };
     id: string;
     kind: string;
     /** SHA-256 by file name, besides manifest.json. */

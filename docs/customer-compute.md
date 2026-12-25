@@ -360,7 +360,13 @@ commands include `--project` when you pick a project. They reject a profile
 for another project before contacting the provider.
 
 After setup, open **Training → Upload and train → Use saved data**. Pick the
-dataset by name, project and ID. **Check evals and cost** rechecks source
+dataset by name, project and ID. A version with approved training additions
+appears separately, for example **+2 follow-ups**. Select it to see the original
+dataset ID and split counts. Studio verifies both versions, including the source
+snapshot, approval and unchanged development and test files. If the original is
+unavailable, check its permissions in **Data** before continuing.
+
+**Check evals and cost** rechecks source
 permissions and the original split, then requests a fresh quote. This step
 makes no model calls and reserves no compute. Review the account, budget
 and limits before starting training. If the projects differ, connect the
