@@ -69,7 +69,10 @@ class WarmBatches:
     def key(request, body, window, options):
         if (
             not window
-            or not re.fullmatch(r"managed-[a-f0-9]{32}", body.model)
+            or not (
+                re.fullmatch(r"managed-[a-f0-9]{32}", body.model)
+                or (options.get("application") and body.model.startswith("orders-"))
+            )
             or not body.max_tokens
             or body.stream
             or body.tools
@@ -114,6 +117,11 @@ class WarmBatches:
         else:
             profile = service.endpoint(body.model, usage=False)
             limit = MAX_BATCH_SIZE
+        if body.model.startswith("orders-"):
+            from .order_session import LOCAL_KEY
+
+            if profile["config"].get("api_key_env") != LOCAL_KEY:
+                return 1
         if profile["budget"]:
             limit = min(limit, profile["budget"]["config"]["max_concurrency"])
         return min(limit, profile["config"]["limits"]["max_concurrency"])

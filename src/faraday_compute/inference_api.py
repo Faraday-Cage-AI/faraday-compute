@@ -20,6 +20,7 @@ from .inference_queue import InferenceQueue
 from .inference_recovery import UnknownOutcomeReview
 from .inference_setups import SetupCreate, SetupReview, SetupUpdate
 from .inference_stream import InferenceStreamResponse
+from .order_activation import ActivateCheckpoint, activation
 from .trace_context import TraceContext
 
 RUN_KEY_HEADERS = {"openai": "X-Faraday-OpenAI-Key", "anthropic": "X-Faraday-Anthropic-Key"}
@@ -60,6 +61,18 @@ def inference_router(service: InferenceService, draining, traces=None) -> APIRou
             raise HTTPException(
                 503, "Could not confirm the change. Reopen the model name before retrying"
             ) from None
+
+    @router.post("/models/{name}/activate")
+    def activate(name: str, body: ActivateCheckpoint, request: Request, response: Response):
+        result = activation(service, request.state.principal, name, body)
+        response.status_code = 200 if result["state"] == "ready" else 202
+        response.headers["Cache-Control"] = "no-store"
+        return result
+
+    @router.get("/models/{name}/activation")
+    def activation_status(name: str, request: Request, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return activation(service, request.state.principal, name)
 
     @router.get("/inference/aliases")
     def aliases(after: Annotated[str, Query(max_length=100)] = ""):

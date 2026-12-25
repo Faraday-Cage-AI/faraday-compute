@@ -24,6 +24,39 @@ def valid(text):
     return match[4] == f"{balance:+d}" and match[5] == sign
 
 
+def inventory_views(text):
+    """Change only the common offset of reserved and on-hand units.
+
+    The model sees the original facts and two equivalent inventory snapshots.
+    No release label, QA rule or expected answer enters the vote.
+    """
+    if not valid(text):
+        raise ValueError("Invalid inventory facts")
+    match = FORM.fullmatch(text)
+    order, reserved, stock = map(int, match.groups()[:3])
+    net = stock - reserved
+    views = [text]
+    for base in (100, 500):
+        offset = min(max(base + reserved % 211, -net), 999999999 - max(0, net))
+        views.append(
+            f"Order {order} | Reserved {offset} | Stock {net + offset}" + text[match.end(3) :]
+        )
+    return views
+
+
+def combine(predictions):
+    if (
+        not predictions
+        or len(predictions) % 3
+        or any(p not in ("ship", "hold") for p in predictions)
+    ):
+        raise ValueError("Invalid prediction group")
+    return [
+        a if a in (b, c) else b
+        for a, b, c in zip(predictions[::3], predictions[1::3], predictions[2::3], strict=True)
+    ]
+
+
 def checked(query, binding):
     if (
         not isinstance(query, dict)
@@ -85,7 +118,8 @@ def serve(plan, net, token, proof):
                     return_dict=False,
                     enable_thinking=False,
                 )
-                for text in batch
+                for order in batch
+                for text in inventory_views(order)
             ]
             length = max(map(len, rows))
             x = torch.tensor([[pad] * (length - len(r)) + r for r in rows], device="cuda")
@@ -97,7 +131,7 @@ def serve(plan, net, token, proof):
             )
             if not torch.isfinite(scores).all():
                 raise ValueError("Invalid model scores")
-            answers = [labels[k] for k in scores.argmax(dim=1).tolist()]
+            predictions = [labels[k] for k in scores.argmax(dim=1).tolist()]
             elapsed = (time.monotonic() - start) * 1000
             if not math.isfinite(elapsed) or elapsed <= 0:
                 raise ValueError("Invalid classifier timing")
@@ -105,8 +139,9 @@ def serve(plan, net, token, proof):
                 id=query["id"],
                 binding=binding,
                 inputs=gpu.digest(batch),
-                answers=answers,
-                tokens=list(map(len, rows)),
+                answers=combine(predictions),
+                original=predictions[::3],
+                tokens=[sum(map(len, rows[i : i + 3])) for i in range(0, len(rows), 3)],
                 ms=elapsed,
             )
             print("FC " + json.dumps(reply, allow_nan=False), flush=True)

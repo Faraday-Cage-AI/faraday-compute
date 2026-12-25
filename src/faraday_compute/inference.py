@@ -261,7 +261,14 @@ class InferenceService:
             managed = db.execute(
                 "SELECT run_id FROM managed_endpoints WHERE endpoint=?", (endpoint.name,)
             ).fetchone()
-            if batch and (not managed or endpoint.name != "managed-" + managed["run_id"]):
+            private_orders = (
+                application and not managed and endpoint.api_key_env == order_session.LOCAL_KEY
+            )
+            if (
+                batch
+                and not private_orders
+                and (not managed or endpoint.name != "managed-" + managed["run_id"])
+            ):
                 raise InferenceError(422, "Select a directly managed GPU session")
             if not profile["enabled"]:
                 raise InferenceError(403, "This endpoint is disabled.", code="endpoint_paused")

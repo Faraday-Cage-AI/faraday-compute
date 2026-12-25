@@ -1,0 +1,11 @@
+# Activate a qualified order checkpoint
+
+An operator registers an immutable private order endpoint, binds its budget and grants the application access. The approved launcher regrades held-out predictions and opens a single-use lease using `order_activation.arm` for at most 900 seconds. The application cannot supply a worker, a storage path, evidence or an amount. Keep the launcher running for the session. If there is no funded launcher, activation returns 409.
+
+Use the workspace URL from Studio. Behind company sign-in send the company bearer to the edge, the exact Studio origin, `X-Faraday-CSRF: 1` and `X-Faraday-Application-Key` containing the application token. Only use these secrets from a trusted backend over HTTPS. Disable redirects and never record header values. On the private direct API use the application bearer alone.
+
+1. POST `/w/{workspace}/v1/models/{model}/activate` with the JSON body `{"checkpoint_sha256":"<approved 64-character lowercase SHA-256>"}`. A 202 acknowledges the request. Repeating it during the lease shares the same activation.
+2. Poll GET `/w/{workspace}/v1/models/{model}/activation` while the state is `starting`. Wait for `ready` with the same revision. Treat `expires_at` as an upper bound. An operator can stop the worker earlier. Activation never consumes an inference hold.
+3. POST one order per `/w/{workspace}/v1/chat/completions` request with a unique Idempotency-Key, the approved model, one user message and an explicit max_tokens. To group simultaneous requests on a compatible `orders-` endpoint, set `X-Faraday-Queue-Seconds: 5` and `X-Faraday-Batch-Window-Ms: 25`. Each row has a separate receipt and budget check. A 409 order review withholds the decision for human review.
+
+The launcher waits for the request signal before allocating the GPU, verifies worker ownership and checkpoint, then publishes a temporary loopback key with `order_session.active_key`. Use a relay supporting both the single completion route and `/v1/order-batch`. The latter gets a JSON object with id, model and ordered normalized orders, and returns items in order bound to the canonical digest of the entire request. Keep independent shutdown and provider timeouts in place. On exit remove the key, close the grant and endpoint, and verify worker termination. No long-lived public model hosting is implied.
