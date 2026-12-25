@@ -101,6 +101,17 @@ def test_directory_and_roles(access):
             )
             assert saved["next_step"]["workspace_id"] == space
             assert saved["next_step"]["compute_target"] == saved["compute_target"]
+            history = await read(
+                owner,
+                "list_runs",
+                workspace_id=space,
+                kind="benchmark",
+                dataset_id=saved["dataset"]["id"],
+            )
+            lookup = history["checkpoint_lookup"]
+            assert lookup["arguments"]["workspace_id"] == space
+            models = await read(owner, lookup["tool"], **lookup["arguments"])
+            assert models["workspace_id"] == space and not models["items"]
             assert saved["next_step"]["dataset_id"] == saved["dataset"]["id"]
             assert owner.clients[space].tenant == space
             assert owner.home.tenant == settings.tenant

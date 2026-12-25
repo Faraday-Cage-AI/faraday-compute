@@ -101,7 +101,14 @@ it("test_result_table_distinguishes_partial_unreviewed_and_measured_evidence", (
 
 it("never rounds a small cost to zero and says when it is unknown", () => {
     expect(measurementCost(null)).toBe("Unknown");
-    expect(measurementCost("0.0000001")).toBe("< $0.000001");
+    expect(measurementCost("0.0000001")).toBe("$0.0000001");
+    expect(measurementCost("0.000000500000")).toBe("$0.0000005");
+    expect(measurementCost("0.000000250000")).toBe("$0.00000025");
+    expect(measurementCost("0.000001250000")).toBe("$0.00000125");
+    expect(measurementCost("0.000000000001")).toBe("$0.000000000001");
+    expect(measurementCost("0.0000000000001")).toBe("< $0.000000000001");
+    expect(measurementCost("")).toBe("Unknown");
+    expect(measurementCost(NaN)).toBe("Unknown");
     expect(measurementCost(0)).toBe("$0");
 });
 

@@ -1,6 +1,7 @@
 """Descriptive paired outcomes for two saved models, including across different runs."""
 
 from collections import Counter
+from decimal import Decimal
 
 from .dataset_history import _summary
 from .store import Conflict
@@ -26,6 +27,25 @@ def _trials(report, endpoint, score):
     if len(trials) != score["planned_cases"] or not trials:
         raise Conflict("Task counts do not match the saved schedule.")
     return trials
+
+
+def _metrics(before, after):
+    """Signed candidate minus baseline. Only use settled charges from the report snapshot."""
+    result = {}
+    for key in ("pass_rate", "p50_ms", "p95_ms", "tokens", "recorded_usd", "usd_per_correct"):
+        left, right = before[key], after[key]
+        delta = None
+        if left is not None and right is not None:
+            if key == "pass_rate":
+                delta = (after["passed"] - before["passed"]) / before["planned_cases"]
+            elif key in {"recorded_usd", "usd_per_correct"}:
+                delta = format(Decimal(right) - Decimal(left), "f")
+            elif key == "tokens":
+                delta = right - left
+            else:
+                delta = float(Decimal(str(right)) - Decimal(str(left)))
+        result[key] = {"baseline": left, "candidate": right, "delta": delta}
+    return result
 
 
 def changes(service, dataset_id, run_id, baseline, candidate_run_id, candidate):
@@ -65,9 +85,10 @@ def changes(service, dataset_id, run_id, baseline, candidate_run_id, candidate):
         score = next((r for r in summary["rows"] if r["endpoint"] == model), None)
         if not score:
             raise Conflict("Choose a model from its saved report.")
-        return _trials(report, model, score)
+        return _trials(report, model, score), score
 
-    before, after = select(run_id, baseline), select(candidate_run_id, candidate)
+    before, left_score = select(run_id, baseline)
+    after, right_score = select(candidate_run_id, candidate)
     if before.keys() != after.keys():
         raise Conflict("These runs do not share the same measured tasks.")
     labels = {
@@ -100,6 +121,13 @@ def changes(service, dataset_id, run_id, baseline, candidate_run_id, candidate):
         "candidate_run_id": candidate_run_id,
         "candidate": candidate,
         "counts": dict(counts),
+        "metrics": _metrics(left_score, right_score),
+        "warmup_trials_per_model": left_score["warmup_trials"],
+        "baseline_requests_per_minute": left_score["requests_per_minute"],
+        "candidate_requests_per_minute": right_score["requests_per_minute"],
+        "cost_scope": "recorded_model_charges",
+        "includes_full_operating_cost": False,
+        "provider_verified": False,
         "trials": len(before),
         "unique_tasks": len({task for task, _ in before}),
         "items": items,

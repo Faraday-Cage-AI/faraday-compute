@@ -446,11 +446,37 @@ it("groups matching runs, keeps partial scores separate and opens the exact miss
         .element(page.getByText("Incomplete · 2 finished"))
         .toBeVisible();
     await expect.element(page.getByText("Unconfirmed")).toBeVisible();
+    const first = () =>
+        page
+            .getByRole("table", { name: "Saved scores" })
+            .elements()
+            .map((table) => table.querySelector("tbody tr")?.textContent);
+    expect(first()[0]).toContain("Order checker");
+    await page
+        .getByRole("combobox", { name: "Sort saved scores" })
+        .selectOptions("pass_rate");
+    expect(first()[0]).toContain("Reference");
+    expect(first()[1]).toContain("Interrupted");
     await page.getByRole("button", { name: "1 missed" }).click();
     expect(h.studio.detail).toMatchObject({
         view: "environment-report",
         params: { id: run.id, missed: "endpoint-1" },
     });
+});
+
+it("points an empty benchmark history to training scores on this version", async () => {
+    const h = await show({ scores: [] });
+    await expect
+        .element(
+            page.getByText("Checkpoints show training scores and rechecks."),
+        )
+        .toBeVisible();
+    await page.getByRole("button", { name: "Compare checkpoints" }).click();
+    expect(h.studio.detail).toMatchObject({
+        view: "compare-models",
+        params: { dataset: datasetId },
+    });
+    expect(h.calls.some((c) => c.options.method === "POST")).toBe(false);
 });
 
 it("clears revoked scores and opens only the current dataset after a fresh read", async () => {
@@ -511,12 +537,31 @@ it("keeps repeated group hashes out of the preview but makes exact values recove
 it("compares saves in the same group, resets on swap and hides stale deltas", async () => {
     const h = await show({
         scores: [
-            run,
+            {
+                ...run,
+                rows: [
+                    {
+                        ...run.rows[0],
+                        recorded_usd: "0.000018",
+                        usd_per_correct: "0.000000500000",
+                    },
+                ],
+            },
             {
                 ...run,
                 id: "run-two",
                 rows: [
-                    { ...run.rows[0], endpoint: "endpoint-2", revision: "v2" },
+                    {
+                        ...run.rows[0],
+                        endpoint: "endpoint-2",
+                        revision: "v2",
+                        recorded_usd: "0.000009",
+                        usd_per_correct: "0.000000250000",
+                        requests_per_minute: 9,
+                        tokens: 945,
+                        p50_ms: null,
+                        p95_ms: null,
+                    },
                 ],
             },
         ],
@@ -537,6 +582,41 @@ it("compares saves in the same group, resets on swap and hides stale deltas", as
             unique_tasks: 37,
             trials: 37,
             counts: { regressed: 1, fixed: 1, both_missed: 0, both_passed: 35 },
+            ...(params.get("baseline") === "endpoint-1"
+                ? {
+                      cost_scope: "recorded_model_charges",
+                      baseline_requests_per_minute: null,
+                      candidate_requests_per_minute: 9,
+                      metrics: {
+                          pass_rate: {
+                              baseline: 36 / 37,
+                              candidate: 36 / 37,
+                              delta: 0,
+                          },
+                          p50_ms: {
+                              baseline: 101,
+                              candidate: null,
+                              delta: null,
+                          },
+                          p95_ms: {
+                              baseline: 202,
+                              candidate: null,
+                              delta: null,
+                          },
+                          tokens: { baseline: 900, candidate: 945, delta: 45 },
+                          recorded_usd: {
+                              baseline: "0.000018",
+                              candidate: "0.000009",
+                              delta: "-0.000009",
+                          },
+                          usd_per_correct: {
+                              baseline: "0.000000500000",
+                              candidate: "0.000000250000",
+                              delta: "-0.000000250000",
+                          },
+                      },
+                  }
+                : {}),
             items: [
                 {
                     category: "regressed",
@@ -555,6 +635,16 @@ it("compares saves in the same group, resets on swap and hides stale deltas", as
             ],
         });
     };
+    const history = page.getByRole("table", { name: "Saved scores" });
+    await expect
+        .element(history.getByText("$0.0000005", { exact: true }))
+        .toBeVisible();
+    await expect
+        .element(history.getByText("$0.00000025", { exact: true }))
+        .toBeVisible();
+    await expect
+        .element(history.getByText("Limit 9 requests/min"))
+        .toBeVisible();
     await page.getByText("Compare task outcomes").click();
     expect(seen).toEqual([]);
     const compare = () =>
@@ -562,6 +652,25 @@ it("compares saves in the same group, resets on swap and hides stale deltas", as
     await compare();
     const view = () => page.getByRole("region", { name: "Task changes" });
     await expect.element(view()).toHaveTextContent("1 fixed · 1 regressed");
+    const changes = page.getByRole("table", {
+        name: "Candidate minus baseline",
+    });
+    await expect
+        .element(view())
+        .toHaveTextContent("Baseline unpaced · Candidate 9 requests/min");
+    await expect
+        .element(changes.getByText("$0.0000005", { exact: true }))
+        .toBeVisible();
+    await expect
+        .element(changes.getByText("$0.00000025", { exact: true }))
+        .toBeVisible();
+    await expect.element(changes.getByText("−$0.00000025")).toBeVisible();
+    await expect.element(changes.getByText("Same")).toBeVisible();
+    expect(changes.getByText("—", { exact: true }).elements()).toHaveLength(4);
+    await page
+        .getByRole("combobox", { name: "Sort saved scores" })
+        .selectOptions("tokens");
+    await expect.element(changes.getByText("+45")).toBeVisible();
     expect(seen).toEqual([
         base +
             "run_id=run-one&baseline=endpoint-1&candidate_run_id=run-two&candidate=endpoint-2",
@@ -572,6 +681,8 @@ it("compares saves in the same group, resets on swap and hides stale deltas", as
     await expect.element(view()).not.toBeInTheDocument();
     await compare();
     await expect.element(view()).toBeVisible();
+    // Earlier operators can still return just the task outcomes.
+    await expect.element(changes).not.toBeInTheDocument();
     expect(seen[1]).toBe(
         base +
             "run_id=run-two&baseline=endpoint-2&candidate_run_id=run-one&candidate=endpoint-1",

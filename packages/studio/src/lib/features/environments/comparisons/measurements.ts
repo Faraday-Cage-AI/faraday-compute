@@ -5,12 +5,20 @@ import type {
     MetricRow,
 } from "./types.ts";
 
-/** A measured dollar amount, "Unknown" when missing, and never rounded to zero. */
+// Dividing a six-place ledger charge across successful trials can require
+// twelve decimal places. Keep the same resolution as the saved comparison.
+const dollars = new Intl.NumberFormat(undefined, { maximumFractionDigits: 12 });
+
 export function measurementCost(value: unknown): string {
-    if (value === null || value === undefined) return "Unknown";
+    if (
+        (typeof value !== "string" && typeof value !== "number") ||
+        (typeof value === "string" && !value.trim())
+    )
+        return "Unknown";
     const n = Number(value);
-    if (n > 0 && n < 0.000001) return "< $0.000001";
-    return "$" + n.toLocaleString(undefined, { maximumFractionDigits: 6 });
+    if (!Number.isFinite(n) || n < 0) return "Unknown";
+    if (n > 0 && n < 1e-12) return "< $0.000000000001";
+    return "$" + dollars.format(n);
 }
 
 function timing(row: MetricRow, percentile: "p50" | "p95"): string {

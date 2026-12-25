@@ -408,6 +408,21 @@ or from separate runs on the same tasks. Two models can each pass 36 of 37
 orders and miss different orders. That comparison shows one fix, one regression
 and 35 orders both got right. Swapping the selections reverses the direction.
 
+Use **Sort each test set** to order the loaded results by accuracy, cost per
+correct answer, p50 or p95 latency, charges or tokens. Each verified test set
+keeps its own order. Incomplete and unknown values sort last. Load earlier
+runs to include them. Sorting keeps the selected pair and makes no model calls.
+
+The change column subtracts the baseline from the candidate. For example,
+going from 75% to 80% is a gain of 5 percentage points. Latency is measured
+per trial and includes waiting for any configured request limit. Check the
+limits on both models before attributing a speed difference to the model.
+Charges cover recorded model requests including warm-ups and
+retries. Divide these charges by the number of passing measured trials to get
+cost per correct answer. A dash means a measurement is missing or undefined,
+including cost per correct answer when no trials passed. Budget holds, token
+estimates and the cost of running the rest of the service are excluded.
+
 Open a count to see task IDs and grader outcomes. Each measured repeat counts
 once. Warm-ups are excluded. The view is descriptive and makes no deployment
 decision. For training examples, investigate development misses. Keep final
@@ -419,6 +434,9 @@ Both endpoint names come from the saved reports. The server verifies the dataset
 and original approvals, matches task IDs and repeat numbers, and rejects
 incomplete, incompatible or prompt-search results. All four counts are included.
 Individual entries omit shared passes, task text and model output.
+Each entry in `metrics` has `baseline`, `candidate` and `delta` values.
+`pass_rate` uses fractions, latency uses milliseconds and USD values are
+decimal strings. If either measurement is unavailable, its delta is null.
 
 ## Cover the whole split
 

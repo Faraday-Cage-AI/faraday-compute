@@ -153,3 +153,11 @@ def test_comparison_uses_each_models_current_charge_ledger_without_more_requests
     assert [r["model_cost"]["usd_per_passed_task"] for r in rows] == ["0.020000", "0.040000"]
     assert all(r["model_cost"]["held_usd"] == "0.000000" for r in rows)
     assert len(calls) == before_calls == 8
+
+
+def test_recorded_charge_per_pass_does_not_round_down_to_free(report):
+    for i, entry in enumerate(report["request_evidence"]):
+        entry["budget"]["recorded_charge_usd"] = "0.000001" if i == 0 else "0"
+    cost = measurements(report)["rows"][0]["model_cost"]
+    assert cost["recorded_charges_usd"] == "0.000001"
+    assert cost["usd_per_passed_task"] == "0.000000500000"

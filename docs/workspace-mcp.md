@@ -1464,6 +1464,12 @@ For a saved dataset pass `kind="benchmark"` and `dataset_id` to see model
 scores across runs. Follow `next_offset` until it is null. This read-only
 view is also in **Evaluations → Datasets → View results**. Compare rows
 across runs only when their `comparison_group` values match and are non-null.
+Training evaluations are stored separately. When there are no benchmark runs,
+the first page includes `checkpoint_lookup`. Use its `list_models` arguments
+to look for checkpoints trained on this dataset. The lookup does not imply
+any exist. For two checkpoints, use `compare_models` with `latest=true` to
+include rechecks. In Studio choose **Compare checkpoints** on the same page.
+
 `benchmark_status` reports aggregate coverage, pass rates, latency, token
 estimates, holds and recorded charges. Missing charges remain unknown.
 Use `compare_results` with `run_id` and a `baseline` endpoint name for paired
@@ -1475,6 +1481,19 @@ and `baseline` plus `dataset_id`, `candidate_run_id` and `candidate`. Use the
 endpoint names from `list_runs(kind="benchmark", dataset_id=...)`. Choose
 complete results with matching `comparison_group` values. The response includes
 fixes, regressions, shared misses and shared passes. There is no provider call.
+
+The same response includes `metrics` for `pass_rate`, `p50_ms`, `p95_ms`,
+`tokens`, `recorded_usd` and `usd_per_correct`. Each metric gives the
+baseline, candidate and signed delta (candidate minus baseline). Multiply
+the pass-rate delta by 100 for percentage points. USD values are decimal
+strings. A null delta means at least one value is unavailable. Zero passes
+leave cost per correct answer undefined. Charges include warm-up requests
+and retries. They exclude estimates, holds and other operating costs.
+Latency includes time waiting for request limits. Check
+`baseline_requests_per_minute` and `candidate_requests_per_minute` for
+differences. A null limit means Studio did not pace that endpoint.
+Earlier operators can return task outcomes alone. See
+[saved model comparisons](paired-workflow-comparisons.md#check-what-changed-between-two-saved-models).
 
 ### Compare saved blind reviews
 

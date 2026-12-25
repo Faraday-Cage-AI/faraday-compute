@@ -20,6 +20,13 @@ def money(value):
     return amount if amount.is_finite() and amount >= 0 else None
 
 
+def _per_pass(charged, passed):
+    # A recorded microdollar split over several successes must not look free.
+    price = charged / passed
+    rounded = f"{price:.6f}"
+    return rounded if Decimal(rounded) == price else f"{price:.12f}"
+
+
 def batch_measurements(report, model, complete, passed, measured_count):
     planned = [
         batch
@@ -193,7 +200,7 @@ def measurements(report):
                     "missing_charges": missing_charges,
                     "unknown_requests": unknown_requests,
                     "complete": cost_complete,
-                    "usd_per_passed_task": f"{charged / passed:.6f}"
+                    "usd_per_passed_task": _per_pass(charged, passed)
                     if cost_complete and passed
                     else None,
                 },

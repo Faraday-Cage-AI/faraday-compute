@@ -7,7 +7,13 @@
     import { short } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
     import DatasetTaskList from "./dataset-task-list.svelte";
-    import { displayRevision, type DatasetRun } from "./dataset-history.ts";
+    import DatasetMetrics from "./dataset-metrics.svelte";
+    import {
+        displayRevision,
+        validMetrics,
+        type DatasetRun,
+        type MatchedMetrics,
+    } from "./dataset-history.ts";
 
     let { dataset, runs }: { dataset: string; runs: DatasetRun[] } = $props();
     const studio = useStudio();
@@ -61,6 +67,11 @@
             after: string;
         }[];
         model_requests_made: number;
+        cost_scope?: string;
+        warmup_trials_per_model?: number;
+        baseline_requests_per_minute?: number | null;
+        candidate_requests_per_minute?: number | null;
+        metrics?: MatchedMetrics;
     };
     let before = $state(0);
     let after = $state(1);
@@ -116,7 +127,14 @@
                 response.run_id !== query.run_id ||
                 response.candidate_run_id !== query.candidate_run_id ||
                 response.baseline !== query.baseline ||
-                response.candidate !== query.candidate
+                response.candidate !== query.candidate ||
+                (response.metrics !== undefined &&
+                    (response.cost_scope !== "recorded_model_charges" ||
+                        !validMetrics(
+                            response.metrics,
+                            response.counts,
+                            response.trials,
+                        )))
             )
                 throw new Error();
             result = response;
@@ -133,15 +151,16 @@
         <summary class="cursor-pointer px-3 py-2 font-medium">
             Compare task outcomes
         </summary>
-        <div class="flex flex-col gap-3 px-3 pb-3">
+        <div class="compare flex flex-col gap-3 px-3 pb-3">
             <div
-                class="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end gap-1"
+                class="selectors grid min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end gap-1"
             >
                 <div class="min-w-0">
                     <span class="text-xs text-muted-foreground">Baseline</span>
                     <NativeSelect.Root
                         class="w-full min-w-0"
                         aria-label="Baseline result"
+                        title={choices[before]?.label}
                         bind:value={before}
                         onchange={reset}
                     >
@@ -165,6 +184,7 @@
                     <NativeSelect.Root
                         class="w-full min-w-0"
                         aria-label="Candidate result"
+                        title={choices[after]?.label}
                         bind:value={after}
                         onchange={reset}
                     >
@@ -211,6 +231,14 @@
                         tasks{#if result.trials !== result.unique_tasks}
                             · {result.trials} trials including repeats{/if}
                     </p>
+                    {#if result.metrics}
+                        <DatasetMetrics
+                            metrics={result.metrics}
+                            warmups={result.warmup_trials_per_model ?? 0}
+                            baselineLimit={result.baseline_requests_per_minute}
+                            candidateLimit={result.candidate_requests_per_minute}
+                        />
+                    {/if}
                     {#each ["regressed", "fixed", "both_missed"] as category (category)}
                         {@const rows = result.items.filter(
                             (t) => t.category === category,
@@ -228,3 +256,25 @@
         </div>
     </details>
 {/if}
+
+<style>
+    .compare {
+        container-type: inline-size;
+    }
+    @container (max-width: 29rem) {
+        .selectors {
+            grid-template-columns: minmax(0, 1fr) auto;
+        }
+        .selectors > :global(button) {
+            grid-column: 2;
+            grid-row: 1 / span 2;
+            align-self: center;
+        }
+        .selectors :global(select) {
+            text-overflow: ellipsis;
+        }
+        .selectors :global(button svg) {
+            transform: rotate(90deg);
+        }
+    }
+</style>
