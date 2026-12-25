@@ -48,10 +48,15 @@ class ServingLimits(StrictModel):
     reuse_batch_prefix: bool = Field(default=False, strict=True)
     reuse_mixed_prefixes: StrictBool | Literal["aligned", "short"] = False
     serving_attention: Literal["eager", "sdpa"] = "eager"
+    gpu_count: int = Field(default=1, strict=True, ge=1, le=4)
     serving_precision: Literal["native", "int8", "int4"] = "native"
 
     @model_validator(mode="after")
     def prefix_policy(self):
+        if self.gpu_count not in (1, 2, 4):
+            raise ValueError("Choose one, two or four GPUs per host")
+        if self.gpu_count > 1 and (self.continuous_batching or self.reuse_batch_prefix):
+            raise ValueError("Sharded serving requires ordinary batches")
         if self.continuous_page_admission and not self.continuous_batching:
             raise ValueError("Page admission requires continuous batching")
         if self.continuous_batching and (
@@ -152,8 +157,28 @@ class TrainedModel:
         self.tokenizer = AutoTokenizer.from_pretrained(
             weights, local_files_only=True, trust_remote_code=False
         )
+        placement = {}
+        if (
+            limits.gpu_count == 1
+            and torch.cuda.is_available()
+            and self.artifact.get("model", {}).get("bytes", 0) >= 32 * 1024**3
+        ):
+            # A full CPU copy of a 32B checkpoint may exceed host memory.
+            placement["device_map"] = {"": 0}
+        if limits.gpu_count > 1:
+            from transformers import AutoConfig
+
+            from .serving_devices import decoder_map, verify_shards
+
+            if not torch.cuda.is_available() or torch.cuda.device_count() != limits.gpu_count:
+                raise RuntimeError("Requested CUDA devices unavailable")
+            config = AutoConfig.from_pretrained(
+                weights, local_files_only=True, trust_remote_code=False
+            )
+            placement["device_map"] = decoder_map(config, limits.gpu_count)
         self.model = AutoModelForCausalLM.from_pretrained(
             weights,
+            **placement,
             local_files_only=True,
             trust_remote_code=False,
             use_safetensors=True,
@@ -163,7 +188,9 @@ class TrainedModel:
             if torch.cuda.is_available() and torch.cuda.is_bf16_supported()
             else torch.float32,
         )
-        if torch.cuda.is_available():
+        if limits.gpu_count > 1:
+            verify_shards(self.model, limits.gpu_count)
+        elif torch.cuda.is_available() and not placement:
             self.model = self.model.to("cuda")
         self.model.eval()
         if limits.serving_precision != "native":
@@ -513,7 +540,14 @@ class TrainedModel:
                     "worker_metrics": {
                         "weights_load_ms": self.weights_load_ms,
                         "runtime_load_ms": self.runtime_load_ms,
-                        "peak_allocated_bytes": self.torch.cuda.max_memory_allocated(),
+                        "peak_allocated_bytes": self.torch.cuda.max_memory_allocated()
+                        if self.limits.gpu_count == 1
+                        else sum(
+                            self.torch.cuda.max_memory_allocated(i)
+                            for i in range(self.limits.gpu_count)
+                        ),
+                        "gpu_count": self.limits.gpu_count,
+                        "precision": self.limits.serving_precision,
                     }
                 }
                 if hasattr(self, "runtime_load_ms") and self.model.device.type == "cuda"

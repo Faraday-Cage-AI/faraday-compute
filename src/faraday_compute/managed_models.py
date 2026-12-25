@@ -423,13 +423,15 @@ class ManagedCompute(StrictModel):
             if (
                 self.aws is None
                 or not self.worker_image
-                or self.gpu_count != 1
+                or self.gpu_count != self.aws.serving_gpu_count
                 or self.worker_arch != "amd64"
                 or self.full_hourly_usd <= 0
                 or any((self.context, self.namespace, self.volume_claim, self.controller_namespace))
                 or self.controller_selector
             ):
-                raise ValueError("SageMaker requires explicit AWS placement and one reviewed GPU")
+                raise ValueError(
+                    "SageMaker requires explicit AWS placement and a matching GPU count"
+                )
             if not self.worker_image.startswith(
                 f"{self.aws.account_id}.dkr.ecr.{self.aws.region}.amazonaws.com/"
             ):

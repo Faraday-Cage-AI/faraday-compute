@@ -708,6 +708,7 @@ class ManagedController:
                         "reuse_mixed_prefixes",
                         "serving_attention",
                         "serving_precision",
+                        "gpu_count",
                     },
                 )
             ),

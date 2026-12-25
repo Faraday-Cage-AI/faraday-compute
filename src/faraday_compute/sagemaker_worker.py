@@ -109,8 +109,10 @@ def load_runtime(root: Path):
 
     import torch
 
-    if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
-        raise RuntimeError("This deployment requires exactly one CUDA GPU")
+    if not torch.cuda.is_available() or torch.cuda.device_count() != limits.gpu_count:
+        if limits.gpu_count == 1:
+            raise RuntimeError("This deployment requires exactly one CUDA GPU")
+        raise RuntimeError("CUDA device count differs from the signed placement")
     runtime = (
         TrainedModel.from_base(root, digest, limits)
         if base is not None
@@ -143,6 +145,8 @@ def main():
         json.dumps(
             {
                 "gpu_inference_ready": True,
+                "gpu_count": runtime.limits.gpu_count,
+                "precision": runtime.limits.serving_precision,
                 "runtime_load_ms": runtime.runtime_load_ms,
                 "weights_load_ms": runtime.weights_load_ms,
                 "gpu": runtime.torch.cuda.get_device_name(0),

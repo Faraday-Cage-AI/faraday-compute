@@ -229,3 +229,23 @@ uvicorn.run(application(Runtime()), host='127.0.0.1', port={port},
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.communicate(timeout=5)
+
+
+@pytest.mark.parametrize("count", [2, 4])
+def test_sharded_base_worker_honors_exact_device_count(tmp_path, monkeypatch, count):
+    from faraday_compute.trained_serving import TrainedModel
+
+    setup_limits(monkeypatch, gpu_count=count)
+    monkeypatch.setenv("FARADAY_EVALUATION_BASE_SHA256", "a" * 64)
+    cuda = SimpleNamespace(is_available=lambda: True, device_count=lambda: 1)
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=cuda))
+    with pytest.raises(RuntimeError, match="signed placement"):
+        load_runtime(tmp_path)
+    cuda.device_count = lambda: count
+
+    def load(path, digest, limits):
+        assert path == tmp_path and digest == "a" * 64 and limits.gpu_count == count
+        return SimpleNamespace(model=SimpleNamespace(device=SimpleNamespace(type="cuda")))
+
+    monkeypatch.setattr(TrainedModel, "from_base", staticmethod(load))
+    assert load_runtime(tmp_path).runtime_load_ms >= 0

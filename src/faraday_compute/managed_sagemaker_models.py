@@ -11,6 +11,7 @@ from pydantic import Field, StrictBool, model_serializer, model_validator
 
 from .inference_capacity import MAX_BATCH_SIZE, batch_width
 from .models import Image, StrictModel
+from .serving_devices import SHARDED_HOSTS
 
 SageMakerInstance = Literal[
     "ml.g6.xlarge",
@@ -26,6 +27,8 @@ SageMakerInstance = Literal[
     "ml.g7e.4xlarge",
     "ml.g7e.8xlarge",
     "ml.p5.4xlarge",
+    "ml.g6e.12xlarge",
+    "ml.g7e.12xlarge",
 ]
 L4_TYPES = frozenset({"ml.g6.xlarge", "ml.g6.2xlarge", "ml.g6.4xlarge"})
 # SageMaker limits both training InstancePreferences and serving InstancePools.
@@ -113,6 +116,10 @@ class SageMakerCompute(StrictModel):
             data.pop("session_defaults", None)
         return data
 
+    @property
+    def serving_gpu_count(self) -> int:
+        return SHARDED_HOSTS.get(self.instance_types[0], 1)
+
     def evaluation_width(self, run):
         return self._width(run, self.evaluation_batch_size)
 
@@ -182,6 +189,12 @@ class SageMakerCompute(StrictModel):
             raise ValueError("Use distinct workload, execution and cleanup roles")
         if len(set(self.instance_types)) != len(self.instance_types):
             raise ValueError("GPU instance preferences must be distinct")
+        if any(SHARDED_HOSTS.get(x, 1) != self.serving_gpu_count for x in self.instance_types):
+            raise ValueError("An endpoint pool must have the same GPU count on every host")
+        if self.serving_gpu_count > 1 and (
+            self.continuous_batching or self.reuse_batch_prefix or self.session_defaults
+        ):
+            raise ValueError("Sharded hosting requires ordinary batches and no training defaults")
         if not self.serving_image.startswith(
             f"{self.account_id}.dkr.ecr.{self.region}.amazonaws.com/"
         ):

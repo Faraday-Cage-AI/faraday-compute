@@ -38,6 +38,6 @@ it("recognizes larger single-GPU types without conflating L40S with L4", () => {
     expect(
         read(large).instances.map((r) => acceleratorLabel(r.instance_type)),
     ).toEqual(["L40S", "RTX PRO 6000", "H100"]);
-    expect(() => read(["ml.g7e.12xlarge"])).toThrow();
+    expect(() => read(["ml.g7e.16xlarge"])).toThrow();
     expect(() => read(["ml.p5.48xlarge"])).toThrow();
 });

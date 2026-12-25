@@ -1101,6 +1101,12 @@ class ManagedRuns:
         model = next((m for m in self.profile.models if m.name == request.model), None)
         if model is None or model.kind != "causal-lm" or request.recipe.method not in model.methods:
             raise Conflict("Choose a registered base model with this training method enabled")
+        if (
+            not serving_from
+            and self.profile.compute.aws
+            and self.profile.compute.aws.serving_gpu_count > 1
+        ):
+            raise Conflict("This GPU pool serves existing weights only. Select a training pool.")
         if request.instance_type is not None:
             aws = self.profile.compute.aws
             if not aws or request.instance_type not in aws.instance_types:

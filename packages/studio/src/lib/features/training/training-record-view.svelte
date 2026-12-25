@@ -102,6 +102,68 @@
                 </div>
             {/each}
         </dl>
+        {#if e.benchmarks?.length}
+            <section class="flex min-w-0 flex-col gap-2">
+                <h3 class="text-sm font-medium">Held-out tasks</h3>
+                <div class="overflow-x-auto rounded-lg border">
+                    <table class="w-full text-right text-xs tabular-nums">
+                        <thead class="bg-muted/40 text-muted-foreground">
+                            <tr>
+                                <th class="p-2 text-left">Model</th>
+                                <th class="p-2">Passed</th>
+                                <th class="p-2">P50</th>
+                                <th class="p-2">P95</th>
+                                <th class="p-2">Compute</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {#each e.benchmarks as row (JSON.stringify(row))}
+                                <tr class="border-t">
+                                    <th
+                                        class="max-w-52 p-2 text-left font-medium"
+                                    >
+                                        <span class="break-words">
+                                            {row.model.split("/").at(-1)} · {row.precision.toUpperCase()}
+                                        </span>
+                                        <span
+                                            class="block font-normal text-muted-foreground"
+                                        >
+                                            {{
+                                                base: "Base",
+                                                trained: "Trained",
+                                                packed: "Quantized",
+                                                reference: "Reference",
+                                            }[row.variant]} · {row.scope} · {row.gpu_count}
+                                            GPU{row.gpu_count === 1 ? "" : "s"} ·
+                                            batch {row.batch_size}
+                                        </span>
+                                    </th>
+                                    <td class="p-2 whitespace-nowrap">
+                                        {row.passed} / {row.total}
+                                    </td>
+                                    <td class="p-2">
+                                        {(row.p50_task_ms / 1000).toFixed(2)}s
+                                    </td>
+                                    <td class="p-2">
+                                        {(row.p95_task_ms / 1000).toFixed(2)}s
+                                    </td>
+                                    <td class="p-2">
+                                        ${Number(
+                                            row.active_compute_estimate_usd,
+                                        ).toFixed(5)}
+                                    </td>
+                                </tr>
+                            {/each}
+                        </tbody>
+                    </table>
+                </div>
+                <p class="text-xs text-muted-foreground">
+                    Latency covers each task. Compute estimates cover the timed
+                    pass and exclude startup. Endpoint times include the network
+                    round trip.
+                </p>
+            </section>
+        {/if}
         {#if below}
             <Alert.Root variant="destructive">
                 <TriangleAlertIcon />
