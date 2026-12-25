@@ -39,6 +39,13 @@ if refit:
     ).run_commands("chmod a+r /opt/qual/raw_worker.py")
 
 
+live_orders = (Path(__file__).resolve().parent / "adapter/live-order.json").is_file()
+if live_orders:
+    image = image.add_local_file(
+        "live_orders.py", "/opt/qual/live_orders.py", copy=True
+    ).run_commands("chmod a+r /opt/qual/live_orders.py")
+
+
 @app.cls(
     image=image,
     gpu="L4",
@@ -48,7 +55,7 @@ if refit:
     retries=0,
     max_containers=1,
     min_containers=0,
-    scaledown_window=95 if refit else 260,
+    scaledown_window=95 if refit or live_orders else 260,
     block_network=True,
     serialized=True,
 )

@@ -10,6 +10,7 @@ from .chat_contract import ChatMessage as ChatMessage
 from .chat_contract import ChatRequest as ChatRequest
 from .inference_capacity import MAX_BATCH_SIZE
 from .learning_models import Contract, Name, Target
+from .order_session import LOCAL_KEY
 from .provider_config import FRONTIER_TEXT_PROVIDERS, provider_url
 from .providers import ProviderSelection
 from .trace_models import TracePolicy
@@ -120,7 +121,9 @@ class TokenPricing(Contract):
 
 class InferenceEndpoint(Target):
     # Only an operator may register a decision policy. Callers cannot turn it off.
-    shipment_policy: Literal["qa-stock-v1", "qa-stock-inventory-v1"] | None = None
+    shipment_policy: (
+        Literal["qa-stock-v1", "qa-stock-inventory-v1", "qa-stock-import-v1"] | None
+    ) = None
     trace: TracePolicy | None = None
     budget: Name | None = None
     api_key_env: Annotated[str | None, Field(pattern=r"^[A-Z][A-Z0-9_]{0,100}$")] = None
@@ -150,7 +153,15 @@ class InferenceEndpoint(Target):
 
     @model_validator(mode="after")
     def authentication(self):
-        if self.shipment_policy == "qa-stock-inventory-v1" and (
+        if self.api_key_env == LOCAL_KEY and (
+            self.shipment_policy != "qa-stock-import-v1"
+            or not re.fullmatch(r"http://127[.]0[.]0[.]1:[1-9][0-9]{3,4}/v1", self.base_url)
+            or int(self.base_url.split(":")[-1].split("/")[0]) > 65535
+            or not re.fullmatch(r"[a-f0-9]{64}", self.model_revision or "")
+            or not self.budget
+        ):
+            raise ValueError("Private order relays require loopback, a budget and a pinned adapter")
+        if self.shipment_policy in ("qa-stock-inventory-v1", "qa-stock-import-v1") and (
             self.provider != "custom" or self.aws is not None
         ):
             raise ValueError("Inventory worksheets require a custom HTTP classifier endpoint")

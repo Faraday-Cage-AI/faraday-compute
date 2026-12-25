@@ -209,6 +209,10 @@ def bootstrap(store, bucket, base, folder, expires):
         if paired:
             raise ValueError("Choose only one exercise")
         paired = ("raw_worker.py", "adapter/raw-fit.json")
+    if (folder / "adapter/live-order.json").is_file():
+        if paired:
+            raise ValueError("Choose only one exercise")
+        paired = ("live_orders.py", "adapter/live-order.json")
     bits = package(
         {
             n: (folder / n).read_bytes()
@@ -339,7 +343,7 @@ def shade(
     summary["shade_region"] = route["region"]
     if listed() or not controller.available(api("/types?available=true"), route):
         raise live.Unavailable("No exact capacity at approved price")
-    refit = (folder / "adapter/raw-fit.json").is_file()
+    refit = any((folder / "adapter" / f).is_file() for f in ("raw-fit.json", "live-order.json"))
     stop = int(time.time()) + (780 if refit else 1260)
     data = bootstrap(s3, bucket, base, folder, stop)
     write({"drill": "idle"})
