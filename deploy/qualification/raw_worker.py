@@ -112,9 +112,13 @@ def serve(folder, net, token, proof):
         (encode(text), labels.index(label)) for fields, label in data["train"] for text in fields
     ]
     predict(net, [t[0][0] for t in data["train"][:BATCH]])
-    baseline = []
-    for i in range(0, len(data["test"]), BATCH):
-        baseline.extend(predict(net, [t[0] for t in data["test"][i : i + BATCH]])[0])
+    # Same inputs, padding and width as the post-refit measurement on each view.
+    baseline = {}
+    for view, name in enumerate(("raw", "inventory")):
+        baseline[name] = []
+        for i in range(0, len(data["test"]), 8):
+            prompts = [t[view] for t in data["test"][i : i + 8]]
+            baseline[name].extend(predict(net, prompts)[0])
     params = []
     for name, param in net.named_parameters():
         if ".lora_A." in name or ".lora_B." in name:

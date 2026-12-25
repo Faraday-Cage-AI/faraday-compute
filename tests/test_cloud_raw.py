@@ -14,7 +14,7 @@ from faraday_compute.order_practice import order_decision
 
 with pytest.MonkeyPatch.context() as paths:
     paths.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    from deploy.qualification import gpu, order_study, raw_cases, raw_studio, raw_worker
+    from deploy.qualification import gpu, order_study, raw_cases, raw_run, raw_studio, raw_worker
 
 
 def test_sealed_raw_splits():
@@ -117,3 +117,36 @@ def test_authenticated_workspaces_reject_wrong_orders(settings):
 
         with ThreadPoolExecutor(max_workers=2) as threads:
             assert all(x["used"] == 16 for x in threads.map(run, lanes))
+
+
+def test_require_both_baselines_and_real_workspace_binding():
+    spec = raw_cases.payload(raw_cases.make()["modal"], "alpha")
+    original = raw_run.replica.ADAPTER
+    new_hash = "f" * 64
+    proof = dict(
+        device_sha256="3" * 64,
+        uid=1001,
+        effective_capabilities=0,
+        policy_version="linux-x86_64-v2",
+        seccomp_installed=True,
+        denied=True,
+        outbound_connect_denied=True,
+        provider_env=False,
+    )
+    worker = dict(
+        gpu="NVIDIA L4",
+        isolation=proof,
+        original=original,
+        steps=raw_worker.STEPS,
+        reloaded=True,
+        sha=new_hash,
+        manifest=gpu.digest(spec),
+        binding=gpu.digest([spec["scope"], gpu.digest(spec), new_hash]),
+        baseline={name: ["hold"] * raw_cases.TEST_COUNT for name in raw_studio.VIEWS},
+    )
+    assert raw_run.verify_worker("modal", "alpha", spec, worker) == proof["device_sha256"]
+    with pytest.raises(ValueError, match="manifest"):
+        raw_run.verify_worker("modal", "beta", spec, worker)
+    del worker["baseline"]["inventory"]
+    with pytest.raises(ValueError, match="baseline"):
+        raw_run.verify_worker("modal", "alpha", spec, worker)

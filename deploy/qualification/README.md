@@ -377,7 +377,9 @@ The payload includes training labels and omits test labels. It uses the same bas
 adapter hashes as the recovery drill. Verify the new adapter hash after reloading it.
 Bind each rental and physical device to its own workspace in the ownership registry.
 
-Use `raw_studio.issue` and `StudioLane` with separate application keys. Run
+Use `raw_studio.issue` for each workspace. After acquiring both leases, call
+`raw_run.qualify` with the two scoped transports and a private artifact writer.
+It sets up `StudioLane` with separate application keys. Run
 `challenge` in both directions before traffic and `verify` after it. Run both lanes
 together for each view. Clients always submit raw worksheets. The inventory view
 computes the balance from those fields inside the controller. Report direct model
