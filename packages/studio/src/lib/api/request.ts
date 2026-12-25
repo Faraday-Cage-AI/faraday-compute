@@ -155,7 +155,9 @@ export async function apiRequest<T = unknown>(
                 requestId: record.request_id,
                 comparisonAdmission: record.comparison_admission,
                 retryableRead:
-                    read && response.status >= 500 && response.status <= 599,
+                    read &&
+                    ((response.status >= 500 && response.status <= 599) ||
+                        (response.status === 429 && typeof wait === "number")),
                 retryAfterMs: wait,
                 notAccepted,
             },

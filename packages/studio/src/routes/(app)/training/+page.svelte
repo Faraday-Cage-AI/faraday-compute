@@ -117,6 +117,32 @@
             Boolean(managed.catalog?.available || managed.pending),
     );
     let listStatus = $state("");
+    let refreshing = $state(false);
+    let waiting = $state(false);
+    const updates = $derived(managed.listUpdates);
+
+    function reportList(message: string, paused: boolean) {
+        listStatus = message;
+        waiting = !!message && !paused;
+    }
+
+    async function refreshList() {
+        const schedule = updates;
+        if (refreshing || waiting) return;
+        refreshing = true;
+        schedule.reset();
+        try {
+            await refreshManagedRuns(studio);
+            if (updates === schedule) reportList("", false);
+        } catch (error) {
+            if (updates === schedule) {
+                schedule.interrupted(error);
+                reportList(schedule.message, schedule.paused);
+            }
+        } finally {
+            refreshing = false;
+        }
+    }
 
     const tabs: ManagedState["tab"][] = ["runs", "recorded", "drafts"];
     function selectTab(value: string) {
@@ -151,14 +177,17 @@
             managed.tab !== "runs" ||
             uploading ||
             managed.refreshingProfile ||
+            refreshing ||
             !studio.connected ||
             !studio.workspace ||
             studio.form ||
             studio.detail
         )
             return;
+        const schedule = updates;
+        reportList(schedule.message, schedule.paused);
         return untrack(() =>
-            startManagedListPolling(studio, (text) => (listStatus = text)),
+            startManagedListPolling(studio, reportList, schedule),
         );
     });
 </script>
@@ -204,7 +233,8 @@
                 <ActionButton
                     variant="outline"
                     size="sm"
-                    action={() => refreshManagedRuns(studio)}
+                    disabled={waiting || refreshing}
+                    action={refreshList}
                 >
                     Retry
                 </ActionButton>
@@ -334,12 +364,16 @@
                         size="icon"
                         aria-label="Refresh training runs"
                         title="Refresh training runs"
-                        action={() => refreshManagedRuns(studio)}
+                        disabled={waiting || refreshing}
+                        action={refreshList}
                     >
                         <RefreshIcon />
                     </ActionButton>
                 </div>
             </div>
+            <p role="status" class="text-sm text-muted-foreground empty:hidden">
+                {listStatus}
+            </p>
             {#if !uploading}<PendingSubmission />{/if}
             {#if showFilters}
                 <div class="flex flex-wrap items-center gap-2">
@@ -481,9 +515,6 @@
                     {/if}
                 </div>
             {/if}
-            <p role="status" class="text-sm text-muted-foreground empty:hidden">
-                {listStatus}
-            </p>
         </Tabs.Content>
 
         <Tabs.Content value="recorded">

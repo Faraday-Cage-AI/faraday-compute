@@ -1,4 +1,7 @@
 import { ApiError } from "#lib/api/errors.ts";
+import type { PollTick } from "#lib/polling/registry.ts";
+import { RunUpdates, pairedRead } from "./run-updates.ts";
+export { managedUpdatesInterrupted } from "./run-updates.ts";
 import { modelServingLabels } from "#lib/features/models/status.ts";
 import {
     sameOwner,
@@ -416,6 +419,7 @@ export function newManagedState(): ManagedState {
         catalog: null,
         items: [],
         tab: "runs",
+        listUpdates: new RunUpdates(),
         filter: "all",
         model: "",
         checkedAt: null,
@@ -427,15 +431,19 @@ export function newManagedState(): ManagedState {
 export async function readManagedState(
     studio: Studio,
     includeWorkspacePolicy = false,
+    signal?: AbortSignal,
 ): Promise<Pick<ManagedState, "catalog" | "items" | "checkedAt" | "error">> {
-    const [catalog, runs] = await Promise.all([
+    const [catalog, runs] = await pairedRead(
         studio.api<ManagedCatalog | null>(
             includeWorkspacePolicy
                 ? "/v1/managed-runs/catalog?include_workspace_policy=true"
                 : "/v1/managed-runs/catalog",
+            { signal },
         ),
-        studio.api<{ items: ManagedRun[] } | null>("/v1/managed-runs"),
-    ]);
+        studio.api<{ items: ManagedRun[] } | null>("/v1/managed-runs", {
+            signal,
+        }),
+    );
     if (
         !catalog ||
         !Array.isArray(catalog.models) ||
@@ -443,6 +451,20 @@ export async function readManagedState(
     )
         throw new Error("Training runs could not be loaded.");
     return { catalog, items: runs.items, checkedAt: Date.now(), error: "" };
+}
+
+/** A partial workspace refresh must not discard the training gateway's wait. */
+export async function readTrainingOverview(studio: Studio) {
+    const listUpdates = new RunUpdates();
+    try {
+        return { ...(await readManagedState(studio)), listUpdates };
+    } catch (error) {
+        listUpdates.interrupted(error);
+        return {
+            listUpdates,
+            error: "Training runs could not be loaded. Showing the last saved state.",
+        };
+    }
 }
 
 export function stopManagedPolling(studio: Studio): void {
@@ -1350,31 +1372,51 @@ export async function stopManagedRun(
 /** Milliseconds before the first poll of managed runs, then between polls. */
 export const managedPollDelays = { first: 2500, next: 3000 } as const;
 
-/** Shown while managed run updates fail. Polling keeps trying. */
-export const managedUpdatesInterrupted =
-    "Updates interrupted. Showing the last saved state; retrying shortly.";
-
-// Which caller started the current managed poll, so a caller that stops polling cannot
-// stop one another view started since.
+// Stopping a previous view must not cancel the poll that replaced it.
 const pollOwners = new WeakMap<Studio, object>();
 
 const hidden = () =>
     typeof document !== "undefined" && document.visibilityState === "hidden";
 
+type ReportUpdate = (message: string, paused: boolean) => void;
+
 function startManagedPoll(
     studio: Studio,
     scope: "detail" | "page",
-    step: (active: () => boolean) => Promise<void>,
+    report: ReportUpdate,
+    updates: RunUpdates,
+    step: (tick: PollTick) => Promise<void>,
+    immediate = false,
 ): () => void {
+    const epoch = studio.epoch;
     const owner = {};
     pollOwners.set(studio, owner);
+    const current = () => studio.connected && epoch === studio.epoch;
+    if (updates.paused) {
+        stopManagedPolling(studio);
+        report(updates.message, true);
+        return () => {};
+    }
     studio.polls.start(managedPoll, {
         scope,
-        delay: managedPollDelays.first,
+        delay:
+            updates.remaining ||
+            (immediate ? "immediate" : managedPollDelays.first),
         run: async (tick) => {
-            // A hidden page reads nothing and checks again on the next interval.
-            if (!hidden()) await step(() => tick.active);
-            return tick.active ? managedPollDelays.next : null;
+            if (!current()) return null;
+            if (hidden()) return managedPollDelays.next;
+            try {
+                await step(tick);
+                if (!tick.active || !current()) return null;
+                updates.reset();
+                report("", false);
+                return managedPollDelays.next;
+            } catch (error) {
+                if (!tick.active || !current()) return null;
+                const next = updates.interrupted(error);
+                report(updates.message, updates.paused);
+                return next;
+            }
         },
     });
     return () => {
@@ -1382,87 +1424,68 @@ function startManagedPoll(
     };
 }
 
-/**
- * Polls the run list and catalog while the runs tab shows, every 3 seconds after 2.5.
- * `report` receives `managedUpdatesInterrupted` while reads fail, and "" once one
- * succeeds. A read is discarded when the connection changed or the poll stopped while it
- * was in flight, so it cannot replace runs updated since, such as by Stop. Returns a
- * function that stops this poll, unless another one replaced it.
- */
+/** Keep the previous complete list and catalog throughout a failed refresh. */
 export function startManagedListPolling(
     studio: Studio,
-    report: (message: string) => void,
+    report: ReportUpdate,
+    updates = studio.managed.listUpdates,
 ): () => void {
     const epoch = studio.epoch;
-    return startManagedPoll(studio, "page", async (active) => {
-        const current = () =>
-            active() && epoch === studio.epoch && studio.connected;
-        try {
-            const next = await readManagedState(studio);
-            if (!current()) return;
+    return startManagedPoll(studio, "page", report, updates, async (tick) => {
+        const next = await readManagedState(studio, false, tick.signal);
+        if (tick.active && epoch === studio.epoch && studio.connected)
             Object.assign(studio.managed, next);
-            report("");
-        } catch {
-            if (current()) report(managedUpdatesInterrupted);
-        }
     });
 }
 
-/**
- * Polls one run while its detail shows. A response older than the loaded revision is
- * ignored. `onRun` receives each accepted run, such as to refresh its metrics; `report`
- * works as for `startManagedListPolling`. Returns a function that stops this poll.
- */
+/** The first detail read and later status reads share one retry and cancellation policy. */
 export function startManagedRunPolling(
     studio: Studio,
     id: string,
-    report: (message: string) => void,
+    report: ReportUpdate,
     onRun: (run: CheckedManagedRun) => unknown = () => {},
+    updates = new RunUpdates(),
+    immediate = false,
 ): () => void {
-    const epoch = studio.epoch;
-    const key = `managed-run:${id}`;
-    return startManagedPoll(studio, "detail", async (active) => {
-        const current = () =>
-            active() &&
-            epoch === studio.epoch &&
-            studio.detail?.key === key &&
-            studio.connected;
-        try {
-            const reply = await studio.api(
-                `/v1/managed-runs/${encodeURIComponent(id)}?include_cases=true`,
+    return startManagedPoll(
+        studio,
+        "detail",
+        report,
+        updates,
+        async (tick) => {
+            const run = await loadManagedRun(
+                studio,
+                id,
+                undefined,
+                tick.signal,
             );
-            if (!current()) return;
-            const run = runForId(reply, id);
-            upsertManagedRun(studio.managed, run);
-            report("");
-            await onRun(run);
-        } catch {
-            if (current()) report(managedUpdatesInterrupted);
-        }
-    });
+            if (tick.active && run) await onRun(run);
+        },
+        immediate,
+    );
 }
 
-/**
- * Reads one run, puts it among the loaded runs and sets the detail's title and label.
- * Resolves to null when the connection changed or its detail closed meanwhile.
- */
+/** A closed dialog, a pending form, or another connection invalidates the response. */
 export async function loadManagedRun(
     studio: Studio,
     id: string,
     detailKey = `managed-run:${id}`,
+    signal?: AbortSignal,
 ): Promise<CheckedManagedRun | null> {
     const epoch = studio.epoch;
     const reply = await studio.api(
         `/v1/managed-runs/${encodeURIComponent(id)}?include_cases=true`,
+        { signal },
     );
     if (
+        signal?.aborted ||
         epoch !== studio.epoch ||
         !studio.connected ||
         studio.detail?.key !== detailKey
     )
         return null;
     const run = runForId(reply, id);
-    upsertManagedRun(studio.managed, run);
+    if (!upsertManagedRun(studio.managed, run)) return null;
     studio.retitleDetail(detailKey, managedRunTitle(run), managedRunLabel(run));
     return run;
 }

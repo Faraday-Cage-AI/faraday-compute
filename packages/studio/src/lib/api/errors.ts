@@ -19,7 +19,7 @@ export class ApiError extends Error {
     fields: ValidationIssue[];
     requestId?: string;
     comparisonAdmission?: unknown;
-    /** A read that failed in transit or with a 5xx, so retrying it is safe. */
+    /** A failed read that can be retried, including a rate limit with an explicit wait. */
     retryableRead: boolean;
     /** Missing on ordinary failures. Null means the header cannot safely be timed. */
     retryAfterMs?: number | null;

@@ -466,6 +466,88 @@ it("test_try_model_from_training_rechecks_current_serving_eligibility", async ()
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 
+it("recovers a run first opened during a restart with a single read", async () => {
+    const h = connectHarness(createHarness());
+    const run = managedRun("training");
+    let attempts = 0;
+    const view = await show(h, runId, { [runId]: run }, (path) => {
+        if (!path.includes("include_cases")) return;
+        if (++attempts === 1)
+            return Promise.resolve(
+                h.response(502, {}, false, { "Retry-After": "17" }),
+            );
+    });
+    await expect.element(view.getByText(/17 seconds/)).toBeVisible();
+    expect(attempts).toBe(1);
+    expect(await h.tick()).toBe(17000);
+    await expect
+        .element(view.getByRole("region", { name: "Status" }))
+        .toBeVisible();
+    expect(h.studio.detail?.title).toBe(run.request.name);
+    expect(attempts).toBe(2);
+    expect(writesOf(h.calls)).toEqual([]);
+});
+
+it("labels a cached run when the first refresh fails and lets the user retry", async () => {
+    const h = connectHarness(createHarness());
+    h.studio.managed.items = [managedRun("training")];
+    const run = { ...managedRun("stopped"), revision: 4 };
+    let attempts = 0;
+    const view = await show(h, runId, { [runId]: run }, (path) => {
+        if (!path.includes("include_cases")) return;
+        if (++attempts === 1)
+            return Promise.resolve(
+                h.response(503, {}, false, { "Retry-After": "invalid" }),
+            );
+    });
+    const retry = view.getByRole("button", { name: "Refresh run" });
+    await expect.element(retry).toBeVisible();
+    expect(h.readTimers()).toHaveLength(0);
+    await retry.click();
+    await expect.poll(() => h.studio.managed.items[0]?.revision).toBe(4);
+    await expect.element(retry).not.toBeInTheDocument();
+    expect(attempts).toBe(2);
+    expect(writesOf(h.calls)).toEqual([]);
+});
+
+it("continues run status while metrics are paused and retries only metrics on request", async () => {
+    const h = connectHarness(createHarness());
+    let attempts = 0;
+    const view = await show(
+        h,
+        runId,
+        { [runId]: managedRun("training") },
+        (url) => {
+            if (!url.endsWith("/metrics")) return;
+            return Promise.resolve(
+                ++attempts === 1
+                    ? h.response(503, {}, false, { "Retry-After": "invalid" })
+                    : h.response(200, {
+                          run_id: runId,
+                          run_revision: 1,
+                          state: "not_reported",
+                      }),
+            );
+        },
+    );
+    const retry = view.getByRole("button", { name: "Refresh metrics" });
+    await expect.element(retry).toBeVisible();
+    await expect
+        .element(view.getByText(/No optimizer observations/))
+        .not.toBeInTheDocument();
+    await h.tick();
+    expect(attempts).toBe(1);
+    await retry.click();
+    await expect
+        .element(view.getByText(/No optimizer observations/))
+        .toBeVisible();
+    expect(attempts).toBe(2);
+    expect(
+        h.calls.filter((c) => c.path.includes("include_cases")),
+    ).toHaveLength(2);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
 it("keeps a failed load visible without polling", async () => {
     const h = connectHarness(createHarness());
     const view = await show(h, runId, {}, (url) =>

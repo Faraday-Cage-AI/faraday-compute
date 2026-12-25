@@ -31,9 +31,10 @@
 
     interface Props {
         view: ManagedMetricsView;
+        retry: () => void;
     }
 
-    let { view }: Props = $props();
+    let { view, retry }: Props = $props();
 
     const studio = useStudio();
     const id = $props.id();
@@ -86,15 +87,26 @@
         {#if warning}
             <p role="status" class="text-muted-foreground">{warning}</p>
         {/if}
+        {#if view.paused}
+            <Button
+                size="sm"
+                variant="outline"
+                class="self-start"
+                disabled={view.pending}
+                onclick={retry}
+            >
+                Refresh metrics
+            </Button>
+        {/if}
         {#if !view.data && !view.error}
             <p role="status" class="text-muted-foreground">
                 Loading observations…
             </p>
-        {:else if !snapshot}
+        {:else if !snapshot && !view.error}
             <p class="text-muted-foreground">
                 No optimizer observations have been reported.
             </p>
-        {:else}
+        {:else if snapshot}
             <div class="flex flex-wrap items-baseline gap-2">
                 <strong>Step {snapshot.steps} / {snapshot.max_steps}</strong>
                 <span class="text-xs text-muted-foreground">
