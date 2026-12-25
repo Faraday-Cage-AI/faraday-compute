@@ -314,6 +314,8 @@ def test_controller_requires_both_live_locks(monkeypatch):
 def test_inventory_views_keep_the_decision_independent():
     for text in [
         "Order 1985 | Reserved 1226 | Stock 4122\nBalance +911 | Sign plus\nQA A",
+        "Order 999999999 | Reserved 0 | Stock 999999999\nBalance +0 | Sign zero\nQA B",
+        "Order 0 | Reserved 12 | Stock 0\nBalance -12 | Sign minus\nQA A",
         "Order 8 | Reserved 999999999 | Stock 0\nBalance -1000000007 | Sign minus\nQA Z",
         "Order 1 | Reserved 0 | Stock 999999999\nBalance +999999998 | Sign plus\nQA B",
     ]:
@@ -322,9 +324,12 @@ def test_inventory_views_keep_the_decision_independent():
         assert all(
             live_orders.valid(v)
             and v.split(" |")[0] == text.split(" |")[0]
-            and v.split("\n")[1:] == text.split("\n")[1:]
+            and v.split(" | Sign ")[1] == text.split(" | Sign ")[1]
             for v in views
         )
+        direction = live_orders.FORM.fullmatch(text)[5]
+        expected = {"zero": "+0", "minus": "-1", "plus": "+1"}[direction]
+        assert all(live_orders.FORM.fullmatch(v)[4] == expected for v in views[1:])
     assert live_orders.combine(["hold", "ship", "ship", "ship", "hold", "hold"]) == ["ship", "hold"]
     with pytest.raises(ValueError):
         live_orders.combine(["ship", "hold"])
@@ -524,3 +529,38 @@ def test_private_batch_sends_only_normalized_inputs():
             client, ep, [rows[0], {"messages": [{"role": "user", "content": "unreviewed"}]}]
         )
     assert len(sent) == 2
+
+
+def test_private_siblings_regroup_but_never_expand_a_mixed_queue():
+    import asyncio
+    import time
+
+    from fastapi import HTTPException
+
+    from faraday_compute.inference_queue import InferenceQueue, _Waiter
+
+    async def burst():
+        queue = InferenceQueue(asyncio.Event())
+
+        def sibling(key="A"):
+            return _Waiter("app", "orders-a", batch_key=(key, 4), private_width=4)
+
+        deadline = time.monotonic() + 2
+        slots = [sibling() for _ in range(3)]
+        tasks = [asyncio.create_task(queue.pause(slot, deadline)) for slot in slots[:2]]
+        await asyncio.sleep(0)
+        with pytest.raises(HTTPException) as mixed:
+            await queue.pause(sibling("B"), deadline)
+        assert mixed.value.status_code == 429
+        tasks.append(asyncio.create_task(queue.pause(slots[-1], deadline)))
+        await asyncio.sleep(0)
+        with pytest.raises(HTTPException) as full:
+            await queue.pause(sibling(), deadline)
+        assert full.value.status_code == 429
+        assert full.value.headers["X-Faraday-Request-Accepted"] == "false"
+        queue.notify("orders-a")
+        await asyncio.gather(*tasks)
+        assert all(s.regroup and s.wake.is_set() for s in slots)
+        assert not queue.waiting
+
+    asyncio.run(burst())

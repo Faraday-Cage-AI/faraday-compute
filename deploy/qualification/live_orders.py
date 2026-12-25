@@ -25,21 +25,24 @@ def valid(text):
 
 
 def inventory_views(text):
-    """Change only the common offset of reserved and on-hand units.
+    """Encode the observed facts and two threshold views for this classifier.
 
-    The model sees the original facts and two equivalent inventory snapshots.
-    No release label, QA rule or expected answer enters the vote.
+    Keep QA and the shortage/exact/surplus relation. In the derived features
+    only, project the balance to one unit either side of the stock threshold
+    to avoid digit-dependent errors. Never replace the actual order or label.
     """
     if not valid(text):
         raise ValueError("Invalid inventory facts")
     match = FORM.fullmatch(text)
     order, reserved, stock = map(int, match.groups()[:3])
-    net = stock - reserved
+    balance = stock - reserved - order
+    delta = (balance > 0) - (balance < 0)
     views = [text]
     for base in (100, 500):
-        offset = min(max(base + reserved % 211, -net), 999999999 - max(0, net))
+        offset = min(base + reserved % 211, 999999999 - order - delta)
         views.append(
-            f"Order {order} | Reserved {offset} | Stock {net + offset}" + text[match.end(3) :]
+            f"Order {order} | Reserved {offset} | Stock {order + offset + delta}\n"
+            f"Balance {delta:+d} | Sign {match[5]}\nQA {text[-1]}"
         )
     return views
 
