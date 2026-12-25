@@ -7,7 +7,8 @@ payment provider. Removing or demoting the person clears the assignment.
 
 Select **Set monthly budget** on the same page to limit spending, even when
 online billing is off. Enter the workspace cap, reset day and any project or
-storage limits. Review the amount left, then select **Save budget**. Use
+storage limits. Use **Calculate limit** to start with the amount you want
+available after commitments. Review the amount left, then select **Save budget**. Use
 **View budgets** for the [usage breakdown and change history](workspace-budgets.md).
 Compute costs, pending holds and storage reserves affect availability. None
 creates an invoice or requests a payment.
@@ -29,7 +30,7 @@ add `--extra billing` to the usual `uv sync --locked` command.
    `FARADAY_STRIPE_TEST_KEY_FILE` to its file path. Prefer a restricted test key
    scoped to customer creation and retrieval, including search, portal configuration
    reads, portal sessions, invoice reads, PaymentIntent reads and expanded charge
-   reads. Keep the key out of source control, browser settings and compute jobs.
+   and refund reads. Keep the key out of source control, browser settings and compute jobs.
 4. Open Billing. Select **Add payment method** or **Set up invoice details**.
    These actions create or reuse the workspace test customer. Enter test data on
    Stripe. After a [payment method update](https://docs.stripe.com/customer-management/portal-deep-links)
@@ -43,6 +44,24 @@ add `--extra billing` to the usual `uv sync --locked` command.
    up to ten entries. **Invoice PDF** and **Receipt** appear when Stripe
    provides a supported link for a finalized invoice or successful charge.
    **Invoice details and receipts** opens the hosted portal.
+
+### Read a balance or refund
+
+**Credit for next invoice** reduces the next finalized invoice in that currency.
+**Added to next invoice** increases it. Neither changes an already open invoice.
+The API reports positive minor-unit amounts in separate `credits` and
+`next_invoice_debits` maps. Stripe's
+[invoice_credit_balance](https://docs.stripe.com/api/customers/object#customer_object-invoice_credit_balance)
+uses positive values for credits and negative values for amounts owed. Its
+single-currency `balance` field uses the opposite signs.
+
+**Collected** shows the original payment. Only successful
+[refunds](https://docs.stripe.com/api/refunds/object) count toward
+`amount_refunded`. A payment can also show `refund_activity` grouped by pending,
+action required, failed or canceled status. Do not subtract these attempts
+from the collected amount. If Stripe returns a partial list or the amounts
+do not reconcile, Studio shows **Refund total unavailable** and returns
+`amount_refunded: null`. Refresh or check the full payment in the test dashboard.
 
 ### Review a balance after a decline
 
@@ -146,10 +165,11 @@ same machine as Studio. Never forward Stripe events to the operator API.
    `faraday billing-events`. This loopback process needs no Stripe API key.
    Only the Studio process reads Stripe customer data. If the CLI changes
    its signing secret, restart the listener with the updated file.
-4. Make a test payment method or invoice change in the sandbox. A visible
+4. Make a test payment method, refund or invoice change in the sandbox. A visible
    Billing page checks the local revision every 20 seconds and when the tab
    becomes visible. A new revision triggers a fresh Stripe read. Use **Refresh**
-   if the listener is off or a change was missed.
+   if the listener is off, a change was missed or the signed refund event
+   lacks a customer reference.
 
 The listener [checks signatures](https://docs.stripe.com/webhooks/signature)
 on the raw body, accepts test snapshot deliveries within five minutes of
@@ -172,6 +192,10 @@ the following against an actual Stripe sandbox.
   [Stripe test methods](https://docs.stripe.com/testing). Check the invoice email.
 - Use the sandbox dashboard to create test invoices, preauthorize, settle and
   refund a payment. Verify current amounts, PDF and receipt downloads.
+- Compare a credit in one currency and a debit in another against Stripe.
+  Verify an open invoice stays unchanged. Exercise an
+  [asynchronous refund](https://docs.stripe.com/testing#refunds) and a partial
+  refund. Check each amount after the final event and again after a refresh.
 - Page through more than ten open invoices and ten payments. Check a PDF
   and a receipt on the second pages against the test dashboard. Add a new
   invoice and verify the older page still opens the selected document.

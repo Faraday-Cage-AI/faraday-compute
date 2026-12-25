@@ -82,6 +82,8 @@ export type Summary = Amounts &
     };
 export const amountPattern = "[0-9]{1,10}([.][0-9]{1,6})?";
 const amount = new RegExp("^" + amountPattern + "$");
+const maxLimit = "1000000000";
+const maxMicros = managedMicros(maxLimit);
 export function checkDraft(draft: Policy) {
     if (draft.projects.length > 32) return "Choose at most 32 project limits.";
     if (
@@ -94,11 +96,7 @@ export function checkDraft(draft: Policy) {
         draft.storage_reserve_usd,
         ...draft.projects.map((p) => p.limit_usd),
     ];
-    if (
-        values.some(
-            (v) => !amount.test(v) || managedMicros(v) > 1000000000000000n,
-        )
-    )
+    if (values.some((v) => !amount.test(v) || managedMicros(v) > maxMicros))
         return "Use USD amounts from 0 to 1 billion with up to six decimal places.";
     if (
         values
@@ -146,15 +144,54 @@ export function remaining(
     summary: Amounts & { archive_bytes?: number },
     draft: Policy,
 ) {
+    return managedMicros(draft.limit_usd) - committed(summary, draft);
+}
+
+function committed(
+    summary: Amounts & { archive_bytes?: number },
+    draft: Policy,
+) {
     return (
-        managedMicros(draft.limit_usd) -
-        managedMicros(summary.recorded_usd) -
-        managedMicros(summary.held_usd) -
-        managedMicros(draft.storage_reserve_usd) -
+        managedMicros(summary.recorded_usd) +
+        managedMicros(summary.held_usd) +
+        managedMicros(draft.storage_reserve_usd) +
         archiveMicros(
             summary.archive_bytes ?? 0,
             draft.archive_usd_per_gib_month,
         )
+    );
+}
+
+/** Invert the preview using the same ledger period and micro-dollar rounding. */
+export function limitForBalance(
+    period: Preview,
+    draft: Policy,
+    target: string,
+) {
+    if (!amount.test(target))
+        return { error: "Enter a USD balance with up to six decimal places." };
+    if (
+        period.reset_day !== draft.reset_day ||
+        (period.archive_accounting_unavailable &&
+            draft.archive_usd_per_gib_month)
+    )
+        return { error: "Check the current period and archive sizes first." };
+    // A first draft has no limit yet. Check all other inputs before doing math.
+    const invalid = checkDraft({ ...draft, limit_usd: maxLimit });
+    if (invalid) return { error: invalid };
+    const cost = committed(period, draft);
+    const total = cost + managedMicros(target);
+    if (total > maxMicros)
+        return { error: "The monthly limit would exceed $1 billion." };
+    const limit = microDecimal(total);
+    const error = checkDraft({ ...draft, limit_usd: limit });
+    return error ? { error } : { limit, committed: cost };
+}
+export function microDecimal(value: bigint) {
+    return decimal(
+        String(value / 1000000n) +
+            "." +
+            String(value % 1000000n).padStart(6, "0"),
     );
 }
 /** The ledger compares remaining microdollars times five against the limit. */

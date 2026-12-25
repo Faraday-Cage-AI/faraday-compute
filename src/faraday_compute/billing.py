@@ -248,6 +248,45 @@ class _HistoryPage:
         return self.cipher.encrypt(last.id.encode("ascii")).decode("ascii")
 
 
+def _refund_summary(charge, received):
+    # The aggregate on the charge doesn't tell us whether the bank is still
+    # processing a refund. Use the statuses on this charge's expanded list.
+    gross = charge["amount_refunded"]
+    _check(type(gross) is int and gross >= 0)
+    page = charge.get("refunds")
+    unknown = {"amount_refunded": None}
+    if page is None:
+        return unknown if gross else {"amount_refunded": 0}
+    _check(page["object"] == "list" and isinstance(page["data"], list))
+    if page.get("has_more") is not False:
+        return unknown
+    totals = {}
+    seen = set()
+    for refund in page["data"]:
+        _check(
+            refund["object"] == "refund"
+            and refund["id"]
+            and refund["id"] not in seen
+            and refund.get("livemode", False) is False
+            and refund["charge"] == charge["id"]
+            and refund["payment_intent"] == charge["payment_intent"]
+            and refund.get("customer") in (None, charge["customer"])
+            and refund["currency"] == charge["currency"]
+            and type(refund["amount"]) is int
+            and refund["amount"] > 0
+        )
+        seen.add(refund["id"])
+        state = refund.get("status")
+        if state not in {"succeeded", "pending", "requires_action", "failed", "canceled"}:
+            return unknown
+        totals[state] = totals.get(state, 0) + refund["amount"]
+    settled = totals.pop("succeeded", 0)
+    outstanding = totals.get("pending", 0) + totals.get("requires_action", 0)
+    if not settled <= gross <= settled + outstanding <= received:
+        return unknown
+    return {"amount_refunded": settled, **({"refund_activity": totals} if totals else {})}
+
+
 def _activity(client, customer, window):
     kind, invoice_status = window.kind, window.status
     # Restrict every read to the linked customer. Never look up a Stripe object
@@ -260,7 +299,12 @@ def _activity(client, customer, window):
         fields = ("number", "created", "status", "currency", "total", "amount_remaining")
     else:
         page = client.payment_intents.list(
-            {"customer": customer, "limit": 10, "expand": ["data.latest_charge"], **window.params}
+            {
+                "customer": customer,
+                "limit": 10,
+                "expand": ["data.latest_charge.refunds"],
+                **window.params,
+            }
         )
         fields = ("created", "status", "currency", "amount_received", "amount_capturable")
     rows, documents = [], {}
@@ -306,7 +350,9 @@ def _activity(client, customer, window):
                 if obj.amount_received > 0 and details.get("status") == "succeeded":
                     link = details.get("receipt_url")
                     source = charge
-            row["amount_refunded"] = charge.amount_refunded if charge else 0
+                row.update(_refund_summary(details, obj.amount_received))
+            else:
+                row["amount_refunded"] = 0
         _attach_document(row, documents, customer, source, kind, link)
         rows.append(row)
     return rows, window.next_after(page), documents
@@ -321,12 +367,22 @@ def _summary(client, account, invoice_page, payment_page):
     cid = _verify(customer, account)
     invoices, next_invoice_after, _ = _activity(client, cid, invoice_page)
     payments, next_payment_after, _ = _activity(client, cid, payment_page)
+    # Stripe's per-currency invoice_credit_balance has the opposite sign
+    # convention to Customer.balance. It applies to future invoices only.
     balances = customer.to_dict()["invoice_credit_balance"]
+    _check(
+        isinstance(balances, dict)
+        and all(
+            re.fullmatch(r"[a-z]{3}", code) and type(value) is int
+            for code, value in balances.items()
+        )
+    )
     return {
         "state": "linked",
         "has_contact": bool(customer.email),
         "has_payment_method": bool(customer.invoice_settings.default_payment_method),
-        "credits": {code: -value for code, value in balances.items() if value < 0},
+        "credits": {code: value for code, value in balances.items() if value > 0},
+        "next_invoice_debits": {code: -value for code, value in balances.items() if value < 0},
         "invoices": invoices,
         **({"invoice_status": invoice_page.status} if invoice_page.status else {}),
         "payments": payments,

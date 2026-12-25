@@ -5,6 +5,17 @@ select **Set monthly budget** or **Edit budget**, enter a USD limit, review
 the effect on the balance and save. With company sign-in, admins can open the
 same editor on [Billing](workspace-billing.md) even when online payments are off.
 
+If you know how much you want available for new work, choose **Calculate
+limit** and enter **Desired balance (USD)**. Studio adds recorded usage for
+the selected period, outstanding holds, the storage reserve and any archive
+reserve. With $3 recorded, $2 on hold and $1 reserved for storage, a $10
+target gives a $16 monthly limit. Changing the reset day updates the estimate.
+
+**Use $16.00 limit** fills the draft. Review the remaining amount, then choose
+**Save budget** to apply it. The monthly limit stays in place at the next
+reset. The available balance can change as jobs start and charges settle.
+Project caps, compute allowances and endpoint limits still apply.
+
 The balance updates automatically while the page is visible. Choose **Refresh**
 to check immediately. Admins can review the last ten revisions in **Budget history**.
 

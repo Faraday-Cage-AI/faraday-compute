@@ -538,6 +538,47 @@ it("keeps a draft on session renewal and dismisses it if admin access ends", asy
     expect(h.calls.every((c) => c.options.method !== "POST")).toBe(true);
 });
 
+it("recalculates a target after a reset change, including reserve and rounded archive bytes", async () => {
+    const h = show("admin", { ...empty, archive_bytes: 1 });
+    await button("Set monthly budget").click();
+    const d = page.getByRole("dialog");
+    await d.getByLabelText("Monthly storage reserve (USD)").fill("0.10");
+    await d.getByLabelText("Archive rate (USD per GiB-month)").fill("0.01");
+    await button("Calculate limit").click();
+    const target = d.getByLabelText("Desired balance (USD)");
+    await target.fill("1e3");
+    await expect.element(d.getByText(/Enter a USD balance/)).toBeVisible();
+    await target.fill("1000000000");
+    await expect.element(d.getByText(/would exceed/)).toBeVisible();
+    await target.fill("5");
+    await expect.element(button("Use $8.100001 limit")).toBeEnabled();
+    const pending = deferred<Response>();
+    h.route = () => pending.wait();
+    await d.getByLabelText("Reset day (UTC)").fill("15");
+    await expect.element(button("Use $8.100001 limit")).not.toBeInTheDocument();
+    await expect.element(button("Save budget")).toBeDisabled();
+    pending.resolve(
+        response(200, {
+            ...empty,
+            reset_day: 15,
+            recorded_usd: "2.1",
+            archive_bytes: 1,
+        }),
+    );
+    await button("Use $9.200001 limit").click();
+    await expect
+        .element(d.getByLabelText("Monthly limit (USD)"))
+        .toHaveValue("9.200001");
+    await expect.element(d.getByText("$5.00", { exact: true })).toBeVisible();
+    await button("Calculate limit").click();
+    await d.getByLabelText("Desired balance (USD)").fill("12");
+    await button("Close calculator").click();
+    await expect
+        .element(d.getByLabelText("Monthly limit (USD)"))
+        .toHaveValue("9.200001");
+    expect(h.calls.every((c) => c.options.method !== "POST")).toBe(true);
+});
+
 it("uses only the latest reset day's ledger and never submits a pending preview", async () => {
     const h = show("admin", empty);
     await button("Set monthly budget").click();

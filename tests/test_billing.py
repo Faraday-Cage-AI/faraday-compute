@@ -312,7 +312,8 @@ def test_latest_invoice_auth_and_refund_without_payment_data_or_internal_holds(a
         }
         processor.payments = [payment]
         first = api.get(BILLING, headers=headers)
-        assert first.json()["credits"] == {"usd": 300}
+        assert first.json()["credits"] == {"eur": 25}
+        assert first.json()["next_invoice_debits"] == {"usd": 300}
         assert first.json()["payments"][0]["amount_capturable"] == 650
         assert first.json()["invoices"][0]["amount_remaining"] == 650
         assert "private" not in first.text.lower() and "cus_" not in first.text
@@ -323,7 +324,9 @@ def test_latest_invoice_auth_and_refund_without_payment_data_or_internal_holds(a
             latest_charge={
                 **common,
                 "object": "charge",
+                "id": "ch_exact",
                 "amount_refunded": 100,
+                "refunds": _refunds(customer["id"], "pi_private", ("succeeded", 100)),
                 "payment_intent": "pi_private",
                 "receipt_url": "PRIVATE",
             },
@@ -339,6 +342,25 @@ def test_latest_invoice_auth_and_refund_without_payment_data_or_internal_holds(a
         assert api.get(BILLING, headers=headers).status_code == 502
         customer["metadata"].clear()
         assert api.post(PORTAL, headers=headers, json=SETUP).status_code == 502
+
+
+def test_next_invoice_balances_do_not_use_default_currency_sign_or_open_invoices(access, processor):
+    headers = login(access)
+    with TestClient(create_app(access[0])) as api:
+        api.post(PORTAL, headers=headers, json=SETUP).raise_for_status()
+        customer = next(iter(processor.customers.values()))
+        customer.update(balance=-300, invoice_credit_balance={"usd": 300, "jpy": -50, "eur": 0})
+        result = api.get(BILLING, headers=headers).raise_for_status().json()
+        assert result["credits"] == {"usd": 300}
+        assert result["next_invoice_debits"] == {"jpy": 50}
+        assert result["invoices"] == []
+        customer.update(balance=100, invoice_credit_balance={"usd": -100})
+        refreshed = api.get(BILLING, headers=headers).raise_for_status().json()
+        assert refreshed["credits"] == {}
+        assert refreshed["next_invoice_debits"] == {"usd": 100}
+        customer.update(invoice_credit_balance={})
+        cleared = api.get(BILLING, headers=headers).raise_for_status().json()
+        assert cleared["credits"] == cleared["next_invoice_debits"] == {}
 
 
 def test_unconfigured_live_or_unsafe_portal_fails_closed(access, processor, monkeypatch, tmp_path):
@@ -428,6 +450,28 @@ def test_removed_seed_admin_does_not_regain_contact_on_reconfiguration(access):
         assert result["revision"] == 2 and result["member"] is None
 
 
+def _refunds(customer, intent, *items):
+    return {
+        "object": "list",
+        "has_more": False,
+        "url": "/v1/refunds",
+        "data": [
+            dict(
+                object="refund",
+                id=f"re_private{i}",
+                charge="ch_exact",
+                customer=customer,
+                payment_intent=intent,
+                currency="usd",
+                status=state,
+                amount=amount,
+                reason="private",
+            )
+            for i, (state, amount) in enumerate(items)
+        ],
+    }
+
+
 def _documents(processor, customer):
     common = {"customer": customer, "currency": "usd", "livemode": False, "created": 100}
     invoice = dict(
@@ -461,6 +505,86 @@ def _documents(processor, customer):
     processor.invoices = [invoice]
     processor.payments = [payment]
     return invoice, charge
+
+
+def test_only_settled_refunds_count_and_a_failed_refund_can_recover(access, processor):
+    headers = login(access)
+    with TestClient(create_app(access[0])) as api:
+        api.post(PORTAL, headers=headers, json=SETUP).raise_for_status()
+        customer = next(iter(processor.customers.values()))["id"]
+        _, charge = _documents(processor, customer)
+        refunds = _refunds(
+            customer,
+            "pi_test",
+            ("succeeded", 50),
+            ("pending", 100),
+            ("pending", 25),
+            ("requires_action", 75),
+            ("canceled", 12),
+            ("failed", 10),
+        )
+        charge.update(refunds=refunds, amount_refunded=250)
+        processor.calls.clear()
+        response = api.get(BILLING, headers=headers).raise_for_status()
+        payment = response.json()["payments"][0]
+        assert payment["amount_refunded"] == 50
+        assert payment["refund_activity"] == {
+            "pending": 125,
+            "requires_action": 75,
+            "canceled": 12,
+            "failed": 10,
+        }
+        assert "private" not in response.text and "ch_exact" not in response.text
+        payment_calls = [args for path, args in processor.calls if path == "/v1/payment_intents"]
+        assert len(payment_calls) == 1
+        assert payment_calls[0]["expand[0]"] == ["data.latest_charge.refunds"]
+        assert not any(path.startswith("/v1/refunds") for path, _ in processor.calls)
+        refunds["data"][1]["status"] = "failed"
+        charge["amount_refunded"] = 150
+        failed = api.get(BILLING, headers=headers).json()["payments"][0]
+        assert failed["amount_refunded"] == 50
+        assert failed["refund_activity"]["failed"] == 110
+        charge.update(
+            amount_refunded=650, refunds=_refunds(customer, "pi_test", ("succeeded", 650))
+        )
+        paid = api.get(BILLING, headers=headers).json()["payments"][0]
+        assert paid["amount_refunded"] == 650
+        assert "refund_activity" not in paid
+
+
+def test_partial_or_unverified_refund_history_cannot_claim_a_refund(access, processor):
+    headers = login(access)
+    with TestClient(create_app(access[0])) as api:
+        api.post(PORTAL, headers=headers, json=SETUP).raise_for_status()
+        customer = next(iter(processor.customers.values()))["id"]
+        _, charge = _documents(processor, customer)
+        refunds = _refunds(customer, "pi_test", ("succeeded", 50))
+        for details in (
+            None,
+            {**refunds, "has_more": True},
+            _refunds(customer, "pi_test", ("new_state", 50)),
+            _refunds(customer, "pi_test", ("succeeded", 25)),
+            _refunds(customer, "pi_test"),
+        ):
+            charge["refunds"] = details
+            row = api.get(BILLING, headers=headers).raise_for_status().json()["payments"][0]
+            assert row["amount_refunded"] is None and "refund_activity" not in row
+            assert row["document"] and row["amount_received"] == 650
+        for key, value in (
+            ("charge", "ch_other"),
+            ("customer", "cus_other"),
+            ("payment_intent", "pi_other"),
+            ("currency", "eur"),
+            ("livemode", True),
+            ("amount", -50),
+            ("amount", True),
+        ):
+            charge["refunds"] = _refunds(customer, "pi_test", ("succeeded", 50))
+            charge["refunds"]["data"][0][key] = value
+            assert api.get(BILLING, headers=headers).status_code == 502
+        charge["refunds"] = _refunds(customer, "pi_test", ("succeeded", 50))
+        charge["refunds"]["data"] *= 2
+        assert api.get(BILLING, headers=headers).status_code == 502
 
 
 def test_documents_are_on_demand_and_match_the_current_charge_or_invoice(access, processor):

@@ -29,6 +29,7 @@
         type Difference,
     } from "./confirmation.ts";
     import BudgetConflict from "./budget-conflict.svelte";
+    import BalanceTarget from "./balance-target.svelte";
     import RetainedStorage from "./retained-storage.svelte";
 
     let {
@@ -68,6 +69,7 @@
             rate || (original.archive_usd_per_gib_month ? null : undefined),
     });
     let sending = $state(false);
+    let calculating = $state(false);
     let error = $state("");
     const invalid = $derived(checkDraft(policy));
     const workspace = untrack(() => studio.epoch);
@@ -227,7 +229,15 @@
 
     async function save(event: SubmitEvent) {
         event.preventDefault();
-        if (sending || checking || invalid || !period || error || !active())
+        if (
+            sending ||
+            checking ||
+            calculating ||
+            invalid ||
+            !period ||
+            error ||
+            !active()
+        )
             return;
         const change = $state.snapshot(policy);
         submitted = change;
@@ -335,6 +345,38 @@
                     Short months use the last day. A limit of $0 stops new paid
                     work.
                 </p>
+                <div class="-mt-2 grid min-w-0 gap-2">
+                    {#if period}
+                        <p
+                            class="text-sm [overflow-wrap:anywhere] tabular-nums"
+                        >
+                            {budgetMoney(period.recorded_usd)} recorded · {budgetMoney(
+                                period.held_usd,
+                            )} on hold
+                        </p>
+                    {/if}
+                    {#if calculating}
+                        <BalanceTarget
+                            {period}
+                            {policy}
+                            close={(value) => {
+                                if (value !== undefined)
+                                    draft.limit_usd = value;
+                                calculating = false;
+                            }}
+                        />
+                    {:else}
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            class="justify-self-start"
+                            onclick={() => (calculating = true)}
+                        >
+                            Calculate limit
+                        </Button>
+                    {/if}
+                </div>
                 <div>
                     <label class="grid gap-2 font-medium">
                         Monthly storage reserve (USD)
@@ -553,13 +595,25 @@
             <div
                 class="bottom-0 mt-4 border-t bg-popover pt-3 pb-4 [@media(min-height:480px)]:sticky"
             >
-                {#if left !== null && !error && !checking}
+                {#if calculating}
+                    <p class="mb-3 text-xs text-muted-foreground">
+                        Choose a calculated limit or close the calculator before
+                        saving.
+                    </p>
+                {:else if left !== null && !error && !checking}
                     <div
                         class="mb-3 [overflow-wrap:anywhere]"
                         aria-live="polite"
                     >
                         {#if left <= 0n}
                             <strong>New paid work will be blocked.</strong>
+                            {#if left < 0n}
+                                <p class="mt-1 text-xs text-muted-foreground">
+                                    Existing commitments exceed this limit by {budgetMoney(
+                                        Number(-left) / 1000000,
+                                    )}.
+                                </p>
+                            {/if}
                         {:else}
                             <div class="flex flex-wrap justify-between gap-1">
                                 Estimated available after saving <strong>
@@ -607,6 +661,7 @@
                         <Button
                             type="submit"
                             disabled={sending ||
+                                calculating ||
                                 !!error ||
                                 !!invalid ||
                                 !period}
