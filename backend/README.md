@@ -275,3 +275,74 @@ lease, retry on another worker, and then drive the dead worker's late
 `Complete`, `Heartbeat`, `Fail` and `Release`, including 25 rounds where both
 claimants commit at once. Exactly one commit lands, always the newer
 generation.
+
+## Compute discovery and provider lifecycle
+
+`internal/compute` is the provider side of managed runs for the local,
+Kubernetes and SageMaker targets: which targets can take work (catalog), whether
+a customer's account is usable (connection check), and how a run's provider
+resources are created and removed (provision and shutdown). Like the job queue
+it has no HTTP route yet, and the operator starts no runner or provider. It
+needs migration `0008_compute_operations`.
+
+Providers are small interfaces (`KubeAPI`, `SageMakerAPI`, `Supervisor`) so the
+lifecycle is tested against in-memory fakes. `Kubectl` implements `KubeAPI` with
+kubectl, as Python does. There is no AWS SDK client or local process supervisor
+in Go yet; until they exist the lifecycle can only be driven against fakes.
+
+- **Catalog.** `Registry.Catalog` lists the three targets with `available`, a
+  fixed `reason` and the names of the checks each one runs. A cloud-only host
+  (`Policy.CloudOnly`) makes local and Kubernetes compute unavailable with the
+  text Studio already shows. This is the provider part of Python's
+  `/v1/managed-runs/catalog`; allowance, holds and model lists belong to run
+  admission.
+- **Connection check.** `Registry.Verify` reads the account and storage and
+  allocates nothing. SageMaker reports `workload_identity`, `bucket_owner`,
+  `bucket_region`, `public_access_block` and `encryption`; Kubernetes reports
+  `network_policy`, `tenant_namespace` and `shared_volume`. Details are fixed
+  codes, never provider text, because provider errors name customer resources.
+  Only one check runs at a time; a second caller gets `ErrBusy`.
+- **Journal.** Every resource is a row in `compute_operations`, keyed by run and
+  provider name, written before the provider is called. The contract digest is
+  stored with it, so a retry with a different contract (including a different
+  deadline) is refused. A removed row never changes again.
+- **No duplicate allocation.** `Manager.Provision` finds the named resource
+  first. It creates only when no create is recorded, after committing
+  `dispatching`. A create whose outcome is unknown (lost reply, timeout, an AWS
+  error after SDK retries) is never repeated: the next attempt only looks for
+  the name and otherwise waits (`ErrOutcomeUnknown`). Only a definitive refusal
+  (SageMaker quota on the first try, throttling, an unreachable cluster before
+  any write) clears that and allows a later create after a backoff. A recorded
+  resource that disappears is `ErrMissing`, never recreated. Many workers asking
+  at once make one create.
+- **Ownership.** The operator stamps the run, role and contract digest on what
+  it creates (Kubernetes labels and annotation, SageMaker tags) and a spec cannot
+  set them, its namespace or its name. A resource with another identity is
+  `ErrOwnership` and is neither adopted nor deleted. Kubernetes deletes carry a
+  UID precondition and compare live objects with the contract, ignoring API
+  defaulting and quantity spelling (`1Gi` equals `1024Mi`).
+- **Cleanup.** `ProvisionAll` stops on a "not yet" error and keeps what exists.
+  Any other failure shuts the run down and returns a `ProvisionError` that says
+  whether cleanup was confirmed. `Shutdown` marks every operation first, so
+  nothing new is created, removes newest first, finds a resource whose create
+  reply was lost, and reports done only when the provider confirms: a delete
+  request alone never counts. An unconfirmed create that cannot be found stays
+  held until its deadline plus `CleanupGrace`. A stop that races a create in
+  flight removes what the create then makes.
+- **Jobs.** `Handlers` registers `compute.provision` and `compute.shutdown` on a
+  `jobs.Runner`. A provision job that fails for good queues its own shutdown job,
+  which repeats until cleanup is confirmed. Keep the contracts, deadline
+  included, in the job payload so a retry on another worker sends the same
+  bytes.
+
+Not ported here: staging inputs and archives in S3, SageMaker's independent
+stop schedule, Kubernetes job usage evidence and run budgets and holds. They
+belong to managed-run orchestration. The Python `/v1/cluster/*` plan driver is
+marked replace in the route inventory and is not ported.
+
+The tests in `internal/compute` need `FARADAY_TEST_DATABASE_URL` and `python3`
+with psycopg, like the jobs tests. They cover lost replies, retries from a fresh
+process, rejection and backoff, concurrent provisioning, a stop during a create,
+foreign resources, failed provisioning with cleanup, and the same flows through
+the job runner. Removing both duplicate-create guards in `Manager` and the
+journal makes the duplicate-allocation tests fail.
