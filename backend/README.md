@@ -276,6 +276,14 @@ lease, retry on another worker, and then drive the dead worker's late
 claimants commit at once. Exactly one commit lands, always the newer
 generation.
 
+Work that still lives in Python runs through `internal/pyexec`: one short-lived,
+isolated worker per job, a versioned request, a strict stream of progress and
+result events, and coded failures. See `docs/execution-contract.md`. Register
+`pyexec.Adapter.Handlers()` with a `jobs.Runner` to run `python.cpu_trial` and
+`python.harbor_check` jobs. Its integration tests need
+`FARADAY_TEST_DATABASE_URL` and `uv sync --python 3.12 --locked --extra harbor`
+(or `FARADAY_EXEC_PYTHON`), and skip without them.
+
 ## Compute discovery and provider lifecycle
 
 `internal/compute` is the provider side of managed runs for the local,
