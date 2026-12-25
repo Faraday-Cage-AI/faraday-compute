@@ -12,9 +12,18 @@ two more retries, normally after six and sixteen seconds of total waiting.
 A numeric `Retry-After` on a 502 sets the minimum wait for that attempt.
 This counts toward the total. All retries wait at least two seconds.
 Other `Retry-After` values stop recovery.
-No retry starts after 22 seconds, including time spent waiting for responses.
-Authentication failures still follow the normal sign-in flow. Recovery
-never repeats a tool call, changes workspace, or resubmits a write.
+The default retry window is 22 seconds, including time waiting for responses.
+For a client that can stay connected longer, call
+`list_workspaces({"wait_for_restart": true})`. A 502 asking for 22–60 seconds
+can then schedule one final lookup within 65 seconds of the first attempt.
+Closing the call cancels the wait. Other tools keep their usual limits.
+Authentication failures still follow the normal sign-in flow.
+
+Recovery never repeats a tool call, changes workspace, or resubmits a write.
+An explicit refusal on the final training submission consumes the approval.
+Review a fresh quote before starting again. If the receipt was lost, wait
+for the indicated interval and call `training_status` with the original
+`run_id`, workspace and compute target before considering another start.
 
 For an IAM-only benchmark deployment with a frozen budget and workload, see
 [Private comparison MCP](private-comparison-mcp.md).

@@ -1,4 +1,4 @@
-import { isRetryableRead } from "#lib/api/errors.ts";
+import { nextReadDelay } from "#lib/api/errors.ts";
 import { refreshEnvironmentWorker } from "#lib/features/environments/list/worker.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
 import {
@@ -57,6 +57,7 @@ export class ReportView {
     readonly #epoch: number;
     #version = 0;
     #readFailures = 0;
+    #waitedMs = 0;
     #polling = false;
     #closed = false;
 
@@ -114,15 +115,20 @@ export class ReportView {
             );
             if (!this.current()) return;
             this.#readFailures = 0;
+            this.#waitedMs = 0;
             // A stop response takes precedence over an older in-flight read.
             if (version === this.#version) this.#update(report);
             if (this.active) this.#schedule(reportPollDelay);
         } catch (error) {
             if (!this.current()) return;
             this.warning = true;
-            const delay = reportRetryDelays[this.#readFailures];
-            this.#readFailures++;
-            if (isRetryableRead(error) && delay !== undefined) {
+            const delay = nextReadDelay(
+                error,
+                reportRetryDelays[this.#readFailures++],
+                this.#waitedMs,
+            );
+            if (delay !== undefined) {
+                this.#waitedMs += delay;
                 this.status = reportRetrying(delay / 1000);
                 this.#schedule(delay);
             } else {

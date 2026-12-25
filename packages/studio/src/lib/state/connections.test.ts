@@ -85,6 +85,72 @@ describe("company connections", () => {
         ).toBe(true);
     });
 
+    it.each(["/v1/session", "/v1/data/workspace"])(
+        "respects a one-minute gateway wait at %s before recovering",
+        async (path) => {
+            const h = createHarness();
+            let attempts = 0;
+            h.route = (url) =>
+                url === path && ++attempts === 1
+                    ? response(502, "PRIVATE", false, { "Retry-After": "60" })
+                    : h.normal(url);
+            await h.studio.connectCompanySession();
+            expect(h.studio.connectionIssue).toMatch(
+                /Checking again in 60 seconds/,
+            );
+            expect(h.studio.connectionIssue).not.toMatch(/PRIVATE|submitted/);
+            expect(h.readTimers()).toHaveLength(0);
+            const waiting = [...h.timers].filter(([, t]) => t.delay === 60000);
+            expect(waiting).toHaveLength(1);
+            const [[id, timer]] = waiting;
+            h.timers.delete(id);
+            await timer.fn();
+            expect(h.studio.workspace?.tenant).toBe("synthetic");
+            expect(h.studio.connectionIssue).toBe("");
+            expect(h.calls.every(({ options }) => reads(options))).toBe(true);
+            expect(attempts).toBe(2);
+        },
+    );
+
+    it("does not renew the wait indefinitely or retry after disconnect", async () => {
+        const h = createHarness();
+        h.route = () => response(503, {}, false, { "Retry-After": "60" });
+        await h.studio.connectCompanySession();
+        const [[id, timer]] = h.timers;
+        h.timers.delete(id);
+        await timer.fn();
+        expect(h.timers.size).toBe(0);
+        expect(h.studio.checkingSession).toBe(false);
+        await h.studio.connectCompanySession();
+        const [stale] = h.timers.values();
+        h.studio.disconnect(false);
+        await stale.fn();
+        expect(h.timers.size).toBe(0);
+        expect(h.calls).toHaveLength(3);
+    });
+
+    it.each([
+        "",
+        "-1",
+        "NaN",
+        "1, 2",
+        "1.1",
+        "1e1",
+        "61",
+        "3600",
+        "9".repeat(5000),
+    ])(
+        "pauses instead of guessing at invalid or excessive gateway waits %#",
+        async (value) => {
+            const h = createHarness();
+            h.route = () => response(502, {}, false, { "Retry-After": value });
+            await h.studio.connectCompanySession();
+            expect(h.timers.size).toBe(0);
+            expect(h.studio.checkingSession).toBe(false);
+            expect(h.studio.connectionIssue).toMatch(/Retry the connection/);
+        },
+    );
+
     it("recovery stops after bounded reads and explicit retry starts a new check", async () => {
         const h = createHarness();
         const { studio } = h;
