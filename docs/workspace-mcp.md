@@ -1378,6 +1378,12 @@ previews in memory for 20 minutes. Submitting consumes the preview. Restarting
 clears it. No write retries automatically.
 
 Use `list_runs` with `kind` set to `training` or `benchmark` for recent IDs.
+Use `list_runs(kind="recorded")` to read up to the latest 100 external training
+records in this workspace. The response includes baseline and trained scores,
+the training estimate and the hosting outcome. The baseline may be a prior
+adapter. Use `next_offset` to page through these records. If `truncated` is true,
+open **Training → Recorded** in Studio for older records. Recorded IDs cannot
+start training or serving.
 For a saved dataset pass `kind="benchmark"` and `dataset_id` to see model
 scores across runs. Follow `next_offset` until it is null. This read-only
 view is also in **Evaluations → Datasets → View results**. Compare rows

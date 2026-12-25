@@ -28,7 +28,7 @@ it("test_receipt_is_inspectable_without_a_serving_action_and_untrusted_text_is_e
     const context = studioContext(h.studio);
     const table = await render(RecordsPanel, { context });
     await expect.element(page.getByText("11/12 → 4/12")).toBeVisible();
-    await expect.element(page.getByText("Below base model")).toBeVisible();
+    await expect.element(page.getByText("Below baseline")).toBeVisible();
     await expect.element(page.getByText("Not serving")).toBeVisible();
 
     await page.getByRole("button", { name: "synthetic-pilot" }).click();
@@ -42,7 +42,7 @@ it("test_receipt_is_inspectable_without_a_serving_action_and_untrusted_text_is_e
         context,
     });
     await expect
-        .element(detail.getByText(/Quality fell below the base model/))
+        .element(detail.getByText(/Quality fell below the baseline/))
         .toBeVisible();
     await expect
         .element(detail.getByText(/Cloud capacity unavailable · 2 attempts/))

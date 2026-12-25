@@ -187,3 +187,29 @@ def test_cli_import_is_durable_without_cloud_credentials(tmp_path, monkeypatch):
     listed = runner.invoke(app, ["train", "records"])
     assert listed.exit_code == 0, listed.output
     assert json.loads(listed.output)["items"] == [saved]
+
+
+def test_recorded_run_summaries_over_mcp(settings):
+    import asyncio
+
+    from test_workspace_mcp import operator, refused, stdio, tool
+
+    saved = TrainingRecords(settings).create(receipt())
+
+    async def exercise():
+        async with stdio(api, settings) as client:
+            page = await tool(client, "list_runs", kind="recorded")
+            assert not page["truncated"] and page["invalid_records"] == 0
+            (item,) = page["items"]
+            assert item["id"] == saved["id"]
+            assert item["evaluation"]["baseline_passed"] == 11
+            assert item["evaluation"]["trained_passed"] == 4
+            assert item["hosting_outcome"] == "capacity_unavailable"
+            assert item["training_compute_estimate_usd"] == "0.221608"
+            assert not item["serving_available"] and not item["release_eligible"]
+            assert "s3://" not in json.dumps(page) and "task" not in item
+            assert not (await tool(client, "list_runs", kind="recorded", offset=1))["items"]
+            await refused(client, "list_runs", kind="recorded", dataset_id="a" * 64)
+
+    with operator(settings) as api:
+        asyncio.run(exercise())
