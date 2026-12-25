@@ -89,7 +89,31 @@ class OperatorAuthentication:
     def authenticate(
         self, request: Request, credentials: HTTPAuthorizationCredentials | None
     ) -> dict:
-        if "authorization" in request.headers:
+        keys = request.headers.getlist("x-faraday-application-key")
+        if keys:
+            # The public edge consumes the bearer. Require a separate verified workspace
+            # identity, then narrow it to the independent application grant.
+            if (
+                "authorization" in request.headers
+                or len(keys) != 1
+                or not keys[0].startswith("fci_")
+                or self.inference_credentials is None
+            ):
+                raise HTTPException(401, "Use one application key behind company sign-in")
+            self.check_inference_route(request)
+            identity = self.access_identity(request)
+            if identity["method"] != "cloudflare_access" or not getattr(
+                request.state, "workspace_role", None
+            ):
+                raise HTTPException(403, "Workspace membership required")
+            request.state.workspace_role = None
+            request.state.workspace_member_id = None
+            try:
+                principal = self.application_identity(request, keys[0])
+            except InferenceCredentialError:
+                raise HTTPException(401, "Invalid application key") from None
+            principal["expires_at"] = identity["expires_at"]
+        elif "authorization" in request.headers:
             if credentials is None:
                 raise HTTPException(
                     401, "Bearer token required", headers={"WWW-Authenticate": "Bearer"}
@@ -139,6 +163,12 @@ class OperatorAuthentication:
                 or re.fullmatch(r"/v1/inference/requests/[0-9a-fA-F-]{36}", request.url.path)
             )
         )
+        if request.method in ("POST", "GET") and re.fullmatch(
+            r"/v1/models/[a-zA-Z0-9_.-]+/"
+            + ("activate" if request.method == "POST" else "activation"),
+            request.url.path,
+        ):
+            return
         if not allowed:
             raise HTTPException(
                 403,

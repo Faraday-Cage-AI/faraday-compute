@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from . import inference_daily
+from . import inference_daily, order_batch, order_session
 from .aws_inference import AwsCompleter, AwsFailure
 from .inference_capacity import MAX_BATCH_SIZE
 from .inference_models import ChatMessage, ChatRequest, InferenceEndpoint, InferenceError
@@ -82,11 +82,11 @@ def dispatch_conversations(
         raise InferenceError(422, "Use text conversations with the same model and output limit")
     preview = service.preview(first, usage=False)
     endpoint = InferenceEndpoint.model_validate(preview["endpoint"]["config"])
+    private = bool(group and group.application and endpoint.api_key_env == order_session.LOCAL_KEY)
     if (
         preview["alias"]
         or endpoint.name != first.model
-        or not endpoint.aws
-        or endpoint.aws.service != "sagemaker"
+        or (not private and (not endpoint.aws or endpoint.aws.service != "sagemaker"))
         or endpoint.model != first.model
     ):
         raise InferenceError(422, "Select a managed SageMaker session directly")
@@ -98,9 +98,15 @@ def dispatch_conversations(
     # Check every history, including prior replies and system instructions.
     if any(row.input_characters() > endpoint.limits.max_input_chars for row in rows):
         raise InferenceError(422, "Shorten the prompts to fit the model's input limit")
-    client = AwsCompleter(
-        CompletionSettings((endpoint,), first.max_tokens, endpoint.limits.timeout_seconds)
-    )
+    settings = CompletionSettings((endpoint,), first.max_tokens, endpoint.limits.timeout_seconds)
+    if private:
+        client = order_batch.batch_client(service.tenant, settings)
+        if client is None:
+            raise InferenceError(
+                503, "The private order session is offline.", code="credential_missing"
+            )
+    else:
+        client = AwsCompleter(settings)
     payloads = [{"messages": [m.wire() for m in row.messages]} for row in rows]
     # Allow room for the envelope. Recheck the encoded body at signing time.
     if len(json.dumps(payloads)) > 2_000_000:
@@ -145,7 +151,11 @@ def dispatch_conversations(
             # Use the worker's bounded, ID-checked tensor batch protocol. Decode
             # every result before publishing the first one. Never retry a batch.
             # WarmBatches can combine independent callers into one invocation.
-            raw = client.evaluate_batch(endpoint, payloads, explicit=group is None)
+            raw = (
+                order_batch.evaluate(client, endpoint, payloads)
+                if private
+                else client.evaluate_batch(endpoint, payloads, explicit=group is None)
+            )
             replies = []
             for payload, result in zip(payloads, raw, strict=True):
                 choices = result["choices"]

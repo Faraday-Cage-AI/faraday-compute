@@ -309,3 +309,218 @@ def test_controller_requires_both_live_locks(monkeypatch):
 
     with pytest.raises(ownership.OwnershipError):
         invoke(invalidate)
+
+
+def test_inventory_views_keep_the_decision_independent():
+    for text in [
+        "Order 1985 | Reserved 1226 | Stock 4122\nBalance +911 | Sign plus\nQA A",
+        "Order 8 | Reserved 999999999 | Stock 0\nBalance -1000000007 | Sign minus\nQA Z",
+        "Order 1 | Reserved 0 | Stock 999999999\nBalance +999999998 | Sign plus\nQA B",
+    ]:
+        views = live_orders.inventory_views(text)
+        assert len(views) == 3 and views[0] == text
+        assert all(
+            live_orders.valid(v)
+            and v.split(" |")[0] == text.split(" |")[0]
+            and v.split("\n")[1:] == text.split("\n")[1:]
+            for v in views
+        )
+    assert live_orders.combine(["hold", "ship", "ship", "ship", "hold", "hold"]) == ["ship", "hold"]
+    with pytest.raises(ValueError):
+        live_orders.combine(["ship", "hold"])
+
+
+def test_one_shot_request(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from faraday_compute import order_activation as gate
+
+    monkeypatch.setattr(order_session, "ROOT", tmp_path)
+    ws = "ws-" + "3" * 16
+    ep = endpoint()
+    with gate.arm(ws, ep, "app", lifetime=80, evidence=examples()) as requested:
+        assert not requested()
+        assert gate._status(ws, ep, "app", start=False)["state"] == "armed"
+        for bad in [
+            (ws, ep, "second"),
+            ("ws-" + "4" * 16, ep, "app"),
+            (ws, endpoint(model_revision="4" * 64), "app"),
+        ]:
+            with pytest.raises((OSError, ValueError)):
+                gate._status(*bad, start=True)
+        assert not requested()
+        with ThreadPoolExecutor(4) as pool:
+            assert all(
+                x["state"] == "starting"
+                for x in pool.map(lambda _: gate._status(ws, ep, "app", start=True), range(12))
+            )
+        assert requested()
+        assert len(list(tmp_path.glob("*.lease/*"))) == 2
+        with order_session.active_key(ws, ep, lifetime=70, evidence=examples()):
+            assert gate._status(ws, ep, "app", start=True)["state"] == "ready"
+        monkeypatch.setattr(gate, "time", type("Clock", (), {"time": lambda: 10**12}))
+        assert not requested()
+        with pytest.raises(ValueError):
+            gate._status(ws, ep, "app", start=True)
+    assert not list(tmp_path.iterdir())
+
+
+def test_operator_review_public_activation(settings, tmp_path, monkeypatch):
+    from uuid import uuid4
+
+    from faraday_compute import order_activation as gate
+    from faraday_compute.access import OperatorAuthentication
+
+    monkeypatch.setattr(order_session, "ROOT", tmp_path)
+    with TestClient(create_app(settings)) as client:
+        ws = raw_studio.issue(client, settings, "Activation")
+        api = f"/w/{ws}/v1"
+        ep = endpoint(name="orders-qa", model="orders-qa")
+        svc = InferenceService(
+            replace(
+                settings,
+                tenant=ws,
+                database_schema=workspace_schema(ws),
+                data_dir=settings.data_dir / "workspaces" / ws,
+            )
+        )
+        try:
+            svc.budgets.create(
+                InferenceBudget(
+                    name="inventory",
+                    project="orders",
+                    max_usd="1",
+                    reserve_per_request_usd="0.01",
+                    max_concurrency=4,
+                    approval_ref="Import qualification",
+                )
+            )
+            reg = svc.register(ep)
+            staff = raw_studio.bearer(settings.token)
+            r = client.post(
+                api + "/inference/credentials",
+                headers=staff,
+                json=dict(
+                    name="sample-app",
+                    request_id=str(uuid4()),
+                    project="orders",
+                    approval_ref="Import qualification",
+                    models=[
+                        dict(
+                            endpoint=ep.name,
+                            digest=reg["digest"],
+                            budget_digest=reg["budget"]["digest"],
+                        )
+                    ],
+                    max_usd="1",
+                    max_output_tokens=4,
+                    max_concurrency=4,
+                ),
+            )
+            assert r.status_code == 201
+            app = r.json()
+            url = api + "/models/" + ep.name + "/activate"
+            body = dict(checkpoint_sha256=ep.model_revision)
+            h = {"X-Faraday-Application-Key": app["token"]}
+            assert client.post(url, headers=staff, json=body).status_code == 403
+            assert client.post(url, headers=h, json=body).status_code == 401
+            assert client.post(url, headers={**staff, **h}, json=body).status_code == 401
+
+            def member(self, request):
+                request.state.workspace_role = "admin"
+                return dict(method="cloudflare_access", expires_at=4102444800)
+
+            monkeypatch.setattr(OperatorAuthentication, "access_identity", member)
+            assert client.post(url, headers=h, json=body).status_code == 409
+            with gate.arm(ws, ep, app["id"], lifetime=60, evidence=examples()) as requested:
+                assert (
+                    client.post(url, headers=h, json={"checkpoint_sha256": "2" * 64}).status_code
+                    == 409
+                )
+                assert (
+                    client.post(
+                        url, headers=h, json={**body, "url": "http://localhost"}
+                    ).status_code
+                    == 422
+                )
+                assert not requested()
+                for _ in range(2):
+                    assert client.post(url, headers=h, json=body).status_code == 202
+                assert requested()
+                with order_session.active_key(ws, ep, lifetime=40, evidence=examples()):
+                    assert (
+                        client.get(api + "/models/orders-qa/activation", headers=h).json()["state"]
+                        == "ready"
+                    )
+                    assert client.post(url, headers=h, json=body).status_code == 200
+                assert svc.endpoint(ep.name)["requests_used"] == 0
+                with monkeypatch.context() as busy:
+                    busy.setattr(
+                        "faraday_compute.inference_credentials.InferenceCredentials._usage",
+                        staticmethod(lambda *_: {"requests_remaining": 0, "available_usd": "0"}),
+                    )
+                    assert client.post(url, headers=h, json=body).status_code == 202
+                svc.credentials.revoke(app["id"], "test")
+                assert client.post(url, headers=h, json=body).status_code == 401
+        finally:
+            svc.close()
+
+
+def test_automatic_delivery_is_per_approval(monkeypatch, tmp_path):
+    from threading import Event
+
+    from faraday_compute import order_activation as gate
+
+    monkeypatch.setattr(order_session, "ROOT", tmp_path)
+    ws = "ws-" + "e" * 16
+    ep = endpoint()
+    called = Event()
+    jobs = []
+
+    def launch(sha, expires):
+        jobs.append(sha)
+        called.set()
+
+    with gate.arm(ws, ep, "service", lifetime=60, evidence=examples(), on_request=launch):
+        with (
+            pytest.raises(FileExistsError),
+            gate.arm(ws, ep, "other", lifetime=60, evidence=examples()),
+        ):
+            pass
+        assert not called.is_set()
+        for _ in range(4):
+            gate._status(ws, ep, "service", start=True)
+        assert called.wait(2)
+    assert jobs == [ep.model_revision]
+    assert not list(tmp_path.iterdir())
+
+
+def test_private_batch_sends_only_normalized_inputs():
+    import io
+    from types import SimpleNamespace
+
+    from faraday_compute import order_batch
+    from faraday_compute.portable_runtime import content_digest
+
+    ep = endpoint()
+    sent = []
+
+    def send(request, timeout):
+        assert request.full_url == ep.base_url + "/order-batch"
+        assert timeout == ep.limits.timeout_seconds
+        body = json.loads(request.data)
+        sent.append(body)
+        reply = {"items": [{}, {}], "binding": content_digest(sent[0])}
+        return io.BytesIO(json.dumps(reply).encode())
+
+    client = SimpleNamespace(opener=SimpleNamespace(open=send), keys={ep.name: "temporary"})
+    rows = [{"messages": [{"role": "user", "content": r["raw"]}]} for r in examples()[:2]]
+    assert order_batch.evaluate(client, ep, rows) == [{}, {}]
+    assert sent[0]["orders"] == [parse_import(r["raw"]).inventory_facts() for r in examples()[:2]]
+    with pytest.raises(ValueError, match="Mismatched"):
+        order_batch.evaluate(client, ep, list(reversed(rows)))
+    with pytest.raises(ValueError, match="Invalid order"):
+        order_batch.evaluate(
+            client, ep, [rows[0], {"messages": [{"role": "user", "content": "unreviewed"}]}]
+        )
+    assert len(sent) == 2
