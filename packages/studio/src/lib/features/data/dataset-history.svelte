@@ -5,6 +5,7 @@
     import { onMount } from "svelte";
     import { SvelteMap } from "svelte/reactivity";
     import { Button } from "#lib/components/ui/button/index.js";
+    import * as NativeSelect from "#lib/components/ui/native-select/index.js";
     import * as Table from "#lib/components/ui/table/index.js";
     import { labelStatus, short, timestamp } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
@@ -13,6 +14,10 @@
     import {
         displayRevision,
         groupedScores,
+        comparableScores,
+        scoreOrders,
+        sortedScores,
+        type ScoreOrder,
         milliseconds,
         type DatasetPage,
         type DatasetRun,
@@ -28,6 +33,7 @@
     let loading = $state(false);
     let failed = $state(false);
     const groups = $derived(groupedScores(runs));
+    let sort = $state<ScoreOrder>("saved");
     const current = () => alive && studio.connected && epoch === studio.epoch;
 
     async function load(offset = 0) {
@@ -109,6 +115,25 @@
                 No benchmark runs saved for this dataset version.
             </p>
         {/if}
+        {#if groups.some(comparableScores)}
+            <label
+                class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+            >
+                Sort each test set
+                <NativeSelect.Root
+                    size="sm"
+                    class="max-w-full"
+                    aria-label="Sort saved scores"
+                    bind:value={sort}
+                >
+                    {#each Object.entries(scoreOrders) as [key, label] (key)}
+                        <NativeSelect.Option value={key}>
+                            {label}
+                        </NativeSelect.Option>
+                    {/each}
+                </NativeSelect.Root>
+            </label>
+        {/if}
         {#each groups as group (group[0].comparison_group ?? group[0].id)}
             {@const first = group[0]}
             <div class="flex min-w-0 flex-col gap-2">
@@ -139,124 +164,114 @@
                         </Table.Row>
                     </Table.Header>
                     <Table.Body>
-                        {#each group as run (run.id)}
-                            {#each run.rows as row (row.endpoint)}
-                                {@const endpoint = modelLabel(row.endpoint)}
-                                {@const name = row.model
-                                    ? modelLabel(row.model)
-                                    : endpoint}
-                                <Table.Row>
-                                    <Table.Cell data-wide>
-                                        <button
-                                            class="text-left font-medium break-all whitespace-normal text-primary hover:underline"
-                                            onclick={() =>
-                                                openEnvironmentReport(
-                                                    studio,
-                                                    run.id,
-                                                )}
-                                        >
-                                            {name}
-                                        </button>
-                                        <small
-                                            class="block text-xs break-all whitespace-normal text-muted-foreground"
-                                        >
-                                            {#if name !== endpoint}{endpoint} ·
-                                            {/if}
-                                            {#if row.revision}
-                                                <span title={row.revision}>
-                                                    {displayRevision(
-                                                        row.revision,
+                        {#each sortedScores(group, sort) as { run, row } (run.id + ":" + row.endpoint)}
+                            {@const endpoint = modelLabel(row.endpoint)}
+                            {@const name = row.model
+                                ? modelLabel(row.model)
+                                : endpoint}
+                            <Table.Row>
+                                <Table.Cell data-wide>
+                                    <button
+                                        class="text-left font-medium break-all whitespace-normal text-primary hover:underline"
+                                        onclick={() =>
+                                            openEnvironmentReport(
+                                                studio,
+                                                run.id,
+                                            )}
+                                    >
+                                        {name}
+                                    </button>
+                                    <small
+                                        class="block text-xs break-all whitespace-normal text-muted-foreground"
+                                    >
+                                        {#if name !== endpoint}{endpoint} ·
+                                        {/if}
+                                        {#if row.revision}
+                                            <span title={row.revision}>
+                                                {displayRevision(row.revision)}
+                                            </span>
+                                        {:else}
+                                            Revision unknown
+                                        {/if}
+                                    </small>
+                                    <small
+                                        class="block text-xs text-muted-foreground"
+                                    >
+                                        {timestamp(run.created_at)}
+                                    </small>
+                                </Table.Cell>
+                                <Table.Cell
+                                    data-label="Passed"
+                                    class="tabular-nums"
+                                >
+                                    {row.passed}/{row.planned_cases}
+                                    {#if row.complete && row.pass_rate !== null}
+                                        <strong class="block">
+                                            {(100 * row.pass_rate).toFixed(1)}%
+                                        </strong>
+                                        {#if row.passed < row.planned_cases}
+                                            <button
+                                                class="text-xs text-primary hover:underline"
+                                                onclick={() =>
+                                                    openEnvironmentReport(
+                                                        studio,
+                                                        run.id,
+                                                        row.endpoint,
                                                     )}
-                                                </span>
-                                            {:else}
-                                                Revision unknown
-                                            {/if}
+                                            >
+                                                {row.planned_cases - row.passed} missed
+                                            </button>
+                                        {/if}
+                                    {:else}
+                                        <small
+                                            class="block text-xs text-muted-foreground"
+                                        >
+                                            Incomplete · {row.completed_cases}
+                                            finished
                                         </small>
                                         <small
                                             class="block text-xs text-muted-foreground"
                                         >
-                                            {timestamp(run.created_at)}
+                                            {labelStatus(
+                                                run.status,
+                                            )}{row.request_failures
+                                                ? " · " +
+                                                  row.request_failures +
+                                                  " request failures"
+                                                : ""}
                                         </small>
-                                    </Table.Cell>
-                                    <Table.Cell
-                                        data-label="Passed"
-                                        class="tabular-nums"
+                                    {/if}
+                                </Table.Cell>
+                                <Table.Cell data-label="p50 / p95">
+                                    {milliseconds(row.p50_ms)}<span
+                                        class="block text-muted-foreground"
                                     >
-                                        {row.passed}/{row.planned_cases}
-                                        {#if row.complete && row.pass_rate !== null}
-                                            <strong class="block">
-                                                {(100 * row.pass_rate).toFixed(
-                                                    1,
-                                                )}%
-                                            </strong>
-                                            {#if row.passed < row.planned_cases}
-                                                <button
-                                                    class="text-xs text-primary hover:underline"
-                                                    onclick={() =>
-                                                        openEnvironmentReport(
-                                                            studio,
-                                                            run.id,
-                                                            row.endpoint,
-                                                        )}
-                                                >
-                                                    {row.planned_cases -
-                                                        row.passed} missed
-                                                </button>
-                                            {/if}
-                                        {:else}
-                                            <small
-                                                class="block text-xs text-muted-foreground"
-                                            >
-                                                Incomplete · {row.completed_cases}
-                                                finished
-                                            </small>
-                                            <small
-                                                class="block text-xs text-muted-foreground"
-                                            >
-                                                {labelStatus(
-                                                    run.status,
-                                                )}{row.request_failures
-                                                    ? " · " +
-                                                      row.request_failures +
-                                                      " request failures"
-                                                    : ""}
-                                            </small>
-                                        {/if}
-                                    </Table.Cell>
-                                    <Table.Cell data-label="p50 / p95">
-                                        {milliseconds(row.p50_ms)}<span
-                                            class="block text-muted-foreground"
+                                        {milliseconds(row.p95_ms)}
+                                    </span>
+                                </Table.Cell>
+                                <Table.Cell data-label="Tokens">
+                                    {row.tokens?.toLocaleString() ?? "Unknown"}
+                                </Table.Cell>
+                                <Table.Cell data-label="Charges">
+                                    {row.recorded_usd == null
+                                        ? "Unconfirmed"
+                                        : measurementCost(row.recorded_usd)}
+                                    {#if row.recorded_usd == null && row.estimated_tokens_usd != null}
+                                        <small
+                                            class="block text-xs text-muted-foreground"
                                         >
-                                            {milliseconds(row.p95_ms)}
-                                        </span>
-                                    </Table.Cell>
-                                    <Table.Cell data-label="Tokens">
-                                        {row.tokens?.toLocaleString() ??
-                                            "Unknown"}
-                                    </Table.Cell>
-                                    <Table.Cell data-label="Charges">
-                                        {row.recorded_usd == null
-                                            ? "Unconfirmed"
-                                            : measurementCost(row.recorded_usd)}
-                                        {#if row.recorded_usd == null && row.estimated_tokens_usd != null}
-                                            <small
-                                                class="block text-xs text-muted-foreground"
-                                            >
-                                                {measurementCost(
-                                                    row.estimated_tokens_usd,
-                                                )} est.
-                                            </small>
-                                        {/if}
-                                    </Table.Cell>
-                                    <Table.Cell data-label="Per correct">
-                                        {row.complete && !row.passed
-                                            ? "No passes"
-                                            : measurementCost(
-                                                  row.usd_per_correct,
-                                              )}
-                                    </Table.Cell>
-                                </Table.Row>
-                            {/each}
+                                            {measurementCost(
+                                                row.estimated_tokens_usd,
+                                            )} est.
+                                        </small>
+                                    {/if}
+                                </Table.Cell>
+                                <Table.Cell data-label="Per correct">
+                                    {row.complete && !row.passed
+                                        ? "No passes"
+                                        : measurementCost(row.usd_per_correct)}
+                                </Table.Cell>
+                            </Table.Row>
                         {/each}
                     </Table.Body>
                 </Table.Root>

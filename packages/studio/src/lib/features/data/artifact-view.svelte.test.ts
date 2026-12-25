@@ -446,6 +446,17 @@ it("groups matching runs, keeps partial scores separate and opens the exact miss
         .element(page.getByText("Incomplete · 2 finished"))
         .toBeVisible();
     await expect.element(page.getByText("Unconfirmed")).toBeVisible();
+    const first = () =>
+        page
+            .getByRole("table", { name: "Saved scores" })
+            .elements()
+            .map((table) => table.querySelector("tbody tr")?.textContent);
+    expect(first()[0]).toContain("Order checker");
+    await page
+        .getByRole("combobox", { name: "Sort saved scores" })
+        .selectOptions("pass_rate");
+    expect(first()[0]).toContain("Reference");
+    expect(first()[1]).toContain("Interrupted");
     await page.getByRole("button", { name: "1 missed" }).click();
     expect(h.studio.detail).toMatchObject({
         view: "environment-report",
@@ -537,6 +548,39 @@ it("compares saves in the same group, resets on swap and hides stale deltas", as
             unique_tasks: 37,
             trials: 37,
             counts: { regressed: 1, fixed: 1, both_missed: 0, both_passed: 35 },
+            ...(params.get("baseline") === "endpoint-1"
+                ? {
+                      cost_scope: "recorded_model_charges",
+                      metrics: {
+                          pass_rate: {
+                              baseline: 36 / 37,
+                              candidate: 36 / 37,
+                              delta: 0,
+                          },
+                          p50_ms: {
+                              baseline: 101,
+                              candidate: null,
+                              delta: null,
+                          },
+                          p95_ms: {
+                              baseline: 202,
+                              candidate: null,
+                              delta: null,
+                          },
+                          tokens: { baseline: 900, candidate: 945, delta: 45 },
+                          recorded_usd: {
+                              baseline: "0.18",
+                              candidate: "0.09",
+                              delta: "-0.09",
+                          },
+                          usd_per_correct: {
+                              baseline: "0.005",
+                              candidate: "0.0025",
+                              delta: "-0.0025",
+                          },
+                      },
+                  }
+                : {}),
             items: [
                 {
                     category: "regressed",
@@ -562,6 +606,16 @@ it("compares saves in the same group, resets on swap and hides stale deltas", as
     await compare();
     const view = () => page.getByRole("region", { name: "Task changes" });
     await expect.element(view()).toHaveTextContent("1 fixed · 1 regressed");
+    const changes = page.getByRole("table", {
+        name: "Candidate minus baseline",
+    });
+    await expect.element(changes.getByText("−$0.0025")).toBeVisible();
+    await expect.element(changes.getByText("Same")).toBeVisible();
+    expect(changes.getByText("—", { exact: true }).elements()).toHaveLength(4);
+    await page
+        .getByRole("combobox", { name: "Sort saved scores" })
+        .selectOptions("tokens");
+    await expect.element(changes.getByText("+45")).toBeVisible();
     expect(seen).toEqual([
         base +
             "run_id=run-one&baseline=endpoint-1&candidate_run_id=run-two&candidate=endpoint-2",
@@ -572,6 +626,8 @@ it("compares saves in the same group, resets on swap and hides stale deltas", as
     await expect.element(view()).not.toBeInTheDocument();
     await compare();
     await expect.element(view()).toBeVisible();
+    // Earlier operators can still return just the task outcomes.
+    await expect.element(changes).not.toBeInTheDocument();
     expect(seen[1]).toBe(
         base +
             "run_id=run-two&baseline=endpoint-2&candidate_run_id=run-one&candidate=endpoint-1",

@@ -67,3 +67,117 @@ export function milliseconds(value: number | null) {
         value.toLocaleString(undefined, { maximumFractionDigits: 1 }) + " ms"
     );
 }
+
+type Change<T> = { baseline: T | null; candidate: T | null; delta: T | null };
+
+export type MatchedMetrics = {
+    pass_rate: Change<number>;
+    p50_ms: Change<number>;
+    p95_ms: Change<number>;
+    tokens: Change<number>;
+    recorded_usd: Change<string>;
+    usd_per_correct: Change<string>;
+};
+
+// A stored comparison may come from an older operator. If it supplies
+// measurements, verify the shape and direction before showing a saving.
+export function validMetrics(
+    metrics: MatchedMetrics,
+    counts: Record<
+        "both_passed" | "fixed" | "regressed" | "both_missed",
+        number
+    >,
+    trials: number,
+) {
+    if (
+        !metrics?.pass_rate ||
+        !Number.isSafeInteger(trials) ||
+        trials <= 0 ||
+        metrics.pass_rate.baseline !==
+            (counts.both_passed + counts.regressed) / trials ||
+        metrics.pass_rate.candidate !==
+            (counts.both_passed + counts.fixed) / trials
+    )
+        return false;
+    for (const name of metricKeys) {
+        const pair = metrics[name];
+        if (!pair) return false;
+        const { baseline, candidate, delta } = pair;
+        const currency = name === "recorded_usd" || name === "usd_per_correct";
+        for (const value of [baseline, candidate, delta]) {
+            if (value === null) continue;
+            if (
+                currency
+                    ? typeof value !== "string" ||
+                      !/^-?\d+(\.\d+)?$/.test(value)
+                    : typeof value !== "number"
+            )
+                return false;
+            if (!Number.isFinite(Number(value))) return false;
+        }
+        if (Number(baseline) < 0 || Number(candidate) < 0) return false;
+        if (baseline === null || candidate === null) {
+            if (delta !== null) return false;
+            continue;
+        }
+        const a = Number(baseline),
+            b = Number(candidate);
+        if (
+            delta === null ||
+            Math.abs(b - a - Number(delta)) >
+                4 * Number.EPSILON * Math.max(a, b)
+        )
+            return false;
+    }
+    return true;
+}
+
+const metricKeys = [
+    "pass_rate",
+    "p50_ms",
+    "p95_ms",
+    "tokens",
+    "recorded_usd",
+    "usd_per_correct",
+] as const;
+
+export const scoreOrders = {
+    saved: "Newest runs",
+    pass_rate: "Highest accuracy",
+    usd_per_correct: "Lowest cost per correct",
+    p50_ms: "Lowest p50 latency",
+    p95_ms: "Lowest p95 latency",
+    recorded_usd: "Lowest charge",
+    tokens: "Fewest tokens",
+} as const;
+export type ScoreOrder = keyof typeof scoreOrders;
+
+export function comparableScores(group: DatasetRun[]) {
+    const key = group[0]?.comparison_group;
+    return (
+        !!key &&
+        group.every((run) => run.comparison_group === key) &&
+        group.reduce((n, run) => n + run.rows.length, 0) > 1
+    );
+}
+
+// Flatten only inside one verified task set. Keep the original run next to
+// its endpoint so reordering never changes the links or the selected pair.
+export function sortedScores(group: DatasetRun[], order: ScoreOrder) {
+    const scores = group.flatMap((run) =>
+        run.rows.map((row) => ({ run, row })),
+    );
+    if (order === "saved" || !comparableScores(group)) return scores;
+    const rank = (row: DatasetScore) => {
+        if (!row.complete) return Infinity;
+        const value = row[order];
+        if (value == null || value === "" || !Number.isFinite(Number(value)))
+            return Infinity;
+        return order === "pass_rate" ? -Number(value) : Number(value);
+    };
+    return scores.sort((a, b) => {
+        const left = rank(a.row),
+            right = rank(b.row);
+        return left === right ? 0 : left - right;
+    });
+}

@@ -1476,6 +1476,16 @@ endpoint names from `list_runs(kind="benchmark", dataset_id=...)`. Choose
 complete results with matching `comparison_group` values. The response includes
 fixes, regressions, shared misses and shared passes. There is no provider call.
 
+The same response includes `metrics` for `pass_rate`, `p50_ms`, `p95_ms`,
+`tokens`, `recorded_usd` and `usd_per_correct`. Each metric gives the
+baseline, candidate and signed delta (candidate minus baseline). Multiply
+the pass-rate delta by 100 for percentage points. USD values are decimal
+strings. A null delta means at least one value is unavailable. Zero passes
+leave cost per correct answer undefined. Charges include warm-up requests
+and retries. They exclude estimates, holds and other operating costs.
+Earlier operators can return task outcomes alone. See
+[saved model comparisons](paired-workflow-comparisons.md#check-what-changed-between-two-saved-models).
+
 ### Compare saved blind reviews
 
 For tasks where several replies could be right, open **Reviews → Replies** in

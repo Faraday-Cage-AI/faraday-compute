@@ -270,9 +270,10 @@ async def benchmark_status(op, args):
 
 
 async def compare_results(op, args):
-    """Read paired differences within one run. For fixes, regressions and shared misses,
-    also supply dataset_id, candidate_run_id and candidate from list_runs. The candidate
-    can be in the same or a different matching run. No prompts, answers or model calls.
+    """Read paired differences within one run. For task outcomes and measured changes,
+    also supply dataset_id, candidate_run_id and candidate from list_runs. Compare matching
+    saved results within or across runs. Metrics are candidate minus baseline. Null means
+    unknown. Charges cover recorded model requests only. No prompts, answers or model calls.
     """
     if any((args.dataset_id, args.candidate_run_id, args.candidate)):
         if not all((args.dataset_id, args.candidate_run_id, args.candidate)):
@@ -286,12 +287,28 @@ async def compare_results(op, args):
             result.get(k) != v for k, v in args.model_dump(mode="json").items()
         ):
             raise Problem("Check the selected runs in Studio.")
+        comparison = fields(
+            result,
+            "dataset_id run_id baseline candidate_run_id candidate "
+            "comparison_group counts trials unique_tasks model_requests_made",
+        )
+        # Older operators can still provide the matched task outcomes.
+        if "metrics" in result:
+            comparison.update(
+                fields(
+                    result,
+                    "warmup_trials_per_model cost_scope "
+                    "includes_full_operating_cost provider_verified",
+                )
+            )
+            comparison["metrics"] = {
+                name: fields(values, "baseline candidate delta")
+                for name, values in fields(
+                    result["metrics"], "pass_rate p50_ms p95_ms tokens recorded_usd usd_per_correct"
+                ).items()
+            }
         return {
-            **fields(
-                result,
-                "dataset_id run_id baseline candidate_run_id candidate "
-                "comparison_group counts trials unique_tasks model_requests_made",
-            ),
+            **comparison,
             "items": [
                 fields(item, "task_id repetition category before after") for item in result["items"]
             ],
