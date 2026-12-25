@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -128,12 +129,28 @@ func TestReadSpansRestartAndKeepsWorkspace(t *testing.T) {
 }
 
 func TestDrainWaitsForStreamAndRejectsNewWrites(t *testing.T) {
+	// Cover the usual inference path as well as an upstream that starts its
+	// response immediately. Both must hold the lease through the final chunk.
+	t.Run("after request body", func(t *testing.T) { checkStreamDrain(t, true) })
+	t.Run("early reply", func(t *testing.T) { checkStreamDrain(t, false) })
+}
+
+func checkStreamDrain(t *testing.T, consume bool) {
+	t.Helper()
 	var calls atomic.Int64
 	finish := make(chan struct{})
+	resume := sync.OnceFunc(func() { close(finish) })
+	defer resume()
 	o, p := fixture(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if r.Method != "POST" || r.Header.Get("Idempotency-Key") != "once" || r.Header.Get("X-Faraday-CSRF") != "1" {
 			t.Error("submission headers lost")
+		}
+		if consume {
+			if body, err := io.ReadAll(r.Body); err != nil || string(body) != "{}" {
+				t.Error("submission body lost")
+				return
+			}
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		io.WriteString(w, "first")
@@ -177,7 +194,7 @@ func TestDrainWaitsForStreamAndRejectsNewWrites(t *testing.T) {
 		checkRejected(t, resp)
 	}
 	requireBusy(t, o)
-	close(finish)
+	resume()
 	body, err := io.ReadAll(res.Body)
 	if err != nil || string(body) != "last" {
 		t.Fatal("stream interrupted")

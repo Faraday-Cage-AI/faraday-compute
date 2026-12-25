@@ -20,7 +20,8 @@ jobs:
           --health-timeout 5s --health-retries 30
     env:
       FARADAY_TEST_DATABASE_URL: postgresql://postgres@localhost:5432/postgres
-      GOTOOLCHAIN: go1.26.0
+      # Keep the HTTP stack under test aligned with the Studio release image.
+      GOTOOLCHAIN: go1.26.12
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -32,6 +33,9 @@ jobs:
       # Budget parity invokes python3 from Go. Use the project dependencies synced above.
       - run: uv run --project .. --no-sync go test -race ./...
         working-directory: backend
+      - name: Exercise early replies and streamed completions under the race detector
+        working-directory: backend
+        run: go test -race -timeout=60s -count=50 -run '^TestDrainWaitsForStreamAndRejectsNewWrites$' ./cmd/studio-handoff
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "24"
@@ -313,7 +317,7 @@ jobs:
         env:
           # Also starts the Go operator on the same database for the ingest-to-review test.
           FARADAY_E2E_GO: "1"
-          GOTOOLCHAIN: go1.26.0
+          GOTOOLCHAIN: go1.26.12
       - name: Upload Playwright reports
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
