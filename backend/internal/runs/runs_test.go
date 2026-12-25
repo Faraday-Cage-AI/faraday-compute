@@ -641,7 +641,7 @@ func TestAttentionWhenAResourceIsNotOurs(t *testing.T) {
 	ord := r.admit("foreign", plan(compute.SageMaker, 20, "2"))
 	r.waitFor(ord.ID, Training)
 	// Someone replaces the provider resource's identity behind our back.
-	r.o.Compute.Providers[compute.SageMaker] = foreign{cloud{r.w}}
+	r.cloud.set(foreign{cloud{r.w}})
 	if _, err := r.o.Cancel(t.Context(), ord.ID, "Stop", "oscar"); err != nil {
 		t.Fatal(err)
 	}
@@ -651,7 +651,7 @@ func TestAttentionWhenAResourceIsNotOurs(t *testing.T) {
 	}
 
 	// A person fixes it and asks again: the run goes back to cleanup.
-	r.o.Compute.Providers[compute.SageMaker] = cloud{r.w}
+	r.cloud.set(cloud{r.w})
 	if _, err := r.o.Cancel(t.Context(), ord.ID, "Stop", "oscar"); err != nil {
 		t.Fatal(err)
 	}

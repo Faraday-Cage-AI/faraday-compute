@@ -380,6 +380,37 @@ func (c cloud) Remove(_ context.Context, ct compute.Contract, r compute.Receipt)
 	return true, nil
 }
 
+// swappable is a provider whose implementation can be replaced while runs are
+// being driven. The Manager's provider map is read on every poll, so tests must
+// never write to it once a runner is up; they swap behind this instead.
+type swappable struct {
+	cur atomic.Pointer[compute.Provider]
+}
+
+func newSwappable(p compute.Provider) *swappable {
+	s := &swappable{}
+	s.set(p)
+	return s
+}
+
+func (s *swappable) set(p compute.Provider) { s.cur.Store(&p) }
+func (s *swappable) p() compute.Provider    { return *s.cur.Load() }
+
+func (s *swappable) Target() compute.Target                     { return s.p().Target() }
+func (s *swappable) Verify(ctx context.Context) []compute.Check { return s.p().Verify(ctx) }
+func (s *swappable) Find(ctx context.Context, c compute.Contract) (*compute.Receipt, error) {
+	return s.p().Find(ctx, c)
+}
+func (s *swappable) Create(ctx context.Context, c compute.Contract) error {
+	return s.p().Create(ctx, c)
+}
+func (s *swappable) Observe(ctx context.Context, c compute.Contract, r compute.Receipt) (compute.State, error) {
+	return s.p().Observe(ctx, c, r)
+}
+func (s *swappable) Remove(ctx context.Context, c compute.Contract, r compute.Receipt) (bool, error) {
+	return s.p().Remove(ctx, c, r)
+}
+
 // Progress reads the worker's step counter.
 func (w *world) Progress(_ context.Context, o Order) (*Progress, error) {
 	w.mu.Lock()
@@ -399,22 +430,24 @@ type rig struct {
 	jobs   *jobs.Store
 	o      *Orchestrator
 	budget budget.Monthly
+	cloud  *swappable // the SageMaker-like provider; swap it to change behaviour
 }
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	db := newDB(t)
 	w := newWorld(t)
+	sm := newSwappable(cloud{w})
 	m := &compute.Manager{
 		Journal: compute.NewJournal(db, "home"),
 		Providers: map[compute.Target]compute.Provider{
 			compute.Local:     &compute.LocalProvider{Supervisor: w, Enabled: true},
-			compute.SageMaker: cloud{w},
+			compute.SageMaker: sm,
 		},
 		CleanupGrace: time.Second,
 		Backoff:      func(int) time.Duration { return 10 * time.Millisecond },
 	}
-	r := &rig{t: t, db: db, w: w, jobs: jobs.NewStore(db, "home")}
+	r := &rig{t: t, db: db, w: w, jobs: jobs.NewStore(db, "home"), cloud: sm}
 	r.o = &Orchestrator{
 		DB: db, Schema: "home", Compute: m, Verifier: FolderVerifier{Root: w.root},
 		Progress: w, Poll: 5 * time.Millisecond, Log: nil,
