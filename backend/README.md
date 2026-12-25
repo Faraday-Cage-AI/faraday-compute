@@ -573,16 +573,19 @@ the lease and the money. It needs migration `0010_checkpoint_promotion`.
   are the checkpoint comparison and the common release gate. A comparison that
   cannot be made says why and shows no difference.
 - **Promotion.** `Record` stores an evaluation of a checkpoint's exact artifact,
-  idempotent by request key and report. A failing report is recorded too: it is the
-  evidence that keeps an older pass from being promoted. `Promote` marks the
-  checkpoint releasable and refuses a failed evaluation (`ErrFailedEvaluation`), an
-  evaluation under other rules (`ErrRules`), one that is not the newest
+  idempotent by request key and report. Every modeled field must match the
+  original receipt. Reads also check its rules, counts and verdict against the
+  database columns. A failed evaluation keeps an older pass from being promoted.
+  `Promote` marks the checkpoint releasable and refuses a failed evaluation
+  (`ErrFailedEvaluation`), an evaluation under other rules (`ErrRules`), an older one
   (`ErrSuperseded`), one of another checkpoint (`ErrNoEvaluation`), and a second,
   different promotion (`ErrAlreadyPromoted`). Rules (`Rules`: the test file, the
   metric and the bar) are fixed by the caller before the test runs, so a report
   cannot choose its own test or lower its own bar. `StatusOf(...).Releasable()` is
-  the one question serving, sharing and model-name code should ask: a failure
-  recorded after a promotion makes it false, and a later pass does not restore it.
+  the check for serving, sharing and model names. Reuse the same request key and
+  original report bytes when retrying a write. A new key records a new evaluation
+  and permanently supersedes the existing promotion for that run, even if the
+  score is identical. Only one promotion is allowed per run.
 - **In the database too.** The same rule is kept by constraints, so a script or
   another operator cannot get around the Go code. An evaluation row cannot say it
   passed when its counts do not (a `CHECK`), a promotion cites its evaluation

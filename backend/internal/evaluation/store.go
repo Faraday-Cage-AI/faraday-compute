@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/Faraday-Cage-AI/faraday-compute/backend/internal/database"
@@ -87,20 +88,49 @@ func lockCheckpoint(ctx context.Context, q database.Queries, runID string) (stri
 	return artifact, err
 }
 
-const evaluationColumns = `id, seq, run_id, artifact_sha256, report::text, recorded_by, created_at`
+const evaluationColumns = `id, seq, run_id, artifact_sha256, report::text, recorded_by, created_at,
+	test_sha256, metric, min_score, total, passed, errors, gate_passed`
 
 func scanEvaluation(row pgx.Row) (Evaluation, error) {
 	var e Evaluation
 	var report string
-	if err := row.Scan(&e.ID, &e.Seq, &e.RunID, &e.ArtifactSHA256, &report, &e.RecordedBy, &e.CreatedAt); err != nil {
+	var rules Rules
+	var total, passed, errorCount int
+	var gatePassed bool
+	if err := row.Scan(&e.ID, &e.Seq, &e.RunID, &e.ArtifactSHA256, &report, &e.RecordedBy, &e.CreatedAt,
+		&rules.TestSHA256, &rules.Metric, &rules.MinScore, &total, &passed, &errorCount, &gatePassed); err != nil {
 		return Evaluation{}, err
 	}
 	rep, err := ParseReport([]byte(report))
 	if err != nil {
-		return Evaluation{}, fmt.Errorf("stored evaluation %s is unreadable: %w", e.ID, err)
+		return Evaluation{}, fmt.Errorf("%w: stored evaluation %s is unreadable: %v", ErrRules, e.ID, err)
+	}
+	// PostgreSQL enforces the gate on columns. The document is what the caller
+	// sees. Older rows and imports need the same check as fresh writes.
+	if rep.Check() != nil || rules.Check(rep) != nil || rep.Total != total ||
+		rep.Passed != passed || rep.Errors != errorCount || rep.GatePassed != gatePassed {
+		return Evaluation{}, fmt.Errorf("%w: stored evaluation %s has inconsistent evidence", ErrRules, e.ID)
 	}
 	e.Report = rep
 	return e, nil
+}
+
+// Check the modeled fields without re-encoding a Harbor receipt or dropping
+// provider-specific evidence. The original bytes still identify retries.
+func (r Report) checkReceipt() error {
+	saved, err := ParseReport(r.Raw)
+	if err != nil {
+		return fmt.Errorf("%w: unreadable evaluation receipt: %v", ErrRules, err)
+	}
+	r.Raw, saved.Raw = nil, nil
+	// An empty failure map may be omitted by the JSON encoder.
+	if len(r.FailureCounts) == 0 && len(saved.FailureCounts) == 0 {
+		r.FailureCounts, saved.FailureCounts = nil, nil
+	}
+	if !reflect.DeepEqual(r, saved) {
+		return fmt.Errorf("%w: evaluation fields disagree with the receipt", ErrRules)
+	}
+	return nil
 }
 
 // Record stores the result of scoring a checkpoint's held-out test, whether it
@@ -127,6 +157,9 @@ func Record(ctx context.Context, q database.Queries, runID, key string, rules Ru
 			return Evaluation{}, false, err
 		}
 		rep.Raw = raw
+	}
+	if err := rep.checkReceipt(); err != nil {
+		return Evaluation{}, false, err
 	}
 	artifact, err := lockCheckpoint(ctx, q, runID)
 	if err != nil {
@@ -232,8 +265,8 @@ type Status struct {
 
 // Releasable is true only for a promoted checkpoint whose newest evaluation is
 // the one it was promoted on and still passes. Serving, sharing and model-name
-// code should ask this, not read the promotion alone: a failure recorded after
-// the promotion makes it false.
+// code should ask this before release. Any new evaluation after promotion
+// makes it false, even when the new evaluation passes.
 func (s Status) Releasable() bool {
 	return s.Promotion != nil && s.Latest != nil && s.Latest.ID == s.Promotion.EvaluationID && s.Latest.Report.Passing()
 }
