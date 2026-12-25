@@ -760,6 +760,70 @@ async function adapterReport(bytes = 3, digest?: string) {
     };
 }
 
+it("pins the reviewed adapter in a read-only MCP check and handles blocked clipboard access", async () => {
+    const report = await adapterReport();
+    const writeText = vi
+        .fn<(text: string) => Promise<void>>()
+        .mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const { h } = await show({
+        record: { ...exportModel, name: "Untrusted row text" },
+        route(url) {
+            if (url === exportPath) return response(200, report);
+        },
+    });
+    await page.getByRole("button", { name: "Export LoRA" }).click();
+    await page.getByText("Check transfer destinations").click();
+    const copy = page.getByRole("button", { name: "Copy MCP check" });
+    await copy.click();
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const text = writeText.mock.calls[0][0];
+    expect(text).toContain("quote_checkpoint_transfer without a destination");
+    expect(text).not.toContain("Untrusted row text");
+    const scope = { workspace_id: "home" };
+    const args = {
+        compute_target: "default",
+        run_id: id,
+        expected_workspace: "home",
+        expected_tenant: "synthetic",
+        expected_artifact_sha256: exportModel.artifact_sha256,
+        expected_checkpoint_sha256: report.checkpoint_sha256,
+    };
+    expect(text.match(/\{[^{}]+\}/g)?.map((part) => JSON.parse(part))).toEqual([
+        scope,
+        { ...scope, ...args },
+        args,
+    ]);
+    expect(text).toContain("replace compute_target with that exact name");
+    writeText.mockRejectedValueOnce(new Error("denied"));
+    await copy.click();
+    await expect.element(page.getByText(/Clipboard unavailable/)).toBeVisible();
+    await expect
+        .element(page.getByText(/Call quote_checkpoint_transfer/))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    expect(h.downloads).toHaveLength(0);
+});
+
+it("keeps host storage out of the private MCP workspace", async () => {
+    const report = await adapterReport();
+    const { h } = await show({
+        record: exportModel,
+        setup(h) {
+            h.studio.workspace!.private_mcp_directory = "/tmp/private";
+        },
+        route(url) {
+            if (url === exportPath) return response(200, report);
+        },
+    });
+    await page.getByRole("button", { name: "Export LoRA" }).click();
+    await expect.element(page.getByText("SHA-256 checksums")).toBeVisible();
+    await expect
+        .element(page.getByText("Check transfer destinations"))
+        .not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
 it("checks only the LoRA pair, verifies a download and drops a changed file", async () => {
     const report = await adapterReport();
     const { h } = await show({

@@ -129,6 +129,11 @@ the merged weights. Review the base, number of layers, rank, file sizes and
 SHA-256 checksums. Save both files in a new folder on the receiving machine.
 For large weights use **Save to disk** or **Download command** as described above.
 
+For a configured S3 or SFTP destination, expand **Check transfer destinations**
+and choose **Copy MCP check**. Paste the check into your MCP client to see
+compatible stores or setup instructions. It checks policy for these exact files.
+[Approving a copy](workspace-mcp.md#transfer-a-lora-checkpoint) is a separate step.
+
 The export covers only `adapter_config.json` and `adapter_model.safetensors`.
 It excludes the dataset, model card, base weights and optimizer state.
 Use the copy for evaluation against the same base snapshot. If training started

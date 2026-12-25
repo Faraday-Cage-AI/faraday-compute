@@ -11,7 +11,12 @@
         sha256,
     } from "#lib/features/training/files.ts";
     import { useStudio } from "#lib/state/context.ts";
-    import { names, reviewAdapter, type AdapterFile } from "./adapter.ts";
+    import {
+        names,
+        reviewAdapter,
+        transferPrompt,
+        type AdapterFile,
+    } from "./adapter.ts";
     import { archiveSize } from "./storage.ts";
     import type { TrainedModel } from "./types.ts";
 
@@ -22,12 +27,14 @@
         null,
     );
     let failed = $state(false);
+    let showCheck = $state(false);
     let active = false;
     let command = $state.raw<DownloadCommand | null>(null);
     const ready = () => active && current();
 
     async function review() {
         failed = false;
+        showCheck = false;
         preview = null;
         command = null;
         try {
@@ -35,6 +42,17 @@
             if (ready()) preview = reviewed;
         } catch {
             if (ready()) failed = true;
+        }
+    }
+
+    async function copyCheck(report: NonNullable<typeof preview>) {
+        if (!ready() || preview !== report) return;
+        const text = transferPrompt(studio, report);
+        if (!text) return;
+        try {
+            await copyText(studio, text, "MCP check copied");
+        } catch {
+            if (ready() && preview === report) showCheck = true;
         }
     }
 
@@ -89,6 +107,7 @@
         <p role="status">Checking the adapter against its base model…</p>
     {:else}
         {@const report = preview}
+        {@const check = transferPrompt(studio, report)}
         {@const importCommand =
             'faraday managed import-adapter --base "$BASE" --source "$ADAPTER" --into "$DEST" --checkpoint-sha256 ' +
             report.checkpoint_sha256}
@@ -176,5 +195,32 @@
                 returned <code>approval_digest</code> to copy the files.
             </p>
         </details>
+        {#if check}
+            <details class="min-w-0 text-xs">
+                <summary class="cursor-pointer font-medium">
+                    Check transfer destinations
+                </summary>
+                <p class="my-2">
+                    Paste this check into your MCP client to see which S3 or
+                    SFTP destinations accept this adapter. No files move.
+                </p>
+                <ActionButton
+                    size="sm"
+                    variant="outline"
+                    action={() => copyCheck(report)}
+                >
+                    Copy MCP check
+                </ActionButton>
+                {#if showCheck}
+                    <p role="status" class="my-2">
+                        Clipboard unavailable. Copy the check below.
+                    </p>
+                    <CodeBlock
+                        code={check}
+                        class="break-all whitespace-pre-wrap"
+                    />
+                {/if}
+            </details>
+        {/if}
     {/if}
 </section>
