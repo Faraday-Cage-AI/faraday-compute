@@ -439,3 +439,17 @@ hash). Use separate device leases. The controller checks the manifest, device
 and tenant before each batch. Every batch contains the current projected
 orders, a fresh ID and a binding. Verify the returned input hash and ID.
 Only synthetic orders are authorized in these qualification workers.
+
+The import policy requires the session selector. Supply trusted operator evidence
+to `active_key(..., evidence=rows)` from the pinned adapter's held-out dataset.
+Every row needs `raw`, `sha`, `status` and `answer`. The operator regrades at
+least 96 distinct examples, including stock boundaries and QA exclusions.
+Importing a custom endpoint alone grants no inference access.
+
+For each private relay batch, extract the single user message from each
+authenticated chat request. Pass those projected strings to
+`order_relay.classify` with the lease assignment from `order_relay.manifest`.
+Bind its transport to `live_controller.forward` with the controller's allocation,
+regional claim and single-worker transport. Return one chat completion per
+request, in the submitted order. The controller checks both rental and device
+records before and after dispatch. Never use the index replay interface here.

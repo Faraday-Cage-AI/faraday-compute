@@ -30,7 +30,11 @@ def _pairs(text):
             raise ValueError
         return pairs
     lines = text.splitlines()
-    if len(lines) == 2 and ("\t" in lines[0] or "," in lines[0]):
+    if (
+        len(lines) == 2
+        and not re.search(r"[|;:=0-9]", lines[0])
+        and ("\t" in lines[0] or "," in lines[0])
+    ):
         delim = "\t" if "\t" in lines[0] else ","
         keys, values = csv.reader(
             io.StringIO(text), delimiter=delim, strict=True, skipinitialspace=True

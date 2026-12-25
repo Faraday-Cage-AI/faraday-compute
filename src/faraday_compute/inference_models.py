@@ -153,6 +153,8 @@ class InferenceEndpoint(Target):
 
     @model_validator(mode="after")
     def authentication(self):
+        if self.shipment_policy == "qa-stock-import-v1" and self.api_key_env != LOCAL_KEY:
+            raise ValueError("Worksheet imports require a qualified private session")
         if self.api_key_env == LOCAL_KEY and (
             self.shipment_policy != "qa-stock-import-v1"
             or not re.fullmatch(r"http://127[.]0[.]0[.]1:[1-9][0-9]{3,4}/v1", self.base_url)
