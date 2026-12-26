@@ -61,7 +61,9 @@ def _review(runs, db, identifier, revision, cap, count, request_cap):
             raise issue
     runs.journal.check_capacity(db, runs.profile, Decimal(0))
     holds = {r["stage"]: r for r in run["compute"]}
-    expected = runs._amounts(request.training_timeout_seconds, request.serving_seconds)
+    expected = runs._amounts(
+        request.training_timeout_seconds, request.serving_seconds, instance=request.instance_type
+    )
     if (
         cap != request.max_training_usd + request.max_serving_usd
         or set(holds) != {"training", "serving"}

@@ -73,6 +73,7 @@ export interface GuidedReview {
     workflow?: ManagedWorkflow;
     request_fit?: RequestFit;
     request: {
+        instance_type?: string;
         serving_requests: number;
         serving_seconds: number;
         training_timeout_seconds?: number;

@@ -64,6 +64,12 @@ the full shortfall. An empty list means no monthly cap blocked the minimum.
 A null value means the operator needs to check the ledger. An absent field
 means the check was unsupported or did not apply.
 
+The top-level minimum assumes automatic GPU selection. When the operator
+approves a lower [single-instance ceiling](managed-aws.md#a-smaller-hold-for-a-single-instance-type),
+`pinned_text_minimum` reports the instance type, its minimum and the monthly
+checks for that amount. Request that exact type to use it. A pinned run can
+wait for capacity even when another type is available.
+
 ## Recheck a saved model within budget
 
 In **Model results → Compare checkpoints**, review a base or checkpoint

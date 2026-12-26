@@ -1,6 +1,7 @@
 import { supportsSavedServing } from "./customer-compute.ts";
 import { managedCost, managedMicros } from "./managed.ts";
 import type { GuidedReview } from "./request-fit.ts";
+import { trainingRate, validTrainingCaps } from "./training-pricing.ts";
 import type { CapacityBlock, ManagedCatalog } from "./types.ts";
 
 export interface StageBudget {
@@ -49,7 +50,12 @@ export function checkedGap(
 }
 
 /** An omitted field is an older operator. A failed or inconsistent check needs review. */
-export function monthlyBlocks(catalog: ManagedCatalog | null) {
+export function monthlyBlocks(
+    catalog: Pick<
+        ManagedCatalog,
+        "minimum_text_compute_usd" | "minimum_text_budget_blocks"
+    > | null,
+) {
     const checks = catalog?.minimum_text_budget_blocks;
     if (checks === undefined) return [];
     const minimum = catalog?.minimum_text_compute_usd;
@@ -70,7 +76,49 @@ export function monthlyBlocks(catalog: ManagedCatalog | null) {
     return checks;
 }
 
-/** Only offer a time change for the same text job, using the operator's full rate. */
+/** Recompute the cheapest approved single-instance alternative before showing it. */
+export function pinnedMinimum(catalog: ManagedCatalog | null) {
+    const offer = catalog?.pinned_text_minimum;
+    const rate = catalog?.compute_rate;
+    const cleanup = rate?.cleanup_seconds;
+    if (
+        !offer ||
+        !rate ||
+        catalog?.execution !== "aws-sagemaker" ||
+        !rate.gpu_rates?.pinned_training_hourly_usd ||
+        !validTrainingCaps(rate) ||
+        !money(rate.run_overhead_usd) ||
+        !money(catalog.minimum_text_compute_usd) ||
+        !money(offer.minimum_text_compute_usd) ||
+        !Number.isSafeInteger(cleanup) ||
+        cleanup === undefined ||
+        cleanup < 1800 ||
+        cleanup > 3600
+    )
+        return;
+    let best = "";
+    let hourly = rate.hourly_usd;
+    for (const name of rate.instance_types ?? []) {
+        const cap = trainingRate(rate, name);
+        if (managedMicros(cap) < managedMicros(hourly)) {
+            best = name;
+            hourly = cap;
+        }
+    }
+    const cost =
+        managedMicros(
+            managedCost(hourly, cleanup + 60, rate.run_overhead_usd),
+        ) + managedMicros(managedCost(hourly, cleanup + 60));
+    if (
+        best &&
+        best === offer.instance_type &&
+        cost === managedMicros(offer.minimum_text_compute_usd) &&
+        cost < managedMicros(catalog.minimum_text_compute_usd)
+    )
+        return offer;
+}
+
+/** Only offer a time change for the same text job and the same approved hardware. */
 export function guidedTime(
     quote: GuidedReview | null,
     catalog: ManagedCatalog | null,
@@ -101,12 +149,13 @@ export function guidedTime(
     )
         return;
     const before = quote.request;
+    const hourly = trainingRate(rate, before.instance_type);
     const secs = timing.stage_limit_seconds;
     const limits = plan.limits_usd;
     if (
         !limits ||
         ![
-            rate.hourly_usd,
+            hourly,
             rate.run_overhead_usd,
             limits.training,
             limits.evaluation_and_serving,
@@ -120,12 +169,8 @@ export function guidedTime(
         return;
     const cost = (seconds: number) =>
         managedMicros(
-            managedCost(
-                rate.hourly_usd,
-                seconds + cleanup,
-                rate.run_overhead_usd,
-            ),
-        ) + managedMicros(managedCost(rate.hourly_usd, seconds + cleanup));
+            managedCost(hourly, seconds + cleanup, rate.run_overhead_usd),
+        ) + managedMicros(managedCost(hourly, seconds + cleanup));
     const archive = managedMicros(limits.archive ?? "0");
     const compute =
         managedMicros(limits.training) +

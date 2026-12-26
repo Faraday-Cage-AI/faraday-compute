@@ -16,10 +16,12 @@ from ..evaluation_cases import case_results
 from ..evaluator import valid_failure_counts
 from ..learning_models import Contract, Digest, Name
 from ..managed_compute_budget import (
+    lowest_training_cap,
     minimum_text_compute,
     serving_preview_limit,
     stage_amounts,
     stage_budget,
+    training_caps,
     training_pricing,
 )
 from ..managed_meter import MeterRequest, TrainingMeter
@@ -351,11 +353,22 @@ def _known_cleanup(record, cleanup):
     )
 
 
+def _pinned_caps(rate):
+    prices = rate.get("gpu_rates")
+    if not prices or "pinned_training_hourly_usd" not in prices:
+        return {}
+    try:
+        return training_caps(prices, rate["instance_types"], money(rate["hourly_usd"]))
+    except (KeyError, ArithmeticError, TypeError, ValueError):
+        raise Problem("Check the pinned GPU limits in the training catalog.") from None
+
+
 async def training_catalog(op, args):
     """Discover managed methods, compatible models, GPUs, rates and limits.
     If inference_budget_unavailable, review active runs and contact the operator.
     For new text runs check minimum_text_budget_blocks before upload. Missing on older
-    operators, null if accounting needs review. Recheck all holds with quote_training.
+    operators, null if accounting needs review. A lower pinned_text_minimum requires
+    selecting its exact instance_type. No hardware fallback. Recheck with quote_training.
     """
     catalog = await op.request("managed-runs/catalog")
     if cloud_only():
@@ -370,6 +383,7 @@ async def training_catalog(op, args):
     # Earlier operators advertise the rate but lack a pre-upload minimum. Recompute
     # it from the same two-stage pricing used to verify a quote.
     floor = {}
+    caps = _pinned_caps(rate)
     cleanup = rate.get("cleanup_seconds")
     if (
         catalog.get("save_after_evaluation") is True
@@ -397,6 +411,27 @@ async def training_catalog(op, args):
             floor["minimum_text_budget_blocks"] = checked_monthly_blocks(
                 catalog["minimum_text_budget_blocks"], minimum
             )
+        if (pin := catalog.get("pinned_text_minimum")) is not None:
+            name = lowest_training_cap(caps, money(rate["hourly_usd"]))
+            if (
+                not name
+                or catalog["execution"] != "aws-sagemaker"
+                or not isinstance(pin, dict)
+                or pin.get("instance_type") != name
+            ):
+                raise Problem("The minimum GPU selection changed. Refresh the training catalog.")
+            pinned = minimum_text_compute(
+                rate=caps[name], overhead=money(rate["run_overhead_usd"]), cleanup=cleanup
+            )
+            if money(pin.get("minimum_text_compute_usd")) != pinned:
+                raise Problem("The minimum GPU hold changed. Refresh the training catalog.")
+            floor["pinned_text_minimum"] = {
+                "instance_type": name,
+                "minimum_text_compute_usd": dollars(pinned),
+                "minimum_text_budget_blocks": checked_monthly_blocks(
+                    pin.get("minimum_text_budget_blocks"), pinned
+                ),
+            }
     seconds = (catalog.get("time_limits") or {}).get("serving_seconds")
     balance = compute_amount((catalog.get("compute_allowance") or {}).get("available_usd"))
     if (
@@ -473,6 +508,21 @@ def require_profile(catalog, expected):
 
 def review_training_pricing(catalog, preview, run, selected):
     """Ignore omitted estimates on older operators and verify every new price row."""
+    rate = catalog["compute_rate"]
+    if cap := _pinned_caps(rate).get(selected):
+        amounts = stage_amounts(
+            run.training_timeout_seconds,
+            run.serving_seconds,
+            rate=cap,
+            overhead=money(rate["run_overhead_usd"]),
+            cleanup=rate["cleanup_seconds"],
+        )
+        if (
+            "training_pricing" not in preview
+            or amounts["training"] != run.max_training_usd
+            or (run.recipe.method != "reward" and amounts["serving"] != run.max_serving_usd)
+        ):
+            raise Problem("The pinned GPU hold changed. Request a new quote.")
     if "training_pricing" not in preview:
         return
     try:
@@ -851,7 +901,7 @@ async def quote_training(op, args):
             timing = stage_budget(
                 quote["workflow"],
                 quote.get("launch_blockers", []),
-                rate=money(rates["hourly_usd"]),
+                rate=_pinned_caps(rates).get(run.get("instance_type"), money(rates["hourly_usd"])),
                 overhead=money(rates["run_overhead_usd"]),
                 cleanup=cleanup,
                 training=run["training_timeout_seconds"],

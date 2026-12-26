@@ -70,12 +70,13 @@ export interface ManagedComputeRate {
     cleanup_seconds?: number;
     source_ref?: string;
     scope?: string;
-    /** Hourly rates by GPU instance. The allowance uses `hourly_usd`, the highest. */
+    /** Prices alone do not change the automatic pool hold. */
     gpu_rates?: {
         region?: string;
         reviewed_on?: string;
         training: Record<string, string>;
         serving: Record<string, string>;
+        pinned_training_hourly_usd?: Record<string, string>;
     };
 }
 
@@ -126,6 +127,11 @@ export interface ManagedCatalog {
     project?: string;
     /** Both shortest guided text stages, including cleanup. Excludes storage and requests. */
     minimum_text_compute_usd?: string;
+    pinned_text_minimum?: {
+        instance_type: string;
+        minimum_text_compute_usd: string;
+        minimum_text_budget_blocks: ManagedCatalog["minimum_text_budget_blocks"];
+    };
     /** Failed monthly scopes at that minimum, including any incremental checkpoint reserve. */
     minimum_text_budget_blocks?:
         | (Required<Extract<CapacityBlock, { required_usd: string }>> & {

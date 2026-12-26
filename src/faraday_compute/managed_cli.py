@@ -193,6 +193,8 @@ def _operator_ledger():
 @handled
 def training_minimum():
     """Read GPU and monthly limits for a new text run on this operator. No reservations."""
+    from .managed_sagemaker_models import reviewed_rates
+
     settings, profile = _operator_ledger()
     if not profile:
         raise ValueError("Set FARADAY_MANAGED_PROFILE to the operator's connected profile")
@@ -201,7 +203,7 @@ def training_minimum():
     journal = ManagedStore(store, profile.tenant)
     with store.connection() as db:
         db.execute("BEGIN")
-        result = journal.text_minimum(db, profile)
+        result = journal.text_minimum(db, profile, rates=reviewed_rates(profile.compute))
         if not result:
             raise ValueError("No guided text training on this profile")
         compute = journal.capacity(db, profile)

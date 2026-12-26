@@ -1,5 +1,6 @@
 import {
     matchesTrainingEstimate,
+    validTrainingCaps,
     type TrainingQuote,
 } from "./training-pricing.ts";
 import type { ManagedCatalog, ManagedComputeRate } from "./types.ts";
@@ -76,6 +77,19 @@ export function sameGpuRates(
     )
         return false;
     const instances = catalog?.compute_rate?.instance_types ?? [];
+    const caps = expected.pinned_training_hourly_usd;
+    const other = offered.pinned_training_hourly_usd;
+    if (caps !== undefined || other !== undefined) {
+        if (
+            !caps ||
+            !other ||
+            !catalog?.compute_rate ||
+            !validTrainingCaps(catalog.compute_rate) ||
+            Object.keys(caps).length !== Object.keys(other).length ||
+            !Object.keys(caps).every((k) => caps[k] === other[k])
+        )
+            return false;
+    }
     return (
         instances.length > 0 &&
         (["training", "serving"] as const).every((stage) => {

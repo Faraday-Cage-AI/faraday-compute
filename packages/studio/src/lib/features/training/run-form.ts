@@ -23,6 +23,7 @@ import {
 } from "./managed.ts";
 import { runPath } from "./run-api.ts";
 import { gpuOptions } from "./gpu.ts";
+import { trainingRate } from "./training-pricing.ts";
 import { openManagedRun } from "./open.ts";
 import {
     compatibleModels,
@@ -138,7 +139,7 @@ export function runFormRateLabel(
         rate?.instance_types?.includes(selected)
     ) {
         if (rates?.training[selected] && rates.serving[selected]) {
-            return `Training ${managedMoney(rates.training[selected])}/h · Serving ${managedMoney(rates.serving[selected])}/h · ${managedMoney(rate.hourly_usd)}/h max`;
+            return `Training ${managedMoney(rates.training[selected])}/h · Serving ${managedMoney(rates.serving[selected])}/h · ${managedMoney(trainingRate(rate, selected))}/h max`;
         }
         return `${selected} · ${managedMoney(rate.hourly_usd)}/h max`;
     }
@@ -185,7 +186,7 @@ export function runFormBudget(
     const cleanup = rate.cleanup_seconds || 0;
     const minimum = (seconds: number, overhead = false) =>
         managedCost(
-            rate.hourly_usd,
+            trainingRate(rate, values.instance_type),
             seconds + cleanup,
             overhead ? rate.run_overhead_usd : "0",
         );
@@ -262,7 +263,7 @@ export function runFormCost(
     const trainingCost = () =>
         managedMoney(
             managedCost(
-                rate.hourly_usd,
+                trainingRate(rate, values.instance_type),
                 (training as number) + cleanup,
                 rate.run_overhead_usd,
             ),
@@ -275,7 +276,7 @@ export function runFormCost(
         return "Choose time limits from 1 to 86,400 seconds.";
     return (
         `Required allowance: ${trainingCost()} training + ` +
-        `${managedMoney(managedCost(rate.hourly_usd, (serving as number) + cleanup))} evaluation and serving.` +
+        `${managedMoney(managedCost(trainingRate(rate, values.instance_type), (serving as number) + cleanup))} evaluation and serving.` +
         (rate.cleanup_seconds ? " Includes a cleanup reserve." : "") +
         (values.serving_requests === 0 && catalog.save_after_evaluation
             ? " The GPU stops after evaluation. Start inference later from Models."

@@ -2774,6 +2774,168 @@ it("lets a model suggest unfamiliar fields from counts and checks the projection
     await expect.element(button("Save and check evals")).toBeDisabled();
 });
 
+it("re-quotes a single L4 and shorter stages without switching or starting on its own", async () => {
+    const { h } = show(true);
+    const catalog = h.studio.managed.catalog!;
+    const l4 = "ml.g6.xlarge",
+        other = "ml.g5.xlarge";
+    const rates = {
+        training: { [l4]: "1.2", [other]: "1.5" },
+        serving: { [l4]: "1.2", [other]: "1.5" },
+        pinned_training_hourly_usd: { [l4]: "1.2" },
+    };
+    catalog.compute_rate = {
+        hourly_usd: "1.515",
+        cleanup_seconds: 1800,
+        run_overhead_usd: "0.1",
+        instance_types: [l4, other],
+        gpu_rates: rates,
+    };
+    catalog.minimum_text_compute_usd = "1.665500";
+    catalog.pinned_text_minimum = {
+        instance_type: l4,
+        minimum_text_compute_usd: "1.340000",
+        minimum_text_budget_blocks: [],
+    };
+    catalog.compute_allowance = {
+        ...catalog.compute_allowance!,
+        available_usd: "1.540000",
+    };
+    const reviews: Record<string, unknown>[] = [];
+    const route = h.route;
+    h.route = async (path, options) => {
+        const response = await route(path, options);
+        if (!path.startsWith("/v1/managed-runs/prepare?")) return response;
+        const req = JSON.parse(String(options.body));
+        reviews.push(req);
+        const quote = await response.json();
+        const count = quote.request.serving_requests;
+        const { workflow, inference_hold_usd } = budgetReview(count, count);
+        const pinned = req.instance_type === l4;
+        const seconds = req.stage_limit_seconds ?? 900;
+        const fits = pinned && seconds === 360;
+        const train = fits ? "0.820000" : pinned ? "1.000000" : "1.236250";
+        const serve = fits ? "0.720000" : pinned ? "0.900000" : "1.136250";
+        const compute = fits ? "1.540000" : pinned ? "1.900000" : "2.372500";
+        workflow.limits_usd = {
+            training: train,
+            evaluation_and_serving: serve,
+            requests: inference_hold_usd,
+            combined: (Number(compute) + Number(inference_hold_usd)).toFixed(6),
+        };
+        const check = {
+            reason: "compute",
+            required_usd: compute,
+            available_usd: "1.540000",
+            shortfall_usd: pinned ? "0.360000" : "0.832500",
+        };
+        const stage = (training: boolean) => [
+            {
+                instance_type: l4,
+                hourly_usd: "1.2",
+                full_stage_usd: training
+                    ? fits
+                        ? "0.820000"
+                        : "1.000000"
+                    : fits
+                      ? "0.720000"
+                      : "0.900000",
+            },
+            ...(pinned
+                ? []
+                : [
+                      {
+                          instance_type: other,
+                          hourly_usd: "1.5",
+                          full_stage_usd: training ? "1.225000" : "1.125000",
+                      },
+                  ]),
+        ];
+        return h.response(200, {
+            ...quote,
+            workflow,
+            inference_hold_usd,
+            compute_hold_usd: compute,
+            gpu_rates: rates,
+            training_pricing: {
+                training_seconds: seconds,
+                serving_seconds: seconds,
+                cleanup_seconds: 1800,
+                overhead_usd: "0.1",
+                training: stage(true),
+                serving: stage(false),
+                lowest_compute_usd: fits ? compute : "1.900000",
+                highest_compute_usd: pinned ? compute : "2.350000",
+            },
+            ...(fits
+                ? {}
+                : {
+                      launch_blocked: check,
+                      launch_blockers: [check],
+                      stage_budget: pinned
+                          ? {
+                                minimum_compute_usd: "1.340000",
+                                minimum_shortfall_usd: "0.000000",
+                                stage_limit_seconds: 360,
+                                serving_requests: 0,
+                                compute_hold_usd: "1.540000",
+                                total_hold_usd: "1.540000",
+                            }
+                          : {
+                                minimum_compute_usd: "1.665500",
+                                minimum_shortfall_usd: "0.125500",
+                            },
+                  }),
+        });
+    };
+    await button("Try feedback pairs").click();
+    await page.getByRole("checkbox").click();
+    await button("Save and check evals").click();
+    const start = button("Start training");
+    await expect.element(button("Review L4 only")).toBeEnabled();
+    await expect.element(start).not.toBeInTheDocument();
+    expect(reviews).toHaveLength(1);
+    await button("Review L4 only").click();
+    await expect.element(button("Preview 6 min per stage")).toBeEnabled();
+    expect(reviews[1]).toEqual({
+        ...reviews[0],
+        id: expect.any(String),
+        instance_type: l4,
+    });
+    await expect.element(start).not.toBeInTheDocument();
+    await button("Preview 6 min per stage").click();
+    await expect.element(start).toBeEnabled();
+    await expect
+        .element(page.getByText("Maximum hold", { exact: true }))
+        .toBeVisible();
+    await expect
+        .element(page.getByText("L4 only (ml.g6.xlarge)"))
+        .toBeVisible();
+    await expect
+        .element(page.getByText("6 min per stage · Save after evaluation"))
+        .toBeVisible();
+    expect(reviews[2]).toEqual({
+        ...reviews[1],
+        id: expect.any(String),
+        stage_limit_seconds: 360,
+        serving_requests: 0,
+    });
+    expect(
+        writesOf(h.calls).filter((c) => c.path === "/v1/managed-runs"),
+    ).toHaveLength(0);
+    await start.click();
+    const posts = writesOf(h.calls).filter(
+        (c) => c.path === "/v1/managed-runs",
+    );
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(String(posts[0].options.body))).toMatchObject({
+        instance_type: l4,
+        serving_seconds: 360,
+        training_timeout_seconds: 360,
+        serving_requests: 0,
+    });
+});
+
 it.each([
     "fits",
     "changed",
