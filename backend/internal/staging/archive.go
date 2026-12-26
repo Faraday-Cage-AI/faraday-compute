@@ -82,11 +82,17 @@ type published struct {
 }
 
 func (a *Archiver) Archive(ctx context.Context, o runs.Order, art runs.Artifact) (runs.Archive, error) {
-	out, err := a.archive(ctx, o, art)
+	return a.ArchiveWithGuard(ctx, o, art, nil)
+}
+
+// ArchiveWithGuard calls beforePut only when a new object is about to be
+// written. An existing verified object can be recovered without a new upload.
+func (a *Archiver) ArchiveWithGuard(ctx context.Context, o runs.Order, art runs.Artifact, beforePut func() error) (runs.Archive, error) {
+	out, err := a.archive(ctx, o, art, beforePut)
 	return out, classify(ctx, err)
 }
 
-func (a *Archiver) archive(ctx context.Context, o runs.Order, art runs.Artifact) (runs.Archive, error) {
+func (a *Archiver) archive(ctx context.Context, o runs.Order, art runs.Artifact, beforePut func() error) (runs.Archive, error) {
 	if len(art.Files) == 0 || art.SHA256 == "" {
 		return runs.Archive{}, fmt.Errorf("%w: there is no verified checkpoint", ErrArchive)
 	}
@@ -132,6 +138,11 @@ func (a *Archiver) archive(ctx context.Context, o runs.Order, art runs.Artifact)
 		return runs.Archive{}, err
 	}
 	out := runs.Archive{Key: ArchiveKey(o.ID, art.SHA256), SHA256: hex.EncodeToString(sum.Sum(nil)), Bytes: size, Members: members}
+	if beforePut != nil {
+		if err := beforePut(); err != nil {
+			return runs.Archive{}, err
+		}
+	}
 	if err := a.Store.Put(ctx, out.Key, file, out.Bytes, out.SHA256); err != nil {
 		return runs.Archive{}, err
 	}

@@ -311,7 +311,9 @@ func (o *Orchestrator) Admit(ctx context.Context, r Request) (order Order, creat
 			VALUES ($1, $2, $3, 0)`, id, r.Plan.Project, r.Plan.ArchiveBytes); err != nil {
 			return err
 		}
-		if err := event(ctx, q, id, "submitted", by, map[string]any{"digest": digest, "reserved_usd": budget.Dollars(hold)}); err != nil {
+		if err := event(ctx, q, id, "submitted", by, map[string]any{
+			"digest": digest, "reserved_usd": budget.Dollars(hold), "archive_bytes": r.Plan.ArchiveBytes,
+		}); err != nil {
 			return err
 		}
 		created = true

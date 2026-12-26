@@ -486,6 +486,101 @@ func TestManagedRunFromAdmissionToPublishedCheckpoint(t *testing.T) {
 	}
 }
 
+// Simulate the exact rows a pre-storage worker left behind, with no change
+// to the order's sealed digest. Only the worker is replaced between steps.
+func (e *e2e) legacyOrder(key string) runs.Order {
+	e.t.Helper()
+	plan := e.plan()
+	plan.ArchiveBytes = 0
+	archiver := e.o.Archiver
+	e.o.Archiver = nil
+	o, _, err := e.o.Admit(e.t.Context(), runs.Request{Key: key, Plan: plan})
+	ok(e.t, err)
+	e.o.Archiver = archiver
+	ok(e.t, e.db.Write(e.t.Context(), "home", func(q database.Queries) error {
+		if _, err := q.Exec(e.t.Context(), `UPDATE managed_events SET detail=(detail::jsonb - 'archive_bytes')::text
+			WHERE run_id=$1 AND action='submitted'`, o.ID); err != nil {
+			return err
+		}
+		_, err := q.Exec(e.t.Context(), `DELETE FROM managed_archive_holds WHERE run_id=$1`, o.ID)
+		return err
+	}))
+	return o
+}
+
+func TestOldAdmissionSurvivesStorageUpgrade(t *testing.T) {
+	e := newE2E(t)
+	o := e.legacyOrder("upgrade")
+	e.run("upgrade")
+	e.wait(o.ID, runs.Training)
+	if e.count(`SELECT count(*) FROM managed_archive_holds WHERE run_id=$1 AND bytes=$2 AND verified=0`, o.ID, e.o.Archiver.MaxStoredBytes()) != 1 {
+		t.Fatal("expected a storage allowance before dispatch of the older order")
+	}
+	e.finish(o)
+	done := e.wait(o.ID, runs.ArtifactReady)
+	if done.Digest != o.Digest || e.created(o.ID, compute.TrainingJob) != 1 || e.count(`SELECT count(*) FROM managed_archive_holds WHERE run_id=$1 AND verified=1`, o.ID) != 1 {
+		t.Fatal("upgrading must preserve approval and publish one verified archive")
+	}
+}
+
+func TestOldUploadRecoversFromReceiptWithoutAnotherWrite(t *testing.T) {
+	e := newE2E(t)
+	o := e.legacyOrder("already-uploaded")
+	stop := e.run("first")
+	o = e.wait(o.ID, runs.Training)
+	stop()
+	e.finish(o)
+	art, err := e.o.Verifier.Verify(t.Context(), o)
+	ok(t, err)
+	arch, err := e.o.Archiver.(*staging.Archiver).Archive(t.Context(), o, art)
+	ok(t, err)
+	// Recreate the earlier worker's crash between upload and registration.
+	ok(t, e.db.Write(t.Context(), "home", func(q database.Queries) error {
+		if _, err := q.Exec(t.Context(), `DELETE FROM managed_events WHERE run_id=$1 AND action='archive_reserved'`, o.ID); err != nil {
+			return err
+		}
+		_, err := q.Exec(t.Context(), `DELETE FROM managed_archive_holds WHERE run_id=$1`, o.ID)
+		return err
+	}))
+	e.chaos.failing = func(string, int) error { return staging.ErrPosture }
+	e.run("replacement")
+	e.wait(o.ID, runs.ArtifactReady)
+	if e.created(o.ID, compute.TrainingJob) != 1 || e.count(`SELECT count(*) FROM managed_archive_holds WHERE run_id=$1 AND bytes=$2 AND verified=1`, o.ID, arch.Bytes) != 1 ||
+		e.count(`SELECT count(*) FROM managed_events WHERE run_id=$1 AND action='archive_started'`, o.ID) != 0 {
+		t.Fatal("an existing object must be recovered by verification alone")
+	}
+}
+
+func TestOversizedArchiveReleasesUnusedStorage(t *testing.T) {
+	e := newE2E(t)
+	e.o.Archiver.(*staging.Archiver).MaxBytes = 32
+	o := e.admit("oversize")
+	e.run("writer")
+	e.wait(o.ID, runs.Training)
+	e.finish(o)
+	e.wait(o.ID, runs.Failed)
+	if e.count(`SELECT count(*) FROM managed_archive_holds WHERE run_id=$1 AND bytes=0 AND verified=0`, o.ID) != 1 ||
+		e.count(`SELECT count(*) FROM managed_events WHERE run_id=$1 AND action='archive_started'`, o.ID) != 0 {
+		t.Fatal("rejecting an oversized checkpoint before Put must release unused storage")
+	}
+}
+
+func TestExplicitlyUnarchivedRunCannotAdoptAnArchiver(t *testing.T) {
+	e := newE2E(t)
+	plan := e.plan()
+	plan.ArchiveBytes = 0
+	archiver := e.o.Archiver
+	e.o.Archiver = nil
+	o, _, err := e.o.Admit(t.Context(), runs.Request{Key: "no-storage", Plan: plan})
+	ok(t, err)
+	e.o.Archiver = archiver
+	e.run("replacement")
+	e.wait(o.ID, runs.Failed)
+	if len(e.order()) > 0 || e.count(`SELECT count(*) FROM managed_events WHERE run_id=$1 AND action='archive_reserved'`, o.ID) != 0 {
+		t.Fatal("a new zero-byte approval must never be treated as a legacy run")
+	}
+}
+
 func TestChangedArchiveConfigurationStopsBeforeCompute(t *testing.T) {
 	e := newE2E(t)
 	o := e.admit("storage-changed")

@@ -549,7 +549,10 @@ With an archiver, the quote shows `archive_bytes` and the separate monthly
 `archive_reserve_usd`. Admission checks both caps again. Publication replaces
 the reservation with the verified object size. A stop before upload releases
 the reservation. An uncertain upload keeps it pending until reconciled.
-Missing records from older runs still require evidence before enabling storage
+For an in-flight run admitted before storage records existed, recovery checks
+the original submission and reserves room before dispatch or a new upload.
+It can recover an already stored checkpoint by reading and verifying it.
+Unproven historical records still require review before enabling storage
 pricing. Keep a single writer per workspace. Checkpoint downloads and settlement
 still need the operator that created the run.
 

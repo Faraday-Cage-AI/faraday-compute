@@ -41,7 +41,7 @@ func TestPricedWorkspaceAcceptsTwoRunsWithoutAnArchive(t *testing.T) {
 type testArchiver int64
 
 func (a testArchiver) MaxStoredBytes() int64 { return int64(a) }
-func (a testArchiver) Archive(context.Context, Order, Artifact) (Archive, error) {
+func (a testArchiver) ArchiveWithGuard(context.Context, Order, Artifact, func() error) (Archive, error) {
 	return Archive{}, errors.New("unexpected upload")
 }
 
