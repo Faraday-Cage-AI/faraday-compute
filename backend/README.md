@@ -844,22 +844,55 @@ Python gates that read `result.evaluation.gate_passed`
 evaluation is not seen by Python until the MCP and remaining workflows (FAR-80,
 FAR-81) read `checkpoint_evaluations` and ask `Status.Releasable`.
 
-## Learning and decisions (FAR-81, partial)
+## Learning and decisions (FAR-81, FAR-91)
 
-The Go operator records and reviews corrections, reads capabilities and bundles,
-previews scoped lessons, activates and retires evaluated revisions, resolves active
-context, and reads learning events, reports, decision policies and scorecards.
+The Go operator serves every `/v1/learning/*` and `/v1/decisions/*` route in the
+route inventory, with no Python fallback. It records and reviews
+corrections, builds capability versions from approved corrections, exports a
+capability as a ZIP, previews scoped lessons, activates and retires evaluated
+revisions, resolves active context, lists and reads load tests, reads learning
+events and reports, and creates and reads decision policies and scorecards.
 Writes use the workspace transaction lock shared with Python. A correction can
 be reviewed once. Activation requires passing HTTP evidence from a customer
 suite bound to the same capability and digest.
 
+Every POST body is validated field by field, so a bad request gets the same
+FastAPI-style 422 detail (`loc`, `msg`, `type`) as Python, with the documented
+messages for scopes, dates and numbers. Policy and scorecard identifiers and
+contents match Python's canonical JSON, including its float formatting, its
+compensated `sum` and the Wilson interval, so a record written by either
+operator verifies in the other.
+
+- **Capability build** applies Python's rules: only approved corrections, case-folded
+  example keys, a conflict when two corrections teach overlapping lessons or change
+  a workflow, and a new version on every call.
+- **Export** returns `application/zip` with `bundle.json`, `runtime.py`, the SFT,
+  DPO and regression JSONL files, `README.md`, `SHA256SUMS` and `LICENSE`, under
+  fixed member names with mode 0600. It records an `exported` audit event in the
+  same transaction. `runtime.py` and `LICENSE` are embedded copies of
+  `src/faraday_compute/portable_runtime.py` and the repository `LICENSE`
+  (`export_assets/`); `TestExportAssetsMatchSource` fails if they drift. The
+  archive's file contents equal Python's; timestamps and compression bytes do not.
+  As in Python, export is a GET, so a viewer can export private corrections and
+  examples. Changing that is a separate access decision.
+- **Load tests** are read from `load_runs` and `load_requests`, newest first. A
+  run interrupted before its batch summary is reconstructed from its journaled
+  requests as Python does. Rows are written only by the benchmark recorder.
+- `GET .../bundle` is proposed for retirement in the inventory, but the proposal
+  is not approved and callers still exist in docs and tests, so Go serves it.
+
 Run `pytest tests/operator_contract.py -k learning_workflows` from the repository
-root with a disposable `FARADAY_TEST_DATABASE_URL`. The test compares successful
-HTTP calls with the learning and decision entries in the route inventory and
-checks the shared records using Python. The six remaining operations in these
-groups are capability creation and ZIP export, load-test list and detail, and
-policy and scorecard creation. Python still serves those operations. No route
-has been retired. Invalid bodies can return a generic 422 detail in Go.
+root with a disposable `FARADAY_TEST_DATABASE_URL`. The test calls each of these
+routes through the Go binary, compares the results with Python's records, and
+fails if an inventory row is not exercised by a successful request. The Go tests
+in `backend/cmd/operator` (`learning_test.go`, `learning_flow_test.go`) run real
+Python against the same database: 1,862 request bodies compared for validation,
+188 scorecards, builds, exports, load-test lists and details, roles, workspace
+isolation, and `TestLearningRouteInventoryCoverage`, which names a test for every
+inventory row. Known differences: exotic pydantic date and timestamp forms are
+approximated, several simultaneous scope errors are reported in sorted-key order,
+and a null `p95` on an eligible scorecard row is a 500 where Python fails only on
+comparison.
 
 ### Checkpoint benchmarks
 

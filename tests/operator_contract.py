@@ -1,13 +1,16 @@
 """Explicitly run by the go-operator CI job. Requires Go and disposable Postgres."""
 
 import hashlib
+import io
 import json
 import os
 import re
 import socket
 import subprocess
+import tempfile
 import time
 import urllib.request
+import zipfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -3791,9 +3794,12 @@ def test_mcp_service_map():
 
 def test_learning_workflows(operator, settings):
     from test_decisions import policy as decision_policy
+    from test_decisions import report_and_policy
     from test_learning import build
 
-    from faraday_compute.decisions import DecisionService
+    from faraday_compute.benchmark_store import BenchmarkService
+    from faraday_compute.decision_models import DecisionPolicy
+    from faraday_compute.decisions import DecisionService, score_report
     from faraday_compute.learning_demo import demo_inputs
     from faraday_compute.learning_models import Activation
     from faraday_compute.portable_runtime import content_digest
@@ -3895,22 +3901,100 @@ def test_learning_workflows(operator, settings):
             path = "/v1/decisions/" + item["kind"]
             check(path, [item])
             check(path + "/" + item["id"], item)
+        # A capability Go builds is the one Python would: same lessons and examples.
+        spec = {"name": "quoting", "workflow": "quote-review", "correction_ids": [approved["id"]]}
+        response = go.post(base + "/capabilities", json=spec)
+        assert response.status_code == 201, response.text
+        built = response.json()
+        assert built == learning.capability(built["id"])
+        assert built["status"] == "draft"
+        for part in ("lessons", "examples"):
+            assert built["content"][part] == cap["content"][part]
+        assert (
+            go.post(base + "/capabilities", json={**spec, "correction_ids": ["x"]}).status_code
+            == 404
+        )
+
+        # Its export holds the files Python writes.
+        response = go.get(f"{base}/capabilities/{built['id']}/export")
+        assert response.status_code == 200, response.text
+        assert response.headers["content-type"] == "application/zip"
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            with tempfile.TemporaryDirectory() as scratch:
+                destination = Path(scratch) / "bundle"
+                learning.export(built["id"], destination)
+                names = sorted(item.name for item in destination.iterdir())
+                assert sorted(archive.namelist()) == names
+                for name in names:
+                    assert archive.read(name).decode() == (destination / name).read_text()
+        assert [row["action"] for row in learning.events(built["id"])].count("exported") == 2
+
+        # Load tests are journaled by the benchmark recorder and read back unchanged.
+        benchmark = BenchmarkService(learning)
+        measured = {
+            "id": "m1",
+            "target": "a",
+            "arm": "baseline",
+            "phase": "measured",
+            "repetition": 1,
+            "case_ids": ["c1"],
+        }
+        run_id, journal = benchmark.recorder(built["id"])
+        journal(
+            "started",
+            {
+                "kind": "endpoint_load",
+                "schema_version": 1,
+                "plan": {
+                    "capability_digest": built["digest"],
+                    "plan_digest": "p" * 64,
+                    "evidence_kind": "customer",
+                    "targets": [{"name": "a"}],
+                    "load": {"concurrency": 1},
+                    "requests_planned": 1,
+                    "batches": [measured],
+                },
+                "transport": "http",
+                "status": "incomplete",
+                "activation_eligible": False,
+                "batches": [],
+                "requests": [],
+                "elapsed_seconds": 0,
+            },
+        )
+        check(base + "/load-tests", benchmark.list())
+        check(f"{base}/load-tests/{run_id}", benchmark.get(run_id))
+        assert go.get(base + "/load-tests/missing").status_code == 404
+
+        # A second policy, and a scorecard over a saved report, get the identifiers
+        # and contents Python derives from them.
+        second = DecisionPolicy.model_validate({**decision_policy().model_dump(), "name": "second"})
+        response = go.post("/v1/decisions/policies", json=second.model_dump(mode="json"))
+        assert response.status_code == 201, response.text
+        assert response.json() == decisions.create_policy(second)
+        evidence, _ = report_and_policy()
+        evidence.pop("id")
+        evidence["decision_policy_digest"] = response.json()["digest"]
+        saved = learning.save_report(
+            built["id"], {**evidence, "capability_digest": built["digest"], "gate_passed": True}
+        )
+        request = {"report_id": saved["id"], "policy_id": response.json()["id"]}
+        card = go.post("/v1/decisions/scorecards", json=request)
+        assert card.status_code == 201, card.text
+        assert card.json()["content"] == score_report(saved, response.json())
+        assert card.json() == decisions.assess(**request)
+        missing = {**request, "policy_id": "0" * 64}
+        assert go.post("/v1/decisions/scorecards", json=missing).status_code == 404
+
         with learning.store.connection() as conn:
             conn.execute("UPDATE decision_records SET body='{}'")
             conn.execute("UPDATE capabilities SET body='{}'")
         assert go.get("/v1/decisions/policies").status_code == 409
         assert go.post(replacement_path + "/preview", json=query).status_code == 422
 
-    # Keep the open work explicit. A new inventory entry must exercise a successful
-    # request here or be accounted for separately before this test can pass.
-    pending = {
-        ("GET", "/v1/learning/load-tests"),
-        ("GET", "/v1/learning/load-tests/{run_id}"),
-        ("POST", "/v1/learning/capabilities"),
-        ("GET", "/v1/learning/capabilities/{capability_id}/export"),
-        ("POST", "/v1/decisions/policies"),
-        ("POST", "/v1/decisions/scorecards"),
-    }
+    # A new inventory entry must exercise a successful request here before this
+    # test can pass. A route whose retirement is approved leaves the inventory and
+    # its callers together.
     inventory = Path(__file__).resolve().parents[1] / "docs/operator-inventory/routes.json"
     routes = {
         (row["method"], row["path"])
@@ -3924,4 +4008,4 @@ def test_learning_workflows(operator, settings):
         )
         if any(m == method and re.fullmatch(pattern, path) for m, path in exercised):
             covered.add((method, template))
-    assert routes - covered == pending
+    assert routes - covered == set()

@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/Faraday-Cage-AI/faraday-compute/backend/internal/database"
 	"github.com/jackc/pgx/v5"
@@ -52,7 +50,10 @@ func (a *api) learningRoutes(w http.ResponseWriter, r *http.Request, ws workspac
 	}
 	read, write := false, false
 	switch parts[0] + "/" + kind {
-	case "decisions/policies", "decisions/scorecards", "learning/reports":
+	case "decisions/policies", "decisions/scorecards":
+		read = action == ""
+		write = id == "" && action == ""
+	case "learning/reports", "learning/load-tests":
 		read = action == ""
 	case "learning/events":
 		read = id != "" && action == ""
@@ -60,8 +61,8 @@ func (a *api) learningRoutes(w http.ResponseWriter, r *http.Request, ws workspac
 		read = action == ""
 		write = id == "" || action == "review"
 	case "learning/capabilities":
-		read = action == "" || action == "bundle"
-		write = action == "preview" || action == "activate" || action == "deactivate"
+		read = action == "" || action == "bundle" || action == "export"
+		write = id == "" && action == "" || action == "preview" || action == "activate" || action == "deactivate"
 	case "learning/context":
 		write = id == ""
 	}
@@ -81,15 +82,26 @@ func (a *api) learningRoutes(w http.ResponseWriter, r *http.Request, ws workspac
 		return
 	}
 	var body object
-	if post && (decodeBody(w, r, &body) != nil || body == nil) {
-		result(w, 0, nil, malformed)
-		return
+	// Bodies are read as FastAPI reads them, and each handler reports field-level
+	// 422s like the Python models behind it.
+	if post {
+		var errs validationErrors
+		var ok bool
+		if body, errs, ok = decodeJSONObject(w, r); !ok {
+			return
+		} else if len(errs) > 0 {
+			respondValidation(w, errs)
+			return
+		}
 	}
+	fields := post && id == "" && (parts[0] == "decisions" || kind == "capabilities")
 	if a.db == nil {
 		reject(w, 503, unavailable.detail)
 		return
 	}
-	mutate := post && (kind == "corrections" || action == "activate" || action == "deactivate")
+	// Exporting records an audit event, so it takes the writer lock like Python's
+	// separate write transaction would.
+	mutate := post && (kind == "corrections" || fields || action == "activate" || action == "deactivate") || action == "export"
 	tx := a.db.Read
 	if mutate {
 		tx = a.db.Write
@@ -105,6 +117,17 @@ func (a *api) learningRoutes(w http.ResponseWriter, r *http.Request, ws workspac
 		switch {
 		case action == "activate" || action == "deactivate":
 			out, err = s.changeActivation(id, action, body)
+		case action == "export":
+			out, err = s.export(id)
+		case fields && parts[0] == "decisions" && kind == "policies":
+			status = 201
+			out, err = s.createPolicy(body)
+		case fields && parts[0] == "decisions":
+			status = 201
+			out, err = s.assess(body)
+		case fields:
+			status = 201
+			out, err = s.build(body)
 		case mutate:
 			if id == "" {
 				status = 201
@@ -114,6 +137,10 @@ func (a *api) learningRoutes(w http.ResponseWriter, r *http.Request, ws workspac
 			out, err = s.lessons(id, body)
 		case kind == "events":
 			out, err = s.events(id)
+		case kind == "load-tests" && id == "":
+			out, err = s.loadTests()
+		case kind == "load-tests":
+			out, err = s.loadTest(id)
 		case id == "":
 			out, err = s.records(kind, "")
 		default:
@@ -126,6 +153,19 @@ func (a *api) learningRoutes(w http.ResponseWriter, r *http.Request, ws workspac
 		}
 		return err
 	})
+	var invalid validationFailure
+	if errors.As(err, &invalid) {
+		respondValidation(w, invalid.errs)
+		return
+	}
+	if archive, ok := out.(zipBody); ok && err == nil {
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Disposition", `attachment; filename="`+archive.name+`"`)
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(200)
+		w.Write(archive.data)
+		return
+	}
 	result(w, status, out, err)
 }
 
@@ -234,35 +274,10 @@ func (s learningStore) events(id string) ([]object, error) {
 	return out, rows.Err()
 }
 
-var learningName = regexp.MustCompile("^[a-z][a-z0-9-]{0,62}$")
-var learningKey = regexp.MustCompile("^[a-z][a-z0-9_]{0,63}$")
-var learningHash = regexp.MustCompile("^[a-f0-9]{64}$")
-
-func scopedInput(body object) bool {
-	scope, _ := body["scope"].(object)
-	if len(scope) < 1 || len(scope) > 20 {
-		return false
-	}
-	normalized := object{}
-	for k, v := range scope {
-		key, value := strings.TrimSpace(k), strings.TrimSpace(str(v))
-		if !learningKey.MatchString(key) || !validText(value, 160) || value == "*" || normalized[key] != nil {
-			return false
-		}
-		normalized[key] = value
-	}
-	body["scope"] = normalized
-	for k, v := range body {
-		if k != "scope" {
-			body[k] = strings.TrimSpace(str(v))
-		}
-	}
-	return learningName.MatchString(str(body["workflow"]))
-}
-
 func (s learningStore) lessons(id string, body object) (object, error) {
-	if len(body) != 3 || !scopedInput(body) || !learningName.MatchString(str(body["name"])) {
-		return nil, malformed
+	body, errs := parseLearningContext(body)
+	if len(errs) > 0 {
+		return nil, validationFailure{errs}
 	}
 	active := id == ""
 	if active {
@@ -319,13 +334,9 @@ func (s learningStore) correction(id string, body object) (object, error) {
 	var status, action string
 	now := timestamp(time.Now())
 	if id == "" {
-		if len(body) != 10 || !scopedInput(body) || !learningName.MatchString(str(body["lesson_key"])) || !validText(body["submitted_by"], 160) || !validText(body["source_ref"], 1000) || body["original_output"] == body["corrected_output"] {
-			return nil, malformed
-		}
-		for _, key := range []string{"input", "original_output", "corrected_output", "lesson", "reason"} {
-			if !validText(body[key], 32000) {
-				return nil, malformed
-			}
+		var errs validationErrors
+		if body, errs = parseLearningCorrection(body); len(errs) > 0 {
+			return nil, validationFailure{errs}
 		}
 		id = strings.ReplaceAll(newUUID(), "-", "")
 		record = object{"id": id, "created_at": now, "digest": learningDigest(body), "content": body, "review": nil}
@@ -339,29 +350,13 @@ func (s learningStore) correction(id string, body object) (object, error) {
 			return nil, err
 		}
 	} else {
-		if _, ok := body["decision"]; !ok {
-			body["decision"] = "approve"
+		var errs validationErrors
+		if body, errs = parseCorrectionReview(body); len(errs) > 0 {
+			return nil, validationFailure{errs}
 		}
-		if _, ok := body["note"]; !ok {
-			body["note"] = ""
-		}
-		for k, v := range body {
-			t, ok := v.(string)
-			if !ok {
-				return nil, malformed
-			}
-			body[k] = strings.TrimSpace(t)
-		}
-		if len(body) != 4 || !learningHash.MatchString(str(body["digest"])) || !validText(body["reviewer"], 160) || utf8.RuneCountInString(str(body["note"])) > 2000 {
-			return nil, malformed
-		}
-		switch body["decision"] {
-		case "approve":
-			status = "approved"
-		case "reject":
+		status = "approved"
+		if body["decision"] == "reject" {
 			status = "rejected"
-		default:
-			return nil, malformed
 		}
 		var err error
 		record, err = s.one("corrections", id)
@@ -412,24 +407,20 @@ func (s learningStore) event(id, action string, detail object) error {
 // The workspace write lock serializes the version check, active pointer and
 // events with Python writers. A retired revision must never become active again.
 func (s learningStore) changeActivation(id, action string, body object) (object, error) {
-	for k, v := range body {
-		t, ok := v.(string)
-		if !ok {
-			return nil, malformed
-		}
-		body[k] = strings.TrimSpace(t)
+	var errs validationErrors
+	if action == "deactivate" {
+		body, errs = parseLearningDeactivation(body)
+	} else {
+		body, errs = parseLearningActivation(body)
 	}
-	if len(body) != 3 || !learningHash.MatchString(str(body["digest"])) || !validText(body["reviewer"], 160) {
-		return nil, malformed
+	if len(errs) > 0 {
+		return nil, validationFailure{errs}
 	}
 	cap, err := s.one("capabilities", id)
 	if err != nil {
 		return nil, err
 	}
 	if action == "deactivate" {
-		if !validText(body["reason"], 32000) {
-			return nil, malformed
-		}
 		if cap["digest"] != body["digest"] {
 			return nil, conflict("Deactivation digest differs from the reviewed capability")
 		}
@@ -445,9 +436,6 @@ func (s learningStore) changeActivation(id, action string, body object) (object,
 		}
 		cap["status"] = "retired"
 		return cap, s.event(id, "deactivated", body)
-	}
-	if _, ok := body["report_id"]; !ok {
-		return nil, malformed
 	}
 	report, err := s.one("reports", str(body["report_id"]))
 	if err != nil {

@@ -18,6 +18,13 @@ import (
 // budgetAPI is an operator over a migrated database, called with its token.
 func budgetAPI(t *testing.T) (*api, func(method, path, body string, status int) any) {
 	t.Helper()
+	a, call, _ := budgetFixture(t)
+	return a, call
+}
+
+// budgetFixture also returns the disposable database's URL for Python to share.
+func budgetFixture(t *testing.T) (*api, func(method, path, body string, status int) any, string) {
+	t.Helper()
 	raw := os.Getenv("FARADAY_TEST_DATABASE_URL")
 	if raw == "" {
 		t.Skip("requires disposable Postgres")
@@ -75,7 +82,7 @@ func budgetAPI(t *testing.T) (*api, func(method, path, body string, status int) 
 		}
 		return v
 	}
-	return a, call
+	return a, call, u.String()
 }
 
 func TestBudgetValidationMatchesPython(t *testing.T) {

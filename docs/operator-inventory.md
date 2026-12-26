@@ -154,7 +154,7 @@ Items 2 to 4 and the role gate behind item 1 were checked in the source. The res
 | `POST /v1/data/record-practice` | replace | Stateless Python generator; belongs with the Python data worker. |
 | `POST /v1/data/reviewed-uploads/practice` | replace | Same Python check engine as eval-check; run in the Python worker. |
 | `POST /v1/data/synthetic-examples` | replace | Pure Python generator (synthetic_examples.py) with no state; MCP recomputes it locally and compares. Run it as a Python data worker behind the Go route. |
-| `GET /v1/learning/capabilities/{capability_id}/export` | replace | Export copies Python portable_runtime.py source and the installed package LICENSE; build it in a Python worker and let Go proxy the zip. |
+| `GET /v1/learning/capabilities/{capability_id}/export` | replace | Export copies Python portable_runtime.py source and the repository LICENSE. FAR-91 builds the zip in Go from embedded copies of both (backend/cmd/operator/export_assets, checked against the sources by a test); no Python worker. |
 | `POST /v1/inference/configuration` | replace | Pure validation of Python pydantic models; expose as client-side/OpenAPI-driven validation or keep in Python instead of duplicating the schema in Go. |
 | `GET /v1/operator/inference-study` | replace | File-backed run/offer listing on one host; move behind Python study service. |
 | `POST /v1/operator/inference-study` | replace | Launches local GPU work and threads on the operator; this is worker-side execution, not control plane. |
