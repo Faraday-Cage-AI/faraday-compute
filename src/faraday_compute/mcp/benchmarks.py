@@ -353,7 +353,7 @@ async def _checkpoint_history(op, dataset_id):
         ):
             raise Problem("Refresh checkpoint history in Studio.")
         seen.add(key)
-        row = fields(model, "id name base_model method created_at evaluation_run_id")
+        row = fields(model, "id name base_model method created_at evaluation_run_id recheck_score")
         grade = model["evaluation"]
         passed, total = grade.get("passed"), grade.get("total")
         row["original_evaluation"] = (
@@ -402,7 +402,8 @@ async def list_runs(op, args):
     of model scores, latency, tokens and reviewed charges. Compare only matching non-null
     comparison_group values. For runs with warm-ups use measured_usd_per_correct to
     exclude warm-up requests, usd_per_correct to include them. Unknown is not free.
-    Set include_checkpoints on the first dataset page for up to four original training scores.
+    Set include_checkpoints on the first dataset page for up to four checkpoint scores.
+    A recheck_score is independent. The original_evaluation stays empty for these runs.
     Use compare_models to check settings before ranking. Use latest=true for rechecks.
     An empty first page includes a list_models lookup. No model calls.
     """

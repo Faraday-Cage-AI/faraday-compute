@@ -13,7 +13,8 @@ from faraday_compute import workspace_budget
 from faraday_compute.checkpoint_comparison import compare_base, compare_models
 from faraday_compute.managed_models import EvaluateSavedModel
 from faraday_compute.managed_serving import SavedServing
-from faraday_compute.model_inventory import ModelInventory
+from faraday_compute.mcp.serving import model_info
+from faraday_compute.model_inventory import ModelFilters, ModelInventory
 from faraday_compute.store import Conflict
 
 
@@ -112,6 +113,24 @@ def test_capacity_failure_only_allows_private_checkpoint_check(
 
     model = inventory.get(parent)
     assert model["evaluation"] is None and model["evaluation_run_id"] == child
+    assert "recheck_score" not in model
+
+    def from_dataset():
+        return inventory.list(
+            filters=ModelFilters(dataset_id=original["request"]["source"]["id"], kind="causal-lm")
+        )["items"]
+
+    item = next(m for m in from_dataset() if m["id"] == parent)
+    evaluation = result["progress"]["evaluation"]
+    assert item["evaluation"] is None and item["recheck_score"] == {
+        "run_id": child,
+        "gate_passed": passes,
+        "passed": evaluation["passed"],
+        "total": evaluation["total"],
+        "max_tokens": original["request"]["evaluation"]["max_tokens"],
+    }
+    assert model_info(item)["recheck_score"] == item["recheck_score"]
+    assert "recheck_score" not in model_info({**item, "evaluation_run_id": parent})
     assert "first_evaluation" not in model
     with pytest.raises(Conflict, match="Review the current"):
         saved.submit(parent, earlier, "test")
@@ -136,6 +155,7 @@ def test_capacity_failure_only_allows_private_checkpoint_check(
         compare_models(runs, parent, other, latest=True)
     with pytest.raises(Conflict, match="Recheck does not match"):
         inventory.get(parent)
+    assert all(m["id"] != parent for m in from_dataset())
 
 
 def test_capacity_recheck_quote_expires_on_grader_change(capacity_failure, monkeypatch):

@@ -127,6 +127,28 @@ class Serving(Run):
         )
 
 
+def _recheck_score(info):
+    score = info.get("recheck_score")
+    if (
+        not isinstance(score, dict)
+        or info["access"].get("allowed") is not True
+        or info.get("phase") != "failed"
+        or info.get("evaluation") is not None
+        or info.get("serving_from")
+        or info.get("kind") != "causal-lm"
+        or not re.fullmatch("[0-9a-f]{32}", str(score.get("run_id")))
+        or score["run_id"] != info.get("evaluation_run_id")
+        or score["run_id"] == info["id"]
+        or not isinstance(score.get("gate_passed"), bool)
+        or any(type(score.get(k)) is not int for k in ("passed", "total", "max_tokens"))
+        or not 0 <= score["passed"] <= score["total"] <= 1000
+        or score["total"] == 0
+        or not 1 <= score["max_tokens"] <= 8192
+    ):
+        return {}
+    return {"recheck_score": fields(score, "run_id passed total gate_passed max_tokens")}
+
+
 def model_info(info):
     metadata = None
     if info["access"].get("allowed") is True and "metadata" in info:
@@ -165,6 +187,7 @@ def model_info(info):
             else {}
         ),
         **(fields(info, "evaluation_run_id") if info["access"].get("allowed") is True else {}),
+        **_recheck_score(info),
         "serving": fields(info["serving"], SESSION),
     }
 

@@ -99,6 +99,14 @@ export interface TrainedModel {
         max_samples: number;
     };
     evaluation_run_id?: string;
+    /** A separate receipt for an export whose original run could not be graded. */
+    recheck_score?: {
+        run_id: string;
+        passed: number;
+        total: number;
+        gate_passed: boolean;
+        max_tokens: number;
+    };
     /** A fresh, gated session may retry an AWS provisioning failure. */
     capacity_retry?: {
         serving_seconds: number;

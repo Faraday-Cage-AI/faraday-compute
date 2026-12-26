@@ -241,6 +241,26 @@ def latest_recheck(runs, db, parent, *, base=False):
     return child
 
 
+def recheck_score(runs, db, parent, child, profile):
+    """Summarize a validated latest_recheck without changing the original serving gate."""
+    if child["phase"] not in {"stopped", "evaluation_failed"} or not child["result"].get(
+        "cleanup_complete"
+    ):
+        return {}
+    grade = _observation(runs, db, child, profile, parent["id"], True, False)
+    if not grade.receipt_verified or not grade.scores or not grade.settings:
+        return {}
+    return {
+        "recheck_score": {
+            "run_id": grade.evaluation_run_id,
+            "passed": grade.scores.passed,
+            "total": grade.scores.total,
+            "gate_passed": grade.gate_passed,
+            "max_tokens": grade.settings.max_tokens,
+        }
+    }
+
+
 def require_recovered_grade(runs, db, parent):
     """Require an independent, completed test before changing a failed export's pool."""
     child = latest_recheck(runs, db, parent)

@@ -636,7 +636,8 @@ operator is too old to report the project, update it before retrying.
   links to Budgets. Neither case offers a launch.
 * Comparison calls `list_runs(kind="benchmark", dataset_id=…, include_checkpoints=true)`.
   The first page shows up to four recent language model checkpoints in `training_scores`.
-  A checkpoint without an original score can have a separate recheck. Pass `evaluation_run_id`
+  A checkpoint without an original score can have a verified `recheck_score`.
+  Its output limit applies to that recheck. The original remains ungraded. Pass `evaluation_run_id`
   to `training_status` to inspect it. Follow `checkpoint_lookup` when there is a cursor.
   With exactly two checkpoints, follow `checkpoint_comparison` to check the test settings
   before comparing scores. These reads never start a model.

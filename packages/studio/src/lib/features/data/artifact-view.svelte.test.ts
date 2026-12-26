@@ -581,6 +581,49 @@ it("shows original grades outside standalone scores and pins a same-name pair in
     expect(h.calls.some((c) => c.options.method === "POST")).toBe(false);
 });
 
+it("labels independent grades, shows mismatched limits and opens the right receipt", async () => {
+    const recovered = (letter: string, child: string, cap: number) => ({
+        ...checkpoint(letter),
+        phase: "failed",
+        evaluation: null,
+        evaluation_run_id: checkpoint(child).id,
+        recheck_score: {
+            run_id: checkpoint(child).id,
+            passed: 14,
+            total: 14,
+            gate_passed: true,
+            max_tokens: cap,
+        },
+    });
+    const h = await show({
+        checkpoints: [
+            recovered("a", "c", 32),
+            recovered("b", "d", 256),
+            {
+                ...recovered("e", "c", 128),
+                evaluation_run_id: checkpoint("f").id,
+            },
+        ],
+    });
+    await expect.element(page.getByText(/Output limits differ/)).toBeVisible();
+    expect(
+        page.getByText("Recheck · 14 / 14 · Gate passed").elements(),
+    ).toHaveLength(2);
+    await expect.element(page.getByText("32 output tokens max")).toBeVisible();
+    await expect.element(page.getByText("256 output tokens max")).toBeVisible();
+    expect(page.getByText("128 output tokens max").elements()).toHaveLength(0);
+    await expect.element(page.getByText("Recheck available")).toBeVisible();
+    await page.getByRole("button", { name: "View recheck" }).first().click();
+    expect(openManagedRun).toHaveBeenLastCalledWith(h.studio, {
+        id: checkpoint("c").id,
+    });
+    await page.getByRole("button", { name: "View run" }).first().click();
+    expect(openManagedRun).toHaveBeenLastCalledWith(h.studio, {
+        id: checkpoint("a").id,
+    });
+    expect(h.calls.some((c) => c.options.method === "POST")).toBe(false);
+});
+
 it("rejects a different source, retries independently and never ranks partial scores", async () => {
     const h = await show({
         scores: [run],

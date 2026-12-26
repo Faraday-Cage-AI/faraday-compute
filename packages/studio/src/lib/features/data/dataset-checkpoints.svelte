@@ -61,21 +61,44 @@
         openDatasetCheckpoints(studio, dataset, pair);
     }
 
-    function grade(model: TrainedModel) {
-        const e = model.evaluation;
-        if (!e)
-            return recoveredGrade(model)
-                ? "Recheck available"
-                : "Not evaluated";
+    function recheckScore(model: TrainedModel) {
+        const score = model.recheck_score;
+        const run = recoveredGrade(model);
         if (
-            typeof e.gate_passed !== "boolean" ||
-            !Number.isSafeInteger(e.total) ||
-            !Number.isSafeInteger(e.passed) ||
-            e.total < 1 ||
-            e.passed < 0 ||
-            e.passed > e.total
+            !run ||
+            !score ||
+            score.run_id !== run ||
+            !Number.isSafeInteger(score.max_tokens) ||
+            score.max_tokens < 1 ||
+            score.max_tokens > 8192 ||
+            !validGrade(score)
         )
-            return "Score unavailable";
+            return null;
+        return score;
+    }
+
+    const differentLimits = $derived(
+        new Set(
+            result?.choices
+                .map((m) => recheckScore(m)?.max_tokens)
+                .filter(Boolean),
+        ).size > 1,
+    );
+
+    function validGrade(e: NonNullable<TrainedModel["evaluation"]>) {
+        return (
+            typeof e.gate_passed === "boolean" &&
+            Number.isSafeInteger(e.total) &&
+            Number.isSafeInteger(e.passed) &&
+            e.total > 0 &&
+            e.passed >= 0 &&
+            e.passed <= e.total
+        );
+    }
+
+    function grade(e: TrainedModel["evaluation"]) {
+        if (!e) return "Not evaluated";
+        if (!validGrade(e)) return "Score unavailable";
         return (
             e.passed +
             " / " +
@@ -112,6 +135,7 @@
         </div>
         {#each result.choices as model (model.id)}
             {@const recheck = recoveredGrade(model)}
+            {@const score = recheckScore(model)}
             <div
                 class="flex flex-wrap items-center gap-x-4 gap-y-1 border-t pt-2"
             >
@@ -127,15 +151,39 @@
                         {model.id.slice(-8)}
                     </p>
                 </div>
-                <span class="tabular-nums">{grade(model)}</span>
-                <Button
-                    size="sm"
-                    variant="link"
-                    onclick={() =>
-                        openManagedRun(studio, { id: recheck ?? model.id })}
-                >
-                    {recheck ? "View recheck" : "View run"}
-                </Button>
+                {#if score}
+                    <div class="tabular-nums">
+                        <p>Recheck · {grade(score)}</p>
+                        <p class="text-xs text-muted-foreground">
+                            {score.max_tokens} output tokens max
+                        </p>
+                    </div>
+                {:else}
+                    <span class="tabular-nums">
+                        {recheck
+                            ? "Recheck available"
+                            : grade(model.evaluation)}
+                    </span>
+                {/if}
+                <div class="flex flex-wrap gap-1">
+                    {#if recheck}
+                        <Button
+                            size="sm"
+                            variant="link"
+                            onclick={() =>
+                                openManagedRun(studio, { id: recheck })}
+                        >
+                            View recheck
+                        </Button>
+                    {/if}
+                    <Button
+                        size="sm"
+                        variant="link"
+                        onclick={() => openManagedRun(studio, { id: model.id })}
+                    >
+                        View run
+                    </Button>
+                </div>
             </div>
         {/each}
         {#if result.errors}
@@ -145,8 +193,13 @@
             </p>
         {/if}
         <p class="text-xs text-muted-foreground">
-            Held-out tests from training. Compare checkpoints to verify test
-            settings or see rechecks.
+            {#if differentLimits}
+                Output limits differ. Match test settings before comparing these
+                scores.
+            {:else}
+                Compare checkpoints to verify test settings. Rechecks are
+                separate from the original evaluation.
+            {/if}
         </p>
     </section>
 {:else}
