@@ -45,8 +45,10 @@ grant both the old and new endpoints in advance. Promoting to an ungranted targe
 fails with 403 before that application makes a request or acquires a budget hold.
 A model name never widens an application's permissions.
 
-`GET /v1/models` includes available names whose current target is allowed for that
-application. A listing is advisory: authorization, budgets and target eligibility
+`GET /v1/models` lists an available name only when the application has grants
+for every destination receiving application traffic. At 10% and 50% that means
+both endpoints and their exact budgets. Shadow needs the baseline only. At 100%
+only the candidate receives new requests. A listing is advisory: authorization, budgets and target eligibility
 are checked again during admission. The listing includes up to 200 endpoints and
 the first 200 model names; operators can page the model-name API or find an exact
 name in Studio.
@@ -173,6 +175,32 @@ expands access, starts a worker or extends its lease.
    stays paused. If the original model is no longer healthy, pause the name
    instead. Keep both leases and request allowances available through finish.
 
+### Check existing applications
+
+Before moving traffic, open **Manage release**. Studio checks unexpired,
+unrevoked grants with requests left that have already used this model name
+on either endpoint. Pending requests count. Direct endpoint calls and calls
+through another name do not. A temporary spending hold can clear, so a grant
+with a low balance stays in the check.
+
+If Studio lists a caller, select **Review access**. For an application, create
+a replacement with the reviewed endpoints and budgets, move the application
+to it, verify the change, then revoke the old grant. For a teammate, review
+their access with them before replacing it. Refresh the release. No step in
+the release grants access or revokes a credential automatically.
+
+The operator repeats this check before committing the route. A missing
+grant for a destination in the proposed split blocks advancement. Resuming
+a paused split also checks its destinations. Rollback remains available if
+the original deployment and budget are ready, even when a caller only has
+candidate access. Review the warning before restoring the original model.
+
+A new integration without prior requests is outside the check. Verify its
+access before sending traffic. An explicit call to a name missing from
+discovery still checks the selected endpoint at admission and can return 403.
+
+### Model and deployment checks
+
 Both endpoints must be managed, text-only models in the same project with
 matching approved customer data, policy, request limits and per-request holds.
 They must have passing managed evaluation receipts on the same held-out split,
@@ -223,7 +251,11 @@ same. **Refresh release** checks the balance again. Each request uses one lane,
 so the monthly check requires one hold. It does not guarantee enough funds to
 complete every review. Resuming a split checks both live targets. Rollback
 checks the original target even if the candidate has stopped.
-An empty server percentile means missing timing, never zero latency.
+The optional `application_access` summary counts grants checked, grants blocking
+the next stage (`blocked`), and grants at risk on rollback (`rollback_risk`).
+Missing counts mean the operator did not report coverage. A new caller can
+change these counts without changing the route revision. MCP omits caller
+names and IDs. An empty server percentile means missing timing, never zero latency.
 Monitoring is read-only. Use Studio or the API to review and apply changes.
 
 ### Release API
@@ -238,6 +270,12 @@ following paths to `/v1/inference/aliases/NAME/rollout`.
 | `POST /apply` | Submit that same body with the returned `approval_sha256` after review. Funding is rechecked before and after deployment verification |
 | `POST /shadow` | Send one approved prompt with a fresh UUID `id`, `expected_digest`, `prompt`, `expected` and `max_tokens` |
 | `POST /reviews` | Grade a completed candidate request with `request_id`, `expected_digest` and boolean `passed` |
+
+For an active stage, `GET` includes `application_access.checked` and
+`application_access.issues`. Each issue identifies the grant and the missing
+permission (`baseline`, `candidate`, `both`, or `unverified`). This operator-only
+information also appears in shadow and advance previews. Rollback does not
+depend on the caller list.
 
 For an active stage, `GET` reports `monthly_blocker` as `workspace`, `project`,
 `unavailable` or `null`. This is separate from `health.blockers`, which tracks

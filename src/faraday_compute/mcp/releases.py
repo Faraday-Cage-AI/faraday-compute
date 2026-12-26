@@ -5,6 +5,7 @@ from urllib.parse import urlencode
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
+from .. import rollout_access
 from ..inference_funding import MonthlyBlock, monthly_message
 from ..learning_models import Contract, Name
 from ..rollout_health import blockers
@@ -154,6 +155,12 @@ def _status(reply, args):
     # Never forward arbitrary server text or disclose the underlying ledger.
     if (scope := reply.get("monthly_blocker")) is not None:
         reasons.append(monthly_message(TypeAdapter(MonthlyBlock).validate_python(scope)))
+    if reply.get("application_access") is not None:
+        access = rollout_access.Access.model_validate(reply["application_access"])
+        summary = access.summary(100 if stage.percent >= 50 else 10)
+        state["application_access"] = summary
+        if summary["blocked"]:
+            reasons.append(rollout_access.MESSAGE)
     return dict(
         **state,
         stage={0: "shadow", 100: "full"}.get(stage.percent, "canary"),
@@ -169,8 +176,8 @@ def _status(reply, args):
 async def monitor_release(op, args):
     """Read staged releases in Home. Omit name to list model names and page with after.
     Pass name and optional expected_revision for the observed split, quality, errors,
-    latency, review and monthly funding blockers. A paused name accepts no traffic. Counts are
-    observations only. Check Studio for approvals. No model calls or routing changes.
+    latency, review, known caller grants and monthly funding blockers. A paused name
+    accepts no traffic. Check Studio for approvals. No model calls or routing changes.
     """
     if op.workspace != "home":
         raise Problem("Release monitoring is available only in the Home workspace.")

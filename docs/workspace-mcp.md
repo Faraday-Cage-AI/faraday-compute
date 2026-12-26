@@ -1954,6 +1954,9 @@ a reservation nor a bill. Refresh a stale quote and ask for approval again.
   Pass the returned `next_cursor` as `after` for another page. Use
   `{"name":"orders","expected_revision":3}` to inspect the observed route,
   candidate share, reviewed results, failures and latency for that revision.
+  When present, `application_access` counts checked grants, grants blocking the
+  next stage and grants at risk on rollback. It covers prior callers using the
+  name on the current pair. New applications still need separate verification.
   Omit `expected_revision` to read the current revision after a change.
   `enabled: false` means routing is paused. A clear list of measurement
   blockers does not authorize a traffic change or verify endpoint readiness.

@@ -21,6 +21,7 @@ from .inference_recovery import UnknownOutcomeReview
 from .inference_setups import SetupCreate, SetupReview, SetupUpdate
 from .inference_stream import InferenceStreamResponse
 from .order_activation import ActivateCheckpoint, activation
+from .rollout_access import discoverable
 from .trace_context import TraceContext
 
 RUN_KEY_HEADERS = {"openai": "X-Faraday-OpenAI-Key", "anthropic": "X-Faraday-Anthropic-Key"}
@@ -264,9 +265,7 @@ def inference_router(service: InferenceService, draining, traces=None) -> APIRou
                     for alias in aliases
                     if alias["enabled"]
                     and not alias["blocker"]
-                    and (grant := grants.get(alias["endpoint"]))
-                    and grant["digest"] == alias["endpoint_digest"]
-                    and grant["budget_digest"] == alias["budget_digest"]
+                    and discoverable(alias, access["project"], grants)
                 ],
             }
         return {
