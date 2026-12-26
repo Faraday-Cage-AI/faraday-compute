@@ -264,7 +264,11 @@
             </Button>
         </div>
         {#if privateCheck}
-            <Recheck model={m} scored={false} />
+            <Recheck
+                model={m}
+                scored={false}
+                reviewOnOpen={detail.params?.section === "evaluation-cost"}
+            />
         {/if}
         {#if studio.workspaceId === "home" && studio.session && studio.workspace?.workspace_role === "admin" && m.kind === "causal-lm" && !m.serving_from}
             {#key m.id}

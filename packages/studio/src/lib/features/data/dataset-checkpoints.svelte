@@ -10,6 +10,7 @@
     import { modelChoice } from "../models/identity.ts";
     import { modelMethodLabel, recoveredGrade } from "../models/session.ts";
     import type { TrainedModel } from "../models/types.ts";
+    import { verifiedRecheck } from "../training/checkpoint-recovery.ts";
     import { openManagedRun } from "../training/open.ts";
 
     let { dataset }: { dataset: string } = $props();
@@ -62,19 +63,11 @@
     }
 
     function recheckScore(model: TrainedModel) {
-        const score = model.recheck_score;
-        const run = recoveredGrade(model);
-        if (
-            !run ||
-            !score ||
-            score.run_id !== run ||
-            !Number.isSafeInteger(score.max_tokens) ||
-            score.max_tokens < 1 ||
-            score.max_tokens > 8192 ||
-            !validGrade(score)
-        )
-            return null;
-        return score;
+        return verifiedRecheck(
+            model.id,
+            recoveredGrade(model),
+            model.recheck_score,
+        );
     }
 
     const differentLimits = $derived(

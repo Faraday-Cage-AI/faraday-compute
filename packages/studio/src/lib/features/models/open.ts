@@ -23,13 +23,16 @@ export {
 export function openTrainedModel(
     studio: Studio,
     model: { id: string; name?: string; base_model?: string },
+    options?: { reviewEvaluation: boolean },
 ): void {
     studio.openDetail({
         key: `trained-model:${model.id}`,
         title: modelName(model),
         label: model.base_model || "Trained model",
         view: "trained-model",
-        params: { id: model.id },
+        params: options?.reviewEvaluation
+            ? { id: model.id, section: "evaluation-cost" }
+            : { id: model.id },
     });
 }
 

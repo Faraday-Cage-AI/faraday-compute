@@ -426,6 +426,13 @@ class Account(StudioScope):
             if name == "list_compute_targets":
                 await op.check_session()
             answer = await server.call(op, name, inputs)
+            if not answer.is_error and name == "training_status":
+                data = answer.structured_content
+                if recovery := data.get("checkpoint_recovery"):
+                    for key in ("check_result", "review_model"):
+                        if lookup := recovery.get(key):
+                            lookup["arguments"]["workspace_id"] = space.id
+                    return self.result(data)
             if not answer.is_error and name == "list_runs" and inputs.get("dataset_id"):
                 data = answer.structured_content
                 for key in ("checkpoint_lookup", "checkpoint_comparison"):

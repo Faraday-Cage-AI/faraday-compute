@@ -73,6 +73,10 @@ def test_capacity_failure_only_allows_private_checkpoint_check(
     inventory = ModelInventory(runs)
     model = inventory.get(parent)
     assert quote["first_evaluation"] is True
+    assert runs.get(parent, include_recovery=True)["checkpoint_recovery"] == {
+        "parent_run_id": parent,
+        "state": "review_evaluation",
+    }
     assert model["evaluation"] is None and "capacity_retry" not in model
     assert model["first_evaluation"] == {
         **{key: quote[key] for key in ("metric", "test_sha256", "max_samples")},
@@ -91,6 +95,7 @@ def test_capacity_failure_only_allows_private_checkpoint_check(
     assert runs.get(child)["phase"] == "stopping"
     closing = inventory.get(parent)
     assert closing["serving_session"] == child and "session_id" not in closing["serving"]
+    assert "checkpoint_recovery" not in runs.get(parent, include_recovery=True)
     assert "first_evaluation" not in closing
     runs.controller.tick(child)
     cloud.objects.pop(endpoint)
@@ -129,6 +134,15 @@ def test_capacity_failure_only_allows_private_checkpoint_check(
         "total": evaluation["total"],
         "max_tokens": original["request"]["evaluation"]["max_tokens"],
     }
+    detail = runs.get(parent, include_recovery=True)
+    assert detail.pop("checkpoint_recovery") == {
+        "state": "graded",
+        "parent_run_id": parent,
+        "evaluation_run_id": child,
+        "recheck_score": item["recheck_score"],
+    }
+    assert detail == original
+    assert "checkpoint_recovery" not in runs.get(child, include_recovery=True)
     assert model_info(item)["recheck_score"] == item["recheck_score"]
     assert "recheck_score" not in model_info({**item, "evaluation_run_id": parent})
     assert "first_evaluation" not in model
@@ -156,6 +170,7 @@ def test_capacity_failure_only_allows_private_checkpoint_check(
     with pytest.raises(Conflict, match="Recheck does not match"):
         inventory.get(parent)
     assert all(m["id"] != parent for m in from_dataset())
+    assert runs.get(parent, include_recovery=True) == original
 
 
 def test_capacity_recheck_quote_expires_on_grader_change(capacity_failure, monkeypatch):
@@ -210,7 +225,12 @@ def test_capacity_recheck_requires_fresh_mcp_approval(capacity_failure, settings
                 expected_profile_sha256=runs.profile_sha256(),
             )
             async with stdio(http, settings, max_hold=None) as client:
-                info = await tool(client, "model_status", run_id=parent)
+                status = await tool(client, "training_status", run_id=parent)
+                recovery = status["checkpoint_recovery"]
+                assert recovery["state"] == "review_evaluation"
+                call = recovery["review_model"]
+                assert call["tool"] == "model_status" and call["arguments"]["run_id"] == parent
+                info = await tool(client, call["tool"], **call["arguments"])
                 assert (
                     info["first_evaluation"]["test_sha256"]
                     == runs.get(parent)["workflow"]["test_file_sha256"]
@@ -1163,6 +1183,10 @@ def test_capacity_retry_limited_original_traffic_after_fresh_grade(
     original = runs.journal.get(parent)
     saved = SavedServing(runs)
     limits = ModelInventory(runs).get(parent)["capacity_retry"]
+    assert runs.get(parent, include_recovery=True)["checkpoint_recovery"] == {
+        "parent_run_id": parent,
+        "state": "review_retry",
+    }
     assert limits["serving_requests"] == 4 and limits["serving_seconds"] == 900
     with pytest.raises(Conflict):
         saved.quote_evaluation(parent, "checkpoint", 900)

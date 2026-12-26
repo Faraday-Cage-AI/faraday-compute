@@ -645,6 +645,26 @@ operator is too old to report the project, update it before retrying.
   and pass `next_offset` as `offset`. Compare benchmark rows only within the same nonempty
   `comparison_group`.
 
+## Recover a saved model after an AWS capacity failure
+
+Call `training_status` with the original run ID. A failed run can have saved
+weights even when AWS could not allocate the evaluation GPU. Check
+`checkpoint_recovery` before proposing another training job.
+
+* For `graded`, follow `check_result` to open the independent evaluation.
+  Report its passed count, total, gate and output limit as a recheck.
+  The original evaluation stays empty, and the recheck does not authorize serving.
+* For `review_evaluation` or `review_retry`, follow `review_model` to inspect
+  the export. A review does not reserve a GPU. Any new check or session still
+  requires its own quote, budget and approval.
+* If the field is missing, no recovery path was confirmed by this read.
+  Check active sessions and source access before suggesting a retry.
+
+In Studio, open the failed training run. Use **View recheck** for the saved
+grade. For an eligible ungraded export, **Check evaluation cost** opens
+a fresh estimate for the saved weights without launching a GPU. **Review
+GPU retry** opens the saved model for workloads that also requested serving.
+
 ## Choose compute
 
 For a [customer-owned connection](customer-compute.md), confirm the provider,

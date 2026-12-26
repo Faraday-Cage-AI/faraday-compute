@@ -272,7 +272,7 @@ class ModelInventory:
             storage["estimated_monthly_usd"] = format(Decimal(rate) * size / 2**30, "f")
         return storage
 
-    def _private_check(self, run, db, dataset_scores):
+    def _private_check(self, run, db, include_score):
         """A link to an independent grade or its original test. Never qualify the export."""
         if (
             run["phase"] != "failed"
@@ -284,7 +284,7 @@ class ModelInventory:
         if child := latest_recheck(self.runs, db, run):
             profile = self.runs.artifact_access(child, db=db)
             result = {"evaluation_run_id": child["id"]}
-            if dataset_scores and run["result"].get("evaluation") is None:
+            if include_score and run["result"].get("evaluation") is None:
                 result.update(recheck_score(self.runs, db, run, child, profile))
             return result
         digest = capacity_test_digest(run)
@@ -300,6 +300,38 @@ class ModelInventory:
                 "max_samples": options["max_samples"],
             }
         }
+
+    def checkpoint_recovery(self, run, db):
+        """Detail-only guidance. A separate receipt must never change the original gate."""
+        result = run["result"]
+        if (
+            run["phase"] != "failed"
+            or result.get("provider_status") != "capacity_unavailable"
+            or "evaluation" in result
+            or "serving_from" in run
+            or (result.get("artifact") or {}).get("kind") != "causal-lm"
+            or result.get("cleanup_complete") is not True
+        ):
+            return None
+        try:
+            # The child and source permissions can change without a parent revision.
+            # Read both in the same transaction as the run. Never probe the provider.
+            profile = self.runs.artifact_access(run, db=db)
+            if not self._storage(run, db, profile) or active_session(db, run):
+                return None
+            check = self._private_check(run, db, True)
+            parent = {"parent_run_id": run["id"]}
+            if "recheck_score" in check:
+                return {**parent, "state": "graded", **check}
+            if "first_evaluation" in check:
+                return {**parent, "state": "review_evaluation"}
+            if not check and retry_limits(run, db):
+                return {**parent, "state": "review_retry"}
+        except (KeyError, ValueError, TypeError, OSError):
+            # Unavailable or inconsistent evidence must not hide the failed run
+            # or imply that another evaluation is needed.
+            return None
+        return None
 
     def describe(self, run, db, funding=None, *, dataset_scores=False):
         artifact = run["result"].get("artifact")

@@ -37,6 +37,7 @@ interface Options {
     route?: (url: string) => Response | Promise<Response> | undefined;
     setup?: (h: Harness) => void;
     wait?: boolean;
+    reviewEvaluation?: boolean;
 }
 
 async function show({
@@ -44,6 +45,7 @@ async function show({
     route,
     setup,
     wait = true,
+    reviewEvaluation = false,
 }: Options = {}) {
     const h = connectHarness(createHarness());
     const state = { record };
@@ -54,7 +56,7 @@ async function show({
         return h.normal(url);
     };
     setup?.(h);
-    openTrainedModel(h.studio, { id });
+    openTrainedModel(h.studio, { id }, { reviewEvaluation });
     const context = studioContext(h.studio);
     render(TrainedModelView, {
         props: { detail: h.studio.detail as Detail },
@@ -938,50 +940,63 @@ function privateCatalog(h: Harness) {
     });
 }
 
-it("can review a first score with zero traffic even when the worker also supports base checks", async () => {
-    const { h } = await show({
-        record: privateModel,
-        setup: privateCatalog,
-        route: (url) =>
-            url ===
-            `/v1/managed-runs/${id}/recheck?target=checkpoint&serving_seconds=900&include_blocked=true`
-                ? response(200, {
-                      ...privateModel.first_evaluation,
-                      run_id: id,
-                      target: "checkpoint",
-                      first_evaluation: true,
-                      base_sha256: privateModel.base_sha256,
-                      checkpoint_sha256: privateModel.model_sha256,
-                      artifact_sha256: privateModel.artifact_sha256,
-                      serving_seconds: 900,
-                      serving_requests: 0,
-                      cleanup_seconds: 1800,
-                      max_serving_usd: "1.236250",
-                      quote_sha256: "a".repeat(64),
-                  })
-                : undefined,
-    });
-    await page.getByRole("button", { name: "Review evaluation" }).click();
-    await expect.element(page.getByText(/1.236250 maximum hold/)).toBeVisible();
-    await expect
-        .element(page.getByRole("button", { name: "Start evaluation" }))
-        .toBeVisible();
-    await page.getByRole("button", { name: "Cancel" }).click();
-    await expect
-        .element(
-            page.getByRole("button", {
-                name: /Start inference|Review base|Retry with|Start from weights/,
-            }),
-        )
-        .not.toBeInTheDocument();
-    expect(writesOf(h.calls)).toHaveLength(0);
-});
+it.each([false, true])(
+    "reviews one zero-traffic estimate from a saved model or the original run (direct=%s)",
+    async (reviewEvaluation) => {
+        const { h } = await show({
+            record: privateModel,
+            reviewEvaluation,
+            setup: privateCatalog,
+            route: (url) =>
+                url ===
+                `/v1/managed-runs/${id}/recheck?target=checkpoint&serving_seconds=900&include_blocked=true`
+                    ? response(200, {
+                          ...privateModel.first_evaluation,
+                          run_id: id,
+                          target: "checkpoint",
+                          first_evaluation: true,
+                          base_sha256: privateModel.base_sha256,
+                          checkpoint_sha256: privateModel.model_sha256,
+                          artifact_sha256: privateModel.artifact_sha256,
+                          serving_seconds: 900,
+                          serving_requests: 0,
+                          cleanup_seconds: 1800,
+                          max_serving_usd: "1.236250",
+                          quote_sha256: "a".repeat(64),
+                      })
+                    : undefined,
+        });
+        if (!reviewEvaluation)
+            await page
+                .getByRole("button", { name: "Review evaluation" })
+                .click();
+        await expect
+            .element(page.getByText(/1.236250 maximum hold/))
+            .toBeVisible();
+        expect(
+            h.calls.filter((c) => c.path.includes("/recheck?")),
+        ).toHaveLength(1);
+        await expect
+            .element(page.getByRole("button", { name: "Start evaluation" }))
+            .toBeVisible();
+        await page.getByRole("button", { name: "Cancel" }).click();
+        await expect
+            .element(
+                page.getByRole("button", {
+                    name: /Start inference|Review base|Retry with|Start from weights/,
+                }),
+            )
+            .not.toBeInTheDocument();
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);
 
 it.each(["viewer", undefined] as const)(
     "keeps private checks read-only for role %s",
     async (role) => {
         const { h } = await show({
             record: privateModel,
+            reviewEvaluation: true,
             setup: (h) => {
                 privateCatalog(h);
                 h.studio.workspace!.workspace_role = role;
