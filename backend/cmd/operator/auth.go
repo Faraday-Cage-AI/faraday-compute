@@ -200,6 +200,9 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(path, "/v1/data/") && a.data(w, r, ws, p) {
 		return
 	}
+	if (path == "/v1/trained-models" || strings.HasPrefix(path, "/v1/trained-models/")) && a.trainedModels(w, r, ws, p) {
+		return
+	}
 	if (strings.HasPrefix(path, "/v1/managed-runs/") || strings.HasPrefix(path, "/v1/checkpoint-grants/")) && a.checkpointShares(w, r, ws, p) {
 		return
 	}
