@@ -1009,8 +1009,10 @@ or end-to-end latency. Record import, packaging, capacity, download, model loadi
 and generation separately when assessing startup performance.
 
 Admission reserves `(requested lifetime + cleanup window) × reviewed hourly rate`,
-plus the configured training overhead. Use the highest rate of the allowed GPU
-pool. The Studio form includes this reserve and respects workspace time limits.
+plus the configured training overhead. Automatic placement uses the full
+pool ceiling. A run pinned to one GPU type can use its own operator-approved
+[training ceiling](#a-smaller-hold-for-a-single-instance-type). The Studio form
+includes the reserve and respects workspace time limits.
 Storage and shared infrastructure need their own allowance. A stop schedule is a
 cleanup control, not an AWS billing cap. Holds remain until measured charges are
 explicitly reconciled with billing evidence; a completed job never means zero cost.
@@ -1105,6 +1107,33 @@ operator after changes. New runs record both tables, including saved-model
 restarts. Existing runs keep their original order. With no file the profile
 order applies. A tie preserves profile order. AWS can select a higher-priced
 option when capacity is limited. Compare time and quality as well as hourly rates.
+
+### A smaller hold for a single instance type
+
+If your operator approves a separate hourly ceiling for an exact GPU type, add
+an optional field to the reviewed rate file. For the example table above, the
+extra field could be `"pinned_training_hourly_usd": {"ml.g6.xlarge": "1.127"}`.
+Check current regional prices before choosing a ceiling. Every listed instance
+must already be in the pool. The ceiling must cover both its training and
+serving rates and cannot exceed the pool ceiling. The operator rejects the
+entire file on an invalid entry. Run `faraday managed rates PROFILE.json` with
+the file configured to check it offline. Restart the operator to use it.
+
+This setting applies only to a new training run with an explicit instance type
+and its attached evaluation and serving stage. Both AWS requests must use that
+type. Automatic placement, other types, capacity retries and separate restarts
+of saved weights still need the pool ceiling. An estimate alone never reduces
+a hold. Existing workflows retain their original prices and holds. Editing
+only this ceiling preserves previously approved serving retries. A change
+to the underlying price table still requires review.
+
+For example, take two 60-second stages, 1,800 seconds of cleanup per stage and
+$0.10 overhead. At a pool ceiling of $1.515 per hour the hold is $1.665500.
+With the exact instance above it is $1.264568. Both stages round up separately.
+The lower hold leaves $0.400932 more available. Actual charges still require
+usage evidence. A 60-second deadline can interrupt either stage.
+
+### Observed placement costs
 
 Studio and the run API show `compute_estimates` for observed single-instance
 placements. Training uses SageMaker billable seconds. Serving uses the elapsed

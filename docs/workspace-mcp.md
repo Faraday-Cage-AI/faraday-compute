@@ -133,6 +133,15 @@ review. A null list signals incomplete accounting. Older operators omit
 the check. Get a [fresh quote](workspace-budgets.md#check-training-limits-before-upload)
 for the actual compute, storage and inference limits.
 
+When `customer_preflight.minimum_text_instance_type` is present, the minimum
+requires that exact GPU. The training catalog keeps the automatic minimum
+and exposes the cheaper option separately under `pinned_text_minimum`, with
+its own `instance_type`, `minimum_text_compute_usd` and monthly checks.
+Show the user that this choice prevents hardware fallback. To preview it, pass
+the chosen `instance_type` to `quote_training` with `inspect_only=true`. Keep
+that instance on any shorter quote. The specific GPU, rate file and both
+stage limits are bound to the approval. A quoted hold is separate from the bill.
+
 If compute blocks a quote, read `customer_preflight.compute_next_step`.
 
 | Value | What to do |

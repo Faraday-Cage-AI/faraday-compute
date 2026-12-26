@@ -213,14 +213,16 @@ class SageMakerRates(StrictModel):
     reviewed_on: date
     training: dict[str, HourlyRate]
     serving: dict[str, HourlyRate]
+    pinned_training_hourly_usd: dict[str, HourlyRate] | None = None
 
 
 def reviewed_rates(compute):
-    """Load operator prices once. Never expand placement or lower the admission ceiling."""
+    """Load operator prices and optional single-instance training caps once."""
     path = os.getenv("FARADAY_SAGEMAKER_RATES")
     if not path or not compute.aws:
         return None
     from .connectors import strict_json
+    from .managed_compute_budget import training_caps
 
     with Path(path).open("rb") as stream:
         data = stream.read(16385)
@@ -234,7 +236,10 @@ def reviewed_rates(compute):
             raise ValueError("SageMaker prices must cover exactly the approved instance types")
         if max(table.values()) > compute.full_hourly_usd:
             raise ValueError("SageMaker price exceeds the compute ceiling")
-    return rates.model_dump(mode="json")
+    # Keep old price sheet digests stable, including on restart.
+    result = rates.model_dump(mode="json", exclude_none=True)
+    training_caps(result, compute.aws.instance_types, compute.full_hourly_usd)
+    return result
 
 
 def serving_digest(compute):

@@ -17,6 +17,7 @@ from .managed_compute_budget import (
     serving_preview_limit,
     stage_amounts,
     stage_budget,
+    training_caps,
     training_pricing,
 )
 from .managed_files import ManagedFiles, ModelFilesUnavailable
@@ -333,7 +334,7 @@ class ManagedRuns:
                 budget = None
                 unavailable = True
             requests = self._request_allowance(budget)
-            minimum = self.journal.text_minimum(db, self.profile)
+            minimum = self.journal.text_minimum(db, self.profile, rates=self.rates)
         placement = self.profile.compute
         defaults = placement.aws and placement.aws.session_defaults
         preview = None
@@ -610,14 +611,21 @@ class ManagedRuns:
             m.name for m in self.profile.models if m.kind == "causal-lm" and method in m.methods
         ]
 
-    def _amounts(self, training, serving, serving_from=None):
+    def _training_rate(self, instance):
+        compute = self.profile.compute
+        if not instance or not compute.aws:
+            return compute.full_hourly_usd
+        caps = training_caps(self.rates, compute.aws.instance_types, compute.full_hourly_usd)
+        return caps.get(instance, compute.full_hourly_usd)
+
+    def _amounts(self, training, serving, serving_from=None, *, instance=None):
         # A timeout or delayed stop must not silently exceed the admitted allowance.
         compute = self.profile.compute
         cleanup = compute.aws.cleanup_seconds if compute.aws else 0
         return stage_amounts(
             training,
             serving,
-            rate=compute.full_hourly_usd,
+            rate=compute.full_hourly_usd if serving_from else self._training_rate(instance),
             overhead=compute.per_run_overhead_usd,
             cleanup=cleanup,
             serving_only=bool(serving_from),
@@ -670,7 +678,7 @@ class ManagedRuns:
             if options.stage_limit_seconds > min(training, serving):
                 raise Conflict("Choose a stage limit within both workspace time limits")
             training = serving = options.stage_limit_seconds
-        costs = self._amounts(training, serving)
+        costs = self._amounts(training, serving, instance=options.instance_type)
         return ManagedRunCreate.model_validate(
             {
                 "id": options.id,
@@ -948,7 +956,7 @@ class ManagedRuns:
                     timing := stage_budget(
                         plan,
                         blocked["launch_blockers"],
-                        rate=self.profile.compute.full_hourly_usd,
+                        rate=self._training_rate(request.instance_type),
                         overhead=self.profile.compute.per_run_overhead_usd,
                         cleanup=aws.cleanup_seconds if aws else 0,
                         training=request.training_timeout_seconds,
@@ -1159,7 +1167,10 @@ class ManagedRuns:
         ):
             raise Conflict("Run time limits exceed this workspace's compute allowance")
         amounts = self._amounts(
-            request.training_timeout_seconds, request.serving_seconds, serving_from
+            request.training_timeout_seconds,
+            request.serving_seconds,
+            serving_from,
+            instance=request.instance_type,
         )
         if request.recipe.method == "reward":
             amounts.pop("serving")
@@ -1182,10 +1193,13 @@ class ManagedRuns:
     ):
         if (
             self.profile
-            and self.profile.customer_cloud
             and self.rates
             and not serving_from
             and not reviewed_workflow
+            and (
+                self.profile.customer_cloud
+                or self._training_rate(request.instance_type) < self.profile.compute.full_hourly_usd
+            )
         ):
             raise Conflict("Review the GPU prices and send the workflow version before training.")
         if request.recipe.sample_every_steps and not serving_from and not reviewed_workflow:

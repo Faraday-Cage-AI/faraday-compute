@@ -95,7 +95,7 @@ def expand_weights(runs, options, db):
     if not aws:
         raise Conflict("Starting from weights requires managed SageMaker training")
     training, serving = min(900, aws.max_training_seconds), min(900, aws.max_serving_seconds)
-    limits = runs._amounts(training, serving)
+    limits = runs._amounts(training, serving, instance=options.instance_type)
     changes = options.model_dump(
         include={"max_steps", "lora_rank", "batch_size", "gradient_accumulation_steps"},
         exclude_unset=True,

@@ -1,5 +1,9 @@
 import { managedCost, managedMicros } from "./managed.ts";
-import type { ManagedCatalog, ManagedWorkflow } from "./types.ts";
+import type {
+    ManagedCatalog,
+    ManagedComputeRate,
+    ManagedWorkflow,
+} from "./types.ts";
 
 interface Option {
     instance_type?: string;
@@ -32,6 +36,46 @@ export interface TrainingQuote {
 const amount = (value: unknown): value is string =>
     typeof value === "string" && /^\d{1,10}(\.\d{1,6})?$/.test(value);
 
+/** Only explicit ceilings can change a hold. Estimates can be lower. */
+export function validTrainingCaps(rate: ManagedComputeRate) {
+    const prices = rate.gpu_rates;
+    const caps = prices?.pinned_training_hourly_usd;
+    if (caps === undefined) return true;
+    if (
+        !caps ||
+        typeof caps !== "object" ||
+        Array.isArray(caps) ||
+        !Object.keys(caps).length ||
+        !amount(rate.hourly_usd)
+    )
+        return false;
+    const pool = managedMicros(rate.hourly_usd);
+    return Object.entries(caps).every(([name, value]) => {
+        if (!rate.instance_types?.includes(name) || !amount(value))
+            return false;
+        const cap = managedMicros(value);
+        return (
+            cap <= pool &&
+            [prices?.training?.[name], prices?.serving?.[name]].every(
+                (cost) =>
+                    amount(cost) &&
+                    managedMicros(cost) > 0n &&
+                    managedMicros(cost) <= cap,
+            )
+        );
+    });
+}
+
+export function trainingRate(rate: ManagedComputeRate, selected: unknown) {
+    const caps = rate.gpu_rates?.pinned_training_hourly_usd;
+    return typeof selected === "string" &&
+        caps &&
+        Object.hasOwn(caps, selected) &&
+        validTrainingCaps(rate)
+        ? caps[selected]
+        : rate.hourly_usd;
+}
+
 /** Recalculate both stages independently from the reviewed catalog, in placement order. */
 export function matchesTrainingEstimate(
     catalog: ManagedCatalog | null | undefined,
@@ -39,8 +83,10 @@ export function matchesTrainingEstimate(
 ): boolean {
     const p = quote.training_pricing;
     // Older operators and AWS accounts without an approved rate sheet show holds only.
-    if (p === undefined) return true;
     const rate = catalog?.compute_rate;
+    const caps = rate?.gpu_rates?.pinned_training_hourly_usd;
+    if (rate && !validTrainingCaps(rate)) return false;
+    if (p === undefined) return caps === undefined;
     const { request, workflow } = quote;
     const reward = request?.recipe?.method === "reward";
     if (
@@ -104,6 +150,18 @@ export function matchesTrainingEstimate(
             ? workflow.limits_usd?.training
             : workflow.limits_usd?.evaluation_and_serving;
         if (!amount(limit)) return false;
+        if (
+            caps &&
+            managedMicros(limit) <
+                managedMicros(
+                    managedCost(
+                        trainingRate(rate, pin),
+                        seconds,
+                        train ? p.overhead_usd : "0",
+                    ),
+                )
+        )
+            return false;
         for (const [i, name] of order.entries()) {
             const hourly = name && prices ? prices[name] : rate.hourly_usd;
             const row = rows[i];

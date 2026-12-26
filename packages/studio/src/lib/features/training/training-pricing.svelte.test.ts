@@ -2,6 +2,8 @@ import { expect, it } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import { quotePricesMatch } from "./gpu.ts";
+import { runFormBudget, runFormRateLabel } from "./run-form.ts";
+import { pinnedMinimum } from "./stage-budget.ts";
 import {
     budgetReview,
     gpuRates,
@@ -129,6 +131,88 @@ it("refuses changed windows, mismatched cost totals, reordered options and stale
     };
     expect(quotePricesMatch(catalog, pin)).toBe(true);
     catalog.compute_rate!.hourly_usd = "1.39";
+    expect(quotePricesMatch(catalog, pin)).toBe(false);
+});
+
+it("checks the pinned training cap against both stages and rejects price drift", () => {
+    const { catalog, quote } = review();
+    const gpu_rates = {
+        ...quote.gpu_rates,
+        pinned_training_hourly_usd: { [l4]: "1.41" },
+    };
+    catalog.compute_rate!.gpu_rates = gpu_rates;
+    catalog.compute_allowance = {
+        ...catalog.compute_allowance!,
+        available_usd: "2.10",
+    };
+    catalog.minimum_text_compute_usd = "1.665500";
+    catalog.pinned_text_minimum = {
+        instance_type: l4,
+        minimum_text_compute_usd: "1.557000",
+        minimum_text_budget_blocks: [],
+    };
+    expect(pinnedMinimum(catalog)?.instance_type).toBe(l4);
+    expect(
+        pinnedMinimum({
+            ...catalog,
+            pinned_text_minimum: {
+                ...catalog.pinned_text_minimum,
+                minimum_text_compute_usd: "1.556999",
+            },
+        }),
+    ).toBeUndefined();
+    const fields = {
+        instance_type: l4,
+        training_timeout_seconds: 600,
+        serving_seconds: 900,
+        max_training_usd: "1.20",
+        max_serving_usd: "1.17",
+    };
+    expect(runFormRateLabel(catalog, l4)).toContain("1.41/h max");
+    const lower = runFormBudget(catalog, fields, "sft")?.reduce;
+    expect(lower).toMatchObject({ training: "1.040000", serving: "1.057500" });
+    const matched = {
+        ...fields,
+        max_training_usd: lower!.training,
+        max_serving_usd: lower!.serving!,
+    };
+    expect(runFormBudget(catalog, matched, "sft")?.problem).toBe("");
+    expect(
+        runFormBudget(catalog, { ...matched, instance_type: "" }, "sft")
+            ?.problem,
+    ).toContain("below");
+    const pin = {
+        ...quote,
+        gpu_rates,
+        request: { ...quote.request, instance_type: l4 },
+        training_pricing: {
+            ...quote.training_pricing,
+            training: quote.training_pricing.training.slice(1),
+            serving: quote.training_pricing.serving.slice(0, 1),
+            lowest_compute_usd: "1.933334",
+            highest_compute_usd: "1.933334",
+        },
+    };
+    expect(quotePricesMatch(catalog, pin)).toBe(true);
+    expect(
+        quotePricesMatch(catalog, { ...pin, gpu_rates: quote.gpu_rates }),
+    ).toBe(false);
+    expect(
+        quotePricesMatch(catalog, { ...pin, training_pricing: undefined }),
+    ).toBe(false);
+    expect(
+        quotePricesMatch(catalog, {
+            ...pin,
+            gpu_rates: {
+                ...gpu_rates,
+                pinned_training_hourly_usd: { [l4]: "1.42" },
+            },
+        }),
+    ).toBe(false);
+    pin.workflow.limits_usd.training = "1.039999";
+    expect(quotePricesMatch(catalog, pin)).toBe(false);
+    gpu_rates.pinned_training_hourly_usd[l4] = "1.39";
+    expect(pinnedMinimum(catalog)).toBeUndefined();
     expect(quotePricesMatch(catalog, pin)).toBe(false);
 });
 

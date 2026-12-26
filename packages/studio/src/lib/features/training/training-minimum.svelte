@@ -11,7 +11,7 @@
         managedMoney,
         refreshBudgetCatalog,
     } from "./managed.ts";
-    import { monthlyBlocks } from "./stage-budget.ts";
+    import { monthlyBlocks, pinnedMinimum } from "./stage-budget.ts";
     import type { ManagedCatalog } from "./types.ts";
 
     let {
@@ -21,7 +21,10 @@
     const studio = useStudio();
     const controller = new AbortController();
     onDestroy(() => controller.abort());
-    const minimum = $derived(catalog?.minimum_text_compute_usd);
+    const pin = $derived(pinnedMinimum(catalog));
+    const minimum = $derived(
+        pin?.minimum_text_compute_usd ?? catalog?.minimum_text_compute_usd,
+    );
     const available = $derived(catalog?.compute_allowance?.available_usd);
     const verified = $derived(computeAmount(available));
     const gap = $derived(
@@ -45,7 +48,16 @@
                     catalog.available === false &&
                     catalog.compute?.serve_saved === true)),
     );
-    const blocks = $derived(monthlyBlocks(catalog));
+    const blocks = $derived(monthlyBlocks(pin ?? catalog));
+    const pinNeeded = $derived(
+        pin &&
+            verified &&
+            available &&
+            catalog?.minimum_text_compute_usd &&
+            (managedMicros(available) <
+                managedMicros(catalog.minimum_text_compute_usd) ||
+                !!monthlyBlocks(catalog)?.length),
+    );
     const monthly = $derived(blocks === null || blocks.length > 0);
     const admin = $derived(studio.workspace?.workspace_role === "admin");
     const canOpen = $derived(admin && studio.session && !studio.token);
@@ -61,12 +73,19 @@
 </script>
 
 {#if current && catalog?.project && computeAmount(minimum)}
-    {#if !verified || gap > 0n || monthly}
+    {#if !verified || gap > 0n || monthly || pinNeeded}
         <aside
             aria-label="Training budget"
             class="my-3 flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border bg-muted/30 px-4 py-3 text-sm [overflow-wrap:anywhere]"
         >
             <div class="min-w-0 space-y-1 tabular-nums">
+                {#if pin}
+                    <p class="text-xs">
+                        Lowest hold with {pin.instance_type} only · {managedMoney(
+                            minimum,
+                        )} for 60 seconds per stage. No GPU fallback.
+                    </p>
+                {/if}
                 {#if !verified}
                     <p class="font-medium">Compute allowance unverified</p>
                     <p class="text-xs">
@@ -145,9 +164,11 @@
                         </p>
                     {/if}
                 {/if}
-                <p class="text-xs text-muted-foreground">
-                    You can still prepare data and build evaluations.
-                </p>
+                {#if !verified || gap > 0n || monthly}
+                    <p class="text-xs text-muted-foreground">
+                        You can still prepare data and build evaluations.
+                    </p>
+                {/if}
             </div>
             <div class="flex flex-wrap items-center gap-3">
                 {#if canOpen && (reviewHolds || monthly)}

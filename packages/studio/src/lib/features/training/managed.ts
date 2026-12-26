@@ -1567,6 +1567,10 @@ export async function refreshBudgetCatalog(
                 previous.available !== catalog.available ||
                 previous.minimum_text_compute_usd !==
                     catalog.minimum_text_compute_usd ||
+                previous.pinned_text_minimum?.instance_type !==
+                    catalog.pinned_text_minimum?.instance_type ||
+                previous.pinned_text_minimum?.minimum_text_compute_usd !==
+                    catalog.pinned_text_minimum?.minimum_text_compute_usd ||
                 (previous.minimum_text_compute_usd !== undefined &&
                     !computeAmount(catalog.compute_allowance?.available_usd)) ||
                 (previous.minimum_text_budget_blocks !== undefined &&

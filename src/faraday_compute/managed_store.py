@@ -10,7 +10,7 @@ from decimal import Decimal
 
 from . import archive_budget, evaluation_funding
 from .inference_budget import dollars, micro
-from .managed_compute_budget import minimum_text_compute
+from .managed_compute_budget import lowest_training_cap, minimum_text_compute, training_caps
 from .managed_models import ManagedProfile
 from .source_data import encode, sha
 from .store import Conflict, now
@@ -280,7 +280,7 @@ class ManagedStore:
         }
 
     @staticmethod
-    def text_minimum(db, profile):
+    def text_minimum(db, profile, *, rates=None):
         """A new text job, with no inference requests or checkpoint reuse."""
         methods = [
             method
@@ -292,26 +292,38 @@ class ManagedStore:
         if not profile.serve_saved or not methods:
             return {}
         placement = profile.compute
-        minimum = minimum_text_compute(
-            rate=placement.full_hourly_usd,
-            overhead=placement.per_run_overhead_usd,
-            cleanup=placement.aws.cleanup_seconds if placement.aws else 0,
-        )
         # Use the same incremental archive price as admission. A scope may
         # already cover a fraction of the first microdollar of this archive.
         size = min(archive_budget.ceiling(profile, method) for method in methods)
-        try:
-            blocks = [
-                issue.review
-                for issue in ManagedStore.monthly_blocks(db, profile, minimum, archive_bytes=size)
-            ]
-        except Conflict:
-            # Incomplete accounting must not hide existing jobs or their stop controls.
-            blocks = None
-        return {
-            "minimum_text_compute_usd": format(minimum, ".6f"),
-            "minimum_text_budget_blocks": blocks,
-        }
+
+        def preview(hourly):
+            minimum = minimum_text_compute(
+                rate=hourly,
+                overhead=placement.per_run_overhead_usd,
+                cleanup=placement.aws.cleanup_seconds if placement.aws else 0,
+            )
+            try:
+                blocks = [
+                    issue.review
+                    for issue in ManagedStore.monthly_blocks(
+                        db, profile, minimum, archive_bytes=size
+                    )
+                ]
+            except Conflict:
+                # Incomplete accounting must not hide existing jobs or their stop controls.
+                blocks = None
+            return {
+                "minimum_text_compute_usd": format(minimum, ".6f"),
+                "minimum_text_budget_blocks": blocks,
+            }
+
+        # Legacy clients and automatic placement still expect the full pool ceiling.
+        result = preview(placement.full_hourly_usd)
+        if placement.aws and placement.aws.serving_gpu_count == 1:
+            caps = training_caps(rates, placement.aws.instance_types, placement.full_hourly_usd)
+            if name := lowest_training_cap(caps, placement.full_hourly_usd):
+                result["pinned_text_minimum"] = {"instance_type": name, **preview(caps[name])}
+        return result
 
     @staticmethod
     def check_monthly(db, profile, amount, *, archive_bytes=0):

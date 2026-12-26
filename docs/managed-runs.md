@@ -125,8 +125,17 @@ offers approved instances. **Automatic** keeps the operator's priority order or
 tries the lowest reviewed hourly price first for each stage. Select an exact
 instance for a controlled hardware comparison. That limits training, evaluation
 and subsequent serving of these weights to that type. If capacity is unavailable,
-the run cannot switch to another type. The workspace deadline and cleanup reserve
-still use the operator's hourly ceiling.
+the run cannot switch to another type. Automatic placement uses the operator's
+pool ceiling. When the operator has [approved a lower training ceiling](managed-aws.md#a-smaller-hold-for-a-single-instance-type)
+for a specific type, selecting it can reduce the hold for training and evaluation.
+The cleanup windows stay the same. The advanced form keeps your entered limits.
+Use **Reduce hold** to apply the lower amounts.
+
+If the shortest automatic run exceeds the budget, **Upload and train** can
+offer a single GPU type. Select **Review L4 only** for an L4 offer, then review
+the new quote. If needed, preview a shorter time per stage with zero serving
+requests. Training still requires a separate approval. A shortened run can
+hit its deadline before evaluation finishes.
 
 The operator may approve up to five single-GPU options across G5 (A10G)
 and G6 (L4). Both families support `xlarge`, `2xlarge` and `4xlarge` in
@@ -235,7 +244,8 @@ returned `request` unchanged with its `profile_sha256` in the
 `X-Faraday-Profile-SHA256` header. Studio requires the header on both direct and
 draft launches. Operator token clients can still submit standard runs directly
 unless the request includes development checks, starts from saved weights or
-uses a customer AWS account with per-GPU prices. These cases require a
+uses a customer AWS account with per-GPU prices or uses a lower pinned GPU
+ceiling. These cases require a
 reviewed workflow version.
 
 For reviewed requests to `POST /v1/managed-runs`, also send

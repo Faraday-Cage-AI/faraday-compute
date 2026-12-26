@@ -11,6 +11,37 @@ _usd = TypeAdapter(USD)
 MIN_STAGE_SECONDS = 60
 
 
+def training_caps(rates, instances, ceiling):
+    """Validate explicit operator ceilings for single-instance training runs.
+
+    Prices alone only order placements. A cheaper hold needs a separate ceiling
+    covering *both* stages, with no ability to fall back to a different instance.
+    """
+    if not rates or "pinned_training_hourly_usd" not in rates:
+        return {}
+    caps = rates["pinned_training_hourly_usd"]
+    if not isinstance(caps, dict) or not caps or not caps.keys() <= set(instances):
+        raise ValueError("Expected training ceilings for approved GPU instances")
+    result = {}
+    for name in instances:
+        if name not in caps:
+            continue
+        values = [caps[name], rates["training"][name], rates["serving"][name]]
+        if not all(isinstance(v, str) for v in values):
+            raise ValueError("Expected quoted hourly rates")
+        cap, train, serve = map(_usd.validate_python, values)
+        if not (0 < train <= cap <= ceiling and 0 < serve <= cap):
+            raise ValueError("GPU training ceiling must cover both stages within the pool limit")
+        result[name] = cap
+    return result
+
+
+def lowest_training_cap(caps, ceiling):
+    """Tie-break using the configured placement order. Prefer automatic on a tie."""
+    name = min(caps, key=caps.get, default=None)
+    return name if name and caps[name] < ceiling else None
+
+
 def stage_amounts(training, serving, *, rate, overhead, cleanup, serving_only=False):
     """Round each stage up separately. Delayed cleanup stays funded on both stages."""
     amounts = {

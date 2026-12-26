@@ -52,6 +52,7 @@
     import LaunchBlockers from "#lib/features/training/launch-blockers.svelte";
     import { useStudio } from "#lib/state/context.ts";
     import {
+        managedMicros,
         managedMoney,
         refreshBudgetCatalog,
         refreshComputeProfile,
@@ -66,6 +67,7 @@
         supportsSavedServing,
     } from "#lib/features/training/customer-compute.ts";
     import {
+        acceleratorLabel,
         gpuOptions,
         quotePricesMatch,
     } from "#lib/features/training/gpu.ts";
@@ -82,6 +84,8 @@
     } from "#lib/features/training/drafts.ts";
     import {
         guidedTime,
+        monthlyBlocks,
+        pinnedMinimum,
         stageDuration,
     } from "#lib/features/training/stage-budget.ts";
     import RequestFitAction from "#lib/features/training/request-fit.svelte";
@@ -303,6 +307,26 @@
     let interrupted = $state.raw<Quote | null>(null);
     const fit = $derived(guidedFit(quote, catalog?.save_after_evaluation));
     const timing = $derived(guidedTime(quote, catalog));
+    const cheaperGpu = $derived.by(() => {
+        const offer = pinnedMinimum(catalog);
+        if (
+            !offer ||
+            !quote ||
+            !timing ||
+            timing.stage_limit_seconds ||
+            quote.request.instance_type ||
+            gpu ||
+            monthlyBlocks(offer)?.length !== 0 ||
+            !catalog?.minimum_text_compute_usd ||
+            managedMicros(timing.minimum_compute_usd) !==
+                managedMicros(catalog.minimum_text_compute_usd) ||
+            managedMicros(offer.minimum_text_compute_usd) +
+                managedMicros(timing.minimum_shortfall_usd) >
+                managedMicros(timing.minimum_compute_usd)
+        )
+            return;
+        return offer;
+    });
     let balanceDataset = $state("");
     let quick = $state(false);
     let loraEdits = $state<LoRASettings>({});
@@ -1458,6 +1482,19 @@
             quote,
         );
     }
+    function reviewCheaperGpu() {
+        if (
+            recheckDisabled ||
+            !cheaperGpu ||
+            !quote ||
+            quote.request.source.id !== dataset?.id ||
+            quote.request.model !== model ||
+            quote.request.recipe.method !== method
+        )
+            return;
+        gpu = cheaperGpu.instance_type;
+        return reviewTraining(quote.request.recipe.order_balance === "v1");
+    }
     async function handleRunError(err: unknown) {
         if (epoch !== studio.epoch || !activeEditor) return;
         problem = message(err);
@@ -1700,6 +1737,9 @@
                 ? Number(q.inference_hold_usd)
                 : 0);
         const total = Math.max(holds, Number(plan?.limits_usd.combined ?? 0));
+        // A rounded-up cent can exceed the actual balance even when this quote fits.
+        if (q.request.instance_type && !retrySelected)
+            return managedMoney(total);
         return "$" + (Math.ceil(total * 100 - 1e-6) / 100).toFixed(2);
     }
 </script>
@@ -3110,6 +3150,11 @@
             {/if}
             {#if quote}
                 <div class="mt-6">
+                    {#if quote.request.instance_type && !retrySelected}
+                        <p class="text-xs font-medium text-muted-foreground">
+                            Maximum hold
+                        </p>
+                    {/if}
                     <p
                         class="text-4xl font-semibold tracking-tight tabular-nums"
                     >
@@ -3117,7 +3162,18 @@
                     </p>
                     <p class="mt-1 text-sm text-muted-foreground">
                         {local ? "Test budget · " : ""}{model}
+                        {#if quote.request.instance_type && !retrySelected}
+                            · {acceleratorLabel(quote.request.instance_type)} only
+                            ({quote.request.instance_type})
+                        {/if}
                     </p>
+                    {#if quote.request.instance_type && !retrySelected && quote.request.training_timeout_seconds && quote.request.training_timeout_seconds === quote.request.serving_seconds && !quote.request.serving_requests && method !== "reward"}
+                        <p class="mt-1 text-sm">
+                            {stageDuration(
+                                quote.request.training_timeout_seconds,
+                            )} per stage · Save after evaluation
+                        </p>
+                    {/if}
                 </div>
                 {#if method !== "reward" && quote.raw_order_review?.min_score === null}
                     <p role="alert" class="mt-2 text-destructive">
@@ -3227,6 +3283,27 @@
                                         timing.minimum_shortfall_usd,
                                     )} short.
                                 </p>
+                                {#if cheaperGpu}
+                                    <p
+                                        class="max-w-md text-xs text-muted-foreground"
+                                    >
+                                        From {managedMoney(
+                                            cheaperGpu.minimum_text_compute_usd,
+                                        )} with {cheaperGpu.instance_type} only. If
+                                        it’s unavailable, the job won’t switch GPUs.
+                                    </p>
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        disabled={recheckDisabled}
+                                        onclick={reviewCheaperGpu}
+                                    >
+                                        Review {acceleratorLabel(
+                                            cheaperGpu.instance_type,
+                                        )} only
+                                    </Button>
+                                {/if}
                             {/if}
                         </div>
                     {/if}

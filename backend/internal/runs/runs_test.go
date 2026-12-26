@@ -634,6 +634,52 @@ func TestProgressOnlyMovesForward(t *testing.T) {
 	}
 }
 
+func TestAttentionAndDriverFinishTogether(t *testing.T) {
+	r := newRig(t)
+	r.w.gate = make(chan struct{})
+	ctx := t.Context()
+	ord := r.admit("cleanup", plan(compute.SageMaker, 20, "2"))
+	c, err := r.jobs.Claim(ctx, "first", []string{JobDrive}, time.Minute)
+	if err != nil || c == nil {
+		t.Fatalf("claim: %v %v", c, err)
+	}
+	for _, phase := range []Phase{Staging, Training} {
+		if out, err := r.o.step(ctx, *c, ord); err != nil || out != nil {
+			t.Fatalf("step to %s: %v %v", phase, out, err)
+		}
+		ord = r.waitFor(ord.ID, phase)
+	}
+	r.cloud.set(foreign{cloud{r.w}})
+	if _, err := r.o.Cancel(ctx, ord.ID, "Stop", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := r.o.drive(ctx, *c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pause after the provider refused cleanup but before the job completes.
+	// Publishing Attention here lets a retry find a driver that is about to exit.
+	if current, err := r.o.Get(ctx, ord.ID); err != nil || current.Phase != Stopping {
+		t.Fatalf("phase before driver completion: %s, %v", current.Phase, err)
+	}
+	if err := r.jobs.Complete(ctx, *c, out.Result, out.Commit); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(ord.ID, Attention)
+	r.cloud.set(cloud{r.w})
+	if _, err := r.o.Cancel(ctx, ord.ID, "Stop", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	r.runner("cleanup")
+	done := r.waitFor(ord.ID, Stopped)
+	if done.DriveEpoch != ord.DriveEpoch+1 || r.w.startCount(ord.ID) != 1 {
+		t.Fatalf("expected one replacement driver with no second allocation, epoch %d", done.DriveEpoch)
+	}
+	if h := r.hold(ord.ID); h.Held != 2_000_000 || h.Charge != nil {
+		t.Fatalf("keep the hold pending billing evidence: %+v", h)
+	}
+}
+
 func TestAttentionWhenAResourceIsNotOurs(t *testing.T) {
 	r := newRig(t)
 	r.w.gate = make(chan struct{})

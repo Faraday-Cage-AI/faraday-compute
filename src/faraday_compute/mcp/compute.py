@@ -158,7 +158,12 @@ def customer_preflight(catalog, cap):
         blocked.append("no_compute_allowance")
         text_cost["compute_next_step"] = _compute_next_step(catalog)
     if "minimum_text_compute_usd" in catalog:
-        minimum = money(catalog["minimum_text_compute_usd"])
+        # training_catalog independently verifies this exact selection and its
+        # budget checks. Never report the lower minimum without naming the GPU.
+        offer = catalog.get("pinned_text_minimum", catalog)
+        if offer is not catalog:
+            text_cost["minimum_text_instance_type"] = offer["instance_type"]
+        minimum = money(offer["minimum_text_compute_usd"])
         text_cost["minimum_text_compute_usd"] = dollars(minimum)
         if available is not None:
             text_cost["compute_available_usd"] = dollars(available)
@@ -171,8 +176,8 @@ def customer_preflight(catalog, cap):
         if cap is not None and 0 < cap < minimum:
             blocked.append("insufficient_text_host_limit")
             text_cost["minimum_host_shortfall_usd"] = dollars(minimum - cap)
-        if "minimum_text_budget_blocks" in catalog:
-            monthly = catalog["minimum_text_budget_blocks"]
+        if "minimum_text_budget_blocks" in offer:
+            monthly = offer["minimum_text_budget_blocks"]
             text_cost["minimum_text_budget_blocks"] = monthly
             if monthly is None:
                 blocked.append("monthly_budget_unavailable")
