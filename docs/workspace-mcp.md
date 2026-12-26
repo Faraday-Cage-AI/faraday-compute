@@ -1506,6 +1506,11 @@ the pass-rate delta by 100 for percentage points. USD values are decimal
 strings. A null delta means at least one value is unavailable. Zero passes
 leave cost per correct answer undefined. Charges include warm-up requests
 and retries. They exclude estimates, holds and other operating costs.
+For runs with warm-ups, look for `warmup_usd`, `measured_usd` and
+`measured_usd_per_correct` on the saved rows and paired metrics. The
+measured values cover scored requests, including retries. Each phase can
+be unknown independently. Never subtract an estimate from the total to
+fill a missing price.
 Latency includes time waiting for request limits. Check
 `baseline_requests_per_minute` and `candidate_requests_per_minute` for
 differences. A null limit means Studio did not pace that endpoint.

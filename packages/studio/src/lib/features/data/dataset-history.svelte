@@ -17,6 +17,7 @@
         comparableScores,
         scoreOrders,
         sortedScores,
+        type CostBasis,
         type ScoreOrder,
         milliseconds,
         type DatasetPage,
@@ -34,6 +35,19 @@
     let failed = $state(false);
     const groups = $derived(groupedScores(runs));
     let sort = $state<ScoreOrder>("saved");
+    const canSplit = $derived(
+        runs.some((run) =>
+            run.rows.some(
+                (row) =>
+                    row.warmup_trials > 0 && row.measured_usd !== undefined,
+            ),
+        ),
+    );
+    let selectedBasis = $state<CostBasis>("all");
+    const basis = $derived(canSplit ? selectedBasis : "all");
+    const chargesLabel = $derived(
+        basis === "measured" ? "After warm-up" : "Charges",
+    );
     const current = () => alive && studio.connected && epoch === studio.epoch;
 
     async function load(offset = 0) {
@@ -129,24 +143,48 @@
                 {/if}
             </div>
         {/if}
-        {#if groups.some(comparableScores)}
-            <label
-                class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
-            >
-                Sort each test set
-                <NativeSelect.Root
-                    size="sm"
-                    class="max-w-full"
-                    aria-label="Sort saved scores"
-                    bind:value={sort}
-                >
-                    {#each Object.entries(scoreOrders) as [key, label] (key)}
-                        <NativeSelect.Option value={key}>
-                            {label}
-                        </NativeSelect.Option>
-                    {/each}
-                </NativeSelect.Root>
-            </label>
+        {#if groups.some(comparableScores) || canSplit}
+            <div class="flex flex-wrap gap-x-5 gap-y-2">
+                {#if canSplit}
+                    <label
+                        class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+                    >
+                        Request costs
+                        <NativeSelect.Root
+                            size="sm"
+                            class="max-w-full"
+                            aria-label="Request costs"
+                            bind:value={selectedBasis}
+                        >
+                            <NativeSelect.Option value="all">
+                                Include warm-ups
+                            </NativeSelect.Option>
+                            <NativeSelect.Option value="measured">
+                                After warm-up
+                            </NativeSelect.Option>
+                        </NativeSelect.Root>
+                    </label>
+                {/if}
+                {#if groups.some(comparableScores)}
+                    <label
+                        class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+                    >
+                        Sort each test set
+                        <NativeSelect.Root
+                            size="sm"
+                            class="max-w-full"
+                            aria-label="Sort saved scores"
+                            bind:value={sort}
+                        >
+                            {#each Object.entries(scoreOrders) as [key, label] (key)}
+                                <NativeSelect.Option value={key}>
+                                    {label}
+                                </NativeSelect.Option>
+                            {/each}
+                        </NativeSelect.Root>
+                    </label>
+                {/if}
+            </div>
         {/if}
         {#each groups as group (group[0].comparison_group ?? group[0].id)}
             {@const first = group[0]}
@@ -173,12 +211,12 @@
                             <Table.Head>Passed</Table.Head>
                             <Table.Head>p50 / p95</Table.Head>
                             <Table.Head>Tokens</Table.Head>
-                            <Table.Head>Charges</Table.Head>
+                            <Table.Head>{chargesLabel}</Table.Head>
                             <Table.Head>Per correct</Table.Head>
                         </Table.Row>
                     </Table.Header>
                     <Table.Body>
-                        {#each sortedScores(group, sort) as { run, row } (run.id + ":" + row.endpoint)}
+                        {#each sortedScores(group, sort, basis) as { run, row, costs } (run.id + ":" + row.endpoint)}
                             {@const endpoint = modelLabel(row.endpoint)}
                             {@const name = row.model
                                 ? modelLabel(row.model)
@@ -273,11 +311,19 @@
                                 <Table.Cell data-label="Tokens">
                                     {row.tokens?.toLocaleString() ?? "Unknown"}
                                 </Table.Cell>
-                                <Table.Cell data-label="Charges">
-                                    {row.recorded_usd == null
+                                <Table.Cell data-label={chargesLabel}>
+                                    {costs.recorded_usd == null
                                         ? "Unconfirmed"
-                                        : measurementCost(row.recorded_usd)}
-                                    {#if row.recorded_usd == null && row.estimated_tokens_usd != null}
+                                        : measurementCost(costs.recorded_usd)}
+                                    {#if basis === "measured" && row.warmup_trials}
+                                        <small
+                                            class="block text-xs text-muted-foreground"
+                                        >
+                                            Total {measurementCost(
+                                                row.recorded_usd,
+                                            )}
+                                        </small>
+                                    {:else if row.recorded_usd == null && row.estimated_tokens_usd != null}
                                         <small
                                             class="block text-xs text-muted-foreground"
                                         >
@@ -290,7 +336,9 @@
                                 <Table.Cell data-label="Per correct">
                                     {row.complete && !row.passed
                                         ? "No passes"
-                                        : measurementCost(row.usd_per_correct)}
+                                        : measurementCost(
+                                              costs.usd_per_correct,
+                                          )}
                                 </Table.Cell>
                             </Table.Row>
                         {/each}
@@ -305,7 +353,10 @@
             <p class="text-xs text-muted-foreground">
                 Latency is per task. Charges exclude infrastructure. Estimates
                 use token rates.
-                {#if runs.some((r) => r.rows.some((row) => row.warmup_trials))}
+                {#if basis === "measured"}
+                    Charges and cost per correct exclude warm-up requests.
+                    Tokens and totals still include them.
+                {:else if runs.some( (r) => r.rows.some((row) => row.warmup_trials) )}
                     Tokens and charges include warm-ups.
                 {/if}
                 {#if runs.some( (r) => r.rows.some((row) => row.requests_per_minute) )}

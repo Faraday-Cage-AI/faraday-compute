@@ -10,7 +10,7 @@ from test_reviewed_uploads import URL, upload
 from test_source_api import client_for
 from test_workflow_costs import reconcile
 
-from faraday_compute import dataset_history
+from faraday_compute import dataset_history, environment_metrics
 from faraday_compute.environment_models import EnvironmentBenchmark
 from faraday_compute.environment_service import EnvironmentService
 
@@ -93,6 +93,7 @@ def test_dataset_result_history(comparison, wire, settings, monkeypatch, another
             assert row["revision"] == "fixture-v1" and row["passed"] == 2
             assert row["pass_rate"] == 1 and row["p95_ms"] >= row["p50_ms"] >= 0
             assert row["recorded_usd"] == "0.020000" and row["usd_per_correct"] == "0.010000"
+            assert "measured_usd" not in row and "warmup_usd" not in row
         assert not any(s in str(page) for s in ("Review order", "expected", "canary", "base_url"))
     with client_for(
         replace(
@@ -104,6 +105,44 @@ def test_dataset_result_history(comparison, wire, settings, monkeypatch, another
     ) as client:
         assert client.get(url(dataset)).status_code == 404
     assert len(wire["requests"]) == 8
+
+
+def test_only_split_receipts_with_verified_trial_attribution(comparison, wire):
+    service, env, _, _ = comparison
+    spec = EnvironmentBenchmark(
+        models=["small"], protocol="direct_answer", max_cases=2, repetitions=2, warmup_cases=1
+    )
+    wire["responder"] = lambda req: {
+        "choices": [{"message": {"content": "miss"}, "finish_reason": "stop"}],
+        "usage": wire["usage"],
+    }
+    run = service.run(env, spec)
+    reconcile(service, run)
+    report = service.report(run["id"])
+    manifest = service.artifacts.metadata("environments", env)
+
+    def score():
+        report["comparison_metrics"] = environment_metrics.measurements(report)
+        return dataset_history._summary(service, report, manifest)["rows"][0]
+
+    row = score()
+    assert row["passed"] == 0 and row["measured_usd_per_correct"] is None
+    assert row["warmup_usd"] == "0.030000" and row["measured_usd"] == "0.040000"
+    entry = next(e for e in report["request_evidence"] if e["phase"] == "measured")
+    # A second charged attempt belongs in the numerator even if it failed.
+    retry = {**entry, "id": "retry", "status": "failed"}
+    report["request_evidence"].append(retry)
+    report["request_ids"].append(retry["id"])
+    assert score()["measured_usd"] == "0.050000"
+    retry["phase"] = None
+    row = score()
+    assert row["recorded_usd"] == "0.080000"
+    assert row["warmup_usd"] is row["measured_usd"] is None
+    retry["phase"] = "measured"
+    report["plan"]["approval_digest"] = None
+    row = score()
+    assert row["warmup_usd"] is row["measured_usd"] is None
+    assert len(wire["requests"]) == 5
 
 
 def test_history_partial_and_unpriced(comparison, wire, settings):

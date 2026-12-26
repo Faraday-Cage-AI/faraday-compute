@@ -5,6 +5,7 @@ holds and token estimates are not substitute bills. No provider calls occur here
 """
 
 import math
+from collections import Counter
 from decimal import Decimal, InvalidOperation
 
 UNFINISHED = {"pending", "running", "awaiting_verification", "interrupted"}
@@ -20,7 +21,41 @@ def money(value):
     return amount if amount.is_finite() and amount >= 0 else None
 
 
-def _per_pass(charged, passed):
+def attributed_trials(report):
+    """Every request, including additional attempts, must belong to the right trial."""
+    if not report["comparison_metrics"]["attribution_known"]:
+        return False
+    fields = ("batch_id", "task_id", "phase", "repetition")
+    counts = Counter(
+        (entry["endpoint"], *(entry.get(k) for k in fields)) for entry in report["request_evidence"]
+    )
+    for case in report["cases"]:
+        key = (case["model"], *(case.get(k) for k in fields))
+        if counts.pop(key, 0) < max(1, case["requests"]):
+            return False
+    return not counts
+
+
+def request_spend(entries, *, tokens):
+    amount = Decimal(0)
+    for entry in entries:
+        if entry["status"] == "blocked" and not entry["ledger_recorded"]:
+            continue
+        if not entry["ledger_recorded"] or entry["status"] not in {"completed", "failed"}:
+            return None
+        budget = entry.get("budget") or {}
+        if not tokens and money(budget.get("held_usd")) != 0:
+            return None
+        cost = money(
+            entry.get("estimated_token_cost_usd") if tokens else budget.get("recorded_charge_usd")
+        )
+        if cost is None:
+            return None
+        amount += cost
+    return amount
+
+
+def per_pass(charged, passed):
     # A recorded microdollar split over several successes must not look free.
     price = charged / passed
     rounded = f"{price:.6f}"
@@ -200,7 +235,7 @@ def measurements(report):
                     "missing_charges": missing_charges,
                     "unknown_requests": unknown_requests,
                     "complete": cost_complete,
-                    "usd_per_passed_task": _per_pass(charged, passed)
+                    "usd_per_passed_task": per_pass(charged, passed)
                     if cost_complete and passed
                     else None,
                 },

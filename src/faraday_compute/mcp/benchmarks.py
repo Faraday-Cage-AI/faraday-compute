@@ -274,7 +274,9 @@ async def compare_results(op, args):
     also supply dataset_id, candidate_run_id and candidate from list_runs. Compare matching
     saved results within or across runs. Metrics are candidate minus baseline. Null means
     unknown. Latency includes waits for configured request limits. Charges cover recorded
-    model requests only. No prompts, answers or model calls.
+    model requests only. For warm-up runs, usd_per_correct includes warm-up charges.
+    Use measured_usd_per_correct for scored requests alone. A missing split is unknown.
+    Neither figure isolates GPU startup. No prompts, answers or model calls.
     """
     if any((args.dataset_id, args.candidate_run_id, args.candidate)):
         if not all((args.dataset_id, args.candidate_run_id, args.candidate)):
@@ -306,7 +308,9 @@ async def compare_results(op, args):
             comparison["metrics"] = {
                 name: fields(values, "baseline candidate delta")
                 for name, values in fields(
-                    result["metrics"], "pass_rate p50_ms p95_ms tokens recorded_usd usd_per_correct"
+                    result["metrics"],
+                    "pass_rate p50_ms p95_ms tokens recorded_usd usd_per_correct "
+                    "warmup_usd measured_usd measured_usd_per_correct",
                 ).items()
             }
         return {
@@ -330,7 +334,9 @@ async def list_runs(op, args):
     """Find saved training jobs, benchmarks or recorded cloud training evidence.
     Recorded runs are read-only and cannot be served. For benchmarks pass dataset_id for all pages
     of model scores, latency, tokens and reviewed charges. Compare only matching non-null
-    comparison_group values. An empty first page includes a list_models lookup
+    comparison_group values. For runs with warm-ups use measured_usd_per_correct to
+    exclude warm-up requests, usd_per_correct to include them. Unknown is not free.
+    An empty first page includes a list_models lookup
     for training evaluations. Use compare_models with latest=true for rechecks. No model calls.
     """
     if args.dataset_id:
