@@ -123,10 +123,55 @@ evidence is matched to the run's binding but not re-validated field by field, an
 a training receipt that is not valid UTF-8 reports a generic 422 message.
 
 `GET /v1/managed-runs/{run}/shares` and `GET /v1/checkpoint-grants/{grant}/history`
-(home workspace, signed-in administrators) read the grant tables. Creating a grant
-and revoking one need the active compute profile and the controller, so those two,
-`GET /v1/trained-models` and the other `/v1/managed-runs` routes stay on Python.
-`GET /v1/managed-runs/{id}/adapter-review` stays there too; it needs the base
+(home workspace, signed-in administrators) read the grant tables.
+`POST /v1/managed-runs/{run}/shares` creates a grant and
+`DELETE /v1/checkpoint-grants/{grant}` revokes one (FAR-92, partial). Both repeat
+every check in the transaction that writes: the signer's current administrator
+membership, the recipient workspace's administrator, release state, source consent
+for the recipient, the 30 day expiry limit and the artifact digest. A grant that
+spends money (`evaluate` or `serve` with an allowance) is refused unless the
+original and active profiles match, as in Python. A revoke is final, writes one
+event, and asks a running shared session to stop. Neither route takes a hold or
+starts compute.
+
+## Saved checkpoints published by Go (FAR-92, partial)
+
+A run the Go controller trains has no row in the Python run journal
+(`managed_runs`). It lives in `run_orders`, `run_checkpoints`,
+`checkpoint_evaluations` and `checkpoint_promotions`. The Go operator reads those
+tables natively instead of copying them into the journal:
+
+- `GET /v1/trained-models` and `GET /v1/trained-models/{id}` list and describe
+  them, with the Python filters, cursor paging and source-approval check.
+  A checkpoint is `released` only when its run finished and cleaned up, it is a
+  language model, and its newest evaluation passed and is the one it was promoted
+  on. A later failing evaluation withdraws the release.
+- Grant creation accepts such a checkpoint and applies the same release and consent
+  rules as it does to a journal run. A run of another workspace is never revealed.
+
+- `GET /v1/trained-models/{id}/compare/{candidate}`, `/comparisons?candidate=...`
+  (2 to 9 candidates) and `/compare/base` compare recorded scores, with
+  `latest`, `include_compute`, `include_charges` and `include_settings` as in
+  Python. Nothing starts a provider or takes a hold. The core rules are
+  `evaluation.Compare`; the scores come from `checkpoint_evaluations`, which
+  checks every stored report on read. Deviations from Python, which reads
+  serving-session receipts: the original score is the evaluation the checkpoint
+  was promoted on (otherwise its first), and `latest` is its newest; the grader
+  is identified by its metric; serving charges and per-correct costs are null
+  because no cost is recorded; `settings` is null even when asked for because the
+  input limits are not recorded; `/compare/base` has no `comparison` because a
+  base model's score is not recorded; and `/compare/{candidate}/matched` answers
+  409 because the matched private test is not ported.
+
+Not ported yet: journal (Python) runs in the Go inventory and comparisons, the
+matched private test, `recheck` and `serve` quotes and starts, the
+`/v1/shared-checkpoints/{grant}` session routes, and a serving role in the compute
+layer. The existing artifact, adapter and export reads still read only the
+journal, so they do not see a Go-created checkpoint. These stay on Python (or
+unrouted) until they are ported, and a Go-created grant cannot yet be used to
+start a shared session.
+
+`GET /v1/managed-runs/{id}/adapter-review` stays on Python; it needs the base
 model's layout.
 
 Authorization runs before dispatch. When adding handlers, check their own

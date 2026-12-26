@@ -38,7 +38,7 @@ func TestBeforeCursorMatchesFastAPI(t *testing.T) {
 	}
 }
 
-func TestShareRoutesAreHomeReadsOnly(t *testing.T) {
+func TestShareRoutesAreHomeOnly(t *testing.T) {
 	a := &api{}
 	home := workspace{"home", "home", "demo"}
 	id := strings.Repeat("a", 32)
@@ -53,8 +53,12 @@ func TestShareRoutesAreHomeReadsOnly(t *testing.T) {
 		{"GET", "/v1/managed-runs/nope/shares", home, true, 422},
 		{"GET", "/v1/checkpoint-grants/nope/history?before=1", home, true, 422},
 		{"GET", "/v1/managed-runs/" + id + "/shares?before=0", home, true, 422},
-		{"POST", "/v1/managed-runs/" + id + "/shares", home, false, 0},
-		{"DELETE", "/v1/checkpoint-grants/" + id, home, false, 0},
+		{"POST", "/v1/managed-runs/" + id + "/shares", home, true, 503},
+		{"POST", "/v1/managed-runs/nope/shares", home, true, 422},
+		{"DELETE", "/v1/checkpoint-grants/" + id, home, true, 503},
+		{"DELETE", "/v1/checkpoint-grants/nope", home, true, 422},
+		{"POST", "/v1/managed-runs/" + id + "/shares", workspace{"ws-" + strings.Repeat("1", 16), "ws_x", "x"}, false, 0},
+		{"DELETE", "/v1/checkpoint-grants/" + id, workspace{"ws-" + strings.Repeat("1", 16), "ws_x", "x"}, false, 0},
 		{"GET", "/v1/managed-runs/" + id + "/shares", workspace{"ws-" + strings.Repeat("1", 16), "ws_x", "x"}, false, 0},
 		{"GET", "/v1/checkpoint-grants/" + id + "/other", home, false, 0},
 	} {

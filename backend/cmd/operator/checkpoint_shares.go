@@ -23,6 +23,7 @@ import (
 var (
 	sharesRoute  = regexp.MustCompile(`^/v1/managed-runs/([^/]+)/shares$`)
 	historyRoute = regexp.MustCompile(`^/v1/checkpoint-grants/([^/]+)/history$`)
+	grantRoute   = regexp.MustCompile(`^/v1/checkpoint-grants/([^/]+)$`)
 )
 
 const (
@@ -74,16 +75,27 @@ func beforeCursor(w http.ResponseWriter, rawQuery string) (int64, bool) {
 	return 0, false
 }
 
-// shareOwner is checkpoint_sharing._owner: an active administrator of the home
-// workspace, and still a configured one if the sign-in list says they must be.
+// shareOwner is checkpoint_sharing._owner for a read: an active administrator of
+// the home workspace, and still a configured one if the sign-in list says they
+// must be.
 func (a *api) shareOwner(ctx context.Context, q database.Queries, p principal) (string, error) {
+	return a.shareOwnerAt(ctx, q, p, false)
+}
+
+// shareOwnerAt holds the membership through commit when lock is set, so a stale
+// session cannot write after a simultaneous demotion or removal.
+func (a *api) shareOwnerAt(ctx context.Context, q database.Queries, p principal, lock bool) (string, error) {
 	if p.memberID == "" || p.method != "cloudflare_access" && p.method != "cognito" {
 		return "", errShareDenied
 	}
 	d := a.directory()
 	var role, email string
 	var configured int64
-	err := q.QueryRow(ctx, "SELECT role, email, configured FROM control.workspace_members WHERE realm=$1 AND space='home' AND id=$2 AND status='active'", d.realm, p.memberID).Scan(&role, &email, &configured)
+	query := "SELECT role, email, configured FROM control.workspace_members WHERE realm=$1 AND space='home' AND id=$2 AND status='active'"
+	if lock {
+		query += " FOR SHARE"
+	}
+	err := q.QueryRow(ctx, query, d.realm, p.memberID).Scan(&role, &email, &configured)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", errShareDenied
 	}
@@ -117,7 +129,14 @@ func shareError(w http.ResponseWriter, err error) {
 func (a *api) checkpointShares(w http.ResponseWriter, r *http.Request, ws workspace, p principal) bool {
 	path := r.URL.Path
 	shares, history := sharesRoute.FindStringSubmatch(path), historyRoute.FindStringSubmatch(path)
-	if ws.space != "home" || r.Method != "GET" || shares == nil && history == nil {
+	grant := grantRoute.FindStringSubmatch(path)
+	if ws.space != "home" || shares == nil && history == nil && grant == nil {
+		return false
+	}
+	if a.writesGrant(w, r, ws, p, shares, grant) {
+		return true
+	}
+	if r.Method != "GET" || grant != nil {
 		return false
 	}
 	raw := ""
@@ -259,4 +278,42 @@ func (a *api) grantHistory(ctx context.Context, q database.Queries, ws workspace
 			"session_id": optionalValue(session), "committed_micro": optionalValue(committed)})
 	}
 	return object{"items": items, "next_before": nil}, rows.Err()
+}
+
+// writesGrant takes the routes that create and withdraw a grant. It reports
+// whether it answered.
+func (a *api) writesGrant(w http.ResponseWriter, r *http.Request, ws workspace, p principal, shares, grant []string) bool {
+	switch {
+	case shares != nil && r.Method == "POST":
+		run := traceUUID(shares[1])
+		if run == "" {
+			validation(w, "run", "invalid", "Check this value and its related fields.")
+			return true
+		}
+		if !a.writeReady(w) {
+			return true
+		}
+		a.createGrant(w, r, ws, p, strings.ReplaceAll(run, "-", ""))
+	case grant != nil && r.Method == "DELETE":
+		id := traceUUID(grant[1])
+		if id == "" {
+			validation(w, "grant", "invalid", "Check this value and its related fields.")
+			return true
+		}
+		if !a.writeReady(w) {
+			return true
+		}
+		a.revokeGrant(w, r, ws, p, strings.ReplaceAll(id, "-", ""))
+	default:
+		return false
+	}
+	return true
+}
+
+func (a *api) writeReady(w http.ResponseWriter) bool {
+	if a.db == nil {
+		reject(w, 503, unavailable.detail)
+		return false
+	}
+	return true
 }
