@@ -53,7 +53,10 @@ maintenance mutex must cover preparation, replacement and rollback.
   would deadlock until the read times out.
 - If startup fails, restore the previous verified operator while admission
   is still paused. Resume with `studio_resume` only after direct readiness
-  and identity checks. Confirm the same version and anonymous denial through
+  and identity checks. The hook checks that the listener is active and
+  the private session endpoint still returns 401. On failure it leaves the
+  locks held by the caller. Handle the error and restore the old operator
+  before exiting. Confirm the same version and anonymous denial through
   the listener. Upload completed backups after resuming. Exiting the
   maintenance process also releases its locks when its last inherited file
   descriptors close.
@@ -66,3 +69,24 @@ maintenance mutex must cover preparation, replacement and rollback.
 From `backend`, run `go test -race ./cmd/studio-handoff`. The Linux test also
 executes the Bash hooks. The listener uses no database or model credentials.
 It holds no response cache and writes no request logs.
+
+### Rehearse before changing a host
+
+On a trusted Linux systemd host, copy the binary from the approved image to a
+temporary path. Compare against the expected binary digest from that image.
+Run the following from this directory with a reviewed copy of the scripts.
+
+```sh
+sudo bash ./rehearse.sh /absolute/path/to/studio-handoff "$EXPECTED_SHA256"
+```
+
+The probe runs a temporary listener with the unit's service restrictions, a
+private loopback, disposable locks and a synthetic HTTP origin. It verifies
+the network namespace and lock identities before sending requests. It neither
+installs a unit nor restarts the live operator. Allow about 30 seconds.
+
+A passing run requires a busy request to cancel the stop, 20 reads to survive
+a 16-second stop, refused submissions to stay out of the origin and a failed
+anonymous-access check to hold a read until rollback. This does not verify
+the live tunnel, database, release runner or nightly backup. Check those
+separately through a scheduled replacement and restore.

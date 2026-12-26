@@ -16,7 +16,7 @@ import (
 )
 
 // Exercise the actual Bash hooks and kernel flock semantics on the Linux host.
-// The fixture replaces only the root-owned lock directory and systemd lookup.
+// The fixture substitutes the lock directory, systemd lookup and private origin.
 func TestMaintenanceHooks(t *testing.T) {
 	var calls atomic.Int64
 	o, p := fixture(t, func(w http.ResponseWriter, r *http.Request) { calls.Add(1); io.WriteString(w, "new") })
@@ -35,12 +35,32 @@ func TestMaintenanceHooks(t *testing.T) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "bash", "-euc", `
 		systemctl(){ [[ $1 == is-active && $2 == --quiet && $3 == faraday-studio-handoff.service ]]; }
+		# The private loopback is covered by rehearse.sh on a systemd host.
+		curl(){
+			[[ ${!#} == http://127.0.0.1:718/v1/session ]] || exit 1
+			printf '%s' "$mock_status"
+			return "$mock_result"
+		}
 		source "$1"
+		# A missing or shared lock cannot safely exclude new work.
+		cd "$2"
+		mv inflight saved
+		if studio_drain; then exit 1; fi
+		ln admission inflight
+		if studio_drain; then exit 1; fi
+		mv -f saved inflight
 		studio_drain
+		mock_status=401
+		mock_result=28
+		if studio_resume; then exit 1; fi
+		mock_result=0
+		mock_status=200
+		if studio_resume; then exit 1; fi
 		echo drained
 		read -r line
+		mock_status=401
 		studio_resume
-	`, "handoff", path)
+	`, "handoff", path, o.dir)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
