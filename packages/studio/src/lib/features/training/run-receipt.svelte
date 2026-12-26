@@ -22,13 +22,20 @@
     const estimates = $derived(managedComputeEstimates(run));
     const studio = useStudio();
     const usage = $derived(run.compute_estimates?.training);
+    const interrupted = $derived(
+        run.phase === "stopped" &&
+            run.stop_requested === true &&
+            run.progress?.check_interrupted_training === true &&
+            !usage,
+    );
     const canCheck = $derived(
         studio.workspace?.workspace_role === "admin" &&
             !managedActive(run) &&
             !!run.revision &&
-            !!usage?.instance &&
-            Number.isSafeInteger(usage.seconds) &&
-            Number(usage.seconds) > 0 &&
+            (interrupted ||
+                (!!usage?.instance &&
+                    Number.isSafeInteger(usage.seconds) &&
+                    Number(usage.seconds) > 0)) &&
             run.compute?.some(
                 (charge) =>
                     charge.stage === "training" &&
@@ -37,9 +44,16 @@
             ),
     );
     const receipt = $derived(
-        [studio.epoch, studio.workspaceId, run.id, run.revision, canCheck].join(
-            "/",
-        ),
+        [
+            studio.epoch,
+            studio.workspaceId,
+            run.id,
+            run.revision,
+            canCheck,
+            interrupted,
+            usage?.instance,
+            usage?.seconds,
+        ].join("/"),
     );
     let checking = $state(false);
     let checked = $state<{ key: string; message: string }>();
@@ -54,8 +68,9 @@
                 run_id: string;
                 revision: number;
                 status: string;
-                instance: string;
-                billable_seconds: number;
+                instance?: string;
+                billable_seconds?: number;
+                pending_ms?: number;
                 checked_at: string;
             }>(`/v1/managed-runs/${run.id}/training-meter/verify`, {
                 revision: run.revision,
@@ -64,10 +79,36 @@
             if (
                 meter.run_id !== run.id ||
                 meter.revision !== run.revision ||
-                meter.status !== "usage_verified" ||
-                meter.instance !== usage?.instance ||
-                meter.billable_seconds !== usage?.seconds ||
                 !Number.isFinite(Date.parse(meter.checked_at))
+            )
+                throw new Error("Receipt changed");
+            if (interrupted && meter.status === "stopped_pending") {
+                if (
+                    !Number.isSafeInteger(meter.pending_ms) ||
+                    Number(meter.pending_ms) < 0 ||
+                    meter.instance !== undefined ||
+                    meter.billable_seconds !== undefined
+                )
+                    throw new Error("Ambiguous wait time");
+                const seconds = (
+                    Number(meter.pending_ms) / 1000
+                ).toLocaleString("en-US", { maximumFractionDigits: 3 });
+                checked = {
+                    key,
+                    message: `Stopped after ${seconds}s pending. AWS reported no GPU or billable time. The charge is unknown and the hold stays in place.`,
+                };
+                return;
+            }
+            if (
+                meter.status !== "usage_verified" ||
+                meter.pending_ms !== undefined ||
+                typeof meter.instance !== "string" ||
+                !/^ml\.[a-z0-9]+\.\d*xlarge$/.test(meter.instance) ||
+                !Number.isSafeInteger(meter.billable_seconds) ||
+                Number(meter.billable_seconds) < 1 ||
+                (!interrupted &&
+                    (meter.instance !== usage?.instance ||
+                        meter.billable_seconds !== usage?.seconds))
             )
                 throw new Error("Receipt changed");
             const time = new Date(meter.checked_at).toLocaleString();

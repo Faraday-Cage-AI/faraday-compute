@@ -1194,6 +1194,53 @@ it("only checks a held training job on request, with its exact revision and no b
     await expect.element(evidence).not.toBeInTheDocument();
 });
 
+it("shows a canceled AWS wait without turning missing GPU time into a zero charge", async () => {
+    const h = connectHarness(createHarness(), { workspace_role: "admin" });
+    const run = {
+        ...heldRun(),
+        phase: "stopped",
+        stop_requested: true,
+        compute_estimates: {},
+        progress: { check_interrupted_training: true },
+    };
+    let ambiguous = false;
+    const view = await show(h, runId, { [runId]: run }, (url, options) => {
+        if (url !== usagePath) return;
+        expect(JSON.parse(String(options.body))).toEqual({ revision: 7 });
+        return Promise.resolve(
+            h.response(200, {
+                run_id: runId,
+                revision: 7,
+                status: "stopped_pending",
+                pending_ms: 25183,
+                checked_at: "2026-12-26T09:30:00Z",
+                ...(ambiguous ? { billable_seconds: 0 } : {}),
+            }),
+        );
+    });
+    await view
+        .getByRole("button", { name: "Compute and request details" })
+        .click();
+    const check = view.getByRole("button", {
+        name: "Verify AWS training usage",
+    });
+    await check.click();
+    await expect
+        .element(view.getByText(/25.183s pending/))
+        .toHaveTextContent(/charge is unknown/);
+    await expect
+        .element(view.getByRole("table", { name: "Compute charges" }))
+        .toHaveTextContent("Unrecorded");
+    ambiguous = true;
+    await check.click();
+    await expect
+        .element(view.getByText(/Couldn’t verify AWS usage/))
+        .toBeVisible();
+    await expect
+        .element(view.getByText(/25.183s pending/))
+        .not.toBeInTheDocument();
+});
+
 it("discards AWS usage for a different receipt and keeps the hold", async () => {
     const h = connectHarness(createHarness(), { workspace_role: "admin" });
     const view = await show(h, runId, { [runId]: heldRun() }, (url) => {

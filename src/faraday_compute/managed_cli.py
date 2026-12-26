@@ -626,6 +626,34 @@ def review_charges(
     output(review_holds(_operator_ledger()[0], profile))
 
 
+@managed.command("review-cancellation")
+@handled
+def review_cancellation_command(
+    identifier: UUID,
+    stage: Literal["training", "serving"],
+    evidence_ref: Annotated[
+        str | None, typer.Option(help="Private reference to the final provider no-charge record.")
+    ] = None,
+    confirm_no_charge: Annotated[
+        str | None, typer.Option(help="Reviewed approval_sha256. Records zero for just this stage.")
+    ] = None,
+):
+    """Inspect a pre-dispatch stop. Keep the hold unless separately verified and approved."""
+    from .managed_cancellation import review_cancellation
+
+    settings, profile = _operator_ledger()
+    output(
+        review_cancellation(
+            settings,
+            identifier.hex,
+            stage,
+            connected=profile,
+            evidence=evidence_ref,
+            approval=confirm_no_charge,
+        )
+    )
+
+
 @managed.command("aws-billing-batch")
 @handled
 def aws_billing_batch(

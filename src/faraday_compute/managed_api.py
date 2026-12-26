@@ -19,7 +19,7 @@ from .db import DatabaseError
 from .inference_budget import InferenceBudget
 from .learning_models import Name
 from .lora_transfer import AdapterReview, review_adapter
-from .managed_meter import MeterRequest, TrainingMeter, verify_training_meter
+from .managed_meter import MeterRequest, PendingStop, TrainingMeter, verify_training_meter
 from .managed_models import (
     ConnectionCheck,
     EvaluateSavedModel,
@@ -357,7 +357,7 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     def events(identifier: UUID):
         return call(runs.events, identifier.hex)
 
-    @router.post("/{identifier}/training-meter/verify", response_model=TrainingMeter)
+    @router.post("/{identifier}/training-meter/verify", response_model=TrainingMeter | PendingStop)
     def training_meter(identifier: UUID, body: MeterRequest, request: Request):
         """Verify billable time and cleanup for a held job. Leaves both holds unchanged."""
         if (

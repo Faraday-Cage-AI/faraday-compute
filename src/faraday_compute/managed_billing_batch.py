@@ -7,18 +7,21 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from . import compute_holds
+from . import compute_holds, managed_cancellation
 from .config import Settings
 from .connectors import strict_json
 from .db import DatabaseError
 from .inference_budget import dollars
 from .managed_aws_billing import DAY, _job, _query, _receipt_scope, _review, _stage, _window
-from .managed_charge_review import read_ledger
+from .managed_charge_review import _resource, read_ledger
 from .managed_files import read_file
 from .store import Conflict
 
 
 class Query(compute_holds.Query):
+    review_stops: bool = Field(
+        default=False, description="Distinguish unstarted stages from missing usage. No writes."
+    )
     group_by_profile: bool = Field(
         default=False, description="Include earlier profiles. Supply this flag or one profile."
     )
@@ -34,6 +37,21 @@ class Item(compute_holds.Item):
     billing_status: Literal[
         "pending", "other_provider", "check_receipt", "archived", "today", "ready"
     ]
+
+    receipt_check: Literal["before_dispatch", "missing_training_meter"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+
+    @model_validator(mode="after")
+    def check_reason(self):
+        if self.receipt_check and (
+            self.operator
+            or self.billing_status != "check_receipt"
+            or self.status != "needs_evidence"
+            or (self.receipt_check == "missing_training_meter" and self.kind != "training")
+        ):
+            raise ValueError("Unexpected stage review")
+        return self
 
     @property
     def entry(self):
@@ -149,6 +167,28 @@ def _eligibility(journal, operations, receipt, today):
     return "today" if scope.end > today else "ready"
 
 
+def _follow_up(journal, operations, receipt, histories):
+    run, stage = receipt.run, receipt.hold["stage"]
+    identifier = receipt.item.run_id
+    if (
+        (identifier, _job(stage)) not in operations
+        and identifier in histories
+        and managed_cancellation.unstarted(run, stage, histories[identifier])
+    ):
+        return "before_dispatch"
+    if identifier not in histories or stage != "training" or "training_usage" in run["result"]:
+        return None
+    key = (identifier, _job(stage))
+    try:
+        op = journal._decode_operation(operations.get(key), *key)
+        if op and op["state"] == "observed":
+            _resource(receipt.profile.compute.aws, run, "training", op)
+            return "missing_training_meter"
+    except (ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
+
+
 def review_page(journal, query: Query):
     """Return only eligibility labels. Resource IDs and usage stay on the host."""
     today = _today()
@@ -157,13 +197,30 @@ def review_page(journal, query: Query):
             db.execute("BEGIN")
             page, receipts = compute_holds.read_snapshot(journal, db, query)
             operations = _operation_rows(journal, db, receipts)
-            items = [
-                Item(
-                    **receipt.item.model_dump(),
-                    billing_status=_eligibility(journal, operations, receipt, today),
+            histories = managed_cancellation.histories(
+                db,
+                (
+                    r.item.run_id
+                    for r in receipts
+                    if query.review_stops
+                    and r.run
+                    and r.item.status == "needs_evidence"
+                    and r.profile.compute.backend == "aws-sagemaker"
+                    and managed_cancellation.canceled(r.run)
+                    and "candidate_operations" not in r.run["result"]
+                ),
+            )
+            items = []
+            for receipt in receipts:
+                status = _eligibility(journal, operations, receipt, today)
+                follow_up = None
+                if query.review_stops and status == "check_receipt" and receipt.run:
+                    follow_up = _follow_up(journal, operations, receipt, histories)
+                items.append(
+                    Item(
+                        **receipt.item.model_dump(), billing_status=status, receipt_check=follow_up
+                    )
                 )
-                for receipt in receipts
-            ]
             result = Page(**page.model_dump(exclude={"items"}), items=items)
             if not result.matches_window(query.after):
                 raise ValueError("Incomplete review")

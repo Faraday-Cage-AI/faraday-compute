@@ -753,6 +753,45 @@ storage, shared infrastructure and provider billing must be accounted for separa
 Inference continues to use the existing request-budget ledger and has no automatic
 retry. The current portable worker supports bounded non-streaming text completions.
 
+### Review a canceled stage
+
+For an explicit stop, inspect training and serving separately. Studio and
+MCP can distinguish a stop before dispatch from an observed job that lacks
+a meter. Neither finding releases money. A stop during training can leave a
+serving hold even if the endpoint never started.
+
+**Observed training job.** The controller retains positive billable seconds
+from the final cleanup check for an owned, single-instance on-demand job.
+To check a previous cancellation, open the training receipt and select
+**Verify AWS training usage**. Studio verifies the original job, ownership,
+placement, shutdown and revision. If SageMaker reports a complete
+[Starting → Pending → Stopped timeline](https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_SecondaryStatusTransition.html)
+without a selected worker or [billable time](https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_DescribeTrainingJob.html),
+Studio reports the wait separately. Keep the hold until the payer confirms
+the charge. This lookup cannot change the original receipt or the budget.
+
+**Stopped before dispatch.** On the operator host, preview the stage shown
+in Budgets. Use `serving` for a saved evaluation.
+
+```sh
+faraday managed review-cancellation "$RUN_ID" serving
+```
+
+Check the account, region, expected resource name, reservation and timestamps.
+Verify the complete provider history and the final payer record independently.
+An empty search or a missing charge is insufficient. Keep the hold if any
+evidence is ambiguous. A job intent, a rejected create, an incomplete history
+or a missing cleanup event blocks this path.
+
+Only after verifying that this exact stage was never dispatched and incurred
+no charge, repeat the preview with `--evidence-ref` and a private record ID.
+Keep credentials and raw evidence out of that ID. Review the amount and
+stage. An authorized operator can then repeat that command with
+`--confirm-no-charge` and the returned `approval_sha256` to record zero for
+that stage. Changed evidence, run history or a previous settlement invalidates
+the approval. Check the remaining stages in Budgets. Studio and MCP cannot
+submit the approval.
+
 <a name="check-aws-billing-for-one-hold"></a>
 
 ### Check AWS billing for a run

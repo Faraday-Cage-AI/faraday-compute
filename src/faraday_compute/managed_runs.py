@@ -512,6 +512,20 @@ class ManagedRuns:
                     if k in result
                 }
                 | (
+                    {"check_interrupted_training": True}
+                    if run["phase"] == "stopped"
+                    and run["stop_requested"]
+                    and result.get("cleanup_complete") is True
+                    and result.get("reason") == "Stopped by request"
+                    and "training_usage" not in result
+                    and "candidate_operations" not in result
+                    and any(
+                        c.get("request", {}).get("TrainingJobName")
+                        for c in result.get("training_operations", [])
+                    )
+                    else {}
+                )
+                | (
                     {"training_metrics": metrics_summary(result["training_metrics"])}
                     if "training_metrics" in result
                     else {}

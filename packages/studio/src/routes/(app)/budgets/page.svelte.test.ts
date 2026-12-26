@@ -1240,6 +1240,136 @@ async function openBilling() {
     return filter;
 }
 
+for (const grouped of [false, true]) {
+    it(`keeps the billing scope with an older operator (grouped=${grouped})`, async () => {
+        const { h } = billingReview(false, grouped);
+        const route = h.route;
+        const reads: string[] = [];
+        h.route = async (path, options) => {
+            if (path.includes("/aws-billing")) {
+                reads.push(path);
+                if (path.includes("review_stops="))
+                    return response(422, {
+                        detail: [
+                            {
+                                loc: ["field"],
+                                msg: "Remove the unsupported field.",
+                                type: "extra_forbidden",
+                            },
+                        ],
+                    });
+            }
+            return route(path, options);
+        };
+        if (grouped) {
+            await button("Review compute holds").click();
+            await button("Review AWS by profile").click();
+        } else await openBilling();
+        await expect
+            .element(
+                page
+                    .getByRole("region", { name: "Compute holds" })
+                    .getByRole("status"),
+            )
+            .toHaveTextContent("2 of 3 stages on this page eligible");
+        expect(reads).toHaveLength(2);
+        expect(reads[1]).toContain(
+            grouped ? "group_by_profile=true" : "profile=first",
+        );
+        expect(reads[0]).toBe(reads[1] + "&review_stops=true");
+        await expect
+            .element(button("Copy cancellation review"))
+            .not.toBeInTheDocument();
+    });
+}
+
+for (const status of [403, 422]) {
+    it(`keeps billing errors visible without retrying permission or filter failures (${status})`, async () => {
+        const { h } = billingReview();
+        const route = h.route;
+        h.route = async (path, options) =>
+            path.includes("/aws-billing")
+                ? response(status, {
+                      detail: [
+                          {
+                              loc: ["profile"],
+                              msg: "Unavailable",
+                              type:
+                                  status === 422
+                                      ? "value_error"
+                                      : "extra_forbidden",
+                          },
+                      ],
+                  })
+                : route(path, options);
+        await openBilling();
+        await expect
+            .element(
+                page.getByText("Couldn’t verify compute holds.", {
+                    exact: false,
+                }),
+            )
+            .toBeVisible();
+        expect(
+            h.calls.filter((c) => c.path.includes("/aws-billing")),
+        ).toHaveLength(1);
+    });
+}
+
+it("separates a stopped stage from the AWS bill on mobile and copies only the preview", async () => {
+    await page.viewport(320, 840);
+    const { h, items } = billingReview();
+    Object.assign(items[0], {
+        billing_status: "check_receipt",
+        receipt_check: "missing_training_meter",
+    });
+    Object.assign(items[2], {
+        kind: "evaluation",
+        receipt_check: "before_dispatch",
+    });
+    const filter = await openBilling();
+    await expect
+        .element(page.getByText("Stopped before dispatch"))
+        .toBeVisible();
+    await expect
+        .element(page.getByText("No training meter saved"))
+        .toBeVisible();
+    await expect
+        .element(page.getByText(/1 of 3 stages/))
+        .toHaveTextContent("$2.00 reserved");
+    await page.getByText("Review this reservation").click();
+    const clipboard = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText: clipboard } });
+    await button("Copy cancellation review").click();
+    expect(clipboard).toHaveBeenCalledWith(
+        "faraday managed review-cancellation " + "c".repeat(32) + " serving",
+    );
+    expect(h.calls.some((c) => c.path.includes("review_stops=true"))).toBe(
+        true,
+    );
+    expect(
+        h.calls.every((c) => !c.options.method || c.options.method === "GET"),
+    ).toBe(true);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(320);
+    await filter.selectOptions("");
+    await expect
+        .element(button("Copy cancellation review"))
+        .not.toBeInTheDocument();
+});
+
+it("refuses ambiguous cancellation and billing instructions", async () => {
+    const { items } = billingReview();
+    Object.assign(items[0], { receipt_check: "before_dispatch" });
+    await openBilling();
+    await expect
+        .element(button("Copy billing command"))
+        .not.toBeInTheDocument();
+    await expect
+        .element(button("Copy cancellation review"))
+        .not.toBeInTheDocument();
+    await expect.element(button("Refresh balances")).toBeVisible();
+});
+
 it("copies only eligible AWS stages on the current profile, mapping evaluation to serving", async () => {
     await page.viewport(320, 840);
     const { h } = billingReview();

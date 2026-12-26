@@ -24,7 +24,7 @@ from ..managed_compute_budget import (
     training_caps,
     training_pricing,
 )
-from ..managed_meter import MeterRequest, TrainingMeter
+from ..managed_meter import MeterRequest, PendingStop, TrainingMeter
 from ..managed_models import ManagedRunCreate, ManagedRunOptions
 from ..managed_recovery import (
     CheckedStep,
@@ -1046,7 +1046,8 @@ async def training_status(op, args):
     estimates count overlapping time once.
     Only the recorded basis reflects a reconciled charge. Do not add the estimates.
     Admins can set verify_aws_usage to recheck a finished, held SageMaker training job.
-    This checks billable seconds and cleanup only. It cannot release a hold or confirm an invoice.
+    This checks billable seconds and cleanup only. stopped_pending reports only time
+    waiting for a GPU. Never infer zero cost. No hold release or invoice confirmation.
     If present, synthetic_test_rows lists one-based test positions before batching.
     Keep incorrect answers separate from errors. Missing positions are not a passing score.
     Set case_start=1 for a page of up to 50 synthetic results in original test order.
@@ -1084,7 +1085,7 @@ async def training_status(op, args):
         result["evaluation_cases"] = case_page(run, args.case_start)
     if args.verify_aws_usage:
         check = MeterRequest(revision=run["revision"])
-        meter = TrainingMeter.model_validate(
+        meter = TypeAdapter(TrainingMeter | PendingStop).validate_python(
             await op.request(
                 f"managed-runs/{args.run_id}/training-meter/verify", check.model_dump()
             )
