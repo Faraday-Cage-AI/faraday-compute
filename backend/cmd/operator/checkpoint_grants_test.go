@@ -36,7 +36,14 @@ func (r *managedRig) write(fn func(q database.Queries) error) {
 // publish trains a run to a checkpoint with the simulated cluster.
 func (r *managedRig) publish(id string) string {
 	r.t.Helper()
-	digest := r.saveProfile("cluster", nil)
+	var digest string
+	if r.count("SELECT count(*) FROM managed_profiles") == 0 {
+		digest = r.saveProfile("cluster", nil)
+	} else {
+		r.write(func(q database.Queries) error {
+			return q.QueryRow(r.t.Context(), "SELECT digest FROM managed_profiles WHERE name='cluster'").Scan(&digest)
+		})
+	}
 	body := r.body(id, nil)
 	_, headers := r.review(digest, body)
 	run := r.must(202, "POST", "/v1/managed-runs", body, headers)

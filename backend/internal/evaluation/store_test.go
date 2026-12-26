@@ -506,3 +506,42 @@ func withoutRaw(r Report) Report {
 	r.Raw = nil
 	return r
 }
+
+func TestOriginalIsThePromotedEvaluationOtherwiseTheFirst(t *testing.T) {
+	db := newDB(t)
+	run, _ := seedCheckpoint(t, db, 1)
+	original := func() *Evaluation {
+		t.Helper()
+		var e *Evaluation
+		if err := write(t, db, func(q database.Queries) (err error) { e, err = Original(t.Context(), q, run); return }); err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	if original() != nil {
+		t.Fatal("an unscored checkpoint has no original evaluation")
+	}
+	first, _, err := record(t, db, run, "a", fail(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := record(t, db, run, "b", pass(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := original(); got == nil || got.ID != first.ID {
+		t.Fatalf("before promotion the first evaluation is the original, got %+v", got)
+	}
+	if _, _, err := promote(t, db, run, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := original(); got == nil || got.ID != second.ID {
+		t.Fatalf("the promoted evaluation is the original, got %+v", got)
+	}
+	if _, _, err := record(t, db, run, "c", fail(t)); err != nil {
+		t.Fatal(err)
+	}
+	if got := original(); got == nil || got.ID != second.ID {
+		t.Fatalf("a newer evaluation must not replace the original, got %+v", got)
+	}
+}

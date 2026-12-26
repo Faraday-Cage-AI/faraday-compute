@@ -149,12 +149,26 @@ tables natively instead of copying them into the journal:
 - Grant creation accepts such a checkpoint and applies the same release and consent
   rules as it does to a journal run. A run of another workspace is never revealed.
 
-Not ported yet: journal (Python) runs in the Go inventory, the comparison routes
-(`/v1/trained-models/.../compare`, `/comparisons`), `recheck` and `serve` quotes
-and starts, the `/v1/shared-checkpoints/{grant}` session routes, and a serving role
-in the compute layer. The existing artifact, adapter and export reads still read
-only the journal, so they do not see a Go-created checkpoint. These stay on Python
-(or unrouted) until they are ported, and a Go-created grant cannot yet be used to
+- `GET /v1/trained-models/{id}/compare/{candidate}`, `/comparisons?candidate=...`
+  (2 to 9 candidates) and `/compare/base` compare recorded scores, with
+  `latest`, `include_compute`, `include_charges` and `include_settings` as in
+  Python. Nothing starts a provider or takes a hold. The core rules are
+  `evaluation.Compare`; the scores come from `checkpoint_evaluations`, which
+  checks every stored report on read. Deviations from Python, which reads
+  serving-session receipts: the original score is the evaluation the checkpoint
+  was promoted on (otherwise its first), and `latest` is its newest; the grader
+  is identified by its metric; serving charges and per-correct costs are null
+  because no cost is recorded; `settings` is null even when asked for because the
+  input limits are not recorded; `/compare/base` has no `comparison` because a
+  base model's score is not recorded; and `/compare/{candidate}/matched` answers
+  409 because the matched private test is not ported.
+
+Not ported yet: journal (Python) runs in the Go inventory and comparisons, the
+matched private test, `recheck` and `serve` quotes and starts, the
+`/v1/shared-checkpoints/{grant}` session routes, and a serving role in the compute
+layer. The existing artifact, adapter and export reads still read only the
+journal, so they do not see a Go-created checkpoint. These stay on Python (or
+unrouted) until they are ported, and a Go-created grant cannot yet be used to
 start a shared session.
 
 `GET /v1/managed-runs/{id}/adapter-review` stays on Python; it needs the base

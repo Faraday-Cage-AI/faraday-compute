@@ -268,8 +268,22 @@ func (f inventoryFilters) matches(item object) bool {
 // published. It reports whether it took the path.
 func (a *api) trainedModels(w http.ResponseWriter, r *http.Request, ws workspace, p principal) bool {
 	path := strings.TrimPrefix(r.URL.Path, "/v1/trained-models")
-	if path != "" && !strings.HasPrefix(path, "/") || strings.Count(path, "/") > 1 {
+	if path != "" && !strings.HasPrefix(path, "/") {
 		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	if path == "" {
+		parts = nil
+	}
+	if len(parts) > 1 {
+		if !(len(parts) == 2 && parts[1] == "comparisons" || len(parts) == 3 && parts[1] == "compare" || len(parts) == 4 && parts[1] == "compare" && parts[3] == "matched") {
+			return false
+		}
+		if !managedAllowed(p) {
+			reject(w, 403, forbidden.message)
+			return true
+		}
+		return a.comparisonRoutes(w, r, ws, parts[0], parts[1:])
 	}
 	if r.Method != "GET" {
 		methodNotAllowed(w, "GET")
