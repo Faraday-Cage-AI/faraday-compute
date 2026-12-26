@@ -1366,11 +1366,36 @@ const sharedTest = {
     test_sha256: "7".repeat(64),
     settings: { ...stricter, max_samples: 4 },
 };
+const matchBudgetPath =
+    checkPath +
+    "-plan?candidate=" +
+    b.id +
+    "&include_execution=true&matched=true";
+const pairBudget = {
+    profile_sha256: "d".repeat(64),
+    reserved: false,
+    serving_requests: 0,
+    remaining_checks: 2,
+    standard: {
+        seconds: 900,
+        hold_usd: "1.136250",
+        remaining_hold_usd: "2.272500",
+        shortfall_usd: "0.172500",
+    },
+    shorter: {
+        seconds: 420,
+        hold_usd: "1.034250",
+        remaining_hold_usd: "2.068500",
+        shortfall_usd: "0.000000",
+    },
+};
+
 async function matchScreen(
     patch: Record<string, unknown> = {},
     role: "admin" | "viewer" = "admin",
     resume = false,
     refresh?: string,
+    budget?: Record<string, unknown>,
 ) {
     const source = { ...a.source, kind: "datasets", id: "f".repeat(32) };
     let active: string | null = resume ? "e".repeat(32) : null;
@@ -1404,10 +1429,16 @@ async function matchScreen(
             });
         if (url === root + "/" + a.id) return response(200, left);
         if (url === bPath) return response(200, data);
-        if (url === prefix + b.id + "/matched?include_execution=true") {
+        if (url === matchBudgetPath && !budget)
+            return response(409, { detail: "Review the checks separately." });
+        if (
+            url === matchBudgetPath ||
+            url === prefix + b.id + "/matched?include_execution=true"
+        ) {
             const finished =
                 resume && h.calls.filter((x) => x.path === url).length > 1;
             return response(200, {
+                ...(url === matchBudgetPath ? budget : {}),
                 matched_test: sharedTest,
                 baseline: {
                     run_id: a.id,
@@ -1435,6 +1466,9 @@ async function matchScreen(
                 b.id
         )
             return checkQuote("checkpoint", false, false, {
+                ...(budget
+                    ? { profile_sha256: "d".repeat(64), previous_attempt: null }
+                    : {}),
                 ...patch,
                 matched_test: sharedTest,
                 metric: "exact_match",
@@ -1452,6 +1486,9 @@ async function matchScreen(
                 b.id
         )
             return checkQuote("checkpoint", false, false, {
+                ...(budget
+                    ? { profile_sha256: "d".repeat(64), previous_attempt: null }
+                    : {}),
                 matched_test: sharedTest,
                 metric: "exact_match",
                 remaining_checks: 2,
@@ -1519,7 +1556,7 @@ it.each([
             .element(page.getByText("No grade"))
             .not.toBeInTheDocument();
         await expect.element(button("View previous run")).toBeVisible();
-        expect(h.calls.some((c) => c.path.includes("/recheck"))).toBe(false);
+        expect(h.calls.some((c) => c.path.includes("/recheck?"))).toBe(false);
         await button("Review baseline cost").click();
         await expect
             .element(page.getByText(/Both checks · \$2.272500/))
@@ -2225,9 +2262,10 @@ function recoveredPairScreen(
                     b.id
             )
                 return checkQuote("checkpoint", false, false, {
+                    previous_attempt: null,
+                    profile_sha256: "d".repeat(64),
                     ...(rotated
                         ? {
-                              profile_sha256: "d".repeat(64),
                               source_profile_sha256: "1".repeat(64),
                           }
                         : {}),
@@ -2238,8 +2276,16 @@ function recoveredPairScreen(
                     remaining_hold_usd: "1.136250",
                     pair_fits_budget: true,
                 });
-            if (url === prefix + b.id + "/matched?include_execution=true")
+            if (url === matchBudgetPath)
                 return response(200, {
+                    ...pairBudget,
+                    remaining_checks: 1,
+                    standard: {
+                        ...pairBudget.standard,
+                        remaining_hold_usd: "1.136250",
+                        shortfall_usd: "0.000000",
+                    },
+                    shorter: null,
                     matched_test: sharedTest,
                     max_input_tokens: 512,
                     baseline: {
@@ -2276,12 +2322,15 @@ it.each([false, true])(
         await expect.element(button("Review baseline cost")).toBeVisible();
         await expect.element(page.getByText(/512 input tokens/)).toBeVisible();
         await expect
+            .element(page.getByText("$1.13625 maximum hold"))
+            .toBeVisible();
+        await expect
             .element(page.getByText("1 score reused · 1 evaluation left"))
             .toBeVisible();
         await expect
             .element(page.getByText("Score saved · 3 of 4 passed"))
             .toBeVisible();
-        expect(h.calls.some((x) => x.path.includes("/recheck"))).toBe(false);
+        expect(h.calls.some((x) => x.path.includes("/recheck?"))).toBe(false);
         await expect
             .element(button("Review candidate cost"))
             .not.toBeInTheDocument();
@@ -2317,7 +2366,7 @@ it("does not display a saved score from another evaluation", async () => {
     await expect
         .element(page.getByText(/Score saved ·/))
         .not.toBeInTheDocument();
-    expect(h.calls.some((x) => x.path.includes("/recheck"))).toBe(false);
+    expect(h.calls.some((x) => x.path.includes("/recheck?"))).toBe(false);
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 
@@ -2382,4 +2431,49 @@ it("recomputes the default for a new pair but keeps an explicit score choice", a
     await expect
         .poll(() => modes)
         .toEqual([true, false, true, false, false, true, true]);
+});
+
+it("prices the shared deadline before quoting either model and launches only the selected check", async () => {
+    await page.viewport(320, 830);
+    const h = await matchScreen({}, "admin", false, undefined, pairBudget);
+    const budget = page.getByRole("group", { name: "Evaluation budget" });
+    await expect.element(budget).toHaveTextContent("$2.2725 maximum hold");
+    await expect.element(budget).toHaveTextContent("$0.1725 over budget");
+    expect(
+        h.calls.filter((c) => c.path.includes("/recheck")).map((c) => c.path),
+    ).toEqual([matchBudgetPath]);
+    await budget.getByRole("checkbox").click();
+    await expect.element(budget).toHaveTextContent("$2.0685 maximum hold");
+    await expect.element(budget).toHaveTextContent("Fits the current budget");
+    await expect.element(budget).toHaveTextContent("time out");
+    await button("Review baseline cost").click();
+    await expect.element(startButton).toBeEnabled();
+    expect(writesOf(h.calls)).toHaveLength(0);
+    await startButton.click();
+    const writes = writesOf(h.calls);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].path).toBe(checkPath);
+    expect(JSON.parse(String(writes[0].options.body))).toMatchObject({
+        match_with: b.id,
+        serving_seconds: 420,
+        max_serving_usd: "1.034250",
+    });
+});
+
+it.each([
+    { previous_attempt: "e".repeat(32) },
+    { max_serving_usd: "1.236250", remaining_hold_usd: "2.472500" },
+    { profile_sha256: "2".repeat(64) },
+])("rejects stale matched plan terms %# before approval", async (patch) => {
+    const h = await matchScreen(patch, "admin", false, undefined, pairBudget);
+    await button("Review baseline cost").click();
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent(
+            "profile_sha256" in patch
+                ? "The estimate changed."
+                : "The evaluation plan changed.",
+        );
+    await expect.element(startButton).not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
 });

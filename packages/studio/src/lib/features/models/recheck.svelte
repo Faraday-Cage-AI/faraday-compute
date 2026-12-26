@@ -37,6 +37,7 @@
         validMatchQuote,
         type MatchedQuote,
         type MatchedTest,
+        type PairLimit,
     } from "./matched-test.ts";
     type Target = "base" | "checkpoint";
     type Quote = SessionCosts &
@@ -60,6 +61,7 @@
             metric?: string;
             first_evaluation?: boolean;
             previous_grade?: string;
+            previous_attempt?: string | null;
         };
     let {
         model,
@@ -83,6 +85,11 @@
                 test: MatchedTest;
                 inputLimit?: number;
                 remaining: number;
+                estimate?: {
+                    profile: string;
+                    previous: string | null;
+                    limit: PairLimit;
+                };
                 started: (id: string) => void;
             };
             close: () => void;
@@ -139,7 +146,9 @@
             void review(
                 "checkpoint",
                 undefined,
-                pair?.plan?.seconds ?? handoff?.seconds,
+                match?.estimate?.limit.seconds ??
+                    pair?.plan?.seconds ??
+                    handoff?.seconds,
             );
     });
 
@@ -260,6 +269,20 @@
                 !validReview(q)
             )
                 throw new Error("The estimate changed. Reopen this model.");
+            const estimate = match?.estimate;
+            if (
+                estimate &&
+                (pin !== estimate.profile ||
+                    q.profile_sha256 !== estimate.profile ||
+                    q.previous_attempt !== estimate.previous ||
+                    (!previous && seconds !== estimate.limit.seconds) ||
+                    (seconds === estimate.limit.seconds &&
+                        q.remaining_hold_usd !==
+                            estimate.limit.remaining_hold_usd))
+            )
+                throw new Error(
+                    "The evaluation plan changed. Refresh results before starting.",
+                );
             const plan = pair?.plan;
             if (
                 plan &&
@@ -344,7 +367,11 @@
             sessionPrices(catalog, q) === false
         )
             return;
-        if (!sameServingOwner(catalog, q)) {
+        if (
+            !sameServingOwner(catalog, q) ||
+            (match?.estimate &&
+                catalog?.compute?.profile_sha256 !== match.estimate.profile)
+        ) {
             quote = null;
             error = "The compute account changed. Review the estimate again.";
             return;

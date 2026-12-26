@@ -186,6 +186,8 @@ export function checkMatch(
                 !!m.model_sha256 &&
                 t.models[m.id] === m.model_sha256 &&
                 (!test || test === t.test_sha256) &&
+                (m.held_out_cases == null ||
+                    m.held_out_cases === s.max_samples) &&
                 (!m.first_evaluation ||
                     m.first_evaluation.held_out === s.max_samples) &&
                 item.run_id === m.id &&
@@ -251,5 +253,57 @@ export function validMatchQuote(
         /^[0-9]{1,12}\.\d{6}$/.test(q.remaining_hold_usd) &&
         managedMicros(q.remaining_hold_usd) ===
             managedMicros(q.max_serving_usd) * BigInt(count)
+    );
+}
+
+export interface PairLimit {
+    seconds: number;
+    hold_usd: string;
+    remaining_hold_usd: string;
+    shortfall_usd: string;
+}
+export interface MatchPlan extends MatchReview {
+    profile_sha256: string;
+    remaining_checks: number;
+    standard: PairLimit | null;
+    shorter: PairLimit | null;
+    reserved: false;
+    serving_requests: 0;
+}
+
+export function validMatchPlan(
+    plan: MatchPlan,
+    profile: string,
+    seconds: number,
+) {
+    const sides = [plan.baseline, plan.candidate];
+    const remaining = sides.filter((i) => i.state !== "graded").length;
+    const amount = (s: string) =>
+        typeof s === "string" && /^(0|[1-9]\d{0,13})\.\d{6}$/.test(s);
+    const valid = (price: PairLimit) =>
+        Number.isSafeInteger(price.seconds) &&
+        price.seconds >= 60 &&
+        amount(price.hold_usd) &&
+        managedMicros(price.hold_usd) > 0n &&
+        amount(price.shortfall_usd) &&
+        amount(price.remaining_hold_usd) &&
+        managedMicros(price.remaining_hold_usd) ===
+            BigInt(remaining) * managedMicros(price.hold_usd);
+    return (
+        plan.profile_sha256 === profile &&
+        plan.serving_requests === 0 &&
+        plan.reserved === false &&
+        plan.remaining_checks === remaining &&
+        !sides.some((i) => i.state === "active") &&
+        (remaining === 0
+            ? plan.standard === null && plan.shorter === null
+            : !!plan.standard &&
+              valid(plan.standard) &&
+              plan.standard.seconds === seconds &&
+              (plan.shorter === null ||
+                  (valid(plan.shorter) &&
+                      plan.shorter.seconds < seconds &&
+                      managedMicros(plan.shorter.hold_usd) <
+                          managedMicros(plan.standard.hold_usd))))
     );
 }

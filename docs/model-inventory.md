@@ -409,9 +409,15 @@ When one score is reusable, Studio shows which model still needs a check.
 It shows the saved pass count only when the evaluation ID, weights, test
 and limits match the verified result you opened. Otherwise use **View run**
 to inspect the saved evaluation.
-For a missing score choose **Review baseline cost** or **Review candidate cost**.
-The estimate shows one maximum hold and, when both scores are missing, a total
-at that duration. **Start evaluation** reserves only the selected check. Wait
+
+For two synthetic checkpoints on managed AWS, check the estimated maximum
+hold before choosing either model. Studio prices only missing checks and
+shows any budget shortfall. If every missing check has measured startup
+history, Studio may offer a shorter time limit. It uses the slower estimate
+plus two minutes of buffer. A shorter limit can time out before grading.
+
+Choose **Review baseline cost** or **Review candidate cost** to check the
+current price. **Start evaluation** reserves only the selected check. Wait
 for cleanup and review the second cost separately. A quoted hold can exceed the
 eventual charge. Reopen the same pair to resume or read the scores.
 
@@ -422,7 +428,18 @@ worker, grader and execution details also match.
 
 `GET /v1/trained-models/{baseline}/compare/{candidate}/matched?include_execution=true`
 returns the test, progress, any shared `max_input_tokens`, any `refresh_reason`
-for a previous score and the available comparison. For each missing side, call
+for a previous score and the available comparison.
+
+To include a cost preview on managed AWS, send
+`GET /v1/managed-runs/{baseline}/recheck-plan?candidate={candidate}&matched=true&include_execution=true`
+with the current `X-Faraday-Profile-SHA256` header. For each available limit
+(`standard` or `shorter`), compare the per-check `hold_usd` with the total
+`remaining_hold_usd` and any `shortfall_usd`. A completed pair has
+`remaining_checks=0` and no prices. During an active check use the matched
+progress route above. The preview does not reserve funds or approve a start.
+
+For each missing side, use the same profile and the chosen limit in seconds.
+For example, for a 15-minute check call
 `GET /v1/managed-runs/{id}/recheck?target=checkpoint&match_with={peer}&serving_seconds=900`.
 Include the same `match_with` ID in the approved recheck POST together with a
 new request ID, target, duration, quote digest and maximum hold. Read the

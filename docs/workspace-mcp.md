@@ -1030,6 +1030,18 @@ previous evaluation ID. Explain whether the grader (`grader_changed`) or
 worker and batch settings (`execution_changed`) prevent reusing that score.
 When the training input limits differ, show the smaller `max_input_tokens`
 from the review and verify it is the same in the quote.
+
+For exactly two synthetic checkpoints on managed AWS, add `plan_checks=true`
+to `compare_models` with `matched=true`. Omit `latest` and `additional_candidates`.
+This prices a shared test even when the training input limits differ. Show
+`remaining_checks`, the per-check `hold_usd` and `host_limit`, the combined
+`remaining_hold_usd` and any `shortfall_usd` for `standard` and, if available,
+`shorter`. Warn that a shorter deadline can time out. With no checks left,
+both prices are null. Planning never reserves funds. To check progress while
+an evaluation is running, omit `plan_checks`.
+
+When using a plan, pass its `profile_sha256` as `expected_profile_sha256`
+and the chosen limit's `seconds` as `serving_seconds` in the quote.
 For each side marked `ready` or `retry`, call `quote_recheck` with that
 `run_id`, `target="checkpoint"` and the other training ID in `match_with`.
 Show the settings, full case count, individual `total_hold_usd` and combined
