@@ -13,12 +13,12 @@ export interface Evidence {
     dataset_sha256: string;
     benchmark_sha256: string;
     policy_sha256: string;
-    deployment_sha256: string;
+    deployment_sha256?: string;
     budget_digest: string;
     endpoint_digest: string;
     max_input_chars: number;
     max_output_tokens: number;
-    lease_expires_at: number;
+    lease_expires_at?: number;
     reserve_usd: string;
     metric: string;
     score: number;
@@ -71,6 +71,7 @@ export function blocksAdvance(
 }
 
 export interface Release {
+    checkpoint_rollouts?: boolean;
     application_access?: ApplicationAccess | null;
     monthly_blocker?: "workspace" | "project" | "unavailable" | null;
     shadow_check?: ShadowReceipt | null;

@@ -212,6 +212,10 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if (strings.HasPrefix(path, "/v1/inference/budgets") || strings.HasPrefix(path, "/v1/inference/requests/") || strings.HasPrefix(path, "/v1/workspace-budget")) && a.budgets(w, r, ws, p) {
 		return
 	}
+	if path == "/v1/inference/aliases" || strings.HasPrefix(path, "/v1/inference/aliases/") {
+		a.aliasAPI(w, r, ws, p)
+		return
+	}
 	if (path == "/v1/chat/completions" || path == "/v1/inference/endpoints" || strings.HasPrefix(path, "/v1/inference/endpoints/") || path == "/v1/inference/requests" || strings.HasPrefix(path, "/v1/inference/requests/")) && a.inference(w, r, ws, p) {
 		return
 	}
